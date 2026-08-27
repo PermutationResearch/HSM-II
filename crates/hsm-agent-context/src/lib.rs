@@ -24,11 +24,16 @@
 //! caller (the executor's model loop), and the gate binding lives in the
 //! monolith (`src/lcm/`).
 
+mod deferred;
 mod estimate;
 mod manager;
 mod projection;
 mod transcript;
 
+pub use deferred::{
+    text_trajectory_misses, DeferredCompactor, DeferredConfig, DeferredOutcome, SummaryProvider,
+    ValidationMode, ValidationReport,
+};
 pub use estimate::{
     estimate_item_tokens, estimate_items_tokens, truncate_middle_with_token_budget,
 };

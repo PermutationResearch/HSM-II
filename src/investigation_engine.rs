@@ -8,10 +8,14 @@
 
 use crate::agent_core::{now, AgentLoop, AgentState, Message, ModelConfig, Role};
 use crate::investigation_tools::{InvestigationToolRegistry, ToolCallRecord};
+use crate::lcm::{
+    recall_tools::make_recall_tools, storage::MemoryStorage, CompactionResult, LcmContext, NodeType,
+};
 use chrono;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tokio::sync::{mpsc, RwLock};
 use uuid::Uuid;
 
@@ -314,6 +318,14 @@ pub struct InvestigationEngine {
     #[allow(dead_code)]
     tool_registry: InvestigationToolRegistry,
     agent_loop: AgentLoop,
+    /// The loop's conversation state, shared with `agent_loop` so LCM
+    /// compaction can rewrite committed history.
+    state: Arc<RwLock<AgentState>>,
+    /// Per-session LCM context backing the registered recall tools; the
+    /// conversation is mirrored into it 1:1 by `sync_lcm_after_turn`.
+    lcm: Arc<RwLock<LcmContext>>,
+    /// Conversation messages already mirrored into the LCM window.
+    lcm_mirrored: RwLock<usize>,
     event_sender: Option<mpsc::Sender<EngineEvent>>,
 }
 
@@ -336,13 +348,24 @@ impl InvestigationEngine {
     pub fn new(session: InvestigationSession) -> Self {
         let workspace = session.workspace.clone();
         let tool_registry = InvestigationToolRegistry::new(workspace.clone());
-        let agent_loop = AgentLoop::new(std::sync::Arc::new(RwLock::new(AgentState::new())))
-            .with_tools(tool_registry.into_tools());
+        let state = Arc::new(RwLock::new(AgentState::new()));
+        // Per-session LCM: archived turns stay recallable for the whole
+        // investigation. The recall tools are registered alongside the
+        // investigation tools so [LCM COMPACTION] markers are resolvable.
+        let lcm = Arc::new(RwLock::new(LcmContext::new_unloaded(Box::new(
+            MemoryStorage::new(),
+        ))));
+        let mut tools = tool_registry.into_tools();
+        tools.extend(make_recall_tools(Arc::clone(&lcm), None, None));
+        let agent_loop = AgentLoop::new(Arc::clone(&state)).with_tools(tools);
 
         Self {
             session: RwLock::new(session),
             tool_registry: InvestigationToolRegistry::new(workspace),
             agent_loop,
+            state,
+            lcm,
+            lcm_mirrored: RwLock::new(0),
             event_sender: None,
         }
     }
@@ -355,6 +378,60 @@ impl InvestigationEngine {
     fn emit(&self, event: EngineEvent) {
         if let Some(sender) = &self.event_sender {
             let _ = sender.try_send(event);
+        }
+    }
+
+    /// Mirror newly committed conversation messages into the per-session LCM
+    /// window (1:1), drive compaction, and — when a summary is installed —
+    /// rewrite the loop's history so the model sees the `[LCM COMPACTION]`
+    /// pointer whose node IDs the registered recall tools resolve.
+    ///
+    /// Invariant: `conversation[i]` corresponds to `active_window[i]`; the
+    /// pointer message inserted on compaction pairs with the pointer node
+    /// the LCM injects at the window front, so the invariant survives
+    /// repeated compactions.
+    async fn sync_lcm_after_turn(&self) {
+        {
+            let state = self.state.read().await;
+            let mut mirrored = self.lcm_mirrored.write().await;
+            let mut lcm = self.lcm.write().await;
+            for message in state.conversation.iter().skip(*mirrored) {
+                let role = match message.role {
+                    Role::System => "system",
+                    Role::User => "user",
+                    Role::Assistant => "assistant",
+                    Role::Tool => "tool",
+                };
+                if lcm.add_message(role, &message.content).await.is_err() {
+                    // Storage failure: keep history untouched and let the
+                    // next turn's mirror retry (no partial bookkeeping).
+                    return;
+                }
+                *mirrored += 1;
+            }
+        }
+        let result = { self.lcm.write().await.maybe_compact().await };
+        if let CompactionResult::Compacted {
+            summarized_count,
+            summary_id,
+            ..
+        } = result
+        {
+            let pointer_text = {
+                let lcm = self.lcm.read().await;
+                match lcm.dag.nodes.get(&summary_id).map(|node| &node.node_type) {
+                    Some(NodeType::CompactionPointer { summary_text, .. }) => summary_text.clone(),
+                    _ => format!(
+                        "[LCM COMPACTION: {summarized_count} turn(s) archived under \
+                         {summary_id}; use lcm_recall/lcm_search to retrieve]"
+                    ),
+                }
+            };
+            let mut state = self.state.write().await;
+            let drained = summarized_count.min(state.conversation.len());
+            state.conversation.drain(0..drained);
+            state.conversation.insert(0, Message::system(pointer_text));
+            *self.lcm_mirrored.write().await = state.conversation.len();
         }
     }
 
@@ -393,6 +470,9 @@ impl InvestigationEngine {
 
         match self.agent_loop.run(user_message, &config).await {
             Ok(_) => {
+                // Mirror the committed turn into the LCM window and let the
+                // deferred compaction lane run (markers become recallable).
+                self.sync_lcm_after_turn().await;
                 // Get final response from conversation
                 let session = self.session.read().await;
                 let response = session
@@ -501,4 +581,81 @@ pub struct InvestigationSummary {
     pub finding_count: usize,
     pub subtask_count: usize,
     pub completed_subtasks: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn engine() -> InvestigationEngine {
+        InvestigationEngine::new(InvestigationSession::new(
+            "test",
+            "recall tool registration",
+            PathBuf::from("/tmp/investigation-test"),
+        ))
+    }
+
+    #[tokio::test]
+    async fn engine_registers_lcm_recall_tools() {
+        let engine = engine();
+        let names = engine.agent_loop.tool_names();
+        assert!(names.contains(&"lcm_recall".to_string()), "{names:?}");
+        assert!(names.contains(&"lcm_search".to_string()), "{names:?}");
+        // No pool is wired: model-facing trace recall stays absent.
+        assert!(!names.contains(&"trace_recall".to_string()), "{names:?}");
+        // Investigation tools still registered alongside.
+        assert!(names.len() > 2, "{names:?}");
+    }
+
+    #[tokio::test]
+    async fn sync_lcm_compacts_and_rewrites_loop_history() {
+        let engine = engine();
+        {
+            let mut lcm = engine.lcm.write().await;
+            lcm.config.soft_threshold_percent = 0.0;
+            lcm.config.hard_threshold_percent = 1000.0;
+            lcm.config.keep_recent_count = 2;
+        }
+        {
+            let mut state = engine.state.write().await;
+            // The window needs inventoriable evidence: a markerless window
+            // is refused by the semantic-quality gate by design.
+            state
+                .conversation
+                .push(Message::user("Objective: map the retention pipeline"));
+            for index in 1..5 {
+                state
+                    .conversation
+                    .push(Message::user(format!("question {index}")));
+            }
+        }
+        // First sync mirrors and plans the deferred candidate — no rewrite.
+        engine.sync_lcm_after_turn().await;
+        assert_eq!(engine.state.read().await.conversation.len(), 5);
+        {
+            let mut state = engine.state.write().await;
+            state.conversation.push(Message::assistant("working"));
+            state.conversation.push(Message::assistant("done"));
+        }
+        // Second sync observes two model steps, validates, and installs.
+        engine.sync_lcm_after_turn().await;
+        let state = engine.state.read().await;
+        let first = &state.conversation[0];
+        assert!(matches!(first.role, Role::System));
+        assert!(
+            first.content.contains("[LCM COMPACTION:"),
+            "history must carry the pointer marker, got: {}",
+            first.content
+        );
+        assert!(first.content.contains("lcm_recall"));
+        // 1:1 invariant between the loop history and the LCM window holds.
+        let lcm = engine.lcm.read().await;
+        assert_eq!(state.conversation.len(), lcm.active_window.len());
+        assert_eq!(*engine.lcm_mirrored.read().await, state.conversation.len());
+        // Archived originals stay recallable through the DAG.
+        assert!(lcm.dag.nodes.values().any(
+            |node| matches!(&node.node_type, NodeType::Message { content, .. }
+                if content == "Objective: map the retention pipeline")
+        ));
+    }
 }

@@ -938,7 +938,13 @@ impl App {
                     ));
                 }
                 CompactionResult::AsyncTriggered => {
-                    self.log("LCM: Async compaction triggered");
+                    self.log("LCM: deferred compaction pending (planned/observing)");
+                }
+                CompactionResult::DeferredDropped { misses } => {
+                    self.log(&format!(
+                        "LCM: deferred candidate dropped after repair; trajectory needed: {}",
+                        misses.join(", ")
+                    ));
                 }
                 _ => {}
             }
@@ -2579,28 +2585,50 @@ impl App {
                 );
 
                 if arg == "compact" || arg == "c" {
-                    // Force compaction
-                    if total_msgs > 6 {
-                        let keep_count = 6;
-                        let summarize_end = total_msgs - keep_count;
-                        let mut text_to_summarize = String::new();
-                        for (i, msg) in self.chat_messages[0..summarize_end].iter().enumerate() {
-                            if i > 0 { text_to_summarize.push('\n'); }
-                            text_to_summarize.push_str(&format!("{}: {}", msg.role, msg.content));
+                    // Operator-forced compaction through the LCM admission
+                    // gate; the ungoverned drain-and-truncate path is retired.
+                    self.ensure_lcm_initialized().await;
+                    let result = match self.lcm_context {
+                        Some(ref mut lcm) => Some(lcm.force_compact().await),
+                        None => None,
+                    };
+                    match result {
+                        Some(CompactionResult::Compacted {
+                            summarized_count,
+                            summary_id,
+                            saved_tokens,
+                            ..
+                        }) => {
+                            self.chat_context_summary =
+                                Some(format!("LCM summary: {}", summary_id));
+                            info.push_str(&format!(
+                                "\n\n✅ Compacted {} turn(s) into {} (saved ~{} tokens).",
+                                summarized_count, summary_id, saved_tokens
+                            ));
                         }
-                        let summary = self.extract_key_points(&text_to_summarize);
-
-                        if let Some(ref mut existing) = self.chat_context_summary {
-                            existing.push_str("\n---\n");
-                            existing.push_str(&summary);
-                        } else {
-                            self.chat_context_summary = Some(summary);
+                        Some(CompactionResult::Refused { admission }) => {
+                            info.push_str(&format!(
+                                "\n\n⚠️ Compaction refused by the semantic-quality gate: {}",
+                                admission.refusal_reason.as_deref().unwrap_or("unspecified")
+                            ));
                         }
-
-                        self.chat_messages.drain(0..summarize_end);
-                        info.push_str("\n\n✅ Context manually compacted.");
-                    } else {
-                        info.push_str("\n\n⚠️ Not enough messages to compact.");
+                        Some(CompactionResult::DeferredDropped { misses }) => {
+                            info.push_str(&format!(
+                                "\n\n⚠️ Deferred candidate dropped; trajectory needed: {}",
+                                misses.join(", ")
+                            ));
+                        }
+                        Some(CompactionResult::Failed { error }) => {
+                            info.push_str(&format!(
+                                "\n\n⚠️ Compaction failed closed, window kept: {error}"
+                            ));
+                        }
+                        Some(_) => {
+                            info.push_str("\n\n⚠️ Not enough messages to compact.");
+                        }
+                        None => {
+                            info.push_str("\n\n⚠️ LCM context unavailable.");
+                        }
                     }
                 } else if arg == "clear" {
                     self.chat_context_summary = None;
@@ -3125,102 +3153,6 @@ impl App {
     /// Estimate token count from text (rough approximation: ~4 chars per token)
     fn estimate_tokens(text: &str) -> usize {
         text.len() / 4
-    }
-
-    /// Check if context exceeds 85% threshold and compact older messages into a summary
-    fn maybe_compact_context(&mut self, model: &str) {
-        // Context window sizes for common models
-        let context_limit = if model.contains("8B") || model.contains("7B") {
-            4096
-        } else if model.contains("13B") || model.contains("14B") {
-            8192
-        } else if model.contains("32B") || model.contains("70B") {
-            32768
-        } else {
-            4096 // Default conservative limit
-        };
-
-        let threshold = (context_limit as f32 * 0.85) as usize;
-
-        // Calculate current context size
-        let mut total_tokens = 0;
-        for msg in &self.chat_messages {
-            total_tokens += Self::estimate_tokens(&msg.content);
-        }
-
-        // If under threshold, no compaction needed
-        if total_tokens < threshold {
-            return;
-        }
-
-        // Need to compact: summarize older messages
-        // Keep last 6 messages (3 pairs) intact, summarize the rest
-        let keep_count = 6;
-        if self.chat_messages.len() <= keep_count {
-            return; // Not enough history to compact
-        }
-
-        let summarize_start = 0;
-        let summarize_end = self.chat_messages.len() - keep_count;
-
-        // Build text to summarize
-        let mut text_to_summarize = String::new();
-        for (i, msg) in self.chat_messages[summarize_start..summarize_end]
-            .iter()
-            .enumerate()
-        {
-            if i > 0 {
-                text_to_summarize.push('\n');
-            }
-            text_to_summarize.push_str(&format!("{}: {}", msg.role, msg.content));
-        }
-
-        // For now, use a simple extraction-based summary
-        // In production, this would call an LLM to summarize
-        let summary = self.extract_key_points(&text_to_summarize);
-
-        // Update summary (append to existing or create new)
-        if let Some(ref mut existing) = self.chat_context_summary {
-            existing.push_str("\n---\n");
-            existing.push_str(&summary);
-            // Keep summary from growing too large
-            if existing.len() > 2000 {
-                *existing = existing[existing.len() - 2000..].to_string();
-            }
-        } else {
-            self.chat_context_summary = Some(summary);
-        }
-
-        // Remove the summarized messages
-        self.chat_messages.drain(summarize_start..summarize_end);
-
-        self.log(&format!(
-            "🔄 Context compacted: {} messages summarized, {} kept. Tokens: {} → ~{}",
-            summarize_end,
-            self.chat_messages.len(),
-            total_tokens,
-            self.chat_messages
-                .iter()
-                .map(|m| Self::estimate_tokens(&m.content))
-                .sum::<usize>()
-        ));
-    }
-
-    /// Extract key points from conversation for summary
-    fn extract_key_points(&self, text: &str) -> String {
-        // Simple extraction: get first 1000 chars as gist
-        // In production, this would use LLM to generate proper summary
-        let truncated = if text.len() > 1000 {
-            &text[..1000]
-        } else {
-            text
-        };
-
-        format!(
-            "Previous discussion covered: {}... ({} chars)",
-            truncated.replace('\n', " | "),
-            text.len()
-        )
     }
 
     /// Inspect the user's question and pull relevant live data from the in-memory world.
@@ -4792,9 +4724,9 @@ impl App {
             )
         };
 
-        // Check if context needs compaction before building messages
-        self.maybe_compact_context(&model_name);
-
+        // Compaction runs in the async entry points (maybe_compact_lcm_context
+        // at both call sites of this helper) through the LCM admission gate;
+        // the legacy ungoverned pass that lived here is retired.
         let fallback_prompt = format!("{}\n\nUser: {}\nAssistant:", system_prompt, text);
 
         // Build conversation history for Ollama with compaction support

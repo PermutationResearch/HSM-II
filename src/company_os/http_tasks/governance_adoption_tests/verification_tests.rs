@@ -24,9 +24,18 @@ async fn task_verification_replays_all_present_projections_in_sync(pool: PgPool)
     assert_eq!(body["has_drift"], false);
     assert_eq!(body["drift_kind"], "in_sync");
     for projection in ["state", "metadata", "context", "operational"] {
-        assert_eq!(body["evidence"][projection]["history_present"], true, "{projection}");
-        assert_eq!(body["evidence"][projection]["has_drift"], false, "{projection}");
-        assert_eq!(body["evidence"][projection]["drift_kind"], "in_sync", "{projection}");
+        assert_eq!(
+            body["evidence"][projection]["history_present"], true,
+            "{projection}"
+        );
+        assert_eq!(
+            body["evidence"][projection]["has_drift"], false,
+            "{projection}"
+        );
+        assert_eq!(
+            body["evidence"][projection]["drift_kind"], "in_sync",
+            "{projection}"
+        );
     }
     assert_eq!(body["evidence"]["run_snapshot"]["supported"], false);
     assert_eq!(body["evidence"]["run_snapshot"]["has_drift"], false);
@@ -78,7 +87,8 @@ async fn task_verification_reports_projection_drift_without_claiming_success(poo
 
 #[sqlx::test(migrations = "./migrations")]
 async fn task_verification_scopes_replay_failures_to_the_requested_task(pool: PgPool) {
-    let (company_id, healthy_task_id) = test_company_and_task(&pool, "task-verification-isolation").await;
+    let (company_id, healthy_task_id) =
+        test_company_and_task(&pool, "task-verification-isolation").await;
     let corrupt_task_id: Uuid = sqlx::query_scalar(
         "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'corrupt task',2) RETURNING id",
     )
@@ -98,19 +108,17 @@ async fn task_verification_scopes_replay_failures_to_the_requested_task(pool: Pg
     .await
     .unwrap();
 
-    let headers = principal_headers(&pool, company_id, "verification-isolation-reader", "worker").await;
+    let headers =
+        principal_headers(&pool, company_id, "verification-isolation-reader", "worker").await;
     let state = ConsoleState::new(
         std::path::PathBuf::from("/tmp/hsm-task-verification-isolation"),
         Some(pool),
     );
-    let body = super::super::verify_task(
-        State(state),
-        Path((company_id, healthy_task_id)),
-        headers,
-    )
-    .await
-    .expect("corrupt history for another task must not poison this check")
-    .0;
+    let body =
+        super::super::verify_task(State(state), Path((company_id, healthy_task_id)), headers)
+            .await
+            .expect("corrupt history for another task must not poison this check")
+            .0;
 
     assert_eq!(body["verified"], true);
     assert_eq!(body["has_drift"], false);
@@ -121,7 +129,8 @@ async fn task_verification_scopes_replay_failures_to_the_requested_task(pool: Pg
 async fn task_verification_refuses_missing_or_foreign_principals(pool: PgPool) {
     let (company_id, task_id) = test_company_and_task(&pool, "task-verification-tenant-a").await;
     let (other_company_id, _) = test_company_and_task(&pool, "task-verification-tenant-b").await;
-    let foreign_headers = principal_headers(&pool, other_company_id, "foreign-reader", "worker").await;
+    let foreign_headers =
+        principal_headers(&pool, other_company_id, "foreign-reader", "worker").await;
     let state = ConsoleState::new(
         std::path::PathBuf::from("/tmp/hsm-task-verification-tenant"),
         Some(pool),
@@ -136,8 +145,9 @@ async fn task_verification_refuses_missing_or_foreign_principals(pool: PgPool) {
     .expect_err("a principal from another company must not verify this task");
     assert_eq!(foreign.0, StatusCode::UNAUTHORIZED);
 
-    let missing = super::super::verify_task(State(state), Path((company_id, task_id)), HeaderMap::new())
-        .await
-        .expect_err("verification requires a company-agent principal");
+    let missing =
+        super::super::verify_task(State(state), Path((company_id, task_id)), HeaderMap::new())
+            .await
+            .expect_err("verification requires a company-agent principal");
     assert_eq!(missing.0, StatusCode::UNAUTHORIZED);
 }

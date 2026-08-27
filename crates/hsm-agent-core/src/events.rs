@@ -96,6 +96,11 @@ pub enum AgentEventKind {
     ModelCallCompleted,
     #[serde(rename = "model.call.failed")]
     ModelCallFailed,
+    /// A deferred-compaction lifecycle event: planned, repaired, installed,
+    /// refused, or invalidated. The payload carries the compaction receipt
+    /// and validation evidence on install — the ledger's persistence source.
+    #[serde(rename = "context.compaction")]
+    ContextCompaction,
     #[serde(rename = "model.attempt.retrying")]
     ModelAttemptRetrying,
 }
