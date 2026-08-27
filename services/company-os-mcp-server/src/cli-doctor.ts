@@ -1,6 +1,12 @@
 import { createCompanyOsToolHandlers, type CompanyOsMcpClient } from "./client.js";
 import { readActiveCompanyBinding } from "./active-company-binding.js";
-import { defaultCliAuth, resolveCliClient, type CliAuthService } from "./cli-client.js";
+import {
+  cliCredentialSource,
+  defaultCliAuth,
+  resolveCliClient,
+  type CliAuthService,
+  type CliCredentialSource,
+} from "./cli-client.js";
 
 export type CliDoctorCheck = { id: string; ok: boolean; reason: string };
 export type CliDoctorReport = { ok: boolean; checks: CliDoctorCheck[]; server: unknown };
@@ -9,6 +15,7 @@ export interface CliDoctorDeps {
   client?: CompanyOsMcpClient;
   auth?: CliAuthService;
   readBinding?: () => { companyId: string; principalToken: string } | null;
+  credentialSource?: () => CliCredentialSource;
 }
 
 function failureMessage(error: unknown): string {
@@ -21,7 +28,11 @@ function objectValue(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-async function credentialsCheck(auth: CliAuthService): Promise<CliDoctorCheck> {
+async function credentialsCheck(
+  auth: CliAuthService,
+  credentialSource: () => CliCredentialSource,
+): Promise<CliDoctorCheck> {
+  let keychainFailure: string | undefined;
   try {
     const status = await auth.status();
     if (status.authenticated === true) {
@@ -29,10 +40,20 @@ async function credentialsCheck(auth: CliAuthService): Promise<CliDoctorCheck> {
       const store = typeof status.credential_store === "string" ? status.credential_store : "unknown store";
       return { id: "credentials", ok: true, reason: `authenticated as ${principal} via ${store}` };
     }
-    return { id: "credentials", ok: false, reason: "not logged in; run `company-os login`" };
   } catch (error) {
-    return { id: "credentials", ok: false, reason: `credential check failed: ${failureMessage(error)}` };
+    keychainFailure = failureMessage(error);
   }
+  const source = credentialSource();
+  if (source === "environment") {
+    return { id: "credentials", ok: true, reason: "server credentials provided by the environment" };
+  }
+  if (source === "auth_files") {
+    return { id: "credentials", ok: true, reason: "server credentials provided by Company OS auth files" };
+  }
+  if (keychainFailure !== undefined) {
+    return { id: "credentials", ok: false, reason: `credential check failed: ${keychainFailure}` };
+  }
+  return { id: "credentials", ok: false, reason: "not logged in; run `company-os login`" };
 }
 
 function bindingCheck(readBinding: () => { companyId: string; principalToken: string } | null): CliDoctorCheck {
@@ -57,7 +78,7 @@ export async function runCliDoctor(
 ): Promise<CliDoctorReport> {
   const auth = deps.auth ?? defaultCliAuth();
   const checks: CliDoctorCheck[] = [
-    await credentialsCheck(auth),
+    await credentialsCheck(auth, deps.credentialSource ?? cliCredentialSource),
     bindingCheck(deps.readBinding ?? readActiveCompanyBinding),
   ];
 

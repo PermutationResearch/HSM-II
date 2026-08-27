@@ -70,6 +70,7 @@ test("doctor composes client preflight with the authoritative server checks", as
         credential_store: "os_keychain",
       }),
       readBinding: () => ({ companyId: "company-1", principalToken: "principal-token" }),
+      credentialSource: () => null,
     },
   );
   assert.equal(report.ok, true);
@@ -97,6 +98,7 @@ test("doctor reports every broken layer instead of dying on the first error", as
       readBinding: () => {
         throw new Error("active Company OS selection contradicts its tenant credential binding");
       },
+      credentialSource: () => null,
     },
   );
   assert.equal(report.ok, false);
@@ -125,6 +127,7 @@ test("doctor surfaces a missing active company selection as remediation, not an 
       client,
       auth: stubAuth({ authenticated: true, principal: "operator@acme", credential_store: "os_keychain" }),
       readBinding: () => null,
+      credentialSource: () => null,
     },
   );
   assert.equal(report.ok, false);
@@ -151,6 +154,7 @@ test("doctor fails when the authoritative server checks fail and passes the payl
       client,
       auth: stubAuth({ authenticated: true, principal: "operator@acme", credential_store: "os_keychain" }),
       readBinding: () => ({ companyId: "company-1", principalToken: "principal-token" }),
+      credentialSource: () => null,
     },
   );
   assert.equal(report.ok, false);
@@ -158,6 +162,27 @@ test("doctor fails when the authoritative server checks fail and passes the payl
   assert.equal(authoritative.ok, false);
   assert.match(authoritative.reason, /1 authoritative check/);
   assert.deepEqual(report.server, serverDoctor);
+});
+
+test("doctor accepts auth-file credentials when the keychain has no session", async () => {
+  const { fetchImpl } = routedFetch({
+    "/api/company/health": { status: "ok" },
+    "/api/company/companies/company-1/operator/doctor": { checks: [{ id: "x", ok: true, reason: "fine" }] },
+  });
+  const client = new CompanyOsMcpClient({ apiBase: "http://company.test", defaultCompanyId: "company-1", fetchImpl });
+  const report = await runCliDoctor(
+    { companyId: undefined, limit: undefined },
+    {
+      client,
+      auth: stubAuth({ authenticated: false, credential_store: "os_keychain" }),
+      readBinding: () => ({ companyId: "company-1", principalToken: "principal-token" }),
+      credentialSource: () => "auth_files",
+    },
+  );
+  assert.equal(report.ok, true);
+  const credentials = checkById(report, "credentials");
+  assert.equal(credentials.ok, true);
+  assert.match(credentials.reason, /auth files/);
 });
 
 test("doctor honors an explicit --company-id for the authoritative checks", async () => {
@@ -172,6 +197,7 @@ test("doctor honors an explicit --company-id for the authoritative checks", asyn
       client,
       auth: stubAuth({ authenticated: true, principal: "operator@acme", credential_store: "os_keychain" }),
       readBinding: () => ({ companyId: "company-1", principalToken: "principal-token" }),
+      credentialSource: () => null,
     },
   );
   assert.equal(report.ok, true);
