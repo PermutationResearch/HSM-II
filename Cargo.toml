@@ -5,7 +5,7 @@ edition = "2021"
 default-run = "hyper-stigmergy"
 
 [workspace]
-members = [".", "external_integrations/hermes/hermes-bridge"]
+members = ["."]
 resolver = "2"
 
 [dependencies]
@@ -86,12 +86,12 @@ reedline = "0.10"
 dirs = "5"
 
 # Workspace dependencies - Hermes Bridge
-hermes-bridge = { path = "integrations/hermes/hermes-bridge", optional = true }
+# hermes-bridge = { path = "integrations/hermes/hermes-bridge", optional = true }
 
 [features]
 default = ["gpu"]
 gpu = ["wgpu", "bytemuck", "pollster"]
-hermes = ["hermes-bridge"]
+# hermes = ["hermes-bridge"]
 
 [dev-dependencies]
 tokio-test = "0.4"

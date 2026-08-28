@@ -192,8 +192,8 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
             gateway_config.telegram_token = std::env::var("TELEGRAM_TOKEN").ok();
         }
 
-        // Start gateway
-        agent.start_gateway(gateway_config).await?;
+        // Start gateway — returns a channel for receiving messages
+        let mut rx = agent.start_gateway(gateway_config).await?;
 
         // Start heartbeat loop
         let heartbeat = agent.heartbeat.clone();
@@ -203,6 +203,31 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
         });
 
         println!("Agent is running. Press Ctrl+C to stop.");
+
+        // Process messages from gateway via channel
+        let home_msg = home.clone();
+        tokio::spawn(async move {
+            // We need a separate agent instance for the message loop
+            // to avoid borrow conflicts with the main agent
+            let mut msg_agent = match PersonalAgent::initialize(&home_msg).await {
+                Ok(a) => a,
+                Err(e) => {
+                    error!("Failed to init message handler agent: {}", e);
+                    return;
+                }
+            };
+
+            while let Some((msg, reply_tx)) = rx.recv().await {
+                let response = match msg_agent.handle_message(msg).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        error!("Error handling message: {}", e);
+                        format!("Sorry, I encountered an error: {}", e)
+                    }
+                };
+                let _ = reply_tx.send(response);
+            }
+        });
 
         // Wait for shutdown signal
         tokio::signal::ctrl_c().await?;
