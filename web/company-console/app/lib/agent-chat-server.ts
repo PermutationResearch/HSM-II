@@ -35,7 +35,7 @@ export type OptimizeCommand =
 export function looksLikeExecutionIntent(text: string): boolean {
   const t = text.trim().toLowerCase();
   if (!t) return false;
-  return /^(please\s+)?(run|do|execute|fix|implement|build|search|grep|read|edit|write|analyze)\b/.test(t);
+  return /^(please\s+)?(run|do|execute|fix|implement|build|search|grep|read|edit|write|analyze|look|browse|check|find|list|show|view|explore|inspect|open|cat|ls|get|fetch|examine|review|summarize|count|scan|glob|what\s+files|what\s+is\s+in|show\s+me|can\s+you\s+look)\b/.test(t);
 }
 
 export function parseOptimizeCommand(text: string): OptimizeCommand | null {
@@ -217,6 +217,243 @@ async function writeWorkspaceFile(companyId: string, path: string, content: stri
     return res.ok;
   } catch {
     return false;
+  }
+}
+
+// ─── Agent tool definitions (OpenRouter / OpenAI function-calling format) ─────
+
+/**
+ * Tool schemas passed to OpenRouter so the LLM can call Read/Grep/Glob/Edit/Write.
+ * Prefer dedicated tools over Bash — Grep > bash grep, Read > cat, Glob > find/ls.
+ */
+export const AGENT_TOOL_DEFINITIONS = [
+  {
+    type: "function",
+    function: {
+      name: "Read",
+      description:
+        "Read the contents of a file. PREFER THIS over cat/head/tail/sed. Returns line-numbered output.",
+      parameters: {
+        type: "object",
+        properties: {
+          file_path: { type: "string", description: "Workspace-relative or absolute path to the file" },
+          offset: { type: "number", description: "1-based line number to start reading from (optional)" },
+          limit: { type: "number", description: "Maximum number of lines to read (optional)" },
+        },
+        required: ["file_path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "Grep",
+      description:
+        "Search file contents with a regex pattern. PREFER THIS over bash grep or rg. Returns path:line: text matches.",
+      parameters: {
+        type: "object",
+        properties: {
+          pattern: { type: "string", description: "Regex or literal pattern to search for" },
+          glob: { type: "string", description: "File glob filter, e.g. '*.ts' or 'src/**/*.rs' (optional)" },
+          path: { type: "string", description: "Directory to search in (optional, defaults to workspace root)" },
+        },
+        required: ["pattern"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "Glob",
+      description:
+        "Find files by glob pattern. PREFER THIS over find or ls. Returns matching file paths.",
+      parameters: {
+        type: "object",
+        properties: {
+          pattern: {
+            type: "string",
+            description: "Glob pattern, e.g. '**/*.ts', 'src/**/*.rs', or 'package.json'",
+          },
+        },
+        required: ["pattern"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "Edit",
+      description:
+        "Make a targeted edit to a file by replacing old_string with new_string. PREFER THIS over sed/awk. old_string must be unique in the file.",
+      parameters: {
+        type: "object",
+        properties: {
+          file_path: { type: "string", description: "Path to the file to edit" },
+          old_string: {
+            type: "string",
+            description: "The exact text to find and replace (must appear exactly once)",
+          },
+          new_string: { type: "string", description: "The replacement text" },
+        },
+        required: ["file_path", "old_string", "new_string"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "Write",
+      description: "Write or overwrite a file with new content. Use for new files or complete rewrites.",
+      parameters: {
+        type: "object",
+        properties: {
+          file_path: { type: "string", description: "Path to the file to write" },
+          content: { type: "string", description: "Full content to write to the file" },
+        },
+        required: ["file_path", "content"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "Bash",
+      description:
+        "Run a shell command. Use ONLY when Read/Grep/Glob/Edit/Write cannot accomplish the task. Prefer dedicated file tools over Bash.",
+      parameters: {
+        type: "object",
+        properties: {
+          command: { type: "string", description: "The shell command to run" },
+          description: {
+            type: "string",
+            description: "Brief description of what this command does (required)",
+          },
+        },
+        required: ["command", "description"],
+      },
+    },
+  },
+] as const;
+
+export type AgentToolResult = { output: string; isError: boolean };
+
+/**
+ * Execute a dedicated agent tool (Read/Grep/Glob/Edit/Write/Bash) against the
+ * Company OS workspace. All file I/O routes through the upstream API so the
+ * console never touches the filesystem directly.
+ */
+export async function executeAgentTool(
+  companyId: string,
+  toolName: string,
+  input: Record<string, unknown>,
+): Promise<AgentToolResult> {
+  try {
+    switch (toolName) {
+      case "Read": {
+        const path = typeof input.file_path === "string" ? input.file_path.trim() : "";
+        if (!path) return { output: "Error: file_path is required", isError: true };
+        const content = await fetchWorkspaceFile(companyId, path);
+        if (content === null) return { output: `Error: could not read ${path}`, isError: true };
+        const offset = typeof input.offset === "number" ? Math.max(0, input.offset - 1) : 0;
+        const limit = typeof input.limit === "number" ? input.limit : undefined;
+        const lines = content.split("\n");
+        const sliced = limit !== undefined ? lines.slice(offset, offset + limit) : lines.slice(offset);
+        return {
+          output: sliced.map((l, i) => `${offset + i + 1}\t${l}`).join("\n"),
+          isError: false,
+        };
+      }
+
+      case "Write": {
+        const path = typeof input.file_path === "string" ? input.file_path.trim() : "";
+        const content = typeof input.content === "string" ? input.content : "";
+        if (!path) return { output: "Error: file_path is required", isError: true };
+        const ok = await writeWorkspaceFile(companyId, path, content);
+        return ok
+          ? { output: `Wrote ${content.split("\n").length} lines to ${path}`, isError: false }
+          : { output: `Error: failed to write ${path}`, isError: true };
+      }
+
+      case "Edit": {
+        const path = typeof input.file_path === "string" ? input.file_path.trim() : "";
+        const oldString = typeof input.old_string === "string" ? input.old_string : "";
+        const newString = typeof input.new_string === "string" ? input.new_string : "";
+        if (!path) return { output: "Error: file_path is required", isError: true };
+        const current = await fetchWorkspaceFile(companyId, path);
+        if (current === null) return { output: `Error: could not read ${path} for editing`, isError: true };
+        const count = (current.split(oldString).length - 1);
+        if (count === 0) {
+          return { output: `Error: old_string not found in ${path}`, isError: true };
+        }
+        if (count > 1) {
+          return {
+            output: `Error: old_string appears ${count} times in ${path} — must be unique. Add more surrounding context.`,
+            isError: true,
+          };
+        }
+        const updated = current.replace(oldString, newString);
+        const ok = await writeWorkspaceFile(companyId, path, updated);
+        return ok
+          ? { output: `Edited ${path}: replaced ${oldString.split("\n").length} line(s)`, isError: false }
+          : { output: `Error: failed to write edited ${path}`, isError: true };
+      }
+
+      case "Glob": {
+        const pattern = typeof input.pattern === "string" ? input.pattern.trim() : "**/*";
+        const data = await safeFetch(
+          `${UPSTREAM}/api/company/companies/${companyId}/workspace/files?pattern=${encodeURIComponent(pattern)}`,
+          6000,
+        );
+        const files = Array.isArray((data as Record<string, unknown> | null)?.files)
+          ? ((data as { files: unknown[] }).files as unknown[])
+              .filter((x): x is string => typeof x === "string")
+          : [];
+        return files.length > 0
+          ? { output: files.join("\n"), isError: false }
+          : { output: "(no files matched)", isError: false };
+      }
+
+      case "Grep": {
+        const pattern = typeof input.pattern === "string" ? input.pattern.trim() : "";
+        if (!pattern) return { output: "Error: pattern is required", isError: true };
+        const params = new URLSearchParams({ q: pattern });
+        if (typeof input.glob === "string" && input.glob) params.set("glob", input.glob);
+        if (typeof input.path === "string" && input.path) params.set("path", input.path);
+        const data = await safeFetch(
+          `${UPSTREAM}/api/company/companies/${companyId}/workspace/search?${params}`,
+          7000,
+        );
+        type GrepMatch = { path: string; line: number; text: string };
+        const matches: GrepMatch[] = Array.isArray((data as Record<string, unknown> | null)?.matches)
+          ? (data as { matches: GrepMatch[] }).matches
+          : [];
+        return matches.length > 0
+          ? {
+              output: matches
+                .slice(0, 250)
+                .map((m) => `${m.path}:${m.line}: ${m.text}`)
+                .join("\n"),
+              isError: false,
+            }
+          : { output: "(no matches)", isError: false };
+      }
+
+      case "Bash":
+        // Bash runs through the worker; the console does not execute shell commands directly.
+        return {
+          output:
+            "Bash execution requires the worker agent. Use Read/Grep/Glob/Edit/Write for file operations. To run shell commands, dispatch a skill to the worker.",
+          isError: false,
+        };
+
+      default:
+        return { output: `Unknown tool: ${toolName}`, isError: true };
+    }
+  } catch (err) {
+    return {
+      output: `Tool error (${toolName}): ${err instanceof Error ? err.message : String(err)}`,
+      isError: true,
+    };
   }
 }
 
@@ -494,12 +731,14 @@ export async function buildSystemPrompt(
     ? safeFetch(`${UPSTREAM}/api/company/tasks/${taskId}/llm-context`, 5000)
     : Promise.resolve(null);
 
-  const [agentsData, skillsData, memoryData, visionContent, taskCtx] = await Promise.all([
+  const [agentsData, skillsData, memoryData, visionContent, taskCtx, claudeMd, agentsMd] = await Promise.all([
     safeFetch(`${UPSTREAM}/api/company/companies/${companyId}/agents`),
     safeFetch(`${UPSTREAM}/api/company/companies/${companyId}/skills`),
     safeFetch(`${UPSTREAM}/api/company/companies/${companyId}/memory`),
     fetchWorkspaceFile(companyId, "VISION.md"),
     fetchTaskCtx,
+    fetchWorkspaceFile(companyId, "HSM.md"),   // claudeMd slot → HSM.md
+    fetchWorkspaceFile(companyId, "AGENTS.md"),
   ]);
 
   const agents: AgentRecord[] = (agentsData as { agents?: AgentRecord[] })?.agents ?? [];
@@ -540,6 +779,18 @@ export async function buildSystemPrompt(
     parts.push(`\n## Company Vision (VISION.md)\n${snippet}`);
   }
 
+  // Workspace-level agent instructions — loaded automatically like Claude Code loads CLAUDE.md.
+  // AGENTS.md takes precedence over HSM.md when both exist.
+  const agentInstructions = agentsMd ?? claudeMd;
+  if (agentInstructions) {
+    const snippet =
+      agentInstructions.length > 3000
+        ? agentInstructions.slice(0, 3000) + "\n…[truncated]"
+        : agentInstructions;
+    const filename = agentsMd ? "AGENTS.md" : "HSM.md";
+    parts.push(`\n## Workspace Agent Instructions (${filename})\n${snippet}`);
+  }
+
   if (audience === "operator_chat") {
     parts.push(`\nYou are speaking directly with the operator — your human principal — in the operator chat.`);
   } else {
@@ -547,6 +798,57 @@ export async function buildSystemPrompt(
       `\nThis run was triggered by automation (API or cron), not live chat. Produce a complete, self-contained skill report.`,
     );
   }
+
+  // ── Tool preference instructions (always included) ───────────────────────
+  parts.push(`
+## Tools available — use dedicated tools, not Bash
+
+You have access to Read, Grep, Glob, Edit, Write, and Bash. Follow these rules strictly:
+
+| Dedicated tool | Always prefer over |
+|---|---|
+| **Read** | \`cat\`, \`head\`, \`tail\`, \`sed -n\` |
+| **Grep** | \`grep\`, \`rg\`, \`ag\` |
+| **Glob** | \`find\`, \`ls\`, \`ls -la\` |
+| **Edit** | \`sed\`, \`awk\`, inline patch |
+| **Write** | \`echo >\`, \`cat <<EOF\`, \`tee\` |
+
+**Rules:**
+- Never use Bash to read or search files — use Read/Grep/Glob instead.
+- Never use Bash to edit files — use Edit for targeted changes, Write for full rewrites.
+- Use Glob to discover files by pattern before reading them.
+- Use Grep to find code or text patterns across files.
+- Read before Edit — always read the current file content first.
+- Edit requires old_string to be unique. Include 2–3 lines of surrounding context to make it unique.
+- Prefer **surgical edits**: change only the lines that need changing.
+  - Bad: replace a 200-line function because two lines changed.
+  - Good: old_string = the exact 2–3 lines that differ, plus immediate context.
+- Bash is a last resort; require it only for commands (tests, builds, installs) that cannot be done with file tools.
+
+## How the runtime works — Reason → Tool → Observe → Repeat
+
+You run inside an agent loop. The cycle is: **Reason → call one tool → observe the result → reason again → repeat**.
+
+**What you receive at the start of every turn:**
+1. This system prompt
+2. The **complete conversation history** — every prior assistant message AND every tool result already returned to you
+3. You never need to remember anything across turns; the full history is always visible
+
+**What you do each turn:**
+1. Read the conversation history — all previous tool results are right there
+2. Decide the **single next action**: call exactly one tool, or write your final answer
+3. The runtime executes the tool on the real workspace and feeds the result back as a new message
+4. The loop repeats automatically until you write a final answer (no tool call)
+
+**Rules — no exceptions:**
+- **One tool per turn.** Call exactly one, then wait for the runtime to return the result.
+- **Never guess or fabricate tool output.** You have not run the tool until you see the result in the next turn. Fabricating results breaks the task.
+- **Decide one step at a time.** Do not pre-plan the full sequence; let each result guide the next step.
+- **Keep going.** The loop is automatic — keep calling tools until the task is fully done, then give your final answer.
+
+**Verification rule:** after every Edit or Write, your next call must be Read on the same file to confirm the change landed correctly.`);
+  // ─────────────────────────────────────────────────────────────────────────`);
+  // ─────────────────────────────────────────────────────────────────────────
 
   if (skillSlug) {
     const skillDef = mySkills.find((s) => s.slug === skillSlug);

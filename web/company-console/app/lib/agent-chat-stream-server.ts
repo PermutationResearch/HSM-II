@@ -11,6 +11,7 @@
  */
 
 import {
+  AGENT_TOOL_DEFINITIONS,
   buildCompactedContextBundle,
   buildStrictToolFlowTrace,
   buildSystemPrompt,
@@ -19,28 +20,35 @@ import {
   deriveToolExecutionPolicy,
   detectSkillDispatch,
   dispatchSkillToWorker,
+  executeAgentTool,
   finalizeAgentRun,
   createAgentRun,
+  fetchWorkspaceFile,
   looksLikeExecutionIntent,
   OR_BASE,
   parseOptimizeCommand,
   readOpenRouterApiKey,
   resolveAgentForPersona,
   saveCompactionToMemory,
+  type AgentToolResult,
   type WorkerDispatchResult,
   UPSTREAM,
   upsertThreadSessionState,
 } from "@/app/lib/agent-chat-server";
 import {
   anthropicContentBlockStartText,
+  anthropicContentBlockStartToolUse,
   anthropicContentBlockStop,
+  anthropicContentBlockStopAt,
   anthropicMessageDelta,
   anthropicMessageStart,
   anthropicMessageStop,
   anthropicTextDelta,
+  anthropicToolInputDelta,
   wrapSdkStreamEvent,
 } from "@/app/lib/claude-stream-shape";
 import { asObject } from "@/app/lib/runtime-contract";
+import { runCommanderOrchestration, deriveMissionOrder } from "@/app/lib/agent-orchestrator";
 
 export type AgentChatRequestBody = {
   taskId: string;
@@ -274,6 +282,327 @@ export async function forwardRuntimeSseAsNdjson(
     }
   }
 }
+
+// ─── Agentic loop: OpenRouter function-calling with dedicated tool execution ──
+
+type ToolCallAccumulator = { id: string; name: string; argJson: string };
+type AssembledToolCall = { id: string; name: string; arguments: Record<string, unknown> };
+
+export type TurnResult = {
+  text: string;
+  toolCalls: AssembledToolCall[];
+  finishReason: string;
+};
+
+export type { AssembledToolCall };
+
+/**
+ * Single LLM turn with optional function-calling support.
+ * Emits Anthropic-shaped stream events (text + tool_use content blocks).
+ * Returns assembled tool calls when finish_reason is "tool_calls".
+ */
+export async function streamOpenRouterChatTurn(params: {
+  apiKey: string;
+  messages: Record<string, unknown>[];
+  maxTokens: number;
+  temperature: number;
+  tools?: readonly unknown[];
+  write: NdjsonLineWriter;
+  /** Starting content-block index; text block is 0, tool_use blocks start at 1. */
+  blockOffset?: number;
+}): Promise<TurnResult> {
+  const { apiKey, messages, maxTokens, temperature, tools, write, blockOffset = 0 } = params;
+
+  const res = await fetch(`${OR_BASE}/chat/completions`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+      "HTTP-Referer": "https://hsm.ai",
+      "X-Title": "HSM Company Console",
+    },
+    body: JSON.stringify({
+      model: CHAT_MODEL,
+      messages,
+      max_tokens: maxTokens,
+      temperature,
+      stream: true,
+      // One tool call per turn: the model observes each result before choosing
+      // the next action, mirroring the classic Reason→Tool→Observe→Reason loop.
+      ...(tools && tools.length > 0
+        ? { tools, parallel_tool_calls: false }
+        : {}),
+    }),
+  });
+
+  if (!res.ok || !res.body) {
+    const errText = await res.text().catch(() => res.statusText);
+    throw new Error(`LLM ${res.status}: ${errText}`);
+  }
+
+  await write(wrapSdkStreamEvent(anthropicMessageStart(CHAT_MODEL)) as Record<string, unknown>);
+  await write(wrapSdkStreamEvent(anthropicContentBlockStartText()) as Record<string, unknown>);
+
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  let fullText = "";
+  let finishReason = "";
+  let textBlockOpen = true;
+
+  // Accumulate tool call JSON across streaming chunks (keyed by tool index).
+  const accumulators = new Map<number, ToolCallAccumulator>();
+
+  const processData = async (data: string) => {
+    if (!data || data === "[DONE]") return;
+    let j: Record<string, unknown>;
+    try { j = JSON.parse(data) as Record<string, unknown>; } catch { return; }
+    const choices = Array.isArray(j.choices) ? j.choices : [];
+    const ch0 = asObject(choices[0]);
+    if (!ch0) return;
+    const fr = typeof ch0.finish_reason === "string" ? ch0.finish_reason : "";
+    if (fr) finishReason = fr;
+    const delta = asObject(ch0.delta);
+    if (!delta) return;
+
+    // Text content
+    const piece = typeof delta.content === "string" ? delta.content : "";
+    if (piece) {
+      if (!textBlockOpen) {
+        // Reopen text block if it was closed for a tool_use
+        await write(wrapSdkStreamEvent(anthropicContentBlockStartText()) as Record<string, unknown>);
+        textBlockOpen = true;
+      }
+      fullText += piece;
+      await write(wrapSdkStreamEvent(anthropicTextDelta(piece)) as Record<string, unknown>);
+    }
+
+    // Tool call deltas (OpenRouter / OpenAI format)
+    const tcDeltas = Array.isArray(delta.tool_calls) ? delta.tool_calls : [];
+    for (const tc of tcDeltas) {
+      const tcObj = asObject(tc);
+      if (!tcObj) continue;
+      const idx = typeof tcObj.index === "number" ? tcObj.index : 0;
+      const toolBlockIndex = blockOffset + 1 + idx;
+
+      if (!accumulators.has(idx)) {
+        const id = typeof tcObj.id === "string" ? tcObj.id : `call_${idx}_${Date.now()}`;
+        const fnObj = asObject(tcObj.function);
+        const name = typeof fnObj?.name === "string" ? fnObj.name : "";
+        accumulators.set(idx, { id, name, argJson: "" });
+        // Close text block before starting tool_use block
+        if (textBlockOpen) {
+          await write(wrapSdkStreamEvent(anthropicContentBlockStop()) as Record<string, unknown>);
+          textBlockOpen = false;
+        }
+        await write(wrapSdkStreamEvent(anthropicContentBlockStartToolUse(toolBlockIndex, id, name)) as Record<string, unknown>);
+      }
+
+      const acc = accumulators.get(idx)!;
+      const fnObj = asObject(tcObj.function);
+      if (typeof fnObj?.name === "string" && fnObj.name && !acc.name) acc.name = fnObj.name;
+      const argPiece = typeof fnObj?.arguments === "string" ? fnObj.arguments : "";
+      if (argPiece) {
+        acc.argJson += argPiece;
+        await write(wrapSdkStreamEvent(anthropicToolInputDelta(toolBlockIndex, argPiece)) as Record<string, unknown>);
+      }
+    }
+  };
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const lines = buf.split("\n");
+    buf = lines.pop() ?? "";
+    for (const line of lines) {
+      const t = line.trim();
+      if (t.startsWith("data:")) await processData(t.slice(5).trim());
+    }
+  }
+  const tail = buf.trim();
+  if (tail.startsWith("data:")) await processData(tail.slice(5).trim());
+
+  // Close open blocks
+  if (textBlockOpen) await write(wrapSdkStreamEvent(anthropicContentBlockStop()) as Record<string, unknown>);
+  for (const [idx] of accumulators) {
+    await write(wrapSdkStreamEvent(anthropicContentBlockStopAt(blockOffset + 1 + idx)) as Record<string, unknown>);
+  }
+  await write(wrapSdkStreamEvent(anthropicMessageDelta()) as Record<string, unknown>);
+  await write(wrapSdkStreamEvent(anthropicMessageStop()) as Record<string, unknown>);
+
+  // Assemble complete tool calls
+  const toolCalls: AssembledToolCall[] = [];
+  for (const [, acc] of accumulators) {
+    let args: Record<string, unknown> = {};
+    try { args = JSON.parse(acc.argJson) as Record<string, unknown>; } catch { args = { _raw: acc.argJson }; }
+    toolCalls.push({ id: acc.id, name: acc.name, arguments: args });
+  }
+  return { text: fullText, toolCalls, finishReason };
+}
+
+/**
+ * Full agentic loop: LLM ↔ tool execution ↔ LLM, up to maxIterations.
+ *
+ * Each iteration:
+ *   1. Streams assistant turn (text + tool_use blocks via Anthropic events).
+ *   2. If finish_reason is "tool_calls": executes each tool via Company OS APIs,
+ *      emits tool_start / tool_result NDJSON events, tracks artifacts, loops.
+ *   3. Stops when finish_reason is "stop"/"end_turn" or no tool calls remain.
+ */
+async function runOpenRouterAgentLoop(params: {
+  apiKey: string;
+  initialMessages: Record<string, unknown>[];
+  maxTokens: number;
+  temperature: number;
+  write: NdjsonLineWriter;
+  companyId?: string;
+  onArtifact?: (path: string, tool: string, before: string | null, after: string | null) => void;
+  maxIterations?: number;
+}): Promise<string> {
+  const {
+    apiKey,
+    initialMessages,
+    maxTokens,
+    temperature,
+    write,
+    companyId,
+    onArtifact,
+    maxIterations = 12,
+  } = params;
+
+  const messages = [...initialMessages] as Record<string, unknown>[];
+  let fullText = "";
+  let blockOffset = 0;
+
+  for (let iter = 0; iter < maxIterations; iter++) {
+    if (iter > 0) {
+      await write({ type: "phase", phase: "agent_iteration", iteration: iter + 1, max: maxIterations });
+    }
+
+    const turn = await streamOpenRouterChatTurn({
+      apiKey,
+      messages,
+      maxTokens,
+      temperature,
+      tools: AGENT_TOOL_DEFINITIONS,
+      write,
+      blockOffset,
+    });
+
+    fullText += turn.text;
+
+    if (turn.toolCalls.length === 0 || turn.finishReason !== "tool_calls") break;
+
+    // Build assistant message with tool_calls (OpenAI format)
+    messages.push({
+      role: "assistant",
+      content: turn.text || null,
+      tool_calls: turn.toolCalls.map((tc) => ({
+        id: tc.id,
+        type: "function",
+        function: { name: tc.name, arguments: JSON.stringify(tc.arguments) },
+      })),
+    });
+
+    await write({
+      type: "phase",
+      phase: "tool_execution",
+      iteration: iter + 1,
+      tools: turn.toolCalls.map((tc) => ({ name: tc.name, id: tc.id })),
+    });
+
+    // Announce all tool calls immediately so the UI shows them in parallel.
+    for (const tc of turn.toolCalls) {
+      await write({ type: "tool_start", tool_name: tc.name, call_id: tc.id, input: tc.arguments });
+    }
+
+    // Capture before-snapshots for write tools (parallel read).
+    const beforeSnaps = await Promise.all(
+      turn.toolCalls.map(async (tc) => {
+        const fp = typeof tc.arguments.file_path === "string" ? tc.arguments.file_path : null;
+        if (fp && (tc.name === "Edit" || tc.name === "Write") && companyId) {
+          const raw = await fetchWorkspaceFile(companyId, fp).catch(() => null);
+          return raw ? raw.slice(0, ARTIFACT_SNAPSHOT_MAX_CHARS) : null;
+        }
+        return null;
+      }),
+    );
+
+    // Execute all tools in parallel — the LLM already decided they are independent.
+    const results: AgentToolResult[] = await Promise.all(
+      turn.toolCalls.map((tc) =>
+        companyId
+          ? executeAgentTool(companyId, tc.name, tc.arguments)
+          : Promise.resolve({ output: `Tool ${tc.name} requires company context`, isError: true }),
+      ),
+    );
+
+    // Capture after-snapshots and record artifacts (parallel read, then sync emit).
+    const afterSnaps = await Promise.all(
+      turn.toolCalls.map(async (tc, i) => {
+        const fp = typeof tc.arguments.file_path === "string" ? tc.arguments.file_path : null;
+        if (fp && (tc.name === "Edit" || tc.name === "Write") && companyId && !results[i].isError) {
+          const raw = await fetchWorkspaceFile(companyId, fp).catch(() => null);
+          return raw ? raw.slice(0, ARTIFACT_SNAPSHOT_MAX_CHARS) : null;
+        }
+        return null;
+      }),
+    );
+
+    // Emit results and register artifacts in call order (preserves determinism).
+    for (let t = 0; t < turn.toolCalls.length; t++) {
+      const tc = turn.toolCalls[t];
+      const result = results[t];
+      const fp = typeof tc.arguments.file_path === "string" ? tc.arguments.file_path : null;
+
+      await write({
+        type: "tool_result",
+        tool_name: tc.name,
+        call_id: tc.id,
+        output: result.output.slice(0, 2000),
+        is_error: result.isError,
+      });
+
+      if (fp && (tc.name === "Edit" || tc.name === "Write") && !result.isError) {
+        onArtifact?.(fp, tc.name.toLowerCase(), beforeSnaps[t], afterSnaps[t]);
+      } else if (fp && tc.name === "Read") {
+        onArtifact?.(fp, "read", null, null);
+      }
+
+      // Add tool result message (OpenAI "tool" role) — must be in call order.
+      messages.push({ role: "tool", tool_call_id: tc.id, content: result.output.slice(0, 8000) });
+    }
+
+    // Bump block offset so next iteration's content blocks have unique indices
+    blockOffset += 1 + turn.toolCalls.length;
+  }
+
+  // If the loop exhausted maxIterations while still calling tools, force one
+  // final no-tools turn so the model can summarise what it found.
+  if (!fullText.trim()) {
+    await write({ type: "phase", phase: "agent_iteration_final_summary" });
+    messages.push({
+      role: "user",
+      content:
+        "You have used the allowed tool budget. Summarise what you found so far and give your final answer now — no more tool calls.",
+    });
+    const summary = await streamOpenRouterChatTurn({
+      apiKey,
+      messages,
+      maxTokens,
+      temperature,
+      // No tools — forces a text response
+      write,
+      blockOffset,
+    });
+    fullText = summary.text;
+  }
+
+  return fullText;
+}
+
+// ─── Legacy simple chat stream (used for companion/sidecar streams only) ─────
 
 async function streamOpenRouterChat(params: {
   apiKey: string;
@@ -816,27 +1145,97 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     return;
   }
 
+  // Full agentic loop with dedicated tool support (Read/Grep/Glob/Edit/Write).
+  const runArtifacts = new Map<string, MutableRunArtifact>();
+  const agentRunId = companyId
+    ? await createAgentRun(companyId, agentRegistryId, taskId, "operator-chat-loop", {
+        externalSystem: "agent-loop-direct",
+        executionMode: "llm_simulated",
+        summary: `Direct agent loop: ${lastOperatorText.slice(0, 120)}`,
+      }).catch(() => null)
+    : null;
+
+  // Commander path: multi-agent orchestration for build/implement requests.
+  // Detected by explicit trigger keywords; requires companyId + OpenRouter key.
+  const commanderTrigger =
+    companyId &&
+    /\b(build|create|implement|make|develop|scaffold|generate)\b.{0,80}\b(app|application|feature|system|tool|service|project|game|site|platform)\b/i.test(
+      lastOperatorText,
+    );
+
   let reply: string;
+
+  if (commanderTrigger) {
+    await write({ type: "phase", phase: "commander_orchestration", mission_order_preview: lastOperatorText.slice(0, 120) });
+    try {
+      const missionOrder = deriveMissionOrder(lastOperatorText);
+      const commanderReply = await runCommanderOrchestration({
+        apiKey: key,
+        missionOrder,
+        companyId,
+        write,
+      });
+      reply = commanderReply.trim() || "Mission orchestration complete. See Commander's Log in workspace.";
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      await write({ type: "error", message: `Commander orchestration failed: ${msg}` });
+      return;
+    }
+  } else {
   try {
-    reply = await streamOpenRouterChat({
+    reply = await runOpenRouterAgentLoop({
       apiKey: key,
-      messages: [{ role: "system", content: enrichedSystem }, ...messages],
-      maxTokens: detectedSkill ? 1024 : 768,
-      temperature: detectedSkill ? 0.4 : 0.7,
+      initialMessages: [
+        { role: "system", content: enrichedSystem },
+        ...messages,
+      ] as Record<string, unknown>[],
+      maxTokens: 2048,
+      temperature: detectedSkill ? 0.4 : 0.65,
       write,
+      companyId,
+      maxIterations: 12,
+      onArtifact: (path, tool, before, after) => {
+        const now = new Date().toISOString();
+        const existing = runArtifacts.get(path);
+        const rec: MutableRunArtifact = existing ?? {
+          path,
+          callCount: 0,
+          tools: new Set<string>(),
+          lastTool: tool,
+          beforeSnapshot: null,
+          afterSnapshot: null,
+          updatedAt: now,
+        };
+        rec.callCount += 1;
+        rec.tools.add(tool);
+        rec.lastTool = tool;
+        rec.updatedAt = now;
+        if (before !== null) rec.beforeSnapshot = truncateSnapshot(before);
+        if (after !== null) rec.afterSnapshot = truncateSnapshot(after);
+        runArtifacts.set(path, rec);
+      },
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     await write({ type: "error", message: msg });
     return;
   }
+  } // end else (non-commander path)
 
-  reply = reply.trim();
+  reply = reply!.trim();
   if (!reply) {
     await write({ type: "error", message: "Empty response from LLM" });
     return;
   }
 
+  // Persist artifacts and finalize the agent-run record.
+  if (companyId && agentRunId) {
+    await patchRunArtifactsMeta(companyId, agentRunId, serializeRunArtifacts(runArtifacts));
+    const { finalizeAgentRun } = await import("@/app/lib/agent-chat-server");
+    await finalizeAgentRun(companyId, agentRunId, reply.slice(0, 300), "success");
+  }
+
+  const artifactCount = runArtifacts.size;
   const noteRes = await fetch(`${UPSTREAM}/api/company/tasks/${taskId}/stigmergic-note`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -850,7 +1249,9 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
     ok: true,
     reply,
     at: new Date().toISOString(),
+    run_id: agentRunId ?? undefined,
     skill: detectedSkill ?? undefined,
     context_notes: noteObj?.context_notes,
+    artifacts: artifactCount > 0 ? serializeRunArtifacts(runArtifacts) : undefined,
   });
 }

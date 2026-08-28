@@ -63,6 +63,33 @@ export function anthropicMessageStop(): AnthropicStreamEvent {
   return { type: "message_stop" };
 }
 
+/** content_block_start for a tool_use block (index ≥ 1 for non-text blocks). */
+export function anthropicContentBlockStartToolUse(
+  index: number,
+  id: string,
+  name: string,
+): AnthropicStreamEvent {
+  return {
+    type: "content_block_start",
+    index,
+    content_block: { type: "tool_use", id, name, input: {} },
+  };
+}
+
+/** Stream partial JSON for a tool_use input field. */
+export function anthropicToolInputDelta(index: number, partialJson: string): AnthropicStreamEvent {
+  return {
+    type: "content_block_delta",
+    index,
+    delta: { type: "input_json_delta", partial_json: partialJson },
+  };
+}
+
+/** content_block_stop for any content block by index (tool_use blocks use index > 0). */
+export function anthropicContentBlockStopAt(index: number): AnthropicStreamEvent {
+  return { type: "content_block_stop", index };
+}
+
 export function wrapSdkStreamEvent(
   event: AnthropicStreamEvent,
   sessionId?: string,
