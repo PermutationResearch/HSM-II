@@ -1676,3 +1676,181 @@ mod governance_adoption_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod economics_report_append_only_tests {
+    use super::*;
+
+    // 6jr.10 review finding M-3: report_digest does not cover the rendered
+    // markdown/proof persisted into company_scenario_reports, so those rows
+    // must be append-only for economics runs (migration 20260730050000).
+
+    async fn insert_company(pool: &sqlx::PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO companies (slug,display_name) VALUES ($1,$1) RETURNING id")
+            .bind(slug)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn insert_scenario_and_run(pool: &sqlx::PgPool, company_id: Uuid) -> (Uuid, Uuid) {
+        let scenario_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO company_scenarios (company_id,title,prompt) VALUES ($1,'t','p') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let run_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO company_scenario_runs (company_id,scenario_id) VALUES ($1,$2) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(scenario_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (scenario_id, run_id)
+    }
+
+    async fn insert_report(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        scenario_id: Uuid,
+        run_id: Uuid,
+        proof_method: &str,
+    ) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO company_scenario_reports
+                   (company_id,scenario_id,run_id,title,markdown,proof)
+               VALUES ($1,$2,$3,'report','original markdown',
+                       jsonb_build_object('method',$4::text))
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(scenario_id)
+        .bind(run_id)
+        .bind(proof_method)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn insert_economics_ledger_row(
+        pool: &sqlx::PgPool,
+        company_id: Uuid,
+        scenario_id: Uuid,
+        run_id: Uuid,
+    ) {
+        let digest = format!("sha256:{}", "0".repeat(64));
+        sqlx::query(
+            r#"INSERT INTO company_scenario_workflow_economics_runs
+                   (scenario_run_id,company_id,scenario_id,method,status,specification,
+                    evidence_snapshot_digest,formula_version,completeness,refusals,report_digest)
+               VALUES ($1,$2,$3,'workflow_economics','refused','{}'::jsonb,$4,'v1',
+                       'insufficient','[{"code":"snapshot_not_found"}]'::jsonb,$4)"#,
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(scenario_id)
+        .bind(&digest)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    fn assert_append_only_refusal(result: Result<sqlx::postgres::PgQueryResult, sqlx::Error>) {
+        let error = result.expect_err("economics report mutation must be refused");
+        let db = error
+            .as_database_error()
+            .expect("refusal is a database error");
+        assert_eq!(db.code().as_deref(), Some("23514"), "{db}");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn economics_report_rows_are_append_only(pool: sqlx::PgPool) {
+        let company_id = insert_company(&pool, "economics-report-freeze").await;
+
+        // An economics report row (proof method as the trusted insert path
+        // writes it) refuses UPDATE and DELETE, even for a privileged writer.
+        let (scenario_a, run_a) = insert_scenario_and_run(&pool, company_id).await;
+        let report_a =
+            insert_report(&pool, company_id, scenario_a, run_a, "workflow_economics").await;
+        assert_append_only_refusal(
+            sqlx::query(
+                "UPDATE company_scenario_reports SET markdown='forged numbers' WHERE id=$1",
+            )
+            .bind(report_a)
+            .execute(&pool)
+            .await,
+        );
+        assert_append_only_refusal(
+            sqlx::query("UPDATE company_scenario_reports SET proof=jsonb_set(proof,'{method}','\"company_os_native\"') WHERE id=$1")
+                .bind(report_a)
+                .execute(&pool)
+                .await,
+        );
+        assert_append_only_refusal(
+            sqlx::query("DELETE FROM company_scenario_reports WHERE id=$1")
+                .bind(report_a)
+                .execute(&pool)
+                .await,
+        );
+
+        // A mislabelled proof does not unfreeze the row: the run's typed
+        // economics ledger row also marks the report as economics.
+        let (scenario_b, run_b) = insert_scenario_and_run(&pool, company_id).await;
+        insert_economics_ledger_row(&pool, company_id, scenario_b, run_b).await;
+        let report_b =
+            insert_report(&pool, company_id, scenario_b, run_b, "company_os_native").await;
+        assert_append_only_refusal(
+            sqlx::query(
+                "UPDATE company_scenario_reports SET markdown='forged numbers' WHERE id=$1",
+            )
+            .bind(report_b)
+            .execute(&pool)
+            .await,
+        );
+
+        // Non-economics reports keep the table's pre-existing mutable
+        // semantics.
+        let (scenario_c, run_c) = insert_scenario_and_run(&pool, company_id).await;
+        let report_c =
+            insert_report(&pool, company_id, scenario_c, run_c, "company_os_native").await;
+        let updated =
+            sqlx::query("UPDATE company_scenario_reports SET summary='revised' WHERE id=$1")
+                .bind(report_c)
+                .execute(&pool)
+                .await
+                .unwrap();
+        assert_eq!(updated.rows_affected(), 1);
+        let deleted = sqlx::query("DELETE FROM company_scenario_reports WHERE id=$1")
+            .bind(report_c)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(deleted.rows_affected(), 1);
+
+        // Frozen rows still display the insert-time report surface.
+        let markdown: String =
+            sqlx::query_scalar("SELECT markdown FROM company_scenario_reports WHERE id=$1")
+                .bind(report_a)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(markdown, "original markdown");
+
+        // Company deletion still cascades through frozen economics reports.
+        sqlx::query("DELETE FROM companies WHERE id=$1")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .expect("company cascade delete stays allowed");
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_scenario_reports WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(remaining, 0);
+    }
+}
