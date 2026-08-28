@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::no_db;
+use super::run_status::RunStatus;
 
 // ── Column definitions ────────────────────────────────────────────────────────
 
@@ -75,6 +76,145 @@ pub const COLUMNS: &[BoardColumn] = &[
     },
 ];
 
+/// An attention-view column. Unlike [`COLUMNS`], these do not map to a stored
+/// task state: a task's attention status is derived at read time by
+/// [`derive_attention`] and is never written anywhere.
+#[derive(Serialize, Clone)]
+pub struct AttentionColumn {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub color: &'static str,
+}
+
+pub const ATTENTION_COLUMNS: &[AttentionColumn] = &[
+    AttentionColumn {
+        id: "needs_you",
+        label: "Needs you",
+        color: "#f59e0b",
+    },
+    AttentionColumn {
+        id: "working",
+        label: "Working",
+        color: "#3b82f6",
+    },
+    AttentionColumn {
+        id: "in_review",
+        label: "In review",
+        color: "#a855f7",
+    },
+    AttentionColumn {
+        id: "ready",
+        label: "Ready",
+        color: "#10b981",
+    },
+    AttentionColumn {
+        id: "queued",
+        label: "Queued",
+        color: "#6b7280",
+    },
+    AttentionColumn {
+        id: "done",
+        label: "Done",
+        color: "#374151",
+    },
+];
+
+/// Derived attention status for a task — computed per request, never stored.
+///
+/// The whole point of this type is the invariant that display status has no
+/// storage: it is a pure function of durable facts (task state, latest run
+/// status, the requires_human flag), so it can never go stale. Persisting the
+/// result anywhere reintroduces the stale-status bug class this exists to kill.
+pub struct Attention {
+    pub status: &'static str,
+    pub reason: &'static str,
+}
+
+/// Map durable facts to what the operator should do about the task right now.
+///
+/// Precedence is triage order, not lifecycle order: a blocked or failed task
+/// outranks whatever else is true of it, and "the run handed off to an
+/// operator" ([`RunStatus::Waiting`] — terminal by definition) is the canonical
+/// "needs you". `requires_human` only demands attention once the run has
+/// finished; while the run is live the human gate has not arrived yet.
+pub fn derive_attention(
+    task_state: &str,
+    run_status: Option<RunStatus>,
+    requires_human: bool,
+) -> Attention {
+    if task_state == "done" {
+        return Attention {
+            status: "done",
+            reason: "task closed",
+        };
+    }
+    if task_state == "blocked" {
+        return Attention {
+            status: "needs_you",
+            reason: "task blocked",
+        };
+    }
+    match run_status {
+        Some(RunStatus::Error) => Attention {
+            status: "needs_you",
+            reason: "run failed",
+        },
+        Some(RunStatus::Waiting) => Attention {
+            status: "needs_you",
+            reason: "run handed off to operator",
+        },
+        // Guard arm carries no weight for exhaustiveness, so the arms below
+        // still cover every RunStatus — the compiler keeps this match total
+        // when a variant is added.
+        _ if task_state == "waiting_admin" => Attention {
+            status: "in_review",
+            reason: "awaiting review",
+        },
+        Some(RunStatus::Running) => Attention {
+            status: "working",
+            reason: "run live",
+        },
+        Some(RunStatus::SettlementPending) => Attention {
+            status: "working",
+            reason: "run settling",
+        },
+        Some(RunStatus::Deferred) => Attention {
+            status: "queued",
+            reason: "parked on sensor predicate",
+        },
+        Some(RunStatus::Success) => {
+            if requires_human {
+                Attention {
+                    status: "in_review",
+                    reason: "run succeeded, human review required",
+                }
+            } else {
+                Attention {
+                    status: "ready",
+                    reason: "run succeeded, close pending",
+                }
+            }
+        }
+        Some(RunStatus::Cancelled) => Attention {
+            status: "needs_you",
+            reason: "run cancelled",
+        },
+        Some(RunStatus::Idle) | None => {
+            if task_state == "in_progress" {
+                Attention {
+                    status: "working",
+                    reason: "in progress",
+                }
+            } else {
+                Attention {
+                    status: "queued",
+                    reason: "not dispatched",
+                }
+            }
+        }
+    }
+}
+
 // ── DB row types ──────────────────────────────────────────────────────────────
 
 #[derive(sqlx::FromRow)]
@@ -112,6 +252,11 @@ struct BoardRunSnapRow {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 fn task_to_card(t: &BoardTaskRow, snap: Option<&BoardRunSnapRow>) -> Value {
+    let attention = derive_attention(
+        &t.state,
+        snap.and_then(|s| RunStatus::parse(&s.run_status)),
+        t.requires_human,
+    );
     json!({
         "id": t.id,
         "title": t.title,
@@ -126,6 +271,8 @@ fn task_to_card(t: &BoardTaskRow, snap: Option<&BoardRunSnapRow>) -> Value {
         "parent_task_id": t.parent_task_id,
         "created_at": t.created_at,
         "run_status": snap.map(|s| s.run_status.as_str()),
+        "attention": attention.status,
+        "attention_reason": attention.reason,
     })
 }
 
@@ -218,7 +365,17 @@ async fn get_board_columns(Path(_company_id): Path<Uuid>) -> Json<Value> {
             })
         })
         .collect();
-    Json(json!({ "columns": cols }))
+    let attention_cols: Vec<Value> = ATTENTION_COLUMNS
+        .iter()
+        .map(|c| {
+            json!({
+                "id": c.id,
+                "label": c.label,
+                "color": c.color,
+            })
+        })
+        .collect();
+    Json(json!({ "columns": cols, "attention_columns": attention_cols }))
 }
 
 /// `GET /api/company/companies/:company_id/board/presence`
@@ -337,4 +494,82 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/board/presence",
             get(get_board_presence),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn att(state: &str, run: Option<&str>, requires_human: bool) -> (&'static str, &'static str) {
+        let a = derive_attention(state, run.map(|r| RunStatus::parse(r).unwrap()), requires_human);
+        (a.status, a.reason)
+    }
+
+    /// The triage table, stated once. Every (state, run_status) pairing the
+    /// board can serve maps to exactly one attention status; a new RunStatus
+    /// variant fails compilation in `derive_attention` before it gets here.
+    #[test]
+    fn attention_triage_table() {
+        // Terminal task state wins over everything.
+        assert_eq!(att("done", Some("error"), true).0, "done");
+
+        // Blocked outranks any run fact.
+        assert_eq!(att("blocked", Some("running"), false).0, "needs_you");
+
+        // A failed or operator-handed-off run is the canonical "needs you",
+        // even when the task sits in the review state.
+        assert_eq!(att("in_progress", Some("error"), false).0, "needs_you");
+        assert_eq!(att("waiting_admin", Some("error"), false).0, "needs_you");
+        assert_eq!(att("in_progress", Some("waiting"), false).0, "needs_you");
+
+        // Review state without a demanding run fact.
+        assert_eq!(att("waiting_admin", None, false).0, "in_review");
+        assert_eq!(att("waiting_admin", Some("success"), false).0, "in_review");
+
+        // Live work.
+        assert_eq!(att("in_progress", Some("running"), false).0, "working");
+        assert_eq!(
+            att("in_progress", Some("settlement_pending"), false).0,
+            "working"
+        );
+        assert_eq!(att("in_progress", None, false).0, "working");
+
+        // requires_human gates on the run FINISHING: while live it is still
+        // "working"; on success it demands review instead of reading ready.
+        assert_eq!(att("in_progress", Some("running"), true).0, "working");
+        assert_eq!(att("in_progress", Some("success"), true).0, "in_review");
+        assert_eq!(att("in_progress", Some("success"), false).0, "ready");
+
+        // Parked and undispatched work queues.
+        assert_eq!(att("in_progress", Some("deferred"), false).0, "queued");
+        assert_eq!(att("open", None, false).0, "queued");
+        assert_eq!(att("open", Some("idle"), false).0, "queued");
+    }
+
+    /// Every status derive_attention can emit has a column to land in, and
+    /// every column is reachable — no silent gutter, no dead column.
+    #[test]
+    fn attention_statuses_and_columns_agree() {
+        let reachable = [
+            att("done", None, false).0,
+            att("blocked", None, false).0,
+            att("waiting_admin", None, false).0,
+            att("in_progress", Some("running"), false).0,
+            att("in_progress", Some("success"), false).0,
+            att("open", None, false).0,
+        ];
+        for status in reachable {
+            assert!(
+                ATTENTION_COLUMNS.iter().any(|c| c.id == status),
+                "derived status {status:?} has no attention column"
+            );
+        }
+        for col in ATTENTION_COLUMNS {
+            assert!(
+                reachable.contains(&col.id),
+                "attention column {:?} is unreachable",
+                col.id
+            );
+        }
+    }
 }

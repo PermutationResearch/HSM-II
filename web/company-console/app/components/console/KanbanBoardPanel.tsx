@@ -45,10 +45,26 @@ const COLUMNS = [
   { id: "done", label: "Done", state: "done", color: "#10b981" },
 ] as const;
 
+// Attention view (mirrors board.rs ATTENTION_COLUMNS). Each task's `attention`
+// is derived server-side at read time from durable facts — it is never stored,
+// so these columns are triage groupings, not states a card can be dragged into.
+const ATTENTION_COLUMNS = [
+  { id: "needs_you", label: "Needs you", color: "#f59e0b" },
+  { id: "working", label: "Working", color: "#3b82f6" },
+  { id: "in_review", label: "In review", color: "#a855f7" },
+  { id: "ready", label: "Ready", color: "#10b981" },
+  { id: "queued", label: "Queued", color: "#6b7280" },
+  { id: "done", label: "Done", color: "#374151" },
+] as const;
+
+type BoardView = "state" | "attention";
+
 // ── Board data types ──────────────────────────────────────────────────────────
 
 type BoardTask = HsmTaskRow & {
   run_status?: string | null;
+  attention?: string | null;
+  attention_reason?: string | null;
 };
 
 type BoardAgent = {
@@ -175,12 +191,16 @@ function TaskCard({
   nowMs,
   onDragStart,
   onClick,
+  draggable = true,
+  showAttentionReason = false,
 }: {
   task: BoardTask;
   agents: BoardAgent[];
   nowMs: number | null;
   onDragStart: (e: React.DragEvent, taskId: string) => void;
   onClick: (task: BoardTask) => void;
+  draggable?: boolean;
+  showAttentionReason?: boolean;
 }) {
   const assignee = useMemo(
     () => agents.find((a) => a.name === task.owner_persona || a.id === task.owner_persona),
@@ -192,8 +212,8 @@ function TaskCard({
 
   return (
     <div
-      draggable
-      onDragStart={(e) => onDragStart(e, task.id)}
+      draggable={draggable}
+      onDragStart={(e) => draggable && onDragStart(e, task.id)}
       onClick={() => onClick(task)}
       className={cn(
         "group relative bg-[#1a1a1a] border border-[#2a2a2a] rounded-lg p-3 cursor-pointer",
@@ -274,6 +294,11 @@ function TaskCard({
           </span>
         </div>
       )}
+
+      {/* Why this card is in this attention column */}
+      {showAttentionReason && task.attention_reason && (
+        <p className="mt-1.5 text-[10px] text-gray-500 italic">{task.attention_reason}</p>
+      )}
     </div>
   );
 }
@@ -353,6 +378,63 @@ function KanbanColumn({
         ))}
         {tasks.length === 0 && (
           <p className="text-[11px] text-gray-600 text-center py-4">No tasks</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── Attention column ──────────────────────────────────────────────────────────
+//
+// No drag-and-drop: attention is derived server-side from durable facts, so
+// there is nothing to write when a card "moves" — it moves by the facts
+// changing. Cards still open the detail drawer.
+
+function AttentionColumnView({
+  col,
+  tasks,
+  agents,
+  nowMs,
+  onCardClick,
+}: {
+  col: (typeof ATTENTION_COLUMNS)[number];
+  tasks: BoardTask[];
+  agents: BoardAgent[];
+  nowMs: number | null;
+  onCardClick: (task: BoardTask) => void;
+}) {
+  return (
+    <div className="flex flex-col flex-shrink-0 w-[240px] rounded-xl bg-[#141414] border border-[#222]">
+      <div className="flex items-center justify-between px-3 py-2.5 border-b border-[#1e1e1e]">
+        <div className="flex items-center gap-2">
+          <div
+            className="w-2 h-2 rounded-full flex-shrink-0"
+            style={{ backgroundColor: col.color }}
+          />
+          <span className="text-[12px] font-semibold text-gray-300">{col.label}</span>
+        </div>
+        <Badge
+          variant="secondary"
+          className="text-[10px] h-4 px-1.5 bg-[#222] text-gray-400 border-0"
+        >
+          {tasks.length}
+        </Badge>
+      </div>
+      <div className="flex-1 overflow-y-auto p-2 space-y-2 min-h-[120px]">
+        {tasks.map((task) => (
+          <TaskCard
+            key={task.id}
+            task={task}
+            agents={agents}
+            nowMs={nowMs}
+            onDragStart={() => {}}
+            onClick={onCardClick}
+            draggable={false}
+            showAttentionReason
+          />
+        ))}
+        {tasks.length === 0 && (
+          <p className="text-[11px] text-gray-600 text-center py-4">Nothing here</p>
         )}
       </div>
     </div>
@@ -518,6 +600,7 @@ export function KanbanBoardPanel() {
   const { data, isLoading, isError, refetch, isFetching } = useBoardData(apiBase, companyId);
   const moveTask = useMoveTask(apiBase);
 
+  const [view, setView] = useState<BoardView>("state");
   const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<BoardTask | null>(null);
@@ -563,6 +646,18 @@ export function KanbanBoardPanel() {
 
   const agents = useMemo(() => data?.agents ?? [], [data]);
 
+  // Attention grouping: pure presentation over the server-derived `attention`
+  // field. A card with no derived value (older API) falls into "queued".
+  const attentionGroups = useMemo(() => {
+    const groups = new Map<string, BoardTask[]>(ATTENTION_COLUMNS.map((c) => [c.id, []]));
+    for (const col of data?.columns ?? []) {
+      for (const task of col.tasks) {
+        (groups.get(task.attention ?? "queued") ?? groups.get("queued"))?.push(task);
+      }
+    }
+    return groups;
+  }, [data]);
+
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-full text-gray-500">
@@ -593,6 +688,27 @@ export function KanbanBoardPanel() {
           <Badge variant="secondary" className="text-[10px] h-4 px-1.5 bg-[#1e1e1e] text-gray-500 border-0">
             {data.total_tasks}
           </Badge>
+          <div className="flex items-center rounded-md border border-[#2a2a2a] overflow-hidden ml-2">
+            {(
+              [
+                ["state", "State"],
+                ["attention", "Attention"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                onClick={() => setView(id)}
+                className={cn(
+                  "px-2 py-0.5 text-[11px] font-medium transition-colors",
+                  view === id
+                    ? "bg-[#252525] text-gray-200"
+                    : "bg-transparent text-gray-500 hover:text-gray-300",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="flex items-center gap-2">
@@ -615,25 +731,36 @@ export function KanbanBoardPanel() {
       {/* Board */}
       <div className="flex-1 overflow-x-auto overflow-y-hidden">
         <div className="flex gap-3 p-4 h-full">
-          {COLUMNS.map((col) => {
-            const colData = data.columns.find((c) => c.state === col.state);
-            const tasks = colData?.tasks ?? [];
-            return (
-              <KanbanColumn
-                key={col.id}
-                col={col}
-                tasks={tasks}
-                agents={agents}
-                nowMs={nowMs}
-                isDropTarget={dropTarget === col.state}
-                onDragOver={handleDragOver}
-                onDragLeave={handleDragLeave}
-                onDrop={handleDrop}
-                onDragStart={handleDragStart}
-                onCardClick={setSelectedTask}
-              />
-            );
-          })}
+          {view === "state"
+            ? COLUMNS.map((col) => {
+                const colData = data.columns.find((c) => c.state === col.state);
+                const tasks = colData?.tasks ?? [];
+                return (
+                  <KanbanColumn
+                    key={col.id}
+                    col={col}
+                    tasks={tasks}
+                    agents={agents}
+                    nowMs={nowMs}
+                    isDropTarget={dropTarget === col.state}
+                    onDragOver={handleDragOver}
+                    onDragLeave={handleDragLeave}
+                    onDrop={handleDrop}
+                    onDragStart={handleDragStart}
+                    onCardClick={setSelectedTask}
+                  />
+                );
+              })
+            : ATTENTION_COLUMNS.map((col) => (
+                <AttentionColumnView
+                  key={col.id}
+                  col={col}
+                  tasks={attentionGroups.get(col.id) ?? []}
+                  agents={agents}
+                  nowMs={nowMs}
+                  onCardClick={setSelectedTask}
+                />
+              ))}
         </div>
       </div>
 
