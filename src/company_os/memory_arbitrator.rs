@@ -1,5 +1,7 @@
 //! Central memory write path with provenance and byte-budget enforcement.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use sha2::{Digest, Sha256};
 use sqlx::{Executor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -538,6 +540,83 @@ fn source_authority(source_type: &str) -> SourceAuthority {
     SourceAuthority::new(score)
 }
 
+/// Structured tag paths whose values form a closed, mutually exclusive set.
+/// A plain value mismatch counts as opposition only for paths listed here;
+/// every other non-boolean, non-numeric mismatch could be dual-valid and is
+/// deliberately ignored.
+const MUTUALLY_EXCLUSIVE_TAG_PATHS: &[&str] = &["status"];
+
+/// Parse the `key:value` tag convention into comparable structured fields:
+/// path -> distinct lowercased values. Tags without a `:`, with an empty side,
+/// or in the `admission:` namespace (the writer's control channel, not
+/// content) are not comparable fields.
+fn comparable_tag_fields(tags: &[String]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut fields: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for tag in tags {
+        let Some((path, value)) = tag.split_once(':') else {
+            continue;
+        };
+        let path = path.trim().to_ascii_lowercase();
+        let value = value.trim().to_ascii_lowercase();
+        if path.is_empty() || value.is_empty() || path == "admission" {
+            continue;
+        }
+        fields.entry(path).or_default().insert(value);
+    }
+    fields
+}
+
+fn parse_bool_field(value: &str) -> Option<bool> {
+    match value {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Deterministic structured-field opposition between an incoming write and a
+/// stored same-entity candidate. Fires only on typed claims the arbitrator can
+/// actually read: a boolean inversion on the same path, a numeric sign flip on
+/// the same path, or a value mismatch on a path whose values are declared
+/// mutually exclusive. A path that is multi-valued on either side is not a
+/// single comparable claim and is skipped rather than guessed about.
+fn structured_tag_opposition(request_tags: &[String], candidate_tags: &[String]) -> bool {
+    let request_fields = comparable_tag_fields(request_tags);
+    let candidate_fields = comparable_tag_fields(candidate_tags);
+    for (path, request_values) in &request_fields {
+        let Some(candidate_values) = candidate_fields.get(path) else {
+            continue;
+        };
+        if request_values.len() != 1 || candidate_values.len() != 1 {
+            continue;
+        }
+        let left = request_values.iter().next().expect("single request value");
+        let right = candidate_values
+            .iter()
+            .next()
+            .expect("single candidate value");
+        if let (Some(left), Some(right)) = (parse_bool_field(left), parse_bool_field(right)) {
+            if left != right {
+                return true;
+            }
+            continue;
+        }
+        if let (Ok(left), Ok(right)) = (left.parse::<f64>(), right.parse::<f64>()) {
+            if left.is_finite()
+                && right.is_finite()
+                && ((left > 0.0 && right < 0.0) || (left < 0.0 && right > 0.0))
+            {
+                return true;
+            }
+            continue;
+        }
+        if MUTUALLY_EXCLUSIVE_TAG_PATHS.contains(&path.as_str()) && left != right {
+            return true;
+        }
+    }
+    false
+}
+
 fn parse_memory_ids(ids: &[MemoryId]) -> Result<Vec<Uuid>, sqlx::Error> {
     ids.iter()
         .map(|id| {
@@ -568,7 +647,7 @@ fn memory_admission_candidate_statement(has_agent: bool, entity_lookup: bool) ->
         format!("source = ${next_bind}")
     };
     format!(
-        "SELECT id, entity_type, entity_id, title, body, source, source_type, source_uri\n\
+        "SELECT id, entity_type, entity_id, title, body, source, source_type, source_uri, tags\n\
          FROM company_memory_entries\n\
          WHERE company_id = $1\n\
            AND scope = $2\n\
@@ -642,6 +721,7 @@ async fn evaluate_memory_admission_tx(
         String,
         Option<String>,
         Option<String>,
+        Vec<String>,
     );
     // Keep the two lookup dimensions and the NULL agent case as separate SQL
     // branches. The previous `IS NOT DISTINCT FROM $3` + OR shape made
@@ -678,27 +758,58 @@ async fn evaluate_memory_admission_tx(
     let existing: Vec<ExistingMemoryCandidate> = rows
         .into_iter()
         .map(
-            |(id, entity_type, entity_id, title, body, source, row_source_type, source_uri)| {
+            |(
+                id,
+                entity_type,
+                entity_id,
+                title,
+                body,
+                source,
+                row_source_type,
+                source_uri,
+                row_tags,
+            )| {
                 let row_source_type = row_source_type
                     .as_deref()
                     .filter(|value| !value.trim().is_empty())
                     .unwrap_or("unverified")
                     .trim()
                     .to_ascii_lowercase();
+                let row_entity = match (entity_type.as_deref(), entity_id.as_deref()) {
+                    (Some(entity_type), Some(entity_id)) => Some(EntityKey::new(
+                        entity_type,
+                        admission_hash("hsm.memory-entity-key.v1", &[entity_id.trim()]),
+                    )),
+                    _ => None,
+                };
+                let row_content_hash = ContentHash::new(admission_hash(
+                    "hsm.memory-content.v1",
+                    &[title.trim(), body.trim()],
+                ));
+                // Writer-asserted admission tags win over the field heuristic:
+                // the structured-opposition arm runs only for untagged writes.
+                // It fires Ambiguous, never Obvious, because field opposition
+                // cannot distinguish a correction from dual-valid state or
+                // garbage — that judgment is exactly what quarantine escalates
+                // to a human.
+                let conflict_evidence = if ambiguous {
+                    ConflictEvidence::AmbiguousContradiction
+                } else if obvious {
+                    ConflictEvidence::ObviousConflict
+                } else if entity.is_some()
+                    && row_entity == entity
+                    && row_content_hash.0 != content_hash
+                    && structured_tag_opposition(&req.tags, &row_tags)
+                {
+                    ConflictEvidence::AmbiguousContradiction
+                } else {
+                    ConflictEvidence::None
+                };
                 ExistingMemoryCandidate {
                     tenant_id: tenant_id.clone(),
                     memory_id: MemoryId::new(id.to_string()),
-                    entity: match (entity_type.as_deref(), entity_id.as_deref()) {
-                        (Some(entity_type), Some(entity_id)) => Some(EntityKey::new(
-                            entity_type,
-                            admission_hash("hsm.memory-entity-key.v1", &[entity_id.trim()]),
-                        )),
-                        _ => None,
-                    },
-                    content_hash: ContentHash::new(admission_hash(
-                        "hsm.memory-content.v1",
-                        &[title.trim(), body.trim()],
-                    )),
+                    entity: row_entity,
+                    content_hash: row_content_hash,
                     source_hash: SourceHash::new(admission_hash(
                         "hsm.memory-source.v1",
                         &[
@@ -708,13 +819,7 @@ async fn evaluate_memory_admission_tx(
                         ],
                     )),
                     source_authority: source_authority(&row_source_type),
-                    conflict_evidence: if ambiguous {
-                        ConflictEvidence::AmbiguousContradiction
-                    } else if obvious {
-                        ConflictEvidence::ObviousConflict
-                    } else {
-                        ConflictEvidence::None
-                    },
+                    conflict_evidence,
                 }
             },
         )
@@ -1593,6 +1698,69 @@ mod tests {
         request
     }
 
+    fn tags(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn structured_opposition_fires_only_on_typed_contradictory_claims() {
+        // Boolean inversion on the same path.
+        assert!(structured_tag_opposition(
+            &tags(&["ctx:billing", "active:false"]),
+            &tags(&["ctx:billing", "active:true"]),
+        ));
+        assert!(!structured_tag_opposition(
+            &tags(&["active:true"]),
+            &tags(&["active:true"]),
+        ));
+
+        // Numeric sign flip on the same path.
+        assert!(structured_tag_opposition(
+            &tags(&["balance_delta:-40"]),
+            &tags(&["balance_delta:40"]),
+        ));
+        assert!(!structured_tag_opposition(
+            &tags(&["balance_delta:40"]),
+            &tags(&["balance_delta:90"]),
+        ));
+
+        // Declared mutually exclusive enum.
+        assert!(structured_tag_opposition(
+            &tags(&["status:closed"]),
+            &tags(&["status:open"]),
+        ));
+
+        // An undeclared free enum could be dual-valid: never guessed at.
+        assert!(!structured_tag_opposition(
+            &tags(&["owner:alice"]),
+            &tags(&["owner:bob"]),
+        ));
+
+        // No overlapping comparable path at all.
+        assert!(!structured_tag_opposition(
+            &tags(&["status:open"]),
+            &tags(&["region:emea"]),
+        ));
+
+        // The writer's control namespace is not a content claim.
+        assert!(!structured_tag_opposition(
+            &tags(&["admission:obvious_contradiction"]),
+            &tags(&["admission:ambiguous_contradiction"]),
+        ));
+
+        // A multi-valued path is not one comparable claim.
+        assert!(!structured_tag_opposition(
+            &tags(&["status:open", "status:closed"]),
+            &tags(&["status:open"]),
+        ));
+
+        // Malformed and empty-sided tags are not fields.
+        assert!(!structured_tag_opposition(
+            &tags(&["status", "status:", ":open"]),
+            &tags(&["status:open"]),
+        ));
+    }
+
     #[test]
     fn truncates_on_char_boundary() {
         let s = "hello 🌍 world";
@@ -1814,6 +1982,144 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(last_decision, "supersede");
+    }
+
+    /// The structured-opposition arm must not disturb the two decisions that
+    /// already defend the same-key path: an identical rewrite still merges, and
+    /// a same-key change with no opposing field still supersedes.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn structured_detection_leaves_merge_and_supersede_paths_intact(pool: PgPool) {
+        let company_id = admission_test_company(&pool, "admission-structured-neutral").await;
+        let mut first = governed_entity_request(company_id, "Invoice 91 is open");
+        first.tags.push("status:open".to_string());
+        let first_id = write_memory(&pool, first.clone())
+            .await
+            .expect("first memory admitted");
+
+        // Same key, same content hash: idempotent rewrite, no conflict evidence.
+        let merged = write_memory(&pool, first)
+            .await
+            .expect("identical rewrite merges");
+        assert_eq!(merged, first_id);
+
+        // Same key, different content hash, no opposing structured field.
+        let mut elaboration = governed_entity_request(company_id, "Invoice 91 is open, due Friday");
+        elaboration.tags.push("status:open".to_string());
+        write_memory(&pool, elaboration)
+            .await
+            .expect("non-opposing same-key change supersedes");
+
+        let decisions: Vec<String> = sqlx::query_scalar(
+            "SELECT decision FROM company_memory_admission_receipts WHERE company_id=$1 ORDER BY created_at,id",
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(decisions, vec!["admit", "merge", "supersede"]);
+    }
+
+    /// The slice's reason for existing: a same-key write whose structured
+    /// fields contradict the incumbent is quarantined for review instead of
+    /// silently superseding it, with no writer tag involved anywhere.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn untagged_structured_opposition_quarantines_instead_of_superseding(pool: PgPool) {
+        let company_id = admission_test_company(&pool, "admission-structured-opposition").await;
+        let mut incumbent = governed_entity_request(company_id, "Invoice 91 is open");
+        incumbent.tags.push("status:open".to_string());
+        let incumbent_id = write_memory(&pool, incumbent)
+            .await
+            .expect("incumbent admitted");
+
+        let mut contradicting = governed_entity_request(company_id, "Invoice 91 was settled");
+        contradicting.tags.push("status:closed".to_string());
+        assert!(
+            !contradicting
+                .tags
+                .iter()
+                .any(|tag| tag.starts_with("admission:")),
+            "detection must not depend on a writer-asserted admission tag"
+        );
+        let denial = write_memory(&pool, contradicting)
+            .await
+            .expect_err("opposing same-key write is denied");
+        assert!(
+            denial.to_string().contains("quarantine"),
+            "unexpected denial: {denial}"
+        );
+
+        let receipt: (String, String, bool, Vec<Uuid>) = sqlx::query_as(
+            r#"SELECT decision, reason_code, requires_human_review, target_memory_ids
+               FROM company_memory_admission_receipts
+               WHERE company_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("durable quarantine receipt");
+        assert_eq!(receipt.0, "quarantine");
+        assert_eq!(receipt.1, "ambiguous_contradiction_requires_review");
+        assert!(receipt.2, "quarantine must request human review");
+        assert_eq!(receipt.3, vec![incumbent_id]);
+
+        // The contradicting claim never entered the live graph, and the
+        // incumbent was not retired by it.
+        let live_bodies: Vec<String> = sqlx::query_scalar(
+            "SELECT body FROM company_memory_entries WHERE company_id=$1 AND is_latest = true",
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(live_bodies, vec!["Invoice 91 is open".to_string()]);
+    }
+
+    /// A writer's explicit assertion outranks the field heuristic: the same
+    /// opposing-field write tagged as an obvious conflict takes the contradict
+    /// path (storing both facts and linking them) rather than quarantining.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn writer_obvious_tag_outranks_the_structured_heuristic(pool: PgPool) {
+        let company_id = admission_test_company(&pool, "admission-structured-tag-wins").await;
+        let mut incumbent = governed_entity_request(company_id, "Invoice 91 is open");
+        incumbent.tags.push("status:open".to_string());
+        let incumbent_id = write_memory(&pool, incumbent)
+            .await
+            .expect("incumbent admitted");
+
+        let mut asserted = governed_entity_request(company_id, "Invoice 91 was settled");
+        asserted.tags.push("status:closed".to_string());
+        asserted
+            .tags
+            .push("admission:obvious_contradiction".to_string());
+        // Authority below the supersession floor keeps this on the contradict
+        // arm rather than the supersede arm.
+        asserted.source_type = None;
+        let stored = write_memory(&pool, asserted)
+            .await
+            .expect("an asserted obvious conflict is stored, not quarantined");
+
+        let decisions: Vec<String> = sqlx::query_scalar(
+            "SELECT decision FROM company_memory_admission_receipts WHERE company_id=$1 ORDER BY created_at,id",
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(decisions, vec!["admit", "contradict"]);
+
+        let edge_metadata: Option<String> = sqlx::query_scalar(
+            r#"SELECT metadata->>'source' FROM memory_edges
+               WHERE company_id=$1 AND from_memory_id=$2 AND to_memory_id=$3
+                 AND relation_type='contradicts'"#,
+        )
+        .bind(company_id)
+        .bind(stored)
+        .bind(incumbent_id)
+        .fetch_optional(&pool)
+        .await
+        .unwrap()
+        .flatten();
+        assert_eq!(edge_metadata.as_deref(), Some("memory_admission"));
     }
 
     #[sqlx::test(migrations = "./migrations")]
