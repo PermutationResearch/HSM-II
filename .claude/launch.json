@@ -24,6 +24,19 @@
       "cwd": "web/company-console",
       "port": 3050,
       "autoPort": false
+    },
+    {
+      "name": "company-console-news",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "scripts/run-next-with-path-news.sh",
+        "dev",
+        "-p",
+        "3050"
+      ],
+      "cwd": "web/company-console",
+      "port": 3050,
+      "autoPort": false
     }
   ]
 }
