@@ -1254,6 +1254,27 @@ pub async fn settle_subagent_spawn(
     tx.commit()
         .await
         .map_err(|error| format!("subagent settlement commit failed: {error}"))?;
+    // Push the completion to the parent instead of leaving it to poll: the
+    // child's terminal status becomes a durable nudge on the parent task —
+    // injected mid-run if the parent is live, waiting at dispatch otherwise.
+    // Best effort: settlement is already durable, so a failed notification
+    // is logged, never unwound.
+    let notice = format!(
+        "subagent `{}` (spawn {}) on task {} finished: {}",
+        snapshot.role, spawn_id, snapshot.child_task_id, status
+    );
+    if let Err(error) = super::run_steer::send_nudge(
+        pool,
+        company_id,
+        spawn.parent_task_id,
+        "subagent-settlement",
+        super::run_steer::NudgeAuthority::System,
+        &notice,
+    )
+    .await
+    {
+        tracing::warn!(target: "hsm_worker_receipts", %error, %spawn_id, "parent completion nudge failed");
+    }
     Ok(SubagentSettlement {
         settled: true,
         child_status: status,
