@@ -2,6 +2,8 @@
 
 This document is the **contract** for how “what the company knows” and “what runs” fit together. It exists so the console, agents rail, and issues stay **one game**: Postgres Company OS keyed by **`company_id`**, not a parallel in-memory product.
 
+> **Repository-scale continuity principle:** Enlarging an agent's context window is not the primary scaling lever. A context window is transient working memory. Completed work must become a committed, addressable object—such as a source-control commit, versioned task transition, verified artifact, memory entry, or evidence record—that later workers can inherit, resume from, and query without re-deriving it. Company OS exists to bind those objects into durable operational state and compose the relevant slice back into each worker's context.
+
 
 **Knowledge representation (JSON-LD):** [knowledge-representation.md](./knowledge-representation.md) — `@context`, table→type map, promotion ladder ↔ `memory_edges`. Export one memory: `GET /api/company/companies/{company_id}/memory/{memory_id}/export-jsonld`.
 
