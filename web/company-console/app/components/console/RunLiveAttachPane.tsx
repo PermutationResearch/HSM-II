@@ -15,7 +15,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, CircleDot, Radio, Square } from "lucide-react";
+import { AlertCircle, CircleDot, Radio, SendHorizonal, Square } from "lucide-react";
 import { getConsoleApiBase } from "@/app/lib/console-api-base";
 import { Button } from "@/app/components/ui/button";
 import { cn } from "@/app/lib/utils";
@@ -57,6 +57,9 @@ export function RunLiveAttachPane({
   const [state, setState] = useState<AttachState>({ kind: "idle" });
   const [lines, setLines] = useState<OutputLine[]>([]);
   const [gaps, setGaps] = useState(0);
+  const [steerText, setSteerText] = useState("");
+  const [steerBusy, setSteerBusy] = useState(false);
+  const [steerNote, setSteerNote] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const seqRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -117,6 +120,43 @@ export function RunLiveAttachPane({
       setState({ kind: "closed" });
     }
   }, []);
+
+  // Interactive input rides the existing operator steer authority — the pane
+  // never writes to the run directly, and a refusal (worker cannot take a
+  // mid-run turn, run finished, missing principal token) is shown verbatim.
+  const sendSteer = useCallback(async () => {
+    const text = steerText.trim();
+    if (!text || steerBusy) return;
+    setSteerBusy(true);
+    setSteerNote(null);
+    try {
+      const response = await fetch(
+        `${apiBase}/api/company/companies/${companyId}/runs/${runId}/steer`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        },
+      );
+      if (response.ok) {
+        setSteerText("");
+        setSteerNote("delivered");
+      } else {
+        let message = `steer refused (${response.status})`;
+        try {
+          const body = (await response.json()) as Record<string, unknown>;
+          if (typeof body.error === "string") message = body.error;
+        } catch {
+          // keep the status-based message
+        }
+        setSteerNote(message);
+      }
+    } catch (error) {
+      setSteerNote(error instanceof Error ? error.message : "steer failed");
+    } finally {
+      setSteerBusy(false);
+    }
+  }, [apiBase, companyId, runId, steerText, steerBusy]);
 
   const attach = useCallback(async () => {
     abortRef.current?.abort();
@@ -234,6 +274,44 @@ export function RunLiveAttachPane({
                 {line.text}
               </p>
             ))
+          )}
+        </div>
+      )}
+
+      {state.kind === "live" && (
+        <div className="border-t border-border px-3 py-2">
+          <div className="flex items-center gap-2">
+            <input
+              value={steerText}
+              onChange={(e) => setSteerText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void sendSteer();
+                }
+              }}
+              placeholder="Steer this run (operator guidance, receipted)…"
+              className="flex-1 bg-transparent text-[12px] outline-none placeholder:text-muted-foreground"
+            />
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => void sendSteer()}
+              disabled={steerBusy || !steerText.trim()}
+              className="h-6 px-2 text-[11px]"
+            >
+              <SendHorizonal className="w-3 h-3 mr-1" /> Steer
+            </Button>
+          </div>
+          {steerNote && (
+            <p
+              className={cn(
+                "mt-1 text-[11px]",
+                steerNote === "delivered" ? "text-emerald-500" : "text-amber-500",
+              )}
+            >
+              {steerNote}
+            </p>
           )}
         </div>
       )}
