@@ -2922,6 +2922,7 @@ dependencies = [
  "parking_lot",
  "prometheus",
  "pyo3",
+ "quick-xml",
  "rand 0.8.5",
  "rand_distr",
  "ratatui",

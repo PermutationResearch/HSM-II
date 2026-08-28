@@ -132,6 +132,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
       { href: "/workspace/sync", label: "Sync", title: "Import, export, and local-cloud activation" },
       { href: "/workspace/graph", label: "Map", title: "How knowledge connects" },
       { href: "/workspace/intelligence", label: "Activity", title: "Goals and workflow feed" },
+      { href: "/workspace/news", label: "News digest", title: "On-demand AI-news digests from the configured feed" },
       { href: "/workspace/dialogue", label: "Dialogue branches", title: "Session reasoning branches, rewind, and fork with receipts" },
     ],
   },

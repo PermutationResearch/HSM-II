@@ -1,0 +1,318 @@
+"use client";
+
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ExternalLink, Newspaper, RefreshCw, Settings2 } from "lucide-react";
+import { useWorkspace } from "@/app/context/WorkspaceContext";
+import { getConsoleApiBase } from "@/app/lib/console-api-base";
+import { WorkspaceMarkdownBody } from "@/app/components/console/WorkspaceMarkdownBody";
+
+const DEFAULT_FEED_URL = "https://alignednews.com/feed.xml";
+
+type FeedPolicy = {
+  feed_url: string;
+  enabled: boolean;
+  model_id: string | null;
+  updated_by: string;
+  updated_at: string;
+};
+
+type DigestSummary = {
+  id: string;
+  status: string;
+  source_url: string;
+  feed_title: string | null;
+  fetched_item_count: number;
+  title: string;
+  model_id: string | null;
+  created_at: string;
+};
+
+type DigestStory = {
+  headline: string;
+  handle: string;
+  summary: string;
+  url: string;
+};
+
+type DigestDetail = DigestSummary & {
+  lead_markdown: string;
+  digest: { sections?: { heading: string; stories: DigestStory[] }[] };
+};
+
+async function readError(r: Response, fallback: string): Promise<string> {
+  try {
+    const j = (await r.json()) as { error?: string };
+    return j.error ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function useNewsFeedPolicy(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "news-feed-policy", companyId],
+    queryFn: async () => {
+      const r = await fetch(`${apiBase}/api/company/companies/${companyId}/news-feed-policy`);
+      if (!r.ok) throw new Error(await readError(r, `news-feed-policy ${r.status}`));
+      return (await r.json()) as { configured: boolean; policy: FeedPolicy | null };
+    },
+    enabled: !!companyId,
+  });
+}
+
+function useNewsDigests(apiBase: string, companyId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "news-digests", companyId],
+    queryFn: async () => {
+      const r = await fetch(`${apiBase}/api/company/companies/${companyId}/news-digests`);
+      if (!r.ok) throw new Error(await readError(r, `news-digests ${r.status}`));
+      return (await r.json()) as { digests: DigestSummary[] };
+    },
+    enabled: !!companyId,
+  });
+}
+
+function useNewsDigest(apiBase: string, companyId: string | null, digestId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "news-digest", companyId, digestId],
+    queryFn: async () => {
+      const r = await fetch(
+        `${apiBase}/api/company/companies/${companyId}/news-digests/${digestId}`,
+      );
+      if (!r.ok) throw new Error(await readError(r, `news-digest ${r.status}`));
+      return (await r.json()) as { digest: DigestDetail };
+    },
+    enabled: !!companyId && !!digestId,
+  });
+}
+
+function PolicyEditor({
+  apiBase,
+  companyId,
+  policy,
+}: {
+  apiBase: string;
+  companyId: string;
+  policy: FeedPolicy | null;
+}) {
+  const queryClient = useQueryClient();
+  const [feedUrl, setFeedUrl] = useState(policy?.feed_url ?? DEFAULT_FEED_URL);
+  const [modelId, setModelId] = useState(policy?.model_id ?? "");
+  const save = useMutation({
+    mutationFn: async () => {
+      const r = await fetch(`${apiBase}/api/company/companies/${companyId}/news-feed-policy`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          feed_url: feedUrl.trim(),
+          enabled: true,
+          model_id: modelId.trim() || null,
+        }),
+      });
+      if (!r.ok) throw new Error(await readError(r, `configure ${r.status}`));
+      return r.json();
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["hsm", "news-feed-policy", companyId] });
+    },
+  });
+
+  return (
+    <section className="bg-[#0e0e0e] border border-[#1e1e1e] rounded-xl p-4">
+      <div className="flex items-center gap-2 mb-3">
+        <Settings2 className="w-4 h-4 text-gray-400" />
+        <h3 className="text-[13px] font-semibold text-gray-100">Feed policy</h3>
+        {!policy ? (
+          <span className="text-[10px] text-amber-400">not configured — digests refuse to run</span>
+        ) : null}
+      </div>
+      <div className="flex flex-col gap-2">
+        <label className="text-[11px] text-gray-400">
+          Feed URL
+          <input
+            value={feedUrl}
+            onChange={(e) => setFeedUrl(e.target.value)}
+            className="mt-1 w-full rounded-md border border-[#1e1e1e] bg-[#0a0a0a] px-2 py-1.5 text-[12px] text-gray-200 font-mono"
+            placeholder={DEFAULT_FEED_URL}
+          />
+        </label>
+        <label className="text-[11px] text-gray-400">
+          Model id (used for synthesis)
+          <input
+            value={modelId}
+            onChange={(e) => setModelId(e.target.value)}
+            className="mt-1 w-full rounded-md border border-[#1e1e1e] bg-[#0a0a0a] px-2 py-1.5 text-[12px] text-gray-200 font-mono"
+            placeholder="e.g. qwen3:latest"
+          />
+        </label>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => save.mutate()}
+            disabled={save.isPending || !feedUrl.trim()}
+            className="rounded-md border border-[#2a2a2a] bg-[#161616] px-3 py-1.5 text-[11px] text-gray-200 hover:bg-[#1e1e1e] disabled:opacity-50"
+          >
+            {save.isPending ? "Saving…" : "Save policy"}
+          </button>
+          {save.isError ? (
+            <span className="text-[11px] text-red-400">{(save.error as Error).message}</span>
+          ) : null}
+          {save.isSuccess ? <span className="text-[11px] text-emerald-400">Saved</span> : null}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function DigestDetailView({ digest }: { digest: DigestDetail }) {
+  const sections = digest.digest.sections ?? [];
+  return (
+    <div className="flex flex-col gap-4">
+      <div>
+        <h2 className="text-[15px] font-semibold text-gray-100">{digest.title}</h2>
+        <p className="text-[11px] text-gray-500 mt-0.5">
+          {new Date(digest.created_at).toLocaleString()} · {digest.fetched_item_count} items ·{" "}
+          {digest.status === "fallback" ? (
+            <span className="text-amber-400">mechanical fallback</span>
+          ) : (
+            <span className="text-emerald-400">synthesized</span>
+          )}
+          {digest.model_id ? <span className="font-mono"> · {digest.model_id}</span> : null}
+        </p>
+      </div>
+      <WorkspaceMarkdownBody text={digest.lead_markdown} />
+      {sections.map((section) => (
+        <section key={section.heading}>
+          <h3 className="text-[13px] font-semibold text-gray-200 mb-2">{section.heading}</h3>
+          <ul className="space-y-2">
+            {section.stories.map((story) => (
+              <li
+                key={`${story.handle}-${story.url}`}
+                className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-lg p-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-[12px] font-medium text-gray-100">{story.headline}</span>
+                  <a
+                    href={story.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="shrink-0 text-gray-500 hover:text-gray-300"
+                    title={story.url}
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+                <p className="text-[11px] text-gray-400 mt-1">{story.summary}</p>
+                <span className="text-[10px] text-gray-600 font-mono">{story.handle}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+export function NewsDigestPanel() {
+  const { companyId } = useWorkspace();
+  const apiBase = getConsoleApiBase();
+  const queryClient = useQueryClient();
+  const policy = useNewsFeedPolicy(apiBase, companyId);
+  const digests = useNewsDigests(apiBase, companyId);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const detail = useNewsDigest(apiBase, companyId, selectedId);
+
+  const run = useMutation({
+    mutationFn: async () => {
+      const r = await fetch(`${apiBase}/api/company/companies/${companyId}/news-digests`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (!r.ok) throw new Error(await readError(r, `digest run ${r.status}`));
+      return (await r.json()) as { digest: DigestDetail };
+    },
+    onSuccess: (data) => {
+      setSelectedId(data.digest.id);
+      void queryClient.invalidateQueries({ queryKey: ["hsm", "news-digests", companyId] });
+    },
+  });
+
+  if (!companyId) {
+    return <div className="text-[12px] text-gray-500 p-4">Select a company first.</div>;
+  }
+
+  const rows = digests.data?.digests ?? [];
+  const selected = detail.data?.digest ?? null;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <PolicyEditor
+        key={policy.data?.policy?.updated_at ?? "unconfigured"}
+        apiBase={apiBase}
+        companyId={companyId}
+        policy={policy.data?.policy ?? null}
+      />
+      <section className="bg-[#0e0e0e] border border-[#1e1e1e] rounded-xl p-4">
+        <div className="flex items-center gap-2 mb-3">
+          <Newspaper className="w-4 h-4 text-sky-400" />
+          <h3 className="text-[13px] font-semibold text-gray-100">AI news digests</h3>
+          <button
+            type="button"
+            onClick={() => run.mutate()}
+            disabled={run.isPending || !policy.data?.configured}
+            title={
+              policy.data?.configured
+                ? "Fetch the feed and synthesize a new digest now"
+                : "Configure the feed policy first"
+            }
+            className="ml-auto flex items-center gap-1.5 rounded-md border border-[#2a2a2a] bg-[#161616] px-3 py-1.5 text-[11px] text-gray-200 hover:bg-[#1e1e1e] disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${run.isPending ? "animate-spin" : ""}`} />
+            {run.isPending ? "Running…" : "Run digest now"}
+          </button>
+        </div>
+        {run.isError ? (
+          <p className="text-[11px] text-red-400 mb-2">{(run.error as Error).message}</p>
+        ) : null}
+        {rows.length === 0 ? (
+          <p className="text-[11px] text-gray-600">No digests yet — run one.</p>
+        ) : (
+          <ul className="space-y-1.5 max-h-56 overflow-y-auto">
+            {rows.map((d) => (
+              <li key={d.id}>
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(d.id)}
+                  className={`w-full text-left rounded-md px-2 py-1.5 text-[11px] border ${
+                    selectedId === d.id
+                      ? "border-[#2f2f2f] bg-[#161616] text-gray-100"
+                      : "border-transparent text-gray-300 hover:bg-[#131313]"
+                  }`}
+                >
+                  <span className="font-medium">{d.title}</span>
+                  <span className="text-gray-500 ml-2">
+                    {new Date(d.created_at).toLocaleString()} · {d.fetched_item_count} items
+                    {d.status === "fallback" ? " · fallback" : ""}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      {selectedId ? (
+        <section className="bg-[#0e0e0e] border border-[#1e1e1e] rounded-xl p-4">
+          {detail.isLoading ? (
+            <p className="text-[11px] text-gray-600">Loading digest…</p>
+          ) : detail.isError ? (
+            <p className="text-[11px] text-red-400">{(detail.error as Error).message}</p>
+          ) : selected ? (
+            <DigestDetailView digest={selected} />
+          ) : null}
+        </section>
+      ) : null}
+    </div>
+  );
+}

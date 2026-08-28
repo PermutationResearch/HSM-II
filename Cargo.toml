@@ -107,6 +107,7 @@ rand_distr = "0.4"
 
 # AI / Embeddings
 ollama-rs = { version = "0.2", features = ["stream"], optional = true }
+quick-xml = "0.38"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 rust-s3 = { version = "0.37.2", default-features = false, features = ["tokio-rustls-tls"], optional = true }
 
