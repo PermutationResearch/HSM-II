@@ -1,6 +1,9 @@
 "use client";
 
+import Link from "next/link";
+import { MessageSquare } from "lucide-react";
 import { Badge } from "@/app/components/ui/badge";
+import { Button } from "@/app/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
 import { ScrollArea } from "@/app/components/ui/scroll-area";
 import { Skeleton } from "@/app/components/ui/skeleton";
@@ -31,8 +34,8 @@ export default function WorkspaceAgentsPage() {
       <div>
         <h1 className="text-lg font-semibold tracking-tight text-foreground">Agents</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Workforce registry (<span className="font-mono text-xs">company_agents</span>) — Paperclip-style roster backed by HSM
-          endpoints.
+          Workforce registry (<span className="font-mono text-xs">company_agents</span>) — click a row to inspect, or{" "}
+          <MessageSquare className="inline size-3" /> to open the agent thread.
         </p>
       </div>
 
@@ -43,13 +46,14 @@ export default function WorkspaceAgentsPage() {
         </CardHeader>
         <CardContent className="p-0">
           <ScrollArea className="h-[min(70vh,560px)]">
-            <div className="min-w-[640px]">
-              <div className="grid grid-cols-[1.2fr_1fr_1fr_100px_100px] gap-2 border-b border-admin-border bg-muted/30 px-4 py-2 font-mono text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+            <div className="min-w-[680px]">
+              <div className="grid grid-cols-[1.2fr_1fr_1fr_100px_100px_64px] gap-2 border-b border-admin-border bg-muted/30 px-4 py-2 font-mono text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
                 <span>Name</span>
                 <span>Role</span>
                 <span>Title</span>
                 <span>Status</span>
                 <span>Budget/mo</span>
+                <span></span>
               </div>
               {isLoading
                 ? Array.from({ length: 6 }).map((_, i) => (
@@ -59,24 +63,41 @@ export default function WorkspaceAgentsPage() {
                     </div>
                   ))
                 : rows.map((a) => (
-                    <button
+                    <div
                       key={a.id}
-                      type="button"
-                      className="pc-table-row grid w-full grid-cols-[1.2fr_1fr_1fr_100px_100px] gap-2"
-                      onClick={() => setPropertiesSelection({ kind: "agent", id: a.id, name: a.name })}
+                      className="grid grid-cols-[1.2fr_1fr_1fr_100px_100px_64px] gap-2 border-b border-admin-border px-4 py-2.5 items-center hover:bg-white/3 transition-colors"
                     >
-                      <span className="font-mono text-xs text-primary">{a.name}</span>
-                      <span className="text-muted-foreground">{a.role}</span>
-                      <span className="truncate text-muted-foreground">{a.title ?? "—"}</span>
-                      <span>
-                        <Badge variant="outline" className="font-mono text-[10px] uppercase">
-                          {a.status}
-                        </Badge>
+                      <button
+                        type="button"
+                        className="contents text-left"
+                        onClick={() => setPropertiesSelection({ kind: "agent", id: a.id, name: a.name })}
+                      >
+                        <span className="font-mono text-xs text-primary">{a.name}</span>
+                        <span className="text-sm text-muted-foreground">{a.role}</span>
+                        <span className="truncate text-sm text-muted-foreground">{a.title ?? "—"}</span>
+                        <span>
+                          <Badge variant="outline" className="font-mono text-[10px] uppercase">
+                            {a.status}
+                          </Badge>
+                        </span>
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {a.budgetMonthlyCents != null ? `$${(a.budgetMonthlyCents / 100).toFixed(2)}` : "—"}
+                        </span>
+                      </button>
+                      <span className="flex justify-end">
+                        <Button
+                          asChild
+                          variant="ghost"
+                          size="icon-sm"
+                          title={`Chat with ${a.name}`}
+                          className="size-7 text-admin-muted hover:text-foreground"
+                        >
+                          <Link href={`/workspace/agents/${encodeURIComponent(a.name)}`}>
+                            <MessageSquare className="size-3.5" />
+                          </Link>
+                        </Button>
                       </span>
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {a.budgetMonthlyCents != null ? `$${(a.budgetMonthlyCents / 100).toFixed(2)}` : "—"}
-                      </span>
-                    </button>
+                    </div>
                   ))}
             </div>
           </ScrollArea>

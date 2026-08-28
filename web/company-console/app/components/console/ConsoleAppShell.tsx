@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import {
+  Activity,
   Bot,
   BrainCircuit,
   CircleDollarSign,
@@ -15,7 +16,12 @@ import {
   PanelRight,
   PanelRightClose,
   ShieldCheck,
+  Store,
 } from "lucide-react";
+import { Badge } from "@/app/components/ui/badge";
+import { ScrollArea } from "@/app/components/ui/scroll-area";
+import { useCompanyAgents } from "@/app/lib/hsm-queries";
+import { AgentDetailPanel } from "@/app/components/console/AgentDetailPanel";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -54,6 +60,8 @@ const nav = [
   { href: "/workspace/graph", label: "Graph", icon: Network },
   { href: "/workspace/architecture", label: "Architecture", icon: Layers },
   { href: "/workspace/intelligence", label: "Intelligence", icon: BrainCircuit },
+  { href: "/workspace/live", label: "Live", icon: Activity },
+  { href: "/workspace/marketplace", label: "Marketplace", icon: Store },
 ] as const;
 
 type Crumb = { label: string; href: string | null };
@@ -68,7 +76,39 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/graph")) return [root, { label: "Graph", href: null }];
   if (pathname.startsWith("/workspace/architecture")) return [root, { label: "Architecture", href: null }];
   if (pathname.startsWith("/workspace/intelligence")) return [root, { label: "Intelligence", href: null }];
+  if (pathname.startsWith("/workspace/live")) return [root, { label: "Live", href: null }];
+  if (pathname.startsWith("/workspace/marketplace")) return [root, { label: "Marketplace", href: null }];
   return [root];
+}
+
+function PropertiesAgentPane({
+  agentId,
+  agentName,
+  agents,
+  onClear,
+}: {
+  agentId: string;
+  agentName?: string;
+  agents: import("@/app/lib/hsm-api-types").HsmCompanyAgentRow[];
+  onClear: () => void;
+}) {
+  const agentRow = agents.find((a) => a.id === agentId);
+  if (!agentRow) {
+    return (
+      <>
+        <div className="border-b border-admin-border px-3 py-2 font-mono text-[11px] font-semibold uppercase tracking-wide text-admin-muted">
+          Agent
+        </div>
+        <div className="p-3 text-xs text-muted-foreground">
+          {agentName ?? agentId}
+          <Button variant="outline" size="xs" className="mt-2 block" onClick={onClear}>
+            Close
+          </Button>
+        </div>
+      </>
+    );
+  }
+  return <AgentDetailPanel agent={agentRow} onClear={onClear} />;
 }
 
 export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
@@ -84,6 +124,8 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
     propertiesSelection,
     setPropertiesSelection,
   } = useWorkspace();
+
+  const { data: agents = [] } = useCompanyAgents(apiBase, companyId);
 
   const [cmdOpen, setCmdOpen] = useState(false);
   const [propsOpen, setPropsOpen] = useState(true);
@@ -114,8 +156,8 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="flex min-h-screen bg-admin-bg text-foreground">
-      <aside className="flex w-56 shrink-0 flex-col border-r border-admin-border bg-admin-panel">
+    <div className="flex h-screen overflow-hidden bg-admin-bg text-foreground">
+      <aside className="flex w-56 shrink-0 flex-col border-r border-admin-border bg-admin-panel overflow-y-auto">
         <div className="border-b border-admin-border px-3 py-3">
           <Link href="/workspace/dashboard" className="pc-sidebar-brand">
             Company console
@@ -158,7 +200,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
           <Breadcrumb className="min-w-0 flex-1">
             <BreadcrumbList className="flex-nowrap">
               {crumbs.map((c, i) => (
-                <span key={`${c.label}-${i}`} className="contents">
+                <Fragment key={`${c.label}-${i}`}>
                   {i > 0 ? <BreadcrumbSeparator /> : null}
                   <BreadcrumbItem>
                     {c.href ? (
@@ -169,7 +211,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                       <BreadcrumbPage>{c.label}</BreadcrumbPage>
                     )}
                   </BreadcrumbItem>
-                </span>
+                </Fragment>
               ))}
             </BreadcrumbList>
           </Breadcrumb>
@@ -218,39 +260,66 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
         </header>
 
         <div className="flex min-h-0 flex-1">
-          <main className="pc-workspace-canvas nd-dashboard-shell p-4 md:p-6">{children}</main>
+          <main className="pc-workspace-canvas nd-dashboard-shell flex-1 min-h-0 overflow-y-auto p-4 md:p-6">{children}</main>
 
           {propsOpen ? (
-            <aside className="hidden w-72 shrink-0 border-l border-admin-border bg-admin-panel/80 lg:block">
-              <div className="border-b border-admin-border px-3 py-2 font-mono text-[11px] font-semibold uppercase tracking-wide text-admin-muted">
-                Properties
-              </div>
-              <div className="p-3 text-sm text-muted-foreground">
-                {!propertiesSelection ? (
-                  <p className="text-xs leading-relaxed">
-                    Select a task or agent on Issues/Agents to pin details here. Command palette:{" "}
-                    <kbd className="rounded border border-admin-border px-1 font-mono text-[10px]">⌘K</kbd>
-                  </p>
-                ) : propertiesSelection.kind === "task" ? (
-                  <div className="space-y-2">
-                    <p className="font-mono text-[10px] uppercase text-admin-muted">Task</p>
+            <aside className="hidden w-72 shrink-0 flex-col border-l border-admin-border bg-admin-panel/80 lg:flex overflow-hidden">
+              {!propertiesSelection ? (
+                <>
+                  <div className="border-b border-admin-border px-3 py-2 font-mono text-[11px] font-semibold uppercase tracking-wide text-admin-muted">
+                    Agents
+                  </div>
+                  <ScrollArea className="flex-1">
+                    <div className="space-y-0.5 p-2">
+                      {agents.length === 0 ? (
+                        <p className="px-1.5 py-2 text-xs text-muted-foreground">No agents yet.</p>
+                      ) : (
+                        agents
+                          .filter((a) => a.status !== "terminated")
+                          .map((a) => (
+                            <button
+                              key={a.id}
+                              type="button"
+                              className="flex w-full items-center gap-2 rounded px-1.5 py-1.5 text-left hover:bg-white/5"
+                              onClick={() => setPropertiesSelection({ kind: "agent", id: a.id, name: a.name })}
+                            >
+                              <Bot className="size-3 shrink-0 text-admin-muted" strokeWidth={1.5} />
+                              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                                {a.name}
+                              </span>
+                              <Badge
+                                variant="outline"
+                                className="shrink-0 border-admin-border font-mono text-[9px] uppercase"
+                              >
+                                {a.status}
+                              </Badge>
+                            </button>
+                          ))
+                      )}
+                    </div>
+                  </ScrollArea>
+                </>
+              ) : propertiesSelection.kind === "task" ? (
+                <>
+                  <div className="border-b border-admin-border px-3 py-2 font-mono text-[11px] font-semibold uppercase tracking-wide text-admin-muted">
+                    Task
+                  </div>
+                  <div className="space-y-2 p-3">
                     <p className="font-medium text-foreground">{propertiesSelection.title ?? propertiesSelection.id}</p>
                     <p className="break-all font-mono text-xs text-muted-foreground">{propertiesSelection.id}</p>
                     <Button variant="outline" size="xs" className="mt-2" onClick={() => setPropertiesSelection(null)}>
-                      Clear
+                      Close
                     </Button>
                   </div>
-                ) : (
-                  <div className="space-y-2">
-                    <p className="font-mono text-[10px] uppercase text-admin-muted">Agent</p>
-                    <p className="font-medium text-foreground">{propertiesSelection.name ?? propertiesSelection.id}</p>
-                    <p className="break-all font-mono text-xs text-muted-foreground">{propertiesSelection.id}</p>
-                    <Button variant="outline" size="xs" className="mt-2" onClick={() => setPropertiesSelection(null)}>
-                      Clear
-                    </Button>
-                  </div>
-                )}
-              </div>
+                </>
+              ) : (
+                <PropertiesAgentPane
+                  agentId={propertiesSelection.id}
+                  agentName={propertiesSelection.name}
+                  agents={agents}
+                  onClear={() => setPropertiesSelection(null)}
+                />
+              )}
             </aside>
           ) : null}
         </div>
@@ -269,6 +338,8 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             <CommandItem onSelect={() => runCommand(() => router.push("/workspace/graph"))}>Graph</CommandItem>
             <CommandItem onSelect={() => runCommand(() => router.push("/workspace/architecture"))}>Architecture</CommandItem>
             <CommandItem onSelect={() => runCommand(() => router.push("/workspace/intelligence"))}>Intelligence</CommandItem>
+            <CommandItem onSelect={() => runCommand(() => router.push("/workspace/live"))}>Live agents</CommandItem>
+            <CommandItem onSelect={() => runCommand(() => router.push("/workspace/marketplace"))}>Marketplace</CommandItem>
             <CommandItem onSelect={() => runCommand(() => router.push("/"))}>Legacy console</CommandItem>
           </CommandGroup>
           <CommandSeparator />

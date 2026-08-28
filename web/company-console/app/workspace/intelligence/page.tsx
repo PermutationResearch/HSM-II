@@ -1,151 +1,132 @@
 "use client";
 
 import { useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/app/components/ui/card";
-import { ScrollArea } from "@/app/components/ui/scroll-area";
-import { Skeleton } from "@/app/components/ui/skeleton";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
 import { Input } from "@/app/components/ui/input";
-import { cn } from "@/app/lib/utils";
+import { ScrollArea } from "@/app/components/ui/scroll-area";
+import { Skeleton } from "@/app/components/ui/skeleton";
+import { useWorkspace } from "@/app/context/WorkspaceContext";
+import { useCompanyAgents } from "@/app/lib/hsm-queries";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
-type PaperclipSummary = {
-  total_goals: number;
-  open_goals: number;
-  in_progress_goals: number;
-  done_goals: number;
-  total_capabilities: number;
-  healthy_capabilities: number;
-  total_dris: number;
-  queued_signals: number;
-};
-
-type Goal = {
+type GoalRow = {
   id: string;
-  title: string;
-  status: string;
-  assignee_type: string;
-  assignee_id: string | null;
+  company_id: string;
   parent_goal_id: string | null;
+  title: string;
+  description: string | null;
+  status: string;
   created_at: string;
 };
 
-type Capability = {
-  id: string;
-  name: string;
-  domain: string;
-  health_score: number;
-  reliability_target: number;
-  cost_per_run_cents: number | null;
-};
+// ── Helpers ────────────────────────────────────────────────────────────────
 
-type DriEntry = {
-  id: string;
-  name: string;
-  domain: string;
-  authority_scope: string[];
-  budget_authority_cents: number | null;
-};
-
-// ── Fetchers ───────────────────────────────────────────────────────────────
-
-const API = "/api/paperclip";
-
-async function fetchJson<T>(path: string): Promise<T> {
-  const r = await fetch(`${API}/${path}`);
-  if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
-  return r.json() as Promise<T>;
-}
-
-async function postJson<T>(path: string, body: unknown): Promise<T> {
-  const r = await fetch(`${API}/${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
-  return r.json() as Promise<T>;
-}
-
-// ── Tier badge helpers ─────────────────────────────────────────────────────
-
-function healthColor(score: number) {
-  if (score >= 0.9) return "text-emerald-400";
-  if (score >= 0.7) return "text-yellow-400";
-  return "text-red-400";
-}
-
-function statusBadgeVariant(status: string): "default" | "secondary" | "destructive" | "outline" {
-  if (status === "done") return "default";
-  if (status === "in_progress") return "secondary";
-  if (status === "blocked" || status === "escalated") return "destructive";
+function statusVariant(s: string): "default" | "secondary" | "destructive" | "outline" {
+  if (s === "done" || s === "completed") return "default";
+  if (s === "in_progress") return "secondary";
+  if (s === "blocked" || s === "escalated") return "destructive";
   return "outline";
+}
+
+function useCompanyGoals(apiBase: string, companyId: string | null) {
+  return useQuery<GoalRow[]>({
+    queryKey: ["hsm", "goals", apiBase, companyId],
+    queryFn: async () => {
+      const r = await fetch(`${apiBase}/api/company/companies/${companyId}/goals`);
+      const j = (await r.json().catch(() => ({}))) as { goals?: GoalRow[]; error?: string };
+      if (!r.ok) throw new Error(j.error ?? `goals ${r.status}`);
+      return j.goals ?? [];
+    },
+    enabled: !!companyId,
+    refetchInterval: 15_000,
+  });
+}
+
+function useCreateGoal(apiBase: string, companyId: string | null) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (title: string) => {
+      const r = await fetch(`${apiBase}/api/company/companies/${companyId}/goals`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title }),
+      });
+      const j = (await r.json().catch(() => ({}))) as { goal?: GoalRow; error?: string };
+      if (!r.ok) throw new Error(j.error ?? `create goal ${r.status}`);
+      return j.goal;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["hsm", "goals", apiBase, companyId] });
+    },
+  });
+}
+
+function usePatchGoal(apiBase: string, companyId: string | null) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ goalId, status }: { goalId: string; status: string }) => {
+      const r = await fetch(`${apiBase}/api/company/companies/${companyId}/goals/${goalId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      });
+      if (!r.ok) {
+        const j = (await r.json().catch(() => ({}))) as { error?: string };
+        throw new Error(j.error ?? `patch goal ${r.status}`);
+      }
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["hsm", "goals", apiBase, companyId] });
+    },
+  });
 }
 
 // ── Page ──────────────────────────────────────────────────────────────────
 
 export default function IntelligencePage() {
-  const qc = useQueryClient();
+  const { apiBase, companyId } = useWorkspace();
 
-  const { data: summary, isLoading: sumLoading } = useQuery<PaperclipSummary>({
-    queryKey: ["paperclip", "summary"],
-    queryFn: () => fetchJson("summary"),
-    refetchInterval: 15_000,
-  });
+  const { data: goals = [], isLoading: goalsLoading, error: goalsError } = useCompanyGoals(apiBase, companyId);
+  const { data: agents = [], isLoading: agentsLoading } = useCompanyAgents(apiBase, companyId);
 
-  const { data: goals = [], isLoading: goalsLoading, error: goalsError } = useQuery<Goal[]>({
-    queryKey: ["paperclip", "goals"],
-    queryFn: () => fetchJson("goals"),
-    refetchInterval: 15_000,
-  });
+  const createGoal = useCreateGoal(apiBase, companyId);
+  const patchGoal = usePatchGoal(apiBase, companyId);
 
-  const { data: capabilities = [], isLoading: capsLoading } = useQuery<Capability[]>({
-    queryKey: ["paperclip", "capabilities"],
-    queryFn: () => fetchJson("capabilities"),
-    refetchInterval: 30_000,
-  });
-
-  const { data: dris = [], isLoading: drisLoading } = useQuery<DriEntry[]>({
-    queryKey: ["paperclip", "dris"],
-    queryFn: () => fetchJson("dris"),
-    refetchInterval: 30_000,
-  });
-
-  // ── Create goal ──
   const [newGoalTitle, setNewGoalTitle] = useState("");
-  const createGoal = useMutation({
-    mutationFn: (title: string) => postJson("goals", { title, assignee_type: "Unassigned" }),
-    onSuccess: () => {
-      setNewGoalTitle("");
-      void qc.invalidateQueries({ queryKey: ["paperclip"] });
-    },
+
+  // Derive capabilities from agent capabilities fields
+  const capabilityEntries = agents.flatMap((a) => {
+    const caps = (a.capabilities ?? "")
+      .split(/[,\n]/)
+      .map((c: string) => c.trim())
+      .filter(Boolean);
+    return caps.map((cap: string) => ({ agent: a.name, capability: cap, role: a.role }));
   });
 
-  // ── Emit signal ──
-  const [sigType, setSigType] = useState("ExternalSignal");
-  const [sigPayload, setSigPayload] = useState("");
-  const emitSignal = useMutation({
-    mutationFn: () => postJson("signals", { signal_type: sigType, payload: sigPayload || null }),
-    onSuccess: () => {
-      setSigPayload("");
-      void qc.invalidateQueries({ queryKey: ["paperclip", "summary"] });
-    },
-  });
+  // Treat agents as DRIs — each agent "owns" their role domain
+  const driEntries = agents.filter((a) => a.status !== "terminated");
 
-  // ── Summary stat cards ──
-  const stats = summary
-    ? [
-        { label: "Open goals", value: summary.open_goals },
-        { label: "In progress", value: summary.in_progress_goals },
-        { label: "Done", value: summary.done_goals },
-        { label: "Capabilities", value: `${summary.healthy_capabilities}/${summary.total_capabilities}` },
-        { label: "DRIs", value: summary.total_dris },
-        { label: "Queued signals", value: summary.queued_signals },
-      ]
-    : [];
+  // Stats
+  const openGoals = goals.filter((g) => g.status === "open" || g.status === "in_progress");
+  const doneGoals = goals.filter((g) => g.status === "done" || g.status === "completed");
+  const activeAgents = agents.filter((a) => a.status === "active");
+
+  const stats = [
+    { label: "Open goals", value: openGoals.length },
+    { label: "Done goals", value: doneGoals.length },
+    { label: "Total goals", value: goals.length },
+    { label: "Capabilities", value: capabilityEntries.length },
+    { label: "DRIs", value: driEntries.length },
+    { label: "Active agents", value: activeAgents.length },
+  ];
+
+  if (!companyId) {
+    return <p className="pc-page-desc">Select a company in the header.</p>;
+  }
 
   return (
     <div className="space-y-6">
@@ -154,14 +135,13 @@ export default function IntelligencePage() {
         <p className="pc-page-eyebrow">Runtime</p>
         <h1 className="pc-page-title">Intelligence Layer</h1>
         <p className="pc-page-desc">
-          Goals, capabilities, DRI registry, and signal queue from{" "}
-          <span className="font-mono text-xs">/api/paperclip/*</span> — shared across all companies.
+          Goals, capabilities, and DRI registry — derived from Company OS agents and goals.
         </p>
       </div>
 
-      {/* Summary stats */}
+      {/* Stats */}
       <div className="grid grid-cols-3 gap-3 sm:grid-cols-6">
-        {sumLoading
+        {(goalsLoading || agentsLoading)
           ? Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-16 rounded-lg" />)
           : stats.map((s) => (
               <Card key={s.label} className="pc-panel border-admin-border">
@@ -173,14 +153,13 @@ export default function IntelligencePage() {
             ))}
       </div>
 
-      {/* Goals + create */}
+      {/* Goals */}
       <Card className="pc-panel border-admin-border">
         <CardHeader className="pb-2">
           <CardTitle className="text-base">Goals</CardTitle>
-          <CardDescription>Managed by the Intelligence Layer — auto-routed via DRI registry</CardDescription>
+          <CardDescription>Company objectives — auto-routed via agent DRI registry</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 p-0">
-          {/* create form */}
           <div className="flex gap-2 px-4 pb-2 pt-1">
             <Input
               className="h-8 border-admin-border bg-black/20 font-mono text-xs"
@@ -190,6 +169,7 @@ export default function IntelligencePage() {
               onKeyDown={(e) => {
                 if (e.key === "Enter" && newGoalTitle.trim()) {
                   createGoal.mutate(newGoalTitle.trim());
+                  setNewGoalTitle("");
                 }
               }}
             />
@@ -198,7 +178,12 @@ export default function IntelligencePage() {
               variant="outline"
               className="shrink-0 border-admin-border text-xs"
               disabled={!newGoalTitle.trim() || createGoal.isPending}
-              onClick={() => createGoal.mutate(newGoalTitle.trim())}
+              onClick={() => {
+                if (newGoalTitle.trim()) {
+                  createGoal.mutate(newGoalTitle.trim());
+                  setNewGoalTitle("");
+                }
+              }}
             >
               {createGoal.isPending ? "…" : "Add"}
             </Button>
@@ -212,10 +197,9 @@ export default function IntelligencePage() {
 
           <ScrollArea className="h-[min(40vh,320px)]">
             <div className="min-w-[480px]">
-              <div className="pc-table-header grid-cols-[1fr_100px_120px_80px]">
+              <div className="pc-table-header grid-cols-[1fr_100px_80px]">
                 <span>Title</span>
                 <span>Status</span>
-                <span>Assignee</span>
                 <span>Action</span>
               </div>
               {goalsLoading
@@ -228,22 +212,22 @@ export default function IntelligencePage() {
                 : goals.length === 0
                   ? <p className="px-4 py-6 text-sm text-muted-foreground">No goals yet. Create one above.</p>
                   : goals.map((g) => (
-                      <div key={g.id} className="pc-table-row grid grid-cols-[1fr_100px_120px_80px] gap-2">
+                      <div key={g.id} className="pc-table-row grid grid-cols-[1fr_100px_80px] gap-2 items-center">
                         <span className="truncate text-xs text-foreground">{g.title}</span>
                         <span>
-                          <Badge variant={statusBadgeVariant(g.status)} className="text-[10px]">
+                          <Badge variant={statusVariant(g.status)} className="font-mono text-[10px]">
                             {g.status}
                           </Badge>
                         </span>
-                        <span className="truncate font-mono text-[11px] text-muted-foreground">
-                          {g.assignee_type}{g.assignee_id ? `:${g.assignee_id.slice(0, 6)}` : ""}
-                        </span>
                         <span>
-                          {g.status !== "done" && g.status !== "cancelled" ? (
-                            <CompleteGoalButton
-                              goalId={g.id}
-                              onDone={() => qc.invalidateQueries({ queryKey: ["paperclip"] })}
-                            />
+                          {g.status !== "done" && g.status !== "completed" && g.status !== "cancelled" ? (
+                            <button
+                              className="rounded border border-admin-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground hover:bg-white/5 hover:text-foreground disabled:opacity-40"
+                              disabled={patchGoal.isPending}
+                              onClick={() => patchGoal.mutate({ goalId: g.id, status: "done" })}
+                            >
+                              {patchGoal.isPending ? "…" : "Done"}
+                            </button>
                           ) : null}
                         </span>
                       </div>
@@ -254,36 +238,40 @@ export default function IntelligencePage() {
       </Card>
 
       <div className="grid gap-4 md:grid-cols-2">
-        {/* Capabilities */}
+        {/* Capabilities — derived from agents */}
         <Card className="pc-panel border-admin-border">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Capabilities</CardTitle>
-            <CardDescription>Atomic primitives with reliability + health scoring</CardDescription>
+            <CardDescription>Atomic primitives — parsed from agent capability declarations</CardDescription>
           </CardHeader>
           <CardContent className="p-0">
             <ScrollArea className="h-[min(40vh,280px)]">
-              <div className="min-w-[340px]">
-                <div className="pc-table-header grid-cols-[1fr_80px_60px]">
-                  <span>Name</span>
-                  <span>Domain</span>
-                  <span>Health</span>
+              <div className="min-w-[300px]">
+                <div className="pc-table-header grid-cols-[1fr_100px]">
+                  <span>Capability</span>
+                  <span>Owner agent</span>
                 </div>
-                {capsLoading
+                {agentsLoading
                   ? Array.from({ length: 6 }).map((_, i) => (
                       <div key={i} className="flex gap-2 border-b border-admin-border px-4 py-3">
                         <Skeleton className="h-4 flex-1" />
                         <Skeleton className="h-4 w-16" />
                       </div>
                     ))
-                  : capabilities.length === 0
-                    ? <p className="px-4 py-6 text-sm text-muted-foreground">No capabilities registered.</p>
-                    : capabilities.map((c) => (
-                        <div key={c.id} className="pc-table-row grid grid-cols-[1fr_80px_60px] gap-2">
-                          <span className="truncate text-xs text-foreground">{c.name}</span>
-                          <span className="truncate font-mono text-[11px] text-muted-foreground">{c.domain}</span>
-                          <span className={cn("font-mono text-xs tabular-nums", healthColor(c.health_score))}>
-                            {Math.round(c.health_score * 100)}%
+                  : capabilityEntries.length === 0
+                    ? (
+                        <p className="px-4 py-6 text-sm text-muted-foreground">
+                          No capabilities registered.
+                          <br />
+                          <span className="text-[11px]">
+                            Set agent capability fields in Agents → Edit.
                           </span>
+                        </p>
+                      )
+                    : capabilityEntries.map((c, i) => (
+                        <div key={i} className="pc-table-row grid grid-cols-[1fr_100px] gap-2 items-center">
+                          <span className="truncate font-mono text-[11px] text-foreground">{c.capability}</span>
+                          <span className="truncate font-mono text-[10px] text-admin-muted">{c.agent}</span>
                         </div>
                       ))}
               </div>
@@ -291,36 +279,36 @@ export default function IntelligencePage() {
           </CardContent>
         </Card>
 
-        {/* DRI Registry */}
+        {/* DRI Registry — agents by role */}
         <Card className="pc-panel border-admin-border">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">DRI Registry</CardTitle>
-            <CardDescription>Domain owners with explicit authority scope</CardDescription>
+            <CardDescription>Agents as domain owners — role defines authority scope</CardDescription>
           </CardHeader>
           <CardContent className="p-0">
             <ScrollArea className="h-[min(40vh,280px)]">
-              <div className="min-w-[340px]">
+              <div className="min-w-[300px]">
                 <div className="pc-table-header grid-cols-[1fr_1fr_80px]">
                   <span>Name</span>
-                  <span>Domain</span>
-                  <span>Authority</span>
+                  <span>Role</span>
+                  <span>Status</span>
                 </div>
-                {drisLoading
+                {agentsLoading
                   ? Array.from({ length: 4 }).map((_, i) => (
                       <div key={i} className="flex gap-2 border-b border-admin-border px-4 py-3">
                         <Skeleton className="h-4 flex-1" />
                         <Skeleton className="h-4 w-24" />
                       </div>
                     ))
-                  : dris.length === 0
-                    ? <p className="px-4 py-6 text-sm text-muted-foreground">No DRIs registered.</p>
-                    : dris.map((d) => (
-                        <div key={d.id} className="pc-table-row grid grid-cols-[1fr_1fr_80px] gap-2">
-                          <span className="truncate text-xs text-foreground">{d.name}</span>
-                          <span className="truncate font-mono text-[11px] text-muted-foreground">{d.domain}</span>
-                          <span className="font-mono text-[11px] text-muted-foreground">
-                            {d.authority_scope.length} perms
-                          </span>
+                  : driEntries.length === 0
+                    ? <p className="px-4 py-6 text-sm text-muted-foreground">No agents in roster.</p>
+                    : driEntries.map((a) => (
+                        <div key={a.id} className="pc-table-row grid grid-cols-[1fr_1fr_80px] gap-2 items-center">
+                          <span className="truncate font-mono text-[11px] text-primary">{a.name}</span>
+                          <span className="truncate text-xs text-muted-foreground">{a.role}</span>
+                          <Badge variant="outline" className="w-fit font-mono text-[9px] uppercase border-admin-border">
+                            {a.status}
+                          </Badge>
                         </div>
                       ))}
               </div>
@@ -328,80 +316,6 @@ export default function IntelligencePage() {
           </CardContent>
         </Card>
       </div>
-
-      {/* Signal emitter */}
-      <Card className="pc-panel border-admin-border">
-        <CardHeader className="pb-2">
-          <CardTitle className="text-base">Emit Signal</CardTitle>
-          <CardDescription>
-            Inject a signal into the Intelligence Layer — triggers composition engine on next tick (every 60 s)
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="flex flex-wrap gap-2">
-            <select
-              className="h-8 rounded-md border border-admin-border bg-black/20 px-2 font-mono text-xs text-foreground"
-              value={sigType}
-              onChange={(e) => setSigType(e.target.value)}
-            >
-              {[
-                "ExternalSignal",
-                "CapabilityDegraded",
-                "GoalStale",
-                "BudgetOverrun",
-                "CompositionFailed",
-                "MissingCapability",
-                "CoherenceDrop",
-                "AgentAnomaly",
-                "Custom",
-              ].map((t) => (
-                <option key={t} value={t}>{t}</option>
-              ))}
-            </select>
-            <Input
-              className="h-8 w-64 border-admin-border bg-black/20 font-mono text-xs"
-              placeholder="Optional payload…"
-              value={sigPayload}
-              onChange={(e) => setSigPayload(e.target.value)}
-            />
-            <Button
-              size="sm"
-              variant="outline"
-              className="border-admin-border text-xs"
-              disabled={emitSignal.isPending}
-              onClick={() => emitSignal.mutate()}
-            >
-              {emitSignal.isPending ? "Emitting…" : "Emit"}
-            </Button>
-            {emitSignal.isSuccess ? (
-              <span className="self-center text-xs text-emerald-400">Signal queued ✓</span>
-            ) : null}
-            {emitSignal.isError ? (
-              <span className="self-center text-xs text-destructive">
-                {emitSignal.error instanceof Error ? emitSignal.error.message : "Error"}
-              </span>
-            ) : null}
-          </div>
-        </CardContent>
-      </Card>
     </div>
-  );
-}
-
-// ── Inline complete button ─────────────────────────────────────────────────
-
-function CompleteGoalButton({ goalId, onDone }: { goalId: string; onDone: () => void }) {
-  const mut = useMutation({
-    mutationFn: () => postJson(`goals/${goalId}/complete`, {}),
-    onSuccess: onDone,
-  });
-  return (
-    <button
-      className="rounded border border-admin-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground hover:bg-white/5 hover:text-foreground disabled:opacity-40"
-      disabled={mut.isPending}
-      onClick={() => mut.mutate()}
-    >
-      {mut.isPending ? "…" : "Done"}
-    </button>
   );
 }

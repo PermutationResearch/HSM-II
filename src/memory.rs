@@ -56,6 +56,140 @@ pub enum MemoryNetwork {
     Belief,
 }
 
+// ── Query Intent ──────────────────────────────────────────────────────
+
+/// Cheap intent classifier: shapes which MemoryNetwork types float to the
+/// top of the RRF ranked list before anything is shown to the model.
+#[derive(Clone, Debug, PartialEq)]
+pub enum QueryIntent {
+    /// "do we believe / what's our current view / has that changed"
+    Belief,
+    /// "when / before / after / last week / on Tuesday"
+    Temporal,
+    /// "who is / what is / tell me about <entity>"
+    Entity,
+    /// "what happened / what occurred / session / event / log"
+    Experience,
+    /// Catch-all — no strong signal
+    General,
+}
+
+/// Classify a query string into a QueryIntent in O(n) over the query tokens.
+pub fn classify_query_intent(query: &str) -> QueryIntent {
+    let q = query.to_lowercase();
+
+    // Belief / revision signals
+    if q.contains("believe")
+        || q.contains("belief")
+        || q.contains("think")
+        || q.contains("opinion")
+        || q.contains("changed")
+        || q.contains("revised")
+        || q.contains("contradict")
+        || q.contains("current view")
+        || q.contains("still true")
+    {
+        return QueryIntent::Belief;
+    }
+
+    // Temporal signals
+    if q.contains("when")
+        || q.contains("before")
+        || q.contains("after")
+        || q.contains("last week")
+        || q.contains("yesterday")
+        || q.contains("monday")
+        || q.contains("tuesday")
+        || q.contains("wednesday")
+        || q.contains("thursday")
+        || q.contains("friday")
+        || q.contains("saturday")
+        || q.contains("sunday")
+        || q.contains("at ")
+        || q.contains("on ")
+        || q.contains("during")
+        || q.contains("since")
+    {
+        return QueryIntent::Temporal;
+    }
+
+    // Experience / event signals
+    if q.contains("happened")
+        || q.contains("occurred")
+        || q.contains("session")
+        || q.contains("event")
+        || q.contains("log")
+        || q.contains("run")
+        || q.contains("did ")
+        || q.contains("outcome")
+        || q.contains("result")
+        || q.contains("last time")
+    {
+        return QueryIntent::Experience;
+    }
+
+    // Entity / identity signals
+    if q.starts_with("who ")
+        || q.starts_with("what is ")
+        || q.starts_with("who is ")
+        || q.starts_with("tell me about ")
+        || q.contains("profile")
+        || q.contains("summary of")
+        || q.contains("describe ")
+    {
+        return QueryIntent::Entity;
+    }
+
+    QueryIntent::General
+}
+
+/// Per-network typed-relevance score given a query intent.
+/// Returns a value in [0, 1.5] — higher means this network type fits the intent.
+/// Entity overlap between the query and the stored entry adds up to +0.5.
+fn typed_network_score(
+    network: &MemoryNetwork,
+    intent: &QueryIntent,
+    entry_entities: &[String],
+    query_entities: &[String],
+) -> f64 {
+    let base = match (intent, network) {
+        (QueryIntent::Belief, MemoryNetwork::Belief) => 1.0,
+        (QueryIntent::Belief, MemoryNetwork::WorldFact) => 0.4,
+        (QueryIntent::Belief, _) => 0.1,
+
+        (QueryIntent::Temporal, MemoryNetwork::Experience) => 1.0,
+        (QueryIntent::Temporal, MemoryNetwork::WorldFact) => 0.3,
+        (QueryIntent::Temporal, _) => 0.1,
+
+        (QueryIntent::Experience, MemoryNetwork::Experience) => 1.0,
+        (QueryIntent::Experience, MemoryNetwork::WorldFact) => 0.3,
+        (QueryIntent::Experience, _) => 0.1,
+
+        (QueryIntent::Entity, MemoryNetwork::EntitySummary) => 1.0,
+        (QueryIntent::Entity, MemoryNetwork::WorldFact) => 0.5,
+        (QueryIntent::Entity, _) => 0.2,
+
+        // General: slight preference for higher-importance network types
+        (QueryIntent::General, MemoryNetwork::Belief) => 0.6,
+        (QueryIntent::General, MemoryNetwork::WorldFact) => 0.5,
+        (QueryIntent::General, MemoryNetwork::EntitySummary) => 0.4,
+        (QueryIntent::General, MemoryNetwork::Experience) => 0.4,
+    };
+
+    // Entity overlap bonus (up to +0.5)
+    let overlap = query_entities
+        .iter()
+        .filter(|qe| {
+            entry_entities
+                .iter()
+                .any(|ee| ee.to_lowercase().contains(qe.to_lowercase().as_str()))
+        })
+        .count();
+    let entity_bonus = (overlap as f64 * 0.25).min(0.5);
+
+    base + entity_bonus
+}
+
 // ── Recall Result ─────────────────────────────────────────────────────
 
 #[derive(Clone, Debug)]
@@ -71,6 +205,7 @@ pub struct StrategyScores {
     pub keyword: f64,
     pub graph: f64,
     pub temporal: f64,
+    pub typed: f64,
     pub fused: f64,
 }
 
@@ -339,12 +474,17 @@ impl HybridMemory {
         // Strategy 4: Temporal (recency-weighted)
         let temporal_results = self.recall_temporal(current_tick, k * 3);
 
-        // Reciprocal Rank Fusion
+        // Strategy 5: Typed-relevance (query intent × MemoryNetwork + entity overlap)
+        let intent = classify_query_intent(query);
+        let typed_results = self.recall_typed(&intent, &entities, k * 3);
+
+        // Reciprocal Rank Fusion (5-channel)
         let fused = self.reciprocal_rank_fusion(
             &semantic_results,
             &keyword_results,
             &graph_results,
             &temporal_results,
+            &typed_results,
             k,
         );
 
@@ -595,6 +735,29 @@ impl HybridMemory {
         results.into_iter().take(k).collect()
     }
 
+    /// Typed-relevance recall — score each entry by how well its MemoryNetwork
+    /// type matches the query intent, boosted by entity overlap.
+    fn recall_typed(
+        &self,
+        intent: &QueryIntent,
+        query_entities: &[String],
+        k: usize,
+    ) -> Vec<(usize, f64)> {
+        let mut scored: Vec<(usize, f64)> = self
+            .entries
+            .iter()
+            .map(|entry| {
+                let score =
+                    typed_network_score(&entry.network, intent, &entry.entities, query_entities);
+                (entry.id, score)
+            })
+            .filter(|(_, s)| *s > 0.0)
+            .collect();
+
+        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        scored.into_iter().take(k).collect()
+    }
+
     /// Temporal recall — recent memories weighted higher
     fn recall_temporal(&self, current_tick: u64, k: usize) -> Vec<(usize, f64)> {
         let mut scored: Vec<(usize, f64)> = self
@@ -613,46 +776,53 @@ impl HybridMemory {
         scored.into_iter().take(k).collect()
     }
 
-    /// Reciprocal Rank Fusion: score = Σ 1/(k + rank_i) across strategies
+    /// Reciprocal Rank Fusion: score = Σ w_i/(k + rank_i) across all strategies
     fn reciprocal_rank_fusion(
         &self,
         semantic: &[(usize, f64)],
         keyword: &[(usize, f64)],
         graph: &[(usize, f64)],
         temporal: &[(usize, f64)],
+        typed: &[(usize, f64)],
         k: usize,
     ) -> Vec<RecallResult> {
         let rrf_k = 60.0; // standard RRF constant
 
-        let mut fused_scores: HashMap<usize, (f64, f64, f64, f64, f64)> = HashMap::new();
+        // (sem, kw, gr, temp, typed, fused)
+        let mut fused_scores: HashMap<usize, (f64, f64, f64, f64, f64, f64)> = HashMap::new();
 
-        // Weight each strategy
-        let weights = [1.0, 0.7, 0.8, 0.5]; // semantic, keyword, graph, temporal
+        // Weights: semantic, keyword, graph, temporal, typed
+        let weights = [1.0_f64, 0.7, 0.8, 0.5, 0.9];
 
         for (rank, (id, score)) in semantic.iter().enumerate() {
-            let entry = fused_scores.entry(*id).or_insert((0.0, 0.0, 0.0, 0.0, 0.0));
-            entry.0 = *score;
-            entry.4 += weights[0] / (rrf_k + rank as f64 + 1.0);
+            let e = fused_scores.entry(*id).or_insert((0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+            e.0 = *score;
+            e.5 += weights[0] / (rrf_k + rank as f64 + 1.0);
         }
         for (rank, (id, score)) in keyword.iter().enumerate() {
-            let entry = fused_scores.entry(*id).or_insert((0.0, 0.0, 0.0, 0.0, 0.0));
-            entry.1 = *score;
-            entry.4 += weights[1] / (rrf_k + rank as f64 + 1.0);
+            let e = fused_scores.entry(*id).or_insert((0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+            e.1 = *score;
+            e.5 += weights[1] / (rrf_k + rank as f64 + 1.0);
         }
         for (rank, (id, score)) in graph.iter().enumerate() {
-            let entry = fused_scores.entry(*id).or_insert((0.0, 0.0, 0.0, 0.0, 0.0));
-            entry.2 = *score;
-            entry.4 += weights[2] / (rrf_k + rank as f64 + 1.0);
+            let e = fused_scores.entry(*id).or_insert((0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+            e.2 = *score;
+            e.5 += weights[2] / (rrf_k + rank as f64 + 1.0);
         }
         for (rank, (id, score)) in temporal.iter().enumerate() {
-            let entry = fused_scores.entry(*id).or_insert((0.0, 0.0, 0.0, 0.0, 0.0));
-            entry.3 = *score;
-            entry.4 += weights[3] / (rrf_k + rank as f64 + 1.0);
+            let e = fused_scores.entry(*id).or_insert((0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+            e.3 = *score;
+            e.5 += weights[3] / (rrf_k + rank as f64 + 1.0);
+        }
+        for (rank, (id, score)) in typed.iter().enumerate() {
+            let e = fused_scores.entry(*id).or_insert((0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+            e.4 = *score;
+            e.5 += weights[4] / (rrf_k + rank as f64 + 1.0);
         }
 
         let mut results: Vec<RecallResult> = fused_scores
             .into_iter()
-            .filter_map(|(id, (sem, kw, gr, temp, fused))| {
+            .filter_map(|(id, (sem, kw, gr, temp, typ, fused))| {
                 self.entries
                     .iter()
                     .find(|e| e.id == id)
@@ -664,6 +834,7 @@ impl HybridMemory {
                             keyword: kw,
                             graph: gr,
                             temporal: temp,
+                            typed: typ,
                             fused,
                         },
                     })

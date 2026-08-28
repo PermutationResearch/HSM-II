@@ -175,6 +175,7 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/tasks/queue",
             get(list_task_queue),
         )
+        .route("/api/company/tasks/:task_id", patch(patch_task))
         .route("/api/company/tasks/:task_id/sla", patch(patch_task_sla))
         .route(
             "/api/company/tasks/:task_id/decision",
@@ -1712,6 +1713,7 @@ struct TaskRow {
     title: String,
     specification: Option<String>,
     state: String,
+    task_kind: String,
     owner_persona: Option<String>,
     parent_task_id: Option<Uuid>,
     spawned_by_rule_id: Option<Uuid>,
@@ -1720,6 +1722,9 @@ struct TaskRow {
     priority: i32,
     display_number: i32,
     created_at: String,
+    reviewer_persona: Option<String>,
+    approver_persona: Option<String>,
+    review_state: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -1941,7 +1946,7 @@ async fn list_tasks(
     };
     let rows = sqlx::query_as::<_, TaskRow>(
         r#"SELECT id, company_id, primary_goal_id, goal_ancestry, title, specification, state,
-                  owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, created_at::text
+                  task_kind, owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, created_at::text, reviewer_persona, approver_persona, review_state
            FROM tasks WHERE company_id = $1 ORDER BY priority DESC, created_at"#,
     )
     .bind(company_id)
@@ -1998,6 +2003,8 @@ struct CreateTaskBody {
     #[serde(default)]
     specification: Option<String>,
     #[serde(default)]
+    task_kind: Option<String>,
+    #[serde(default)]
     primary_goal_id: Option<Uuid>,
     #[serde(default)]
     owner_persona: Option<String>,
@@ -2005,6 +2012,10 @@ struct CreateTaskBody {
     parent_task_id: Option<Uuid>,
     #[serde(default)]
     spawned_by_rule_id: Option<Uuid>,
+    #[serde(default)]
+    reviewer_persona: Option<String>,
+    #[serde(default)]
+    approver_persona: Option<String>,
 }
 
 async fn compute_goal_ancestry(
@@ -2131,21 +2142,30 @@ async fn create_task(
                 Json(json!({ "error": e.to_string() })),
             )
         })?;
+    let kind = body
+        .task_kind
+        .as_deref()
+        .filter(|k| *k == "plan")
+        .unwrap_or("task")
+        .to_string();
     let row = sqlx::query_as::<_, TaskRow>(
-        r#"INSERT INTO tasks (company_id, primary_goal_id, goal_ancestry, title, specification, owner_persona, parent_task_id, spawned_by_rule_id, display_number)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        r#"INSERT INTO tasks (company_id, primary_goal_id, goal_ancestry, title, specification, task_kind, owner_persona, parent_task_id, spawned_by_rule_id, display_number, reviewer_persona, approver_persona)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
            RETURNING id, company_id, primary_goal_id, goal_ancestry, title, specification, state,
-                     owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, created_at::text"#,
+                     task_kind, owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, created_at::text, reviewer_persona, approver_persona, review_state"#,
     )
     .bind(company_id)
     .bind(&body.primary_goal_id)
     .bind(SqlxJson(ancestry_json))
     .bind(&title)
     .bind(&body.specification)
+    .bind(&kind)
     .bind(&body.owner_persona)
     .bind(&body.parent_task_id)
     .bind(&body.spawned_by_rule_id)
     .bind(display_n)
+    .bind(&body.reviewer_persona)
+    .bind(&body.approver_persona)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
@@ -2161,6 +2181,103 @@ async fn create_task(
         )
     })?;
     Ok((StatusCode::CREATED, Json(json!({ "task": row }))))
+}
+
+#[derive(Deserialize, Default)]
+struct PatchTaskBody {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    specification: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    owner_persona: Option<String>,
+    #[serde(default)]
+    reviewer_persona: Option<String>,
+    #[serde(default)]
+    approver_persona: Option<String>,
+    #[serde(default)]
+    review_state: Option<String>,
+    #[serde(default)]
+    parent_task_id: Option<Uuid>,
+}
+
+async fn patch_task(
+    State(st): State<ConsoleState>,
+    Path(task_id): Path<Uuid>,
+    Json(body): Json<PatchTaskBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+
+    // Enforce review chain: if trying to set state=done/closed, check review_state
+    if let Some(ref new_state) = body.state {
+        if new_state == "done" || new_state == "closed" {
+            let row: Option<(Option<String>, Option<String>, String)> = sqlx::query_as(
+                "SELECT reviewer_persona, approver_persona, review_state FROM tasks WHERE id = $1",
+            )
+            .bind(task_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+
+            if let Some((reviewer, approver, review_state)) = row {
+                let effective_review_state = body.review_state.as_deref().unwrap_or(&review_state);
+                if approver.is_some() && effective_review_state != "approved" {
+                    return Err((
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(json!({ "error": "task requires approval before closing" })),
+                    ));
+                }
+                if reviewer.is_some() && approver.is_none()
+                    && effective_review_state != "reviewed"
+                    && effective_review_state != "approved"
+                {
+                    return Err((
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(json!({ "error": "task requires review before closing" })),
+                    ));
+                }
+            }
+        }
+    }
+
+    let row = sqlx::query_as::<_, TaskRow>(
+        r#"UPDATE tasks SET
+            title = COALESCE($2, title),
+            specification = COALESCE($3, specification),
+            state = COALESCE($4, state),
+            owner_persona = COALESCE($5, owner_persona),
+            reviewer_persona = COALESCE($6, reviewer_persona),
+            approver_persona = COALESCE($7, approver_persona),
+            review_state = COALESCE($8, review_state),
+            parent_task_id = COALESCE($9, parent_task_id),
+            updated_at = NOW()
+           WHERE id = $1
+           RETURNING id, company_id, primary_goal_id, goal_ancestry, title, specification, state,
+                     task_kind, owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by,
+                     checked_out_until, priority, display_number, created_at::text,
+                     reviewer_persona, approver_persona, review_state"#,
+    )
+    .bind(task_id)
+    .bind(body.title.as_deref())
+    .bind(body.specification.as_deref())
+    .bind(body.state.as_deref())
+    .bind(body.owner_persona.as_deref())
+    .bind(body.reviewer_persona.as_deref())
+    .bind(body.approver_persona.as_deref())
+    .bind(body.review_state.as_deref())
+    .bind(body.parent_task_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+
+    let Some(task) = row else {
+        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "task not found" }))));
+    };
+    Ok(Json(json!({ "task": task })))
 }
 
 #[derive(Deserialize, Default)]
@@ -2390,7 +2507,7 @@ async fn post_task_decision(
             updated_at = NOW()
            WHERE id = $1
            RETURNING id, company_id, primary_goal_id, goal_ancestry, title, specification, state,
-                     owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, created_at::text"#,
+                     task_kind, owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, created_at::text, reviewer_persona, approver_persona, review_state"#,
     )
     .bind(task_id)
     .bind(next_state)
@@ -2502,7 +2619,7 @@ async fn checkout_task(
            WHERE id = $3
              AND (checked_out_by IS NULL OR checked_out_until < NOW())
            RETURNING id, company_id, primary_goal_id, goal_ancestry, title, specification, state,
-                     owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, created_at::text"#,
+                     task_kind, owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, created_at::text, reviewer_persona, approver_persona, review_state"#,
     )
     .bind(&agent)
     .bind(body.ttl_sec)
@@ -2601,7 +2718,7 @@ async fn release_task(
             updated_at = NOW()
            WHERE id = $1
            RETURNING id, company_id, primary_goal_id, goal_ancestry, title, specification, state,
-                     owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, created_at::text"#,
+                     task_kind, owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, created_at::text, reviewer_persona, approver_persona, review_state"#,
     )
     .bind(task_id)
     .fetch_optional(pool)
@@ -2769,7 +2886,7 @@ async fn spawn_subagent_tasks(
         return Err(no_db());
     };
     let parent = sqlx::query_as::<_, TaskRow>(
-        r#"SELECT id, company_id, primary_goal_id, goal_ancestry, title, specification, state, owner_persona,
+        r#"SELECT id, company_id, primary_goal_id, goal_ancestry, title, specification, state, task_kind, owner_persona,
                   parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, created_at::text
            FROM tasks WHERE id = $1 AND company_id = $2"#,
     )
@@ -2886,8 +3003,8 @@ async fn spawn_subagent_tasks(
                 r#"INSERT INTO tasks
                    (company_id, primary_goal_id, goal_ancestry, title, specification, state, owner_persona, parent_task_id, spawned_by_rule_id, priority, display_number)
                    VALUES ($1,$2,$3,$4,$5,'open',$6,$7,$8,$9,$10)
-                   RETURNING id, company_id, primary_goal_id, goal_ancestry, title, specification, state, owner_persona,
-                             parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, created_at::text"#,
+                   RETURNING id, company_id, primary_goal_id, goal_ancestry, title, specification, state,
+                             task_kind, owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, created_at::text, reviewer_persona, approver_persona, review_state"#,
             )
             .bind(company_id)
             .bind(parent.primary_goal_id)

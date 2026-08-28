@@ -29,6 +29,8 @@ export type HsmTaskRow = {
   company_id?: string;
   title: string;
   state: string;
+  /** "task" (default) or "plan" — plan tasks show a Build button when approved */
+  task_kind?: string;
   specification?: string | null;
   owner_persona?: string | null;
   checked_out_by?: string | null;
@@ -38,6 +40,11 @@ export type HsmTaskRow = {
   decision_mode?: string;
   due_at?: string | null;
   run?: HsmTaskRun | null;
+  created_at?: string | null;
+  reviewer_persona?: string | null;
+  approver_persona?: string | null;
+  review_state?: string;
+  parent_task_id?: string | null;
 };
 
 export type HsmCompanyAgentRow = {
@@ -49,6 +56,11 @@ export type HsmCompanyAgentRow = {
   status: string;
   budget_monthly_cents?: number | null;
   sort_order?: number;
+  briefing?: string | null;
+  capabilities?: string | null;
+  reports_to?: string | null;
+  adapter_type?: string | null;
+  adapter_config?: unknown;
 };
 
 /** `GET /api/company/companies/:id/spend/summary` */

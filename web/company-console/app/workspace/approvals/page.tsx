@@ -9,10 +9,15 @@ import { Skeleton } from "@/app/components/ui/skeleton";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { taskToPcIssue } from "@/app/lib/hsm-api-adapter";
 import type { HsmTaskRow } from "@/app/lib/hsm-api-types";
-import { useCompanyTasks } from "@/app/lib/hsm-queries";
+import { useCompanyTasks, usePatchTask } from "@/app/lib/hsm-queries";
 
-function needsApproval(task: HsmTaskRow): boolean {
+function needsAdminDecision(task: HsmTaskRow): boolean {
   return task.decision_mode === "admin_required";
+}
+
+function needsReviewAction(task: HsmTaskRow): boolean {
+  const rs = task.review_state ?? "none";
+  return rs === "pending_review" || rs === "pending_approval";
 }
 
 export default function WorkspaceApprovalsPage() {
@@ -21,11 +26,19 @@ export default function WorkspaceApprovalsPage() {
   const prefix = (company?.issue_key_prefix ?? "HSM").toUpperCase();
 
   const { data: tasks = [], isLoading, error } = useCompanyTasks(apiBase, companyId);
+  const patchTask = usePatchTask(apiBase, companyId);
 
-  const pending = tasks
-    .filter(needsApproval)
+  const adminTasks = tasks
+    .filter(needsAdminDecision)
     .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+
+  const reviewTasks = tasks
+    .filter(needsReviewAction)
+    .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+
+  const pending = adminTasks;
   const pcRows = pending.map((t) => ({ task: t, issue: taskToPcIssue(t, prefix) }));
+  const reviewRows = reviewTasks.map((t) => ({ task: t, issue: taskToPcIssue(t, prefix) }));
 
   if (!companyId) {
     return <p className="pc-page-desc">Select a company in the header.</p>;
@@ -53,6 +66,118 @@ export default function WorkspaceApprovalsPage() {
           queue or legacy console for task decisions.
         </p>
       </div>
+
+      {/* Review chain section */}
+      {(isLoading || reviewRows.length > 0) && (
+        <Card className="pc-panel border-admin-border">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Review chain</CardTitle>
+            <CardDescription>
+              {isLoading ? "Loading…" : `${reviewRows.length} task${reviewRows.length === 1 ? "" : "s"} pending review or approval`}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="p-0">
+            <ScrollArea className="h-[min(40vh,320px)]">
+              <div className="min-w-[760px]">
+                <div className="pc-table-header grid-cols-[120px_1fr_140px_180px]">
+                  <span>Key</span>
+                  <span>Title</span>
+                  <span>Review state</span>
+                  <span>Actions</span>
+                </div>
+                {isLoading
+                  ? Array.from({ length: 3 }).map((_, i) => (
+                      <div key={i} className="flex gap-2 border-b border-admin-border px-4 py-3">
+                        <Skeleton className="h-4 w-20" />
+                        <Skeleton className="h-4 flex-1" />
+                      </div>
+                    ))
+                  : reviewRows.map(({ task, issue }) => {
+                      const rs = task.review_state ?? "none";
+                      return (
+                        <div
+                          key={task.id}
+                          className="pc-table-row grid grid-cols-[120px_1fr_140px_180px] gap-2 items-center"
+                        >
+                          <span className="font-mono text-xs text-primary">{issue.identifier}</span>
+                          <button
+                            type="button"
+                            className="truncate text-left font-medium text-foreground hover:underline"
+                            onClick={() =>
+                              setPropertiesSelection({
+                                kind: "task",
+                                id: task.id,
+                                title: `${issue.identifier} · ${issue.title}`,
+                              })
+                            }
+                          >
+                            {issue.title}
+                          </button>
+                          <span>
+                            <Badge
+                              variant="outline"
+                              className={`font-mono text-[9px] ${rs === "pending_approval" ? "border-[#4A9E5C]/40 text-[#7EE787]" : "border-warn/50 text-warn"}`}
+                            >
+                              {rs.replace(/_/g, " ")}
+                            </Badge>
+                            {task.reviewer_persona && (
+                              <span className="ml-1 font-mono text-[9px] text-muted-foreground">
+                                {task.reviewer_persona}
+                              </span>
+                            )}
+                          </span>
+                          <span className="flex gap-1">
+                            {rs === "pending_review" && (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                className="font-mono text-[10px] text-primary border-primary/40"
+                                disabled={patchTask.isPending}
+                                onClick={() =>
+                                  patchTask.mutate({
+                                    taskId: task.id,
+                                    patch: {
+                                      review_state: task.approver_persona ? "pending_approval" : "reviewed",
+                                    },
+                                  })
+                                }
+                              >
+                                ✓ Mark Reviewed
+                              </Button>
+                            )}
+                            {rs === "pending_approval" && (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                className="font-mono text-[10px] text-[#7EE787] border-[#4A9E5C]/40"
+                                disabled={patchTask.isPending}
+                                onClick={() =>
+                                  patchTask.mutate({ taskId: task.id, patch: { review_state: "approved" } })
+                                }
+                              >
+                                ✓ Approve
+                              </Button>
+                            )}
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              className="font-mono text-[10px] text-destructive border-destructive/40"
+                              disabled={patchTask.isPending}
+                              onClick={() =>
+                                patchTask.mutate({ taskId: task.id, patch: { review_state: "rejected" } })
+                              }
+                            >
+                              ✗ Reject
+                            </Button>
+                          </span>
+                        </div>
+                      );
+                    })}
+              </div>
+            </ScrollArea>
+          </CardContent>
+        </Card>
+      )}
 
       <Card className="pc-panel border-admin-border">
         <CardHeader className="pb-2">

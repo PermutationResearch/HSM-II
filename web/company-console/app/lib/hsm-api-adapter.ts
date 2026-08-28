@@ -19,6 +19,15 @@ export type PcIssue = {
   assigneeId: string | null;
   priority: number;
   decisionMode?: string;
+  /** "task" (default) or "plan" */
+  taskKind?: string;
+  /** Full specification text — used by the Build button on approved plans */
+  specification?: string | null;
+  reviewerPersona?: string | null;
+  approverPersona?: string | null;
+  /** none | pending_review | reviewed | pending_approval | approved | rejected */
+  reviewState?: string;
+  parentTaskId?: string | null;
 };
 
 export type PcWorkforceAgent = {
@@ -51,6 +60,12 @@ export function taskToPcIssue(task: HsmTaskRow, issueKeyPrefix: string): PcIssue
     assigneeId: task.owner_persona ?? task.checked_out_by ?? null,
     priority: typeof task.priority === "number" ? task.priority : 0,
     decisionMode: task.decision_mode,
+    taskKind: task.task_kind ?? "task",
+    specification: task.specification,
+    reviewerPersona: task.reviewer_persona,
+    approverPersona: task.approver_persona,
+    reviewState: task.review_state ?? "none",
+    parentTaskId: task.parent_task_id,
   };
 }
 
