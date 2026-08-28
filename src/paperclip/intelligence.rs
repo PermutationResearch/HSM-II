@@ -88,6 +88,12 @@ pub enum SignalKind {
     AgentAnomaly { agent_ref: String, metric: String },
     /// Custom signal from a DRI or Player-Coach.
     Custom { label: String },
+    /// An agent explicitly recognized another agent for good work.
+    PeerRecognition {
+        from_agent_ref: String,
+        to_agent_ref: String,
+        run_id: String,
+    },
 }
 
 // ── CompositionResult ────────────────────────────────────────────────────────

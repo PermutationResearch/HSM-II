@@ -477,8 +477,13 @@ async fn main() -> anyhow::Result<()> {
                     "run_dir": root.display().to_string(),
                     "created_unix": manifest.created_unix,
                     "git_commit": manifest.git_commit,
+                    "suite": name,
                     "first_suite": name,
                     "keyword_delta": rep.improvement.keyword_score_delta,
+                    "avg_rubric_composite": rep.hsm.avg_rubric_composite,
+                    "avg_recall_score": rep.hsm.avg_recall_score,
+                    "rubric_pass_rate": rep.hsm.rubric_pass_rate,
+                    "avg_keyword_score": rep.hsm.avg_keyword_score,
                 });
                 append_runs_index(&idx_path, &line)?;
                 if let Ok(db) = std::env::var("HSM_RUNS_SQLITE") {

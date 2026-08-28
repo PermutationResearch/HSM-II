@@ -4,8 +4,10 @@
     {
       "name": "company-console",
       "runtimeExecutable": "bash",
-      "runtimeArgs": ["scripts/run-next-with-path.sh", "dev", "-p", "3050"],
-      "cwd": "web/company-console",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/cno/hyper-stigmergic-morphogenesisII/web/company-console && bash scripts/run-next-with-path.sh dev -H 127.0.0.1 -p 3050"
+      ],
       "port": 3050
     }
   ]

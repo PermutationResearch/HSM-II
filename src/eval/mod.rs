@@ -123,8 +123,8 @@ pub use proposer::{
 };
 pub use run_store::{
     clear_runs, hash_index_line, ingest_jsonl, insert_index_jsonl_line, open_run_store,
-    query_best_objective, query_by_harness, query_by_run_dir_contains, query_recent, rebuild_fts,
-    row_count, search_fts, sync_index_line_to_sqlite, RunRow,
+    query_best_for_suite, query_best_objective, query_by_harness, query_by_run_dir_contains,
+    query_recent, rebuild_fts, row_count, search_fts, sync_index_line_to_sqlite, RunRow,
 };
 pub use runner::{
     BaselineRunner, DomainMemoryProfile, HarnessPolicy, HsmRunner, HsmRunnerConfig,

@@ -7,6 +7,7 @@
 //! hsm_outer_loop propose --workspace . --db runs/runs.sqlite --out proposals/context.json
 //! hsm_outer_loop external-batch --spec config/external_suite.example.json
 //! hsm_outer_loop list-runs --index runs/runs_index.jsonl
+//! hsm_outer_loop regression-check --db runs/runs.sqlite --harness hsm-eval --suite memory --avg-rubric-composite 0.82 --run-dir runs/run_12345
 //! ```
 
 use std::path::PathBuf;
@@ -18,10 +19,10 @@ use serde::Serialize;
 use tracing_subscriber::EnvFilter;
 
 use hyper_stigmergy::eval::{
-    build_proposer_context, ingest_jsonl, open_run_store, query_best_objective, query_by_harness,
-    query_by_run_dir_contains, query_recent, rebuild_fts, run_external_batch_sync,
-    run_external_sync, search_fts, try_git_head, write_manifest, ArtifactPaths,
-    ExternalBenchmarkBatch, ExternalBenchmarkSpec, ProposerOptions, RunManifest,
+    build_proposer_context, ingest_jsonl, open_run_store, query_best_for_suite,
+    query_best_objective, query_by_harness, query_by_run_dir_contains, query_recent, rebuild_fts,
+    run_external_batch_sync, run_external_sync, search_fts, try_git_head, write_manifest,
+    ArtifactPaths, ExternalBenchmarkBatch, ExternalBenchmarkSpec, ProposerOptions, RunManifest,
 };
 
 #[derive(Parser)]
@@ -113,6 +114,51 @@ enum Commands {
         index: PathBuf,
         #[arg(long, default_value_t = 30)]
         limit: usize,
+    },
+    /// Compare the current run against the best prior run for the same harness+suite.
+    ///
+    /// Metrics are supplied directly via CLI flags — no file path needed.
+    /// This makes the gate harness-agnostic: hsm-eval, hsm_meta_harness, and any
+    /// future harness all emit the same four scalar metrics.
+    ///
+    /// Example (append to your CI script after the harness finishes):
+    ///   hsm_outer_loop regression-check \
+    ///     --harness hsm-eval --suite memory \
+    ///     --avg-rubric-composite 0.82 --avg-recall-score 0.74 \
+    ///     --rubric-pass-rate 0.90 --avg-keyword-score 0.68 \
+    ///     --run-dir runs/run_12345
+    ///
+    /// Exits non-zero if any supplied metric regresses beyond `--tolerance`.
+    RegressionCheck {
+        #[arg(long, default_value = "runs/runs.sqlite")]
+        db: PathBuf,
+        /// Harness name used to filter prior runs (e.g. "hsm-eval", "hsm_meta_harness").
+        #[arg(long)]
+        harness: String,
+        /// Suite name to filter prior runs (e.g. "memory", "tool", "council").
+        #[arg(long)]
+        suite: String,
+        /// Run directory of the current run — excluded from the prior-run search.
+        #[arg(long)]
+        run_dir: Option<PathBuf>,
+        /// Current avg_rubric_composite score (0.0–1.0) from the harness output.
+        #[arg(long)]
+        avg_rubric_composite: Option<f64>,
+        /// Current avg_recall_score (0.0–1.0).
+        #[arg(long)]
+        avg_recall_score: Option<f64>,
+        /// Current rubric_pass_rate (0.0–1.0).
+        #[arg(long)]
+        rubric_pass_rate: Option<f64>,
+        /// Current avg_keyword_score (0.0–1.0) — absolute, not delta vs baseline.
+        #[arg(long)]
+        avg_keyword_score: Option<f64>,
+        /// Allowed drop in any metric before failing (default: 0.03 = 3 percentage points).
+        #[arg(long, default_value_t = 0.03)]
+        tolerance: f64,
+        /// How many prior runs to search for the best reference point.
+        #[arg(long, default_value_t = 20)]
+        lookback: usize,
     },
 }
 
@@ -322,6 +368,117 @@ fn main() -> anyhow::Result<()> {
                 })?;
                 println!("{}", serde_json::to_string_pretty(&v)?);
                 println!("---");
+            }
+        }
+        Commands::RegressionCheck {
+            db,
+            harness,
+            suite,
+            run_dir,
+            avg_rubric_composite: cur_rubric,
+            avg_recall_score: cur_recall,
+            rubric_pass_rate: cur_pass_rate,
+            avg_keyword_score: cur_keyword,
+            tolerance,
+            lookback,
+        } => {
+            // ── 1. Bail early when no metrics were supplied at all ────────────
+            if cur_rubric.is_none() && cur_recall.is_none() && cur_pass_rate.is_none() && cur_keyword.is_none() {
+                anyhow::bail!(
+                    "regression-check: no metrics supplied. Pass at least one of \
+                     --avg-rubric-composite, --avg-recall-score, --rubric-pass-rate, \
+                     --avg-keyword-score."
+                );
+            }
+
+            // ── 2. Query best prior run for this harness+suite ────────────────
+            if !db.exists() {
+                println!("regression-check: no DB at {} — skipping (first run)", db.display());
+                return Ok(());
+            }
+            let conn = open_run_store(&db)?;
+            let exclude = run_dir.as_ref().map(|p| p.display().to_string());
+            let prior_runs = query_best_for_suite(
+                &conn,
+                &harness,
+                &suite,
+                exclude.as_deref(),
+                lookback,
+            )?;
+
+            let Some(prior) = prior_runs.first() else {
+                println!(
+                    "regression-check: no prior runs for harness={} suite={} — skipping (first run for this suite)",
+                    harness, suite
+                );
+                return Ok(());
+            };
+
+            // Prior metrics: prefer stored columns, fall back to raw_json for pre-schema rows.
+            let from_raw = |ptr: &str| -> Option<f64> {
+                serde_json::from_str::<serde_json::Value>(&prior.raw_json)
+                    .ok()
+                    .and_then(|v| v.pointer(ptr).and_then(|x| x.as_f64()))
+            };
+            let prior_rubric = prior.avg_rubric_composite.or_else(|| from_raw("/avg_rubric_composite"));
+            let prior_recall = prior.avg_recall_score.or_else(|| from_raw("/avg_recall_score"));
+            let prior_pass_rate = prior.rubric_pass_rate.or_else(|| from_raw("/rubric_pass_rate"));
+            // Bug 3 fix: use avg_keyword_score (absolute), never keyword_delta (delta vs baseline).
+            let prior_keyword = prior.avg_keyword_score.or_else(|| from_raw("/avg_keyword_score"));
+
+            // ── 3. Diff and report ────────────────────────────────────────────
+            println!(
+                "\nregression-check  harness={}  suite={}  tolerance={:.3}",
+                harness, suite, tolerance
+            );
+            if let Some(rd) = &run_dir {
+                println!("  current run : {}", rd.display());
+            }
+            println!(
+                "  prior best  : {}  (id={})",
+                prior.run_dir.as_deref().unwrap_or("?"),
+                prior.id
+            );
+            println!();
+
+            let mut regressions: Vec<String> = Vec::new();
+
+            let mut check = |name: &str, cur: Option<f64>, prev: Option<f64>| {
+                match (cur, prev) {
+                    (Some(c), Some(p)) => {
+                        let delta = c - p;
+                        let flag = if delta < -tolerance { " ❌ REGRESSION" } else { "" };
+                        println!(
+                            "  {:30} prior={:.4}  current={:.4}  Δ={:+.4}{}",
+                            name, p, c, delta, flag
+                        );
+                        if delta < -tolerance {
+                            regressions.push(format!(
+                                "{}: {:.4} → {:.4} (Δ{:+.4}, threshold -{:.3})",
+                                name, p, c, delta, tolerance
+                            ));
+                        }
+                    }
+                    (Some(c), None) => println!("  {:30} prior=n/a       current={:.4}", name, c),
+                    (None, Some(p)) => println!("  {:30} prior={:.4}  current=n/a", name, p),
+                    (None, None) => {} // metric not tracked this run; skip silently
+                }
+            };
+
+            check("avg_rubric_composite", cur_rubric, prior_rubric);
+            check("avg_recall_score", cur_recall, prior_recall);
+            check("rubric_pass_rate", cur_pass_rate, prior_pass_rate);
+            check("avg_keyword_score", cur_keyword, prior_keyword);
+
+            println!();
+            if regressions.is_empty() {
+                println!("  ✅ no regressions (tolerance={:.3})", tolerance);
+            } else {
+                eprintln!("  ❌ {} regression(s) detected:", regressions.len());
+                for r in &regressions {
+                    eprintln!("     - {}", r);
+                }
+                std::process::exit(1);
             }
         }
         Commands::SuggestArtifacts { label, parent } => {

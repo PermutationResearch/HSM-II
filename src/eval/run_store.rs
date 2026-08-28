@@ -26,6 +26,16 @@ pub struct RunRow {
     pub keyword_delta: Option<f64>,
     pub git_commit: Option<String>,
     pub raw_json: String,
+    /// HSM avg rubric composite (0.0–1.0) from the best candidate of this run.
+    pub avg_rubric_composite: Option<f64>,
+    /// HSM avg recall score (0.0–1.0) — absolute, not delta.
+    pub avg_recall_score: Option<f64>,
+    /// HSM rubric pass rate (0.0–1.0).
+    pub rubric_pass_rate: Option<f64>,
+    /// HSM avg keyword score (0.0–1.0) — absolute, not delta vs baseline.
+    pub avg_keyword_score: Option<f64>,
+    /// Suite names (comma-separated, from the index line).
+    pub suite: Option<String>,
 }
 
 pub fn open_run_store(db_path: &Path) -> anyhow::Result<Connection> {
@@ -71,6 +81,21 @@ fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
     )?;
     if !table_has_column(conn, "runs", "content_hash")? {
         conn.execute("ALTER TABLE runs ADD COLUMN content_hash TEXT", [])?;
+    }
+    if !table_has_column(conn, "runs", "avg_rubric_composite")? {
+        conn.execute("ALTER TABLE runs ADD COLUMN avg_rubric_composite REAL", [])?;
+    }
+    if !table_has_column(conn, "runs", "avg_recall_score")? {
+        conn.execute("ALTER TABLE runs ADD COLUMN avg_recall_score REAL", [])?;
+    }
+    if !table_has_column(conn, "runs", "rubric_pass_rate")? {
+        conn.execute("ALTER TABLE runs ADD COLUMN rubric_pass_rate REAL", [])?;
+    }
+    if !table_has_column(conn, "runs", "avg_keyword_score")? {
+        conn.execute("ALTER TABLE runs ADD COLUMN avg_keyword_score REAL", [])?;
+    }
+    if !table_has_column(conn, "runs", "suite")? {
+        conn.execute("ALTER TABLE runs ADD COLUMN suite TEXT", [])?;
     }
     conn.execute_batch(
         r#"
@@ -151,11 +176,33 @@ pub fn insert_index_jsonl_line(conn: &Connection, line: &str) -> anyhow::Result<
         .get("git_commit")
         .and_then(|x| x.as_str())
         .map(String::from);
+    let avg_rubric_composite = v.get("avg_rubric_composite").and_then(|x| x.as_f64());
+    let avg_recall_score = v.get("avg_recall_score").and_then(|x| x.as_f64());
+    let rubric_pass_rate = v.get("rubric_pass_rate").and_then(|x| x.as_f64());
+    let avg_keyword_score = v.get("avg_keyword_score").and_then(|x| x.as_f64());
+    // Accept either a string "suite" or an array "suites"; normalise to comma-joined string.
+    let suite = v
+        .get("suite")
+        .and_then(|x| x.as_str())
+        .map(String::from)
+        .or_else(|| {
+            v.get("suites").and_then(|x| x.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+        })
+        .or_else(|| {
+            v.get("first_suite")
+                .and_then(|x| x.as_str())
+                .map(String::from)
+        });
     let raw = line.to_string();
 
     conn.execute(
-        "INSERT OR IGNORE INTO runs (run_dir, created_unix, harness, best_candidate, objective_score, keyword_delta, git_commit, raw_json, content_hash)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT OR IGNORE INTO runs (run_dir, created_unix, harness, best_candidate, objective_score, keyword_delta, git_commit, raw_json, content_hash, avg_rubric_composite, avg_recall_score, rubric_pass_rate, avg_keyword_score, suite)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             run_dir,
             created_unix.map(|u| u as i64),
@@ -166,6 +213,11 @@ pub fn insert_index_jsonl_line(conn: &Connection, line: &str) -> anyhow::Result<
             git_commit,
             raw,
             hash,
+            avg_rubric_composite,
+            avg_recall_score,
+            rubric_pass_rate,
+            avg_keyword_score,
+            suite,
         ],
     )?;
     Ok(conn.changes() > 0)
@@ -239,12 +291,17 @@ fn map_run_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RunRow> {
         keyword_delta: r.get(6)?,
         git_commit: r.get(7)?,
         raw_json: r.get(8)?,
+        avg_rubric_composite: r.get(9)?,
+        avg_recall_score: r.get(10)?,
+        rubric_pass_rate: r.get(11)?,
+        avg_keyword_score: r.get(12)?,
+        suite: r.get(13)?,
     })
 }
 
 pub fn query_recent(conn: &Connection, limit: usize) -> anyhow::Result<Vec<RunRow>> {
     let mut stmt = conn.prepare(
-        "SELECT id, run_dir, created_unix, harness, best_candidate, objective_score, keyword_delta, git_commit, raw_json
+        "SELECT id, run_dir, created_unix, harness, best_candidate, objective_score, keyword_delta, git_commit, raw_json, avg_rubric_composite, avg_recall_score, rubric_pass_rate, avg_keyword_score, suite
          FROM runs ORDER BY id DESC LIMIT ?1",
     )?;
     let rows = stmt
@@ -259,7 +316,7 @@ pub fn query_by_harness(
     limit: usize,
 ) -> anyhow::Result<Vec<RunRow>> {
     let mut stmt = conn.prepare(
-        "SELECT id, run_dir, created_unix, harness, best_candidate, objective_score, keyword_delta, git_commit, raw_json
+        "SELECT id, run_dir, created_unix, harness, best_candidate, objective_score, keyword_delta, git_commit, raw_json, avg_rubric_composite, avg_recall_score, rubric_pass_rate, avg_keyword_score, suite
          FROM runs WHERE harness = ?1 ORDER BY id DESC LIMIT ?2",
     )?;
     let rows = stmt
@@ -274,7 +331,7 @@ pub fn query_best_objective(
     limit: usize,
 ) -> anyhow::Result<Vec<RunRow>> {
     let mut stmt = conn.prepare(
-        "SELECT id, run_dir, created_unix, harness, best_candidate, objective_score, keyword_delta, git_commit, raw_json
+        "SELECT id, run_dir, created_unix, harness, best_candidate, objective_score, keyword_delta, git_commit, raw_json, avg_rubric_composite, avg_recall_score, rubric_pass_rate, avg_keyword_score, suite
          FROM runs WHERE objective_score IS NOT NULL AND objective_score >= ?1
          ORDER BY objective_score DESC LIMIT ?2",
     )?;
@@ -291,7 +348,7 @@ pub fn query_by_run_dir_contains(
 ) -> anyhow::Result<Vec<RunRow>> {
     let pat = format!("%{}%", needle);
     let mut stmt = conn.prepare(
-        "SELECT id, run_dir, created_unix, harness, best_candidate, objective_score, keyword_delta, git_commit, raw_json
+        "SELECT id, run_dir, created_unix, harness, best_candidate, objective_score, keyword_delta, git_commit, raw_json, avg_rubric_composite, avg_recall_score, rubric_pass_rate, avg_keyword_score, suite
          FROM runs WHERE run_dir LIKE ?1 ORDER BY id DESC LIMIT ?2",
     )?;
     let rows = stmt
@@ -304,7 +361,7 @@ pub fn query_by_run_dir_contains(
 /// `query` uses FTS syntax (e.g. `meta AND harness`, `"phrase"`).
 pub fn search_fts(conn: &Connection, query: &str, limit: usize) -> anyhow::Result<Vec<RunRow>> {
     let mut stmt = conn.prepare(
-        "SELECT r.id, r.run_dir, r.created_unix, r.harness, r.best_candidate, r.objective_score, r.keyword_delta, r.git_commit, r.raw_json
+        "SELECT r.id, r.run_dir, r.created_unix, r.harness, r.best_candidate, r.objective_score, r.keyword_delta, r.git_commit, r.raw_json, r.avg_rubric_composite, r.avg_recall_score, r.rubric_pass_rate, r.avg_keyword_score, r.suite
          FROM runs_fts f
          INNER JOIN runs r ON r.id = f.rowid
          WHERE f.body MATCH ?1
@@ -313,6 +370,47 @@ pub fn search_fts(conn: &Connection, query: &str, limit: usize) -> anyhow::Resul
     )?;
     let rows = stmt
         .query_map(params![query, limit as i64], map_run_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Best prior run for a given harness+suite by `avg_rubric_composite`, excluding `exclude_run_dir`.
+///
+/// Matching strategy (most precise first):
+/// 1. `suite = ?` — exact match (populated since schema v2).
+/// 2. `suite LIKE '%<suite>%'` — substring match for comma-joined suite lists.
+/// 3. `raw_json LIKE '%<suite>%'` — fallback for pre-schema rows without the column.
+///
+/// Falls back to `objective_score` ordering if `avg_rubric_composite` is not stored.
+pub fn query_best_for_suite(
+    conn: &Connection,
+    harness: &str,
+    suite: &str,
+    exclude_run_dir: Option<&str>,
+    limit: usize,
+) -> anyhow::Result<Vec<RunRow>> {
+    let suite_pattern = format!("%{}%", suite);
+    let exclude = exclude_run_dir.unwrap_or("\x00__no_match__\x00");
+    // Prefer exact suite column match; fall back to substring when suite is NULL
+    // (old rows ingested before the column existed) or when it contains multiple values.
+    let mut stmt = conn.prepare(
+        "SELECT id, run_dir, created_unix, harness, best_candidate, objective_score, keyword_delta, git_commit, raw_json, avg_rubric_composite, avg_recall_score, rubric_pass_rate, avg_keyword_score, suite
+         FROM runs
+         WHERE harness = ?1
+           AND (
+               suite = ?2
+               OR (suite IS NOT NULL AND suite LIKE ?3)
+               OR (suite IS NULL AND raw_json LIKE ?3)
+           )
+           AND (run_dir IS NULL OR run_dir != ?4)
+         ORDER BY COALESCE(avg_rubric_composite, objective_score) DESC NULLS LAST
+         LIMIT ?5",
+    )?;
+    let rows = stmt
+        .query_map(
+            params![harness, suite, suite_pattern, exclude, limit as i64],
+            map_run_row,
+        )?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
 }

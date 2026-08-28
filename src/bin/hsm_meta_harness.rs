@@ -736,6 +736,10 @@ async fn run_search(cli: SearchArgs) -> anyhow::Result<()> {
                 "objective_ci95_lower": best.objective_ci95_lower,
                 "winner_eligible": best.winner_eligible,
                 "suites": suite_names,
+                "avg_rubric_composite": best.avg_rubric_composite,
+                "avg_recall_score": best.avg_recall_score,
+                "rubric_pass_rate": best.rubric_pass_rate,
+                "avg_keyword_score": best.avg_keyword_score,
             });
             append_runs_index(&idx_path, &line)?;
             if let Ok(db) = std::env::var("HSM_RUNS_SQLITE") {

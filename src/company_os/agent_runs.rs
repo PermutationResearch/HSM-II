@@ -68,6 +68,7 @@ struct FeedbackEventRow {
     body: String,
     created_at: String,
     spawned_task_id: Option<Uuid>,
+    target_company_agent_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -118,6 +119,9 @@ struct FeedbackBody {
     step_index: Option<i32>,
     #[serde(default)]
     step_external_id: Option<String>,
+    /// For kind=recognition: the agent being recognised.
+    #[serde(default)]
+    target_company_agent_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -151,7 +155,8 @@ fn normalize_feedback_kind(s: &str) -> Result<&'static str, &'static str> {
         "correction" => Ok("correction"),
         "blocker" => Ok("blocker"),
         "praise" => Ok("praise"),
-        _ => Err("kind must be comment|correction|blocker|praise"),
+        "recognition" => Ok("recognition"),
+        _ => Err("kind must be comment|correction|blocker|praise|recognition"),
     }
 }
 
@@ -533,9 +538,9 @@ async fn post_run_feedback(
 
     let row = sqlx::query_as::<_, FeedbackEventRow>(
         r#"INSERT INTO run_feedback_events
-           (run_id, company_id, step_index, step_external_id, actor, kind, body)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
-           RETURNING id, run_id, company_id, step_index, step_external_id, actor, kind, body, created_at::text, spawned_task_id"#,
+           (run_id, company_id, step_index, step_external_id, actor, kind, body, target_company_agent_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           RETURNING id, run_id, company_id, step_index, step_external_id, actor, kind, body, created_at::text, spawned_task_id, target_company_agent_id"#,
     )
     .bind(run_id)
     .bind(company_id)
@@ -550,6 +555,7 @@ async fn post_run_feedback(
     .bind(actor)
     .bind(&kind)
     .bind(text)
+    .bind(body.target_company_agent_id)
     .fetch_one(pool)
     .await
     .map_err(|e| {
@@ -585,6 +591,33 @@ async fn post_run_feedback(
                     meta: Some(&meta.0),
                     source: "feedback_blocker",
                 },
+            )
+            .await;
+        }
+    }
+
+    if kind == "recognition" {
+        if let Some(target_id) = body.target_company_agent_id {
+            // Resolve target agent name for the signal description.
+            let target_name: Option<String> = sqlx::query_scalar(
+                "SELECT name FROM company_agents WHERE id = $1 AND company_id = $2",
+            )
+            .bind(target_id)
+            .bind(company_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+
+            let target_id_str = target_id.to_string();
+            let to_ref = target_name.as_deref().unwrap_or(&target_id_str);
+            let _ = super::intelligence_signals::persist_peer_recognition(
+                pool,
+                company_id,
+                actor,
+                to_ref,
+                run_id,
+                text,
             )
             .await;
         }

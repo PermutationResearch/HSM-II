@@ -731,8 +731,9 @@ impl<P: HarnessPolicy> HsmRunner<P> {
         requires_recall: bool,
     ) -> (String, RankedContextResult, usize, usize, Option<String>) {
         let mut working_history = session_history.to_vec();
+        let base_turn_idx = working_history.len(); // approx — compacted messages are "before" current
         let session_compaction_applied =
-            self.maybe_compact_session_history(&mut working_history, session);
+            self.maybe_compact_session_history(&mut working_history, session, task_id, domain, base_turn_idx);
         let session_history_len = working_history.len();
         let ctx = self.build_ranked_context(user_prompt, domain, requires_recall, task_id);
         let best_skill = self.select_skill(domain);
@@ -1178,7 +1179,8 @@ impl<P: HarnessPolicy> HsmRunner<P> {
 
                 let session_compaction_applied = {
                     let h = session_history.entry(turn.session).or_default();
-                    self.maybe_compact_session_history(h, turn.session)
+                    let base = h.len();
+                    self.maybe_compact_session_history(h, turn.session, &task.id, &task.domain, base)
                 };
                 let session_history_len = session_history
                     .get(&turn.session)
@@ -1331,7 +1333,15 @@ impl<P: HarnessPolicy> HsmRunner<P> {
     }
 
     /// Snip-style in-session compaction: summarize and drop older turns, insert a `<compact_boundary>` user turn.
-    fn maybe_compact_session_history(&self, history: &mut Vec<Message>, session: u32) -> bool {
+    fn maybe_compact_session_history(
+        &mut self,
+        history: &mut Vec<Message>,
+        session: u32,
+        // Needed so drained messages are stored under the right task/domain key.
+        task_id: &str,
+        domain: &str,
+        base_turn_idx: usize,
+    ) -> bool {
         let cfg = self.cfg();
         if !cfg.session_compaction_enabled {
             return false;
@@ -1346,6 +1356,13 @@ impl<P: HarnessPolicy> HsmRunner<P> {
         }
         let split = history.len() - keep;
         let prefix: Vec<Message> = history.drain(..split).collect();
+
+        // ── DRAIN: persist compacted-away messages as beliefs before they disappear ──
+        // This bridges the structural compaction path to the semantic memory path.
+        // Without this, any detail that fell outside the tail window is permanently
+        // unreachable from future ranked-context retrieval.
+        self.drain_compacted_messages_to_beliefs(&prefix, task_id, domain, session, base_turn_idx);
+
         let summary = self.summarize_session(&prefix);
         let body = memory_snippet_one_line(&summary, 4000);
         let boundary = format!(
@@ -1354,6 +1371,59 @@ impl<P: HarnessPolicy> HsmRunner<P> {
         );
         history.insert(0, Message::user(boundary));
         true
+    }
+
+    /// Extract and persist beliefs from messages that are about to be dropped by session
+    /// compaction.  Only processes user messages (highest recall value); skips messages
+    /// that are already captured verbatim in a belief (dedup by prefix match).
+    fn drain_compacted_messages_to_beliefs(
+        &mut self,
+        messages: &[Message],
+        task_id: &str,
+        domain: &str,
+        session: u32,
+        base_turn_idx: usize,
+    ) {
+        let min_content_len = 15usize;
+        for (i, msg) in messages.iter().enumerate() {
+            // Assistant completions are recoverable from the summary; user facts are not.
+            // We store both, but with different confidence.
+            let content = msg.content.trim();
+            if content.len() < min_content_len {
+                continue;
+            }
+            // Skip if this content is already present verbatim in an existing belief.
+            // Use a 60-char prefix to avoid expensive full-string scans.
+            let dedup_key = &content[..content.len().min(60)];
+            if self.beliefs.iter().any(|b| {
+                b.source_task == task_id && b.content.contains(dedup_key)
+            }) {
+                continue;
+            }
+
+            let lower = content.to_lowercase();
+            let keywords = self.extract_keywords_from_text(&lower, 4, 12);
+            let excerpt = truncate(content, 280).to_string();
+            let confidence = match msg.role.as_str() {
+                "user" => 0.88,       // User facts: high value, slightly below live beliefs
+                _ => 0.72,            // Assistant turns: moderate, mostly reconstructable
+            };
+
+            self.push_belief(
+                format!("session={session} compaction_drain role={} turn={}: {}", msg.role, base_turn_idx + i, content),
+                confidence,
+                Some(domain.to_string()),
+                task_id.to_string(),
+                base_turn_idx + i,
+                keywords,
+                Some(excerpt.clone()),
+                vec![format!(
+                    "compaction_drain session={session} role={} message_index={}",
+                    msg.role, i
+                )],
+                msg.role == "user",
+            );
+        }
     }
 
     /// Rank beliefs and session summaries; build injected context block + trace metadata.

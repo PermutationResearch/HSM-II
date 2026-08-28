@@ -537,5 +537,55 @@ fn signal_kind_str(s: &Signal) -> &'static str {
         SignalKind::CoherenceDrop { .. } => "coherence_drop",
         SignalKind::AgentAnomaly { .. } => "agent_anomaly",
         SignalKind::Custom { .. } => "custom",
+        SignalKind::PeerRecognition { .. } => "peer_recognition",
     }
+}
+
+/// Persist a single peer-recognition signal directly (no `ProcessedSignal` wrapper needed).
+pub async fn persist_peer_recognition(
+    pool: &PgPool,
+    company_id: Uuid,
+    from_agent_ref: &str,
+    to_agent_ref: &str,
+    run_id: Uuid,
+    body: &str,
+) -> Result<(), sqlx::Error> {
+    use crate::paperclip::intelligence::SignalKind;
+    use std::collections::HashMap;
+    let signal = Signal {
+        id: format!("rec-{}", uuid::Uuid::new_v4()),
+        kind: SignalKind::PeerRecognition {
+            from_agent_ref: from_agent_ref.to_string(),
+            to_agent_ref: to_agent_ref.to_string(),
+            run_id: run_id.to_string(),
+        },
+        source: from_agent_ref.to_string(),
+        description: body.to_string(),
+        severity: 0.0,
+        timestamp: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        metadata: HashMap::new(),
+    };
+    let meta = SqlxJson(serde_json::json!({
+        "from_agent_ref": from_agent_ref,
+        "to_agent_ref": to_agent_ref,
+        "run_id": run_id.to_string(),
+    }));
+    sqlx::query(
+        r#"INSERT INTO intelligence_signals
+           (company_id, kind, source, description, severity, metadata,
+            composition_success, processed_at)
+           VALUES ($1, $2, $3, $4, $5, $6, true, now())"#,
+    )
+    .bind(company_id)
+    .bind(signal_kind_str(&signal))
+    .bind(&signal.source)
+    .bind(&signal.description)
+    .bind(signal.severity as f32)
+    .bind(meta)
+    .execute(pool)
+    .await?;
+    Ok(())
 }

@@ -90,19 +90,68 @@ impl TierPolicy {
 
     /// Clip chat history for LLM injection according to tier and chat budget.
     pub fn clip_chat_pairs(&self, history: &[(String, String)]) -> Vec<(String, String)> {
-        let mut v = match self.max_inject_tier {
-            ContextTier::L2Raw => history.to_vec(),
-            ContextTier::L1Detail => clip_pairs_char_budget(history, self.chat.max_chars_l1),
-            ContextTier::L0Summary => return self.clip_chat_l0(history),
-        };
-        if self.collapse_chat_middle && v.len() > 5 {
-            let tail_keep = self
-                .chat_l1_tail_pairs
-                .max(1)
-                .min(v.len().saturating_sub(2));
-            v = collapse_middle_pairs(v, 1, tail_keep);
+        self.clip_chat_pairs_with_drain(history).0
+    }
+
+    /// Like [`clip_chat_pairs`] but also returns the pairs that were **dropped**.
+    ///
+    /// The second element of the tuple is the *drained* content — pairs that exceeded the
+    /// character budget (budget clip removes from the head) or that were collapsed out of
+    /// the middle (collapse_chat_middle).  L0Summary never drops pairs outright (it
+    /// only truncates them in-place), so the drain vec is empty in that path.
+    ///
+    /// Callers that maintain a semantic memory store (e.g. `HsmRunner`) should feed the
+    /// drained pairs back as beliefs so that structurally-discarded content remains
+    /// searchable.
+    pub fn clip_chat_pairs_with_drain(
+        &self,
+        history: &[(String, String)],
+    ) -> (Vec<(String, String)>, Vec<(String, String)>) {
+        match self.max_inject_tier {
+            ContextTier::L2Raw => {
+                // Nothing dropped at this tier.
+                (history.to_vec(), Vec::new())
+            }
+            ContextTier::L0Summary => {
+                // L0 compresses pairs in-place (truncate_chars) but never drops them.
+                (self.clip_chat_l0(history), Vec::new())
+            }
+            ContextTier::L1Detail => {
+                // Step 1: budget clip — drops from the head, keeps a tail that fits.
+                let after_budget = clip_pairs_char_budget(history, self.chat.max_chars_l1);
+                // Pairs before the kept tail were dropped by the budget cut.
+                let budget_drain: Vec<(String, String)> = if after_budget.len() < history.len() {
+                    history[..history.len() - after_budget.len()].to_vec()
+                } else {
+                    Vec::new()
+                };
+
+                // Step 2: middle collapse (optional) — drops interior pairs from the kept tail.
+                let (final_kept, collapse_drain) =
+                    if self.collapse_chat_middle && after_budget.len() > 5 {
+                        let tail_keep = self
+                            .chat_l1_tail_pairs
+                            .max(1)
+                            .min(after_budget.len().saturating_sub(2));
+                        let head_keep = 1usize;
+                        let mid_start = head_keep;
+                        let mid_end = after_budget.len().saturating_sub(tail_keep);
+                        let drained = if mid_end > mid_start {
+                            after_budget[mid_start..mid_end].to_vec()
+                        } else {
+                            Vec::new()
+                        };
+                        (collapse_middle_pairs(after_budget, head_keep, tail_keep), drained)
+                    } else {
+                        (after_budget, Vec::new())
+                    };
+
+                // Combine: head-budget drain + middle-collapse drain.
+                let mut all_drained = budget_drain;
+                all_drained.extend(collapse_drain);
+                (final_kept, all_drained)
+            }
         }
-        v
     }
 
     fn clip_chat_l0(&self, history: &[(String, String)]) -> Vec<(String, String)> {
