@@ -235,16 +235,16 @@ async fn verify_context_map_proposal(
         .map_err(db_err)?
     {
         memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
-        memory_arbitrator::MemoryWriteTxOutcome::Denied { receipt } => {
-            let denial = memory_arbitrator::memory_denial_error(&receipt);
-            memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, receipt)
+        memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
+            let denial_error = denial.error();
+            memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, denial)
                 .await
                 .map_err(db_err)?;
             return Err((
                 StatusCode::CONFLICT,
                 Json(json!({
                     "code": "memory_admission_denied",
-                    "error": denial.to_string(),
+                    "error": denial_error.to_string(),
                 })),
             ));
         }

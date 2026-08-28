@@ -1407,16 +1407,16 @@ async fn verify_trace_skill_promotion_inner(
             .map_err(db_err)?
         {
             super::memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
-            super::memory_arbitrator::MemoryWriteTxOutcome::Denied { receipt } => {
-                let denial = super::memory_arbitrator::memory_denial_error(&receipt);
-                super::memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, receipt)
+            super::memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
+                let denial_error = denial.error();
+                super::memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, denial)
                     .await
                     .map_err(db_err)?;
                 return Err((
                     StatusCode::CONFLICT,
                     Json(json!({
                         "code": "memory_admission_denied",
-                        "error": denial.to_string(),
+                        "error": denial_error.to_string(),
                     })),
                 ));
             }

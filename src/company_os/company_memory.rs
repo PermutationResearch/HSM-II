@@ -830,14 +830,16 @@ async fn create_memory(
         .map_err(db_err_json)?
     {
         super::memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
-        super::memory_arbitrator::MemoryWriteTxOutcome::Denied { receipt } => {
-            let denial = super::memory_arbitrator::memory_denial_error(&receipt);
-            super::memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, receipt)
+        super::memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
+            let denial_error = denial.error();
+            super::memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, denial)
                 .await
                 .map_err(db_err_json)?;
             return Err((
                 StatusCode::CONFLICT,
-                Json(json!({ "error": denial.to_string(), "code": "memory_admission_denied" })),
+                Json(
+                    json!({ "error": denial_error.to_string(), "code": "memory_admission_denied" }),
+                ),
             ));
         }
     };

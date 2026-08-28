@@ -1124,10 +1124,10 @@ async fn persist_memory_from_artifact(
     };
     let memory_id = match super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req).await? {
         super::memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
-        super::memory_arbitrator::MemoryWriteTxOutcome::Denied { receipt } => {
-            let denial = super::memory_arbitrator::memory_denial_error(&receipt);
-            super::memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, receipt).await?;
-            return Err(denial.into());
+        super::memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
+            let denial_error = denial.error();
+            super::memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, denial).await?;
+            return Err(denial_error.into());
         }
     };
 

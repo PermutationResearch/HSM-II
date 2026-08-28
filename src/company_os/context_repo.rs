@@ -441,12 +441,12 @@ async fn post_publish(
         .map_err(|e| db_err("publish_insert_memory", &e))?
     {
         super::memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
-        super::memory_arbitrator::MemoryWriteTxOutcome::Denied { receipt } => {
-            let denial = super::memory_arbitrator::memory_denial_error(&receipt);
-            super::memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, receipt)
+        super::memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
+            let denial_error = denial.error();
+            super::memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, denial)
                 .await
                 .map_err(|e| db_err("publish_memory_denial_receipt", &e))?;
-            return Err(db_err("publish_insert_memory", &denial));
+            return Err(db_err("publish_insert_memory", &denial_error));
         }
     };
     if let Some(old_id) = old_memory_id {

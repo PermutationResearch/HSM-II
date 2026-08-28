@@ -241,12 +241,12 @@ async fn promote_roodb_skills(
             .map_err(db_err)?
         {
             memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
-            memory_arbitrator::MemoryWriteTxOutcome::Denied { receipt } => {
-                let denial = memory_arbitrator::memory_denial_error(&receipt);
-                memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, receipt)
+            memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
+                let denial_error = denial.error();
+                memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, denial)
                     .await
                     .map_err(db_err)?;
-                return Err(db_err(denial));
+                return Err(db_err(denial_error));
             }
         };
         embed_after_commit.push((mem_id, mem_req.title, mem_req.body));
@@ -414,12 +414,12 @@ async fn import_ladybug_bundle(
             .map_err(db_err)?
         {
             memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
-            memory_arbitrator::MemoryWriteTxOutcome::Denied { receipt } => {
-                let denial = memory_arbitrator::memory_denial_error(&receipt);
-                memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, receipt)
+            memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
+                let denial_error = denial.error();
+                memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, denial)
                     .await
                     .map_err(db_err)?;
-                return Err(db_err(denial));
+                return Err(db_err(denial_error));
             }
         };
         embed_after_commit.push((mem_id, mem_req.title, mem_req.body));

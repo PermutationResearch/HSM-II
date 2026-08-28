@@ -22,7 +22,7 @@ use super::runtime_policy_activation;
 use super::work_package_governance::{redact_secret_text, redact_text};
 
 /// Governance provenance stamped on every canonical memory write.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MemoryWriteProvenance {
     pub written_by: Option<String>,
     pub writer_model: Option<String>,
@@ -31,7 +31,7 @@ pub struct MemoryWriteProvenance {
 }
 
 /// Canonical write request — durable memory inserts should go through this helper.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MemoryWriteRequest {
     pub company_id: Uuid,
     pub scope: String,
@@ -61,7 +61,7 @@ pub struct MemoryWriteRequest {
 }
 
 /// Extra columns for artifact ingest (memory_engine).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MemoryIngestExtra {
     pub document_date: Option<chrono::DateTime<chrono::Utc>>,
     pub event_date: Option<chrono::DateTime<chrono::Utc>>,
@@ -1082,6 +1082,43 @@ where
     .await
 }
 
+/// The sanitized payload of a quarantined write, held for human review.
+///
+/// A quarantine decision means the arbitrator could not tell a correction from
+/// a dual-valid claim or garbage. Discarding the payload at that moment would
+/// destroy the only copy of what was being adjudicated: the admission receipt
+/// is deliberately body-free, so a reviewer reading it alone can see that a
+/// claim was refused but never what the claim said.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QuarantinedMemory {
+    request: MemoryWriteRequest,
+    reason_code: String,
+    conflicting_memory_ids: Vec<Uuid>,
+}
+
+/// A refused memory write and everything needed to dispose of it durably.
+///
+/// Rejections carry a receipt alone. Quarantines additionally carry the held
+/// payload, so the type makes it impossible to persist the decision while
+/// silently dropping the claim it was about.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[must_use = "denied memory writes require an explicit durable disposition"]
+pub struct MemoryDenial {
+    receipt: AdmissionReceipt,
+    quarantined: Option<QuarantinedMemory>,
+}
+
+impl MemoryDenial {
+    pub fn receipt(&self) -> &AdmissionReceipt {
+        &self.receipt
+    }
+
+    /// The stable error this denial surfaces to the write caller.
+    pub fn error(&self) -> sqlx::Error {
+        memory_denial_error(&self.receipt)
+    }
+}
+
 /// Result of evaluating and applying a memory write inside a borrowed
 /// transaction. A denial carries its complete body-free receipt but deliberately
 /// performs no receipt INSERT: only the transaction owner can decide whether it
@@ -1096,7 +1133,7 @@ where
 #[must_use = "denied memory writes require an explicit durable receipt disposition"]
 pub enum MemoryWriteTxOutcome {
     Stored { memory_id: Uuid, inserted: bool },
-    Denied { receipt: AdmissionReceipt },
+    Denied { denial: MemoryDenial },
 }
 
 async fn admit_and_insert_memory_tx(
@@ -1112,8 +1149,29 @@ async fn admit_and_insert_memory_tx(
     let receipt = evaluate_memory_admission_tx(tx, req, candidate_id, consolidation).await?;
 
     match receipt.action {
-        AdmissionAction::Reject | AdmissionAction::Quarantine => {
-            return Ok(MemoryWriteTxOutcome::Denied { receipt });
+        AdmissionAction::Reject => {
+            return Ok(MemoryWriteTxOutcome::Denied {
+                denial: MemoryDenial {
+                    receipt,
+                    quarantined: None,
+                },
+            });
+        }
+        AdmissionAction::Quarantine => {
+            // Capture the payload before returning: `req` is the sanitized,
+            // byte-bounded value the canonical sink would have written, and
+            // this is the last point at which it exists.
+            let quarantined = QuarantinedMemory {
+                request: req.clone(),
+                reason_code: receipt.reason_code.clone(),
+                conflicting_memory_ids: parse_memory_ids(&receipt.target_memory_ids)?,
+            };
+            return Ok(MemoryWriteTxOutcome::Denied {
+                denial: MemoryDenial {
+                    receipt,
+                    quarantined: Some(quarantined),
+                },
+            });
         }
         _ => {}
     }
@@ -1253,19 +1311,75 @@ async fn set_memory_tenant_context_tx(
     Ok(())
 }
 
-/// Persist one rejected/quarantined admission receipt in its own transaction.
-/// Call this only after any outer transaction has been rolled back.
+async fn persist_quarantine_payload_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    candidate_id: Uuid,
+    held: &QuarantinedMemory,
+) -> Result<(), sqlx::Error> {
+    let req = &held.request;
+    sqlx::query(
+        r#"INSERT INTO company_memory_quarantine (
+               company_id, candidate_id, reason_code, conflicting_memory_ids,
+               scope, company_agent_id, project_id, title, body, tags, source,
+               kind, context_key, artifact_type, summary_l0, summary_l1,
+               source_type, source_uri, entity_type, entity_id,
+               written_by, writer_model, policy_version, run_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
+           ON CONFLICT (company_id, candidate_id) DO NOTHING"#,
+    )
+    .bind(req.company_id)
+    .bind(candidate_id)
+    .bind(&held.reason_code)
+    .bind(&held.conflicting_memory_ids)
+    .bind(&req.scope)
+    .bind(req.company_agent_id)
+    .bind(req.project_id)
+    .bind(&req.title)
+    .bind(&req.body)
+    .bind(&req.tags)
+    .bind(&req.source)
+    .bind(req.kind.as_deref())
+    .bind(req.context_key.as_deref())
+    .bind(req.artifact_type.as_deref())
+    .bind(req.summary_l0.as_deref())
+    .bind(req.summary_l1.as_deref())
+    .bind(req.source_type.as_deref())
+    .bind(req.source_uri.as_deref())
+    .bind(req.entity_type.as_deref())
+    .bind(req.entity_id.as_deref())
+    .bind(req.provenance.written_by.as_deref())
+    .bind(req.provenance.writer_model.as_deref())
+    .bind(req.provenance.policy_version.as_deref())
+    .bind(req.provenance.run_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Persist one rejected/quarantined denial in its own transaction, including
+/// the held payload when the decision was a quarantine. Call this only after
+/// any outer transaction has been rolled back.
+///
+/// The receipt and the held claim commit together: a receipt saying a claim was
+/// quarantined for review is misleading evidence if the claim itself did not
+/// survive alongside it.
 pub async fn persist_memory_denial_receipt(
     pool: &PgPool,
-    receipt: &AdmissionReceipt,
+    denial: &MemoryDenial,
 ) -> Result<(), sqlx::Error> {
-    require_denial_receipt(receipt)?;
+    require_denial_receipt(&denial.receipt)?;
     let mut receipt_tx = pool.begin().await?;
-    let company_id = Uuid::parse_str(&receipt.tenant_id.0).map_err(|error| {
+    let company_id = Uuid::parse_str(&denial.receipt.tenant_id.0).map_err(|error| {
         sqlx::Error::Protocol(format!("memory admission tenant UUID invalid: {error}"))
     })?;
     set_memory_tenant_context_tx(&mut receipt_tx, company_id).await?;
-    persist_admission_receipt_tx(&mut receipt_tx, receipt).await?;
+    persist_admission_receipt_tx(&mut receipt_tx, &denial.receipt).await?;
+    if let Some(held) = &denial.quarantined {
+        let candidate_id = Uuid::parse_str(&denial.receipt.candidate_id).map_err(|error| {
+            sqlx::Error::Protocol(format!("memory admission candidate UUID invalid: {error}"))
+        })?;
+        persist_quarantine_payload_tx(&mut receipt_tx, candidate_id, held).await?;
+    }
     receipt_tx.commit().await
 }
 
@@ -1275,11 +1389,11 @@ pub async fn persist_memory_denial_receipt(
 pub async fn rollback_and_persist_memory_denial(
     pool: &PgPool,
     tx: Transaction<'_, Postgres>,
-    receipt: AdmissionReceipt,
+    denial: MemoryDenial,
 ) -> Result<(), sqlx::Error> {
-    require_denial_receipt(&receipt)?;
+    require_denial_receipt(&denial.receipt)?;
     tx.rollback().await?;
-    persist_memory_denial_receipt(pool, &receipt).await
+    persist_memory_denial_receipt(pool, &denial).await
 }
 
 /// Apply secret minimization at the one persistence sink shared by HTTP,
@@ -1333,12 +1447,18 @@ pub async fn write_memory(pool: &PgPool, mut req: MemoryWriteRequest) -> Result<
             }
             Ok(memory_id)
         }
-        MemoryWriteTxOutcome::Denied { receipt } => {
+        MemoryWriteTxOutcome::Denied { denial } => {
             // This helper owns a clean transaction, so committing the denial
             // cannot accidentally publish unrelated outer effects.
-            persist_admission_receipt_tx(&mut tx, &receipt).await?;
+            persist_admission_receipt_tx(&mut tx, &denial.receipt).await?;
+            if let Some(held) = &denial.quarantined {
+                let candidate_id = Uuid::parse_str(&denial.receipt.candidate_id).map_err(|e| {
+                    sqlx::Error::Protocol(format!("memory admission candidate UUID invalid: {e}"))
+                })?;
+                persist_quarantine_payload_tx(&mut tx, candidate_id, held).await?;
+            }
             tx.commit().await?;
-            Err(memory_denial_error(&receipt))
+            Err(denial.error())
         }
     }
 }
@@ -1377,9 +1497,15 @@ pub async fn write_memory_tx_legacy_receipt_in_transaction(
 ) -> Result<Uuid, sqlx::Error> {
     match write_memory_tx(tx, req).await? {
         MemoryWriteTxOutcome::Stored { memory_id, .. } => Ok(memory_id),
-        MemoryWriteTxOutcome::Denied { receipt } => {
-            persist_admission_receipt_tx(tx, &receipt).await?;
-            Err(memory_denial_error(&receipt))
+        MemoryWriteTxOutcome::Denied { denial } => {
+            persist_admission_receipt_tx(tx, &denial.receipt).await?;
+            if let Some(held) = &denial.quarantined {
+                let candidate_id = Uuid::parse_str(&denial.receipt.candidate_id).map_err(|e| {
+                    sqlx::Error::Protocol(format!("memory admission candidate UUID invalid: {e}"))
+                })?;
+                persist_quarantine_payload_tx(tx, candidate_id, held).await?;
+            }
+            Err(denial.error())
         }
     }
 }
@@ -1455,10 +1581,16 @@ pub async fn consolidate_memory(
         admit_and_insert_memory_tx(&mut tx, &mut request.memory, Some(consolidation)).await?;
 
     match outcome {
-        MemoryWriteTxOutcome::Denied { receipt } => {
-            persist_admission_receipt_tx(&mut tx, &receipt).await?;
+        MemoryWriteTxOutcome::Denied { denial } => {
+            persist_admission_receipt_tx(&mut tx, &denial.receipt).await?;
+            if let Some(held) = &denial.quarantined {
+                let candidate_id = Uuid::parse_str(&denial.receipt.candidate_id).map_err(|e| {
+                    sqlx::Error::Protocol(format!("memory admission candidate UUID invalid: {e}"))
+                })?;
+                persist_quarantine_payload_tx(&mut tx, candidate_id, held).await?;
+            }
             tx.commit().await?;
-            Err(memory_denial_error(&receipt))
+            Err(denial.error())
         }
         MemoryWriteTxOutcome::Stored {
             memory_id,
@@ -2072,6 +2204,72 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(live_bodies, vec!["Invoice 91 is open".to_string()]);
+
+        // ...but it was not destroyed either: the rejected claim is held with
+        // the memory it conflicts with, so a reviewer can see both sides.
+        let held: (String, Vec<String>, Vec<Uuid>, String) = sqlx::query_as(
+            r#"SELECT body, tags, conflicting_memory_ids, review_state
+               FROM company_memory_quarantine WHERE company_id=$1"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("the quarantined claim is retained for review");
+        assert_eq!(held.0, "Invoice 91 was settled");
+        assert!(held.1.contains(&"status:closed".to_string()));
+        assert_eq!(held.2, vec![incumbent_id]);
+        assert_eq!(held.3, "pending");
+
+        // The held claim is evidence, not a draft: it cannot be edited before
+        // review, and it cannot be quietly deleted.
+        let edited = sqlx::query(
+            "UPDATE company_memory_quarantine SET body='rewritten' WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await;
+        assert!(edited.is_err(), "quarantined payload must be immutable");
+        let deleted = sqlx::query("DELETE FROM company_memory_quarantine WHERE company_id=$1")
+            .bind(company_id)
+            .execute(&pool)
+            .await;
+        assert!(deleted.is_err(), "quarantined claims must not be deletable");
+    }
+
+    /// Quarantine holds a claim for review; rejection refuses malformed input.
+    /// Only the first is worth retaining, so a rejected write must not leave a
+    /// row for a human to adjudicate.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rejected_writes_are_not_held_for_review(pool: PgPool) {
+        let company_id = admission_test_company(&pool, "admission-reject-no-hold").await;
+        let parent = write_memory(
+            &pool,
+            distinct_parent_request(company_id, "local", "Local billing fact"),
+        )
+        .await
+        .unwrap();
+        // A single parent fails the 2..=64 lineage rule, so this rejects.
+        let result =
+            consolidate_memory(&pool, consolidation_request(company_id, vec![parent])).await;
+        assert!(result.is_err(), "invalid lineage must reject");
+
+        let decision: String = sqlx::query_scalar(
+            "SELECT decision FROM company_memory_admission_receipts
+             WHERE company_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(decision, "reject");
+        let held_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_memory_quarantine WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(held_count, 0, "a rejection is not a review item");
     }
 
     /// A writer's explicit assertion outranks the field heuristic: the same
@@ -2146,15 +2344,15 @@ mod tests {
             .tags
             .push("admission:ambiguous_contradiction".to_string());
 
-        let receipt = match write_memory_tx(&mut tx, &mut denied)
+        let denial = match write_memory_tx(&mut tx, &mut denied)
             .await
             .expect("policy evaluation succeeds")
         {
-            MemoryWriteTxOutcome::Denied { receipt } => receipt,
+            MemoryWriteTxOutcome::Denied { denial } => denial,
             MemoryWriteTxOutcome::Stored { .. } => panic!("ambiguous contradiction was stored"),
         };
-        let candidate_id = Uuid::parse_str(&receipt.candidate_id).unwrap();
-        rollback_and_persist_memory_denial(&pool, tx, receipt)
+        let candidate_id = Uuid::parse_str(&denial.receipt().candidate_id).unwrap();
+        rollback_and_persist_memory_denial(&pool, tx, denial)
             .await
             .expect("rollback outer work and persist denial");
 
@@ -2175,6 +2373,22 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(decisions, vec!["quarantine"]);
+
+        // The outer rollback discards the caller's work, but never the claim
+        // that was quarantined: the receipt would otherwise be evidence about
+        // a body no reviewer can read.
+        let held: (String, String, String) = sqlx::query_as(
+            "SELECT body, review_state, reason_code FROM company_memory_quarantine
+             WHERE company_id=$1 AND candidate_id=$2",
+        )
+        .bind(company_id)
+        .bind(candidate_id)
+        .fetch_one(&pool)
+        .await
+        .expect("quarantined payload survives the rollback");
+        assert_eq!(held.0, "Bob might own billing");
+        assert_eq!(held.1, "pending");
+        assert_eq!(held.2, "ambiguous_contradiction_requires_review");
     }
 
     #[sqlx::test(migrations = "./migrations")]

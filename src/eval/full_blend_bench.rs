@@ -40,8 +40,7 @@ use crate::company_os::company_memory_hybrid::{
     store_embedding_json, store_embedding_vec, HybridSearchOptions,
 };
 use crate::company_os::memory_arbitrator::{
-    memory_denial_error, rollback_and_persist_memory_denial, write_memory_tx, MemoryWriteRequest,
-    MemoryWriteTxOutcome,
+    rollback_and_persist_memory_denial, write_memory_tx, MemoryWriteRequest, MemoryWriteTxOutcome,
 };
 use crate::company_os::memory_engine::{chunk_overlap_chars, chunk_text, max_chunk_chars};
 use crate::company_os::memory_summaries::derive_summary_l0_l1;
@@ -91,10 +90,10 @@ pub async fn ingest_pooled_corpus(
         let mut tx = pool.begin().await?;
         let memory_id = match write_memory_tx(&mut tx, &mut request).await? {
             MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
-            MemoryWriteTxOutcome::Denied { receipt } => {
-                let denial = memory_denial_error(&receipt);
-                rollback_and_persist_memory_denial(pool, tx, receipt).await?;
-                return Err(denial.into());
+            MemoryWriteTxOutcome::Denied { denial } => {
+                let denial_error = denial.error();
+                rollback_and_persist_memory_denial(pool, tx, denial).await?;
+                return Err(denial_error.into());
             }
         };
         tx.commit().await?;

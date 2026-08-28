@@ -592,7 +592,7 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, V
             .context("insert company_memory_entries")?
         {
             super::memory_arbitrator::MemoryWriteTxOutcome::Stored { .. } => {}
-            super::memory_arbitrator::MemoryWriteTxOutcome::Denied { receipt } => {
+            super::memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
                 // The imported company and all of its memories are created in this
                 // transaction. With no pre-existing tenant memories, canonical
                 // bundle requests have complete synthesized provenance and can
@@ -602,7 +602,7 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, V
                 // after that rollback because the company itself never existed.
                 return Err(anyhow!(
                     "bundle-import bootstrap admission invariant failed: {}",
-                    super::memory_arbitrator::memory_denial_error(&receipt)
+                    denial.error()
                 ));
             }
         }
