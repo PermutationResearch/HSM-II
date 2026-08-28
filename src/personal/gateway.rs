@@ -1,6 +1,6 @@
-//! Gateway System - Multi-platform messaging like Hermes
+//! Gateway System - Multi-platform messaging
 //!
-//! Connects HSM-II to Discord, Telegram, Slack, WhatsApp
+//! Connects HSM-II to Telegram and other messaging platforms.
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -8,13 +8,12 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-use crate::gateways::{DiscordConfig, RealDiscordBot, RealTelegramBot, TelegramConfig};
+use crate::gateways::{RealTelegramBot, TelegramConfig};
 
 /// Unified gateway for all platforms
 pub struct Gateway {
     config: Config,
     /// Platform-specific bots
-    discord: Option<RealDiscordBot>,
     telegram: Option<RealTelegramBot>,
     /// Message handler callback
     handler: Option<Arc<dyn MessageHandler>>,
@@ -25,7 +24,6 @@ impl Gateway {
     pub fn new(config: Config) -> Self {
         Self {
             config,
-            discord: None,
             telegram: None,
             handler: None,
         }
@@ -38,30 +36,6 @@ impl Gateway {
 
     /// Start all configured gateways
     pub async fn start(&mut self) -> Result<()> {
-        // Start Discord if configured
-        if let Some(token) = &self.config.discord_token {
-            let discord_config = DiscordConfig {
-                token: token.clone(),
-                command_prefix: self
-                    .config
-                    .discord_prefix
-                    .clone()
-                    .unwrap_or_else(|| "!hsm ".to_string()),
-                allowed_channels: vec!["all".to_string()],
-                presence_text: "Hyper-Stigmergic Morphogenesis II".to_string(),
-            };
-
-            let mut discord = RealDiscordBot::new(discord_config);
-
-            if let Some(handler) = &self.handler {
-                discord.start(handler.clone()).await?;
-                self.discord = Some(discord);
-                tracing::info!("Discord gateway started");
-            } else {
-                tracing::warn!("No message handler set for Discord");
-            }
-        }
-
         // Start Telegram if configured
         if let Some(token) = &self.config.telegram_token {
             let telegram_config = TelegramConfig {
@@ -92,11 +66,6 @@ impl Gateway {
     /// Send message to specific platform
     pub async fn send(&self, platform: Platform, channel: &str, message: &str) -> Result<()> {
         match platform {
-            Platform::Discord => {
-                if let Some(discord) = &self.discord {
-                    discord.send_message(channel, message).await?;
-                }
-            }
             Platform::Telegram => {
                 if let Some(telegram) = &self.telegram {
                     telegram.send_message(channel, message).await?;
@@ -116,9 +85,6 @@ impl Gateway {
 
     /// Shutdown all gateways
     pub async fn shutdown(&mut self) -> Result<()> {
-        if let Some(discord) = &mut self.discord {
-            discord.shutdown().await?;
-        }
         if let Some(telegram) = &mut self.telegram {
             telegram.shutdown().await?;
         }
@@ -129,8 +95,6 @@ impl Gateway {
 /// Gateway configuration
 #[derive(Clone, Debug, Default)]
 pub struct Config {
-    pub discord_token: Option<String>,
-    pub discord_prefix: Option<String>,
     pub telegram_token: Option<String>,
     pub telegram_allowed_chats: Option<Vec<i64>>,
     pub slack_token: Option<String>,
@@ -165,7 +129,6 @@ pub struct Attachment {
 /// Platform types
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum Platform {
-    Discord,
     Telegram,
     Slack,
     WhatsApp,
@@ -176,7 +139,6 @@ pub enum Platform {
 impl std::fmt::Display for Platform {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Platform::Discord => write!(f, "Discord"),
             Platform::Telegram => write!(f, "Telegram"),
             Platform::Slack => write!(f, "Slack"),
             Platform::WhatsApp => write!(f, "WhatsApp"),

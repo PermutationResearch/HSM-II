@@ -569,21 +569,21 @@ fn build_org_forest(agents: Vec<CompanyAgentRow>) -> Vec<OrgNode> {
         id: Uuid,
         by_id: &HashMap<Uuid, CompanyAgentRow>,
         children: &HashMap<Option<Uuid>, Vec<Uuid>>,
-    ) -> OrgNode {
-        let agent = by_id.get(&id).unwrap().clone();
+    ) -> Option<OrgNode> {
+        let agent = by_id.get(&id)?.clone();
         let dr = children
             .get(&Some(id))
-            .map(|ids| ids.iter().map(|cid| walk(*cid, by_id, children)).collect())
+            .map(|ids| ids.iter().filter_map(|cid| walk(*cid, by_id, children)).collect())
             .unwrap_or_default();
-        OrgNode {
+        Some(OrgNode {
             agent,
             direct_reports: dr,
-        }
+        })
     }
     let roots = children.get(&None).cloned().unwrap_or_default();
     roots
         .into_iter()
-        .map(|rid| walk(rid, &by_id, &children))
+        .filter_map(|rid| walk(rid, &by_id, &children))
         .collect()
 }
 

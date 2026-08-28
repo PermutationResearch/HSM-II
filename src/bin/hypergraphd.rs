@@ -825,8 +825,9 @@ async fn visual_file_stub(
         if let Ok((bytes, content_type)) = proxy_get_bytes(&state, &path).await {
             let mut resp = axum::response::Response::new(axum::body::Body::from(bytes));
             if let Some(ct) = content_type {
-                resp.headers_mut()
-                    .insert("content-type", ct.parse().unwrap());
+                if let Ok(hv) = ct.parse() {
+                    resp.headers_mut().insert("content-type", hv);
+                }
             }
             return resp;
         }
@@ -835,17 +836,19 @@ async fn visual_file_stub(
         Ok((bytes, content_type)) => {
             let mut resp = axum::response::Response::new(axum::body::Body::from(bytes));
             if let Some(ct) = content_type {
-                resp.headers_mut()
-                    .insert("content-type", ct.parse().unwrap());
+                if let Ok(hv) = ct.parse() {
+                    resp.headers_mut().insert("content-type", hv);
+                }
             }
             resp
         }
-        Err(_) => axum::response::Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .body(axum::body::Body::from(
+        Err(_) => {
+            let mut resp = axum::response::Response::new(axum::body::Body::from(
                 "{\"ok\":false,\"error\":\"visual file not available\"}",
-            ))
-            .unwrap(),
+            ));
+            *resp.status_mut() = StatusCode::NOT_FOUND;
+            resp
+        }
     }
 }
 

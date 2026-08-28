@@ -82,9 +82,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 argon2 = "0.5"
 jsonwebtoken = "9"
 
-# Discord bot
-serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "rustls_backend", "model"] }
-
 # Telegram bot
 teloxide = { version = "0.13", features = ["macros"] }
 

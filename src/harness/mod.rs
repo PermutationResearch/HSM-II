@@ -26,7 +26,7 @@ pub use anti_sycophancy::{
     run_anti_sycophancy_loop, sycophancy_heuristic, AntiSycophancyConfig, AntiSycophancyRoundLog,
     AntiSycophancyRunResult, CriticParse, CriticVerdict,
 };
-pub use approval::{ApprovalOutcome, ApprovalService, ApprovalStore, PendingApproval};
+pub use approval::{ApprovalOutcome, ApprovalRule, ApprovalService, ApprovalStore, PendingApproval};
 pub use cc_orchestrator::{
     CcAgentSlot, CcCrossReviewMode, CcDraft, CcOrchestrator, CcOrchestratorConfig, CcReview,
     CcRunResult, CcTask,

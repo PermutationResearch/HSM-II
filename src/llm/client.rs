@@ -715,10 +715,20 @@ impl LlmClient {
     }
 
     fn parse_openai_response(&self, json: Value) -> Result<LlmResponse> {
-        let content = json["choices"][0]["message"]["content"]
-            .as_str()
+        let content = json
+            .get("choices")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("message"))
+            .and_then(|m| m.get("content"))
+            .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+
+        if content.is_empty() {
+            if let Some(err) = json.get("error") {
+                anyhow::bail!("OpenAI API error: {}", err);
+            }
+        }
 
         let model = json["model"].as_str().unwrap_or("unknown").to_string();
 
@@ -738,10 +748,19 @@ impl LlmClient {
     }
 
     fn parse_anthropic_response(&self, json: Value) -> Result<LlmResponse> {
-        let content = json["content"][0]["text"]
-            .as_str()
+        let content = json
+            .get("content")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("text"))
+            .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+
+        if content.is_empty() {
+            if let Some(err) = json.get("error") {
+                anyhow::bail!("Anthropic API error: {}", err);
+            }
+        }
 
         let model = json["model"].as_str().unwrap_or("unknown").to_string();
 

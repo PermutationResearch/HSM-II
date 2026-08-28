@@ -47,9 +47,6 @@ enum Commands {
         /// Run in daemon mode (background)
         #[arg(short, long)]
         daemon: bool,
-        /// Enable Discord gateway
-        #[arg(long)]
-        discord: bool,
         /// Enable Telegram gateway
         #[arg(long)]
         telegram: bool,
@@ -168,14 +165,13 @@ async fn main() -> Result<()> {
     match cli.command {
         Commands::Start {
             daemon,
-            discord,
             telegram,
             tui,
         } => {
             if tui {
                 cmd_start_tui(&home).await?;
             } else {
-                cmd_start(&home, daemon, discord, telegram).await?;
+                cmd_start(&home, daemon, telegram).await?;
             }
         }
         Commands::Chat { message } => {
@@ -236,7 +232,7 @@ async fn main() -> Result<()> {
 ///
 /// The agent's world is synced into the shared API state after every turn so the
 /// dashboard always reflects the live in-memory state rather than a stale snapshot.
-async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) -> Result<()> {
+async fn cmd_start(home: &PathBuf, daemon: bool, telegram: bool) -> Result<()> {
     // Check if initialized (LadybugDB format)
     let initialized = hyper_stigmergy::embedded_graph_store::EmbeddedGraphStore::exists()
         || home.join("config.json").exists();
@@ -328,7 +324,32 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
         }
     });
 
+    // ── 3b. Start the console router sharing the same world ─────────────────
+    let console_port: u16 = std::env::var("HSM_CONSOLE_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3847);
+
+    let company_db = hyper_stigmergy::company_os::connect_optional().await.unwrap_or(None);
+    let console_state = hyper_stigmergy::console::ConsoleState::new(home.clone(), company_db)
+        .with_world_state(Arc::clone(&shared_inner));
+    let console_app = hyper_stigmergy::console::console_router(console_state);
+
+    let console_addr: std::net::SocketAddr = format!("127.0.0.1:{console_port}").parse()?;
+    tokio::spawn(async move {
+        match tokio::net::TcpListener::bind(console_addr).await {
+            Ok(listener) => {
+                info!("HSM-II console server listening on {console_addr}");
+                if let Err(e) = axum::serve(listener, console_app).await {
+                    warn!("Console server error: {e}");
+                }
+            }
+            Err(e) => warn!("Console server bind failed ({console_addr}): {e}"),
+        }
+    });
+
     println!("   REST API: http://127.0.0.1:{api_port}");
+    println!("   Console:  http://127.0.0.1:{console_port}");
     println!("   Web UI:   http://127.0.0.1:3001 (run `cd web && npm run dev`)\n");
 
     // ── 4. Helper: sync agent world into the shared API state ───────────────
@@ -344,17 +365,12 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
 
     // ── 5. Setup gateway if requested ────────────────────────────────────────
     let mut msg_rx = None;
-    if discord || telegram {
+    if telegram {
         let mut gateway_config = gateway::Config::default();
-        if discord {
-            gateway_config.discord_token = std::env::var("DISCORD_TOKEN").ok();
-        }
-        if telegram {
-            gateway_config.telegram_token = std::env::var("TELEGRAM_TOKEN").ok();
-        }
+        gateway_config.telegram_token = std::env::var("TELEGRAM_TOKEN").ok();
         let rx = agent.start_gateway(gateway_config).await?;
         msg_rx = Some(rx);
-        println!("Gateway(s) started. Telegram/Discord messages will be processed.\n");
+        println!("Telegram gateway started. Messages will be processed.\n");
     }
 
     // Wrap agent in Arc<Mutex<>> for shared ownership across tasks
@@ -427,7 +443,6 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
 
         println!("✓ Agent is running in daemon mode");
         if telegram { println!("  Telegram bot: active"); }
-        if discord  { println!("  Discord bot: active"); }
         println!("  DKS evolution: every 60s");
         println!("  Intelligence Layer: every 60s");
         println!("  Auto-save: enabled\n");

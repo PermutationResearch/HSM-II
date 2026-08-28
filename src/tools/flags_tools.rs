@@ -308,13 +308,12 @@ impl super::Tool for UpdateRolloutTool {
         }
 
         // Get existing flag and update it
-        let existing = self.flag_store.get_stats(key).await;
+        let existing = match self.flag_store.get_stats(key).await {
+            Some(stats) => stats,
+            None => return super::ToolOutput::error(&format!("Flag '{}' not found", key)),
+        };
 
-        if existing.is_none() {
-            return super::ToolOutput::error(&format!("Flag '{}' not found", key));
-        }
-
-        let existing_flag = existing.unwrap().flag;
+        let existing_flag = existing.flag;
         let updated_flag = FeatureFlag {
             enabled: percentage > 0.0,
             rollout_percentage: percentage,

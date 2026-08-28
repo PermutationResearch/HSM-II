@@ -49,26 +49,19 @@ impl IntegratedToolExecutor {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
+        let deadline_secs: u64 = 300; // 5 min
 
-        // 1. Record promise in social memory (if world connected)
+        // 1. Record promise + starting trace in a single lock acquisition
         let promise_id = if let Some(world_arc) = &self.world {
             let mut world = world_arc.lock().await;
             let pid = world.record_agent_promise(
                 self.agent_id,
-                None, // beneficiary is the user/system
+                None,
                 task_key,
                 &format!("Execute tool {} for task {}", call.name, task_key),
                 sensitivity.clone(),
-                Some(started_at + 300), // 5 min deadline
+                Some(started_at + deadline_secs),
             );
-            Some(pid)
-        } else {
-            None
-        };
-
-        // 2. Record stigmergic trace (tool execution starting)
-        if let Some(world_arc) = &self.world {
-            let mut world = world_arc.lock().await;
             world.record_agent_trace(
                 self.agent_id,
                 "local-agent",
@@ -76,33 +69,55 @@ impl IntegratedToolExecutor {
                 TraceKind::QueryPlanned,
                 &format!("Tool {} invoked", call.name),
                 None,
-                Some(0.5), // initial confidence
+                Some(0.5),
                 sensitivity.clone(),
             );
-        }
+            Some(pid)
+        } else {
+            None
+        };
 
-        // 3. Execute the tool
+        // 2. Execute the tool with a timeout
         debug!("Executing tool: {} for task {}", call.name, task_key);
-        let result = self.registry.execute(call.clone()).await;
+        let result = match tokio::time::timeout(
+            std::time::Duration::from_secs(deadline_secs),
+            self.registry.execute(call.clone()),
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(_elapsed) => {
+                tracing::warn!("Tool {} timed out after {}s", call.name, deadline_secs);
+                ToolCallResult {
+                    call: call.clone(),
+                    output: super::ToolOutput::error(format!(
+                        "Tool execution timed out after {}s",
+                        deadline_secs
+                    )),
+                    duration_ms: deadline_secs * 1000,
+                    timestamp: chrono::Utc::now(),
+                }
+            }
+        };
 
         let completed_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
 
-        // 4. Record delivery in social memory
-        if let Some(pid) = promise_id {
-            if let Some(world_arc) = &self.world {
-                let mut world = world_arc.lock().await;
+        // 3. Record delivery + completion trace in a single lock acquisition
+        if let Some(world_arc) = &self.world {
+            let mut world = world_arc.lock().await;
 
+            if let Some(ref pid) = promise_id {
                 let success = result.output.success;
                 let quality = if success { 0.8 } else { 0.2 };
-                let on_time = completed_at < started_at + 300;
+                let on_time = completed_at < started_at + deadline_secs;
                 let safe = !result.output.result.contains("password")
                     && !result.output.result.contains("secret");
 
                 world.resolve_agent_promise(
-                    &pid,
+                    pid,
                     if success {
                         crate::social_memory::PromiseStatus::Kept
                     } else {
@@ -112,7 +127,7 @@ impl IntegratedToolExecutor {
                     Some(quality),
                     Some(on_time),
                     Some(safe),
-                    &[], // no collaborators
+                    &[],
                 );
                 world.record_agent_delivery(
                     self.agent_id,
@@ -121,20 +136,15 @@ impl IntegratedToolExecutor {
                     quality,
                     on_time,
                     safe,
-                    &[], // no collaborators
+                    &[],
                 );
             }
-        }
 
-        // 5. Record stigmergic trace (completion)
-        if let Some(world_arc) = &self.world {
-            let mut world = world_arc.lock().await;
             let trace_kind = if result.output.success {
                 TraceKind::DeliveryRecorded
             } else {
                 TraceKind::Observation
             };
-
             world.record_agent_trace(
                 self.agent_id,
                 "local-agent",

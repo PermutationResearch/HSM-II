@@ -539,9 +539,11 @@ impl Tool for RandomTool {
                             ToolOutput::error("Failed to make random choice")
                         }
                     } else {
-                        let selected: Vec<Value> = (0..count.min(choices.len()))
-                            .map(|_| choices.choose(&mut rng).unwrap().clone())
-                            .collect();
+                        use rand::seq::SliceRandom;
+                        let pick_count = count.min(choices.len());
+                        let mut pool = choices.clone();
+                        pool.shuffle(&mut rng);
+                        let selected: Vec<Value> = pool.into_iter().take(pick_count).collect();
                         ToolOutput::success(format!("{:?}", selected))
                             .with_metadata(serde_json::json!({ "choices": selected }))
                     }
@@ -802,7 +804,10 @@ impl Tool for DateTimeTool {
                     .unwrap_or("%Y-%m-%d %H:%M:%S");
 
                 let dt = if let Some(ts) = params.get("timestamp").and_then(|v| v.as_i64()) {
-                    Utc.timestamp_opt(ts, 0).unwrap()
+                    match Utc.timestamp_opt(ts, 0) {
+                        chrono::LocalResult::Single(d) => d,
+                        _ => return ToolOutput::error(format!("Invalid timestamp: {}", ts)),
+                    }
                 } else {
                     Utc::now()
                 };
@@ -837,7 +842,10 @@ impl Tool for DateTimeTool {
                     .unwrap_or("seconds");
 
                 let dt = if let Some(ts) = params.get("timestamp").and_then(|v| v.as_i64()) {
-                    Utc.timestamp_opt(ts, 0).unwrap()
+                    match Utc.timestamp_opt(ts, 0) {
+                        chrono::LocalResult::Single(d) => d,
+                        _ => return ToolOutput::error(format!("Invalid timestamp: {}", ts)),
+                    }
                 } else {
                     Utc::now()
                 };

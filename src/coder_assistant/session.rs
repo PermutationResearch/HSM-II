@@ -147,7 +147,9 @@ impl SessionManager {
 
         self.sessions.insert(id.clone(), session);
         self.current_session_id = Some(id.clone());
-        self.sessions.get_mut(&id).unwrap()
+        self.sessions
+            .get_mut(&id)
+            .expect("session was just inserted")
     }
 
     /// Get current session
@@ -244,7 +246,9 @@ impl SessionManager {
             path: path.to_string_lossy().to_string(),
         });
 
-        Ok(self.sessions.get_mut(&id).unwrap())
+        self.sessions
+            .get_mut(&id)
+            .ok_or(SessionError::SessionNotFound)
     }
 
     /// Load all sessions from disk

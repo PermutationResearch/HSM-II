@@ -46,9 +46,6 @@ enum Commands {
         /// Run in daemon mode
         #[arg(short, long)]
         daemon: bool,
-        /// Enable Discord gateway
-        #[arg(long)]
-        discord: bool,
         /// Enable Telegram gateway
         #[arg(long)]
         telegram: bool,
@@ -181,7 +178,6 @@ async fn main() -> Result<()> {
     match cli.command {
         Commands::Start {
             daemon,
-            discord,
             telegram,
             email,
             federation,
@@ -189,7 +185,6 @@ async fn main() -> Result<()> {
             cmd_start(
                 &home,
                 daemon,
-                discord,
                 telegram,
                 email,
                 federation || cli.all,
@@ -235,7 +230,6 @@ async fn main() -> Result<()> {
 async fn cmd_start(
     home: &PathBuf,
     daemon: bool,
-    discord: bool,
     telegram: bool,
     _email: bool,
     _federation: bool,
@@ -299,18 +293,12 @@ async fn cmd_start(
 
     // Setup gateway if requested
     let mut msg_rx = None;
-    if discord || telegram {
+    if telegram {
         let mut gateway_config = gateway::Config::default();
-        if discord {
-            gateway_config.discord_token = std::env::var("DISCORD_TOKEN").ok();
-        }
-        if telegram {
-            gateway_config.telegram_token = std::env::var("TELEGRAM_TOKEN").ok();
-        }
-
+        gateway_config.telegram_token = std::env::var("TELEGRAM_TOKEN").ok();
         let rx = agent.start_gateway(gateway_config).await?;
         msg_rx = Some(rx);
-        println!("Gateway(s) started.");
+        println!("Telegram gateway started.");
     }
 
     if daemon {

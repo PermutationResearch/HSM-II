@@ -4222,7 +4222,13 @@ async fn export_company_json(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-    Ok(Json(serde_json::to_value(&bundle).unwrap_or(json!({}))))
+    let val = serde_json::to_value(&bundle).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("serialization failed: {e}") })),
+        )
+    })?;
+    Ok(Json(val))
 }
 
 async fn import_company_bundle(

@@ -278,11 +278,11 @@ impl AgentLoop {
             timestamp: now(),
         });
 
-        event_tx
-            .send(AgentEvent::MessageAdded(
-                self.messages.last().unwrap().clone(),
-            ))
-            .await?;
+        if let Some(last_msg) = self.messages.last().cloned() {
+            event_tx
+                .send(AgentEvent::MessageAdded(last_msg))
+                .await?;
+        }
 
         // Run the agent loop
         self.run_loop(event_tx).await

@@ -12,10 +12,11 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 use tower_http::cors::CorsLayer;
 use tracing::error;
 
+use crate::api::SharedState;
 use crate::harness::{
     run_anti_sycophancy_loop, run_council_socratic_with_anti_sycophancy, AntiSycophancyConfig,
 };
@@ -34,6 +35,9 @@ pub struct ConsoleState {
     pub home: PathBuf,
     /// When set (`HSM_COMPANY_OS_DATABASE_URL`), Company OS CRUD is available under `/api/company/*`.
     pub company_db: Option<PgPool>,
+    /// Live shared world from a co-running personal_agent process.
+    /// When present, world-derived stats/graph are served from live memory instead of disk.
+    pub world_state: Option<Arc<RwLock<SharedState>>>,
     /// Lazy-loaded agent for `/api/console/email-draft` (first request may take several seconds).
     draft_agent: Arc<Mutex<Option<EnhancedPersonalAgent>>>,
 }
@@ -43,8 +47,15 @@ impl ConsoleState {
         Self {
             home,
             company_db,
+            world_state: None,
             draft_agent: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Wire in a live shared world (used when personal_agent starts the console in-process).
+    pub fn with_world_state(mut self, world_state: Arc<RwLock<SharedState>>) -> Self {
+        self.world_state = Some(world_state);
+        self
     }
 }
 
@@ -287,6 +298,30 @@ fn hypergraph_candidate_paths(home: &Path) -> [PathBuf; 4] {
 }
 
 async fn get_graph_hypergraph(State(st): State<ConsoleState>) -> Json<Value> {
+    // Prefer live in-memory world when available
+    if let Some(ref ws) = st.world_state {
+        let world = ws.read().await;
+        if let Some(ref w) = world.world {
+            let nodes: Vec<Value> = w.agents.iter().map(|a| json!({
+                "id": a.id,
+                "label": format!("Agent {}", a.id),
+                "jw": a.jw,
+            })).collect();
+            let links: Vec<Value> = w.edges.iter().map(|e| json!({
+                "participants": e.participants,
+                "weight": e.weight,
+            })).collect();
+            return Json(json!({
+                "path": "live",
+                "graph": { "nodes": nodes, "links": links },
+                "live": true,
+                "agent_count": w.agents.len(),
+                "edge_count": w.edges.len(),
+                "belief_count": w.beliefs.len(),
+            }));
+        }
+    }
+    // Fallback: disk
     for p in hypergraph_candidate_paths(&st.home) {
         if p.is_file() {
             if let Ok(raw) = tokio::fs::read_to_string(&p).await {
@@ -294,6 +329,7 @@ async fn get_graph_hypergraph(State(st): State<ConsoleState>) -> Json<Value> {
                     return Json(json!({
                         "path": p.display().to_string(),
                         "graph": normalize_hypergraph_export(&v),
+                        "live": false,
                     }));
                 }
             }
@@ -302,6 +338,7 @@ async fn get_graph_hypergraph(State(st): State<ConsoleState>) -> Json<Value> {
     Json(json!({
         "path": null,
         "graph": Value::Object(Map::new()),
+        "live": false,
         "hint": "Export hypergraph JSON to viz/hyper_graph.json or memory/hyper_graph.json",
     }))
 }
@@ -347,6 +384,19 @@ async fn get_stats(State(st): State<ConsoleState>) -> Json<Value> {
             tasks_in_progress = n;
         }
     }
+
+    // Live world stats when personal_agent is co-running
+    let (live_agents, live_beliefs, live_edges, world_live) = if let Some(ref ws) = st.world_state {
+        let world = ws.read().await;
+        if let Some(ref w) = world.world {
+            (w.agents.len(), w.beliefs.len(), w.edges.len(), true)
+        } else {
+            (0, 0, 0, false)
+        }
+    } else {
+        (0, 0, 0, false)
+    };
+
     Json(json!({
         "home": st.home.display().to_string(),
         "trail_lines": trail_lines,
@@ -354,6 +404,12 @@ async fn get_stats(State(st): State<ConsoleState>) -> Json<Value> {
         "agents_enabled": 1,
         "tasks_in_progress": tasks_in_progress,
         "company_os": st.company_db.is_some(),
+        "world_live": world_live,
+        "world": {
+            "agents": live_agents,
+            "beliefs": live_beliefs,
+            "edges": live_edges,
+        },
     }))
 }
 
@@ -419,16 +475,19 @@ async fn get_autodream(State(st): State<ConsoleState>) -> Json<Value> {
 async fn post_email_draft(
     State(st): State<ConsoleState>,
     Json(body): Json<EmailDraftBody>,
-) -> Result<Json<Value>, StatusCode> {
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let text = body.text.trim();
     if text.is_empty() {
-        return Ok(Json(json!({
-            "ok": false,
-            "error": "empty text",
-        })));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "empty text" })),
+        ));
     }
     if text.len() > EMAIL_DRAFT_MAX_BYTES {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "ok": false, "error": "text too large" })),
+        ));
     }
 
     let mut slot = st.draft_agent.lock().await;
@@ -437,12 +496,23 @@ async fn post_email_draft(
             Ok(agent) => *slot = Some(agent),
             Err(e) => {
                 error!(target: "hsm_console", "EnhancedPersonalAgent::initialize failed: {e}");
-                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "ok": false, "error": format!("agent init failed: {e}") })),
+                ));
             }
         }
     }
 
-    let agent = slot.as_mut().expect("just set");
+    let agent = match slot.as_mut() {
+        Some(a) => a,
+        None => {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": "agent unavailable" })),
+            ));
+        }
+    };
     match agent
         .draft_email_reply_with_options(text, body.simple)
         .await
@@ -451,10 +521,10 @@ async fn post_email_draft(
             "ok": true,
             "draft": draft,
         }))),
-        Err(e) => Ok(Json(json!({
-            "ok": false,
-            "error": e.to_string(),
-        }))),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )),
     }
 }
 

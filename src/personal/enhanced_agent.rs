@@ -1914,7 +1914,19 @@ impl EnhancedPersonalAgent {
             });
         }
 
-        let file_path = file_path.unwrap();
+        // Safety: checked is_none() above, but use match for robustness
+        let file_path = match file_path {
+            Some(p) => p,
+            None => return Ok(AgentResponse {
+                content: "📄 **RLM Document Processing**\n\nNo file path could be extracted.".to_string(),
+                primary_agent: 0,
+                council_used: false,
+                confidence: 0.0,
+                skills_used: vec![],
+                joulework_contributions: HashMap::new(),
+                processing_time_ms: 0,
+            }),
+        };
         let query = self.extract_query(&msg.content);
 
         // Use RLM tool
@@ -2039,7 +2051,20 @@ impl EnhancedPersonalAgent {
 
         // Parse tool name and parameters
         let parts: Vec<&str> = args.splitn(2, ' ').collect();
-        let tool_name = parts[0];
+        let tool_name = match parts.first() {
+            Some(name) if !name.is_empty() => *name,
+            _ => {
+                return Ok(AgentResponse {
+                    content: "Usage: /tool <tool_name> [params_json]".to_string(),
+                    primary_agent: 0,
+                    council_used: false,
+                    confidence: 0.0,
+                    skills_used: vec![],
+                    joulework_contributions: HashMap::new(),
+                    processing_time_ms: 0,
+                });
+            }
+        };
         let params_str = parts.get(1).unwrap_or(&"{}");
 
         // Try to parse parameters as JSON

@@ -1739,6 +1739,35 @@ mod tests {
     use serde_json::json;
     use std::collections::HashMap;
 
+    /// Serialize tests that depend on process-global approval env vars.
+    static APPROVAL_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Set up a temporary approval store that pre-approves the given tool keys.
+    /// Returns a guard that holds the env lock and cleans up when dropped.
+    fn setup_approvals(keys: &[&str]) -> (std::sync::MutexGuard<'static, ()>, tempfile::TempDir) {
+        let guard = APPROVAL_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let store = crate::harness::ApprovalStore {
+            rules: keys
+                .iter()
+                .map(|k| crate::harness::ApprovalRule {
+                    key: k.to_string(),
+                    outcome: crate::harness::ApprovalOutcome::Allow,
+                    scope: "test".to_string(),
+                    actor: "test-harness".to_string(),
+                    updated_unix: 0,
+                })
+                .collect(),
+            pending: vec![],
+        };
+        let store_path = dir.path().join("approvals.json");
+        std::fs::write(&store_path, serde_json::to_string(&store).unwrap()).unwrap();
+        std::env::set_var("HSM_RUNTIME_STATE_DIR", dir.path());
+        std::env::set_var("HSM_APPROVAL_STORE", &store_path);
+        std::env::set_var("HSM_APPROVAL_INTERACTIVE", "false");
+        (guard, dir)
+    }
+
     #[tokio::test]
     async fn blocks_secret_echo_and_records_audit() {
         let mut context = ToolContext::default();
@@ -1789,6 +1818,7 @@ mod tests {
 
     #[tokio::test]
     async fn bash_receives_only_injected_environment_variables() {
+        let _approvals = setup_approvals(&["tool:bash@builtin"]);
         let mut context = ToolContext::default();
         context
             .execution_policy
@@ -1828,6 +1858,7 @@ mod tests {
 
     #[tokio::test]
     async fn executes_mcp_provider_tools_over_http() {
+        let _approvals = setup_approvals(&["tool:mail_search@mailbox-mcp"]);
         let app = Router::new().route(
             "/mcp",
             post(|Json(payload): Json<serde_json::Value>| async move {
@@ -1893,6 +1924,7 @@ mod tests {
 
     #[tokio::test]
     async fn executes_wasm_provider_tools_in_capability_wasm_mode() {
+        let _approvals = setup_approvals(&["tool:wasm_transform@wasm-plugin"]);
         let workspace = std::env::temp_dir().join(format!("hsm-tools-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&workspace).expect("create workspace");
         let wasm_path = workspace.join("fixture.wasm");
