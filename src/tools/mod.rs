@@ -161,6 +161,12 @@ pub mod prediction_tool;
 pub use email_tools::{MaildirListTool, MaildirReadTool, ReadEmlTool};
 pub use prediction_tool::PredictionTool;
 
+/// Agent control: finalize_response, vector memory, sub-agent spawning.
+pub mod agent_control;
+pub use agent_control::{
+    FinalizeResponseTool, SpawnSubAgentTool, VectorMemoryQueryTool, VectorMemoryStoreTool,
+};
+
 /// Tool trait - all tools implement this
 #[async_trait::async_trait]
 pub trait Tool: Send + Sync {
@@ -391,4 +397,10 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(ReadEmlTool::new()));
     registry.register(Arc::new(MaildirListTool::new()));
     registry.register(Arc::new(MaildirReadTool::new()));
+
+    // Agent control: finalize answer, long-term memory, multi-agent handoff
+    registry.register(Arc::new(FinalizeResponseTool::new()));
+    registry.register(Arc::new(VectorMemoryQueryTool::new()));
+    registry.register(Arc::new(VectorMemoryStoreTool::new()));
+    registry.register(Arc::new(SpawnSubAgentTool::new()));
 }

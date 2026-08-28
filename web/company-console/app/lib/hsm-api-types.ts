@@ -592,3 +592,22 @@ export type HsmOperatorInbox = {
     [key: string]: unknown;
   }>;
 };
+
+export type HsmMissionControlSummary = {
+  autonomy_policy?: Record<string, unknown> | null;
+  ops: {
+    pending_approvals: number;
+    running_connector_ops: number;
+    active_schedules: number;
+    automation_queue: number;
+    recent_incidents_48h: number;
+  };
+  kpis: Array<{
+    kpi_key: string;
+    value: number;
+    snapshot_at: string;
+    target_value?: number | null;
+    direction?: string | null;
+    target_enabled?: boolean;
+  }>;
+};

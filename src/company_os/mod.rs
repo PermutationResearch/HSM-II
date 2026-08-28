@@ -3637,7 +3637,12 @@ async fn post_execute_task_worker(
          - `company_update_task` — change task state (done/blocked/open) or append a stigmergic note\n\
          - `company_memory_search` / `company_memory_append` — shared + private memory pool\n\
          - `company_task_requires_human` — escalate to human inbox when blocked\n\
-         - `company_tool_discover` / `company_tool_describe` / `company_tool_call` — tool catalog\n\n",
+         - `company_tool_discover` / `company_tool_describe` / `company_tool_call` — tool catalog\n\
+         - `finalize_response` — **REQUIRED**: call this LAST to deliver your answer and stop the loop\n\n\
+         ## Termination rule\n\
+         You MUST end every turn by calling `finalize_response` with a complete summary of what you did and found.\n\
+         Do NOT loop more than 3 times without calling `finalize_response`.\n\
+         If a tool returns a 404 or 'tool not found' error, do NOT retry — call `finalize_response` with what you know.\n\n",
         actor = actor,
         company_id = task.company_id,
         task_id = task_id,

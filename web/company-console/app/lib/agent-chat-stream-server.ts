@@ -256,6 +256,22 @@ export async function forwardRuntimeSseAsNdjson(
           const inner = payload.stream_event;
           if (et === "stream_event" && inner != null && typeof inner === "object") {
             await write(wrapSdkStreamEvent(inner as Record<string, unknown>) as Record<string, unknown>);
+          } else if (et === "final_answer" && typeof payload.message === "string") {
+            // Convert final_answer into Anthropic-shaped text stream events so the
+            // UI renders the agent's reply as assistant prose, not a tool row.
+            const text = payload.message as string;
+            await write(wrapSdkStreamEvent(anthropicMessageStart("agent")) as Record<string, unknown>);
+            await write(wrapSdkStreamEvent(anthropicContentBlockStartText()) as Record<string, unknown>);
+            const CHUNK = 512;
+            for (let i = 0; i < text.length; i += CHUNK) {
+              await write(wrapSdkStreamEvent(anthropicTextDelta(text.slice(i, i + CHUNK))) as Record<string, unknown>);
+            }
+            await write(wrapSdkStreamEvent(anthropicContentBlockStop()) as Record<string, unknown>);
+            await write(wrapSdkStreamEvent(anthropicMessageDelta()) as Record<string, unknown>);
+            await write(wrapSdkStreamEvent(anthropicMessageStop()) as Record<string, unknown>);
+          } else if (et === "sub_agent_spawned") {
+            // Surface child-run creation as a dedicated event type for the UI.
+            await write({ type: "sub_agent_spawned", payload });
           } else {
             if ((et === "tool_start" || et === "tool_start_delta") && typeof payload.tool_name === "string") {
               await write({
@@ -627,9 +643,10 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
   if (!detectedSkill && companyId) {
     const openRouterKey = readOpenRouterApiKey();
     const executionIntent = looksLikeExecutionIntent(lastOperatorText);
-    const forceWorkerDispatch = process.env.HSM_FORCE_OPERATOR_WORKER_DISPATCH === "1";
-    const routeWorker = forceWorkerDispatch || !openRouterKey;
-    if (routeWorker) {
+    // Always route company sessions through the worker so the LLM has tools and
+    // can call finalize_response to deliver its answer. The OpenRouter-only path
+    // below is only reached when companyId is absent.
+    {
       const companionOptOut = process.env.HSM_DISABLE_WORKER_COMPANION_STREAM === "1";
       const workerCompanionEnabled = process.env.HSM_WORKER_COMPANION_STREAM !== "0";
       const sidecarKey = companionOptOut || !workerCompanionEnabled ? undefined : openRouterKey;
@@ -637,13 +654,10 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
         type: "phase",
         phase: "operator_chat_worker",
         execution_intent: executionIntent,
-        force_worker_dispatch: forceWorkerDispatch,
         openrouter_configured: !!openRouterKey,
         token_stream: !!sidecarKey,
         companion_sidecar: !!sidecarKey,
-        reason: forceWorkerDispatch
-          ? "forced_worker_dispatch"
-          : "missing_openrouter_key_in_next_env",
+        reason: "unified_worker_routing",
       });
       const policy = deriveToolExecutionPolicy(agentAdapterConfig);
       const compact = await buildCompactedContextBundle({
@@ -747,7 +761,6 @@ export async function runAgentChatNdjsonStream(body: AgentChatRequestBody, write
       });
       return;
     }
-    await write({ type: "phase", phase: "openrouter_llm", chat_mode: "conversational_company" });
   }
 
   const key = readOpenRouterApiKey();

@@ -2155,8 +2155,9 @@ impl EnhancedPersonalAgent {
              {{\"tool\": \"tool_name\", \"parameters\": {{\"param\": \"value\"}}}}\n\n\
              ## Rules\n\
              - Call ONE tool at a time, wait for the result, then decide next step.\n\
-             - When the task is COMPLETE, respond with a normal text summary (no JSON).\n\
-             - If a tool fails, try an alternative approach.\n\
+             - When the task is COMPLETE, call `finalize_response` with your full summary — do NOT respond with plain text.\n\
+             - If a tool fails or returns an error/404, do NOT retry more than once — call `finalize_response` with what you know.\n\
+             - After 3 tool calls without progress, call `finalize_response` immediately.\n\
              - Be concise. Do not explain what you will do — just do it."
         );
 

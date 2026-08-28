@@ -339,9 +339,9 @@ function TaskRow({
           </span>
           {caps.filter((c) => c.kind !== "mode").length > 0 ? (
             <span className="mt-0.5 flex flex-wrap gap-1">
-              {caps.filter((c) => c.kind !== "mode").slice(0, 3).map((c) => (
+              {caps.filter((c) => c.kind !== "mode").slice(0, 3).map((c, i) => (
                 <Badge
-                  key={`${issue.id}-${c.kind}-${c.ref}`}
+                  key={`${issue.id}-${c.kind}-${c.ref}-${i}`}
                   variant="outline"
                   className="border-emerald-500/40 font-mono text-[9px] text-emerald-400"
                 >

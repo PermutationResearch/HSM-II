@@ -122,6 +122,7 @@ impl AgentLoop {
             }
 
             // Execute tool calls
+            let mut should_finalize = false;
             if let Some(tool_calls) = response.tool_calls {
                 for tool_call in tool_calls {
                     self.emit(AgentEvent::ToolStart {
@@ -132,12 +133,19 @@ impl AgentLoop {
 
                     match result {
                         Ok(output) => {
+                            // Detect finalize_response: emit FinalAnswer and break after this round.
+                            if tool_call.name == "finalize_response" {
+                                self.emit(AgentEvent::FinalAnswer {
+                                    content: output.clone(),
+                                });
+                                should_finalize = true;
+                            }
+
                             self.emit(AgentEvent::ToolComplete {
                                 tool_call_id: tool_call.id.clone(),
                                 result: output.clone(),
                             });
 
-                            // Add tool result to state
                             let mut state = self.state.write().await;
                             state.add_message(Message::tool(output, &tool_call.id));
                         }
@@ -147,13 +155,18 @@ impl AgentLoop {
                                 error: e.to_string(),
                             });
 
-                            // Add error as tool result
                             let mut state = self.state.write().await;
                             state
                                 .add_message(Message::tool(format!("Error: {}", e), &tool_call.id));
                         }
                     }
                 }
+            }
+
+            // Also honour the global signal set by FinalizeResponseTool.execute()
+            if should_finalize || crate::runtime_control::take_finalize_request() {
+                self.emit(AgentEvent::TurnComplete { turn });
+                break;
             }
 
             self.emit(AgentEvent::TurnComplete { turn });

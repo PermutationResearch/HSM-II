@@ -61,6 +61,17 @@ pub enum AgentEvent {
 
     // Completion
     Done,
+
+    /// Emitted when finalize_response tool fires — the agent's final text answer.
+    FinalAnswer {
+        content: String,
+    },
+
+    /// Emitted when spawn_sub_agent tool fires — a child agent-run was created.
+    SubAgentSpawned {
+        child_run_id: String,
+        child_persona: String,
+    },
 }
 
 /// Event handler trait

@@ -84,6 +84,11 @@ const WORKSPACE_MARKDOWN_PROSE_CN = cn(
   "[&_p]:my-1 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
 );
 
+/** Replace literal HTML <br> tags (emitted by some backend outputs) with markdown line breaks. */
+function normaliseBrTags(text: string): string {
+  return text.replace(/<br\s*\/?>/gi, "\n\n");
+}
+
 const WorkspaceMarkdownBody = memo(function WorkspaceMarkdownBody({
   text,
   className,
@@ -93,7 +98,7 @@ const WorkspaceMarkdownBody = memo(function WorkspaceMarkdownBody({
 }) {
   return (
     <div className={cn(WORKSPACE_MARKDOWN_PROSE_CN, className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]}>{normaliseBrTags(text)}</ReactMarkdown>
     </div>
   );
 });
@@ -428,7 +433,9 @@ function rowSubtitle(row: AgentRow): string {
   if (t && r && t.toLowerCase() !== r.toLowerCase()) return `${t} · ${r}`;
   if (t) return t;
   if (r) return r;
-  return row.registryId ? "Workforce roster" : "From task assignees";
+  if (row.registryId) return "Workforce roster";
+  // Generate a readable title from the persona slug instead of "From task assignees"
+  return row.persona.split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
 }
 
 function isoToMs(value: string): number {
@@ -1331,10 +1338,29 @@ export function WorkspaceRightRail() {
     for (const t of tasks) {
       const id = (t.owner_persona ?? t.checked_out_by ?? "").trim();
       if (!id) continue;
+      // Collapse task-derived persona slugs into existing registry entries:
+      // 1. Exact match wins immediately.
+      // 2. Strip "-agent" suffix → try exact base name ("ceo-agent" → "ceo").
+      // 3. Prefix overlap: the first word of the stripped base must match the
+      //    first word of a registry key ("engineering-agent" → "engineering-lead",
+      //    "research-agent" → "research-analyst").
+      let canonical = id;
       if (!m.has(id)) {
-        m.set(id, { persona: id, registryId: null, liveCount: 0, title: null, role: null });
+        const base = id.endsWith("-agent") ? id.slice(0, -6) : id;
+        if (m.has(base)) {
+          canonical = base;
+        } else {
+          const firstWord = base.split("-")[0];
+          const prefixHit = [...m.keys()].find(
+            (k) => k === firstWord || k.startsWith(firstWord + "-") || firstWord.startsWith(k.split("-")[0] + "-")
+          );
+          canonical = prefixHit ?? id;
+        }
       }
-      const row = m.get(id)!;
+      if (!m.has(canonical)) {
+        m.set(canonical, { persona: canonical, registryId: null, liveCount: 0, title: null, role: null });
+      }
+      const row = m.get(canonical)!;
       if (t.checked_out_by || /progress|doing|active/i.test(t.state)) row.liveCount += 1;
     }
     return [...m.values()].sort((a, b) => a.persona.localeCompare(b.persona));
@@ -2122,6 +2148,22 @@ export function WorkspaceRightRail() {
               hadStreamedText = true;
               scheduleStreamAppend(eff.append);
             }
+          } else if (t === "sub_agent_spawned") {
+            // Show child-run creation as a synthetic tool event in the harness.
+            const p = (ev.payload ?? {}) as Record<string, unknown>;
+            const childRunId = typeof p.child_run_id === "string" ? p.child_run_id : "unknown";
+            const childPersona = typeof p.child_persona === "string" ? p.child_persona : "agent";
+            const spawnEv: RuntimeToolEvent = {
+              event_type: "tool_start",
+              tool_name: "spawn_sub_agent",
+              call_id: childRunId,
+              success: true,
+              message: `spawned child run ${childRunId} for persona ${childPersona}`,
+              input: { child_run_id: childRunId, child_persona: childPersona },
+              ts_ms: Date.now(),
+            };
+            turnHarnessRef.current.appendTool(spawnEv);
+            setHarnessUiVersion((v) => v + 1);
           } else if (t === "phase" && ev.phase === "context_compaction") {
             // Server compacted old messages into the system prompt — show banner.
             setCompactionBanner({

@@ -1,7 +1,20 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, RwLock};
 use tokio::sync::broadcast;
+
+static FINALIZE_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Called by FinalizeResponseTool to signal the agent loop should stop.
+pub fn request_finalize() {
+    FINALIZE_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+/// Consume and clear the finalize signal. Returns true if finalize was requested.
+pub fn take_finalize_request() -> bool {
+    FINALIZE_REQUESTED.swap(false, Ordering::SeqCst)
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct RuntimeActivitySnapshot {
@@ -168,6 +181,43 @@ impl CompletionEvent {
             message,
             ts_ms: chrono::Utc::now().timestamp_millis(),
             input: None,
+            stream_event: None,
+            output_len: None,
+        }
+    }
+
+    /// Emitted by FinalizeResponseTool — carries the agent's final text response.
+    /// The NDJSON stream server converts this into `stream_event` text_delta lines
+    /// so the UI renders it as the assistant reply rather than a tool row.
+    pub fn final_answer(content: String) -> Self {
+        Self {
+            event_type: "final_answer".to_string(),
+            task_key: None,
+            tool_name: Some("finalize_response".to_string()),
+            call_id: None,
+            success: true,
+            message: content,
+            ts_ms: chrono::Utc::now().timestamp_millis(),
+            input: None,
+            stream_event: None,
+            output_len: None,
+        }
+    }
+
+    /// Emitted by SpawnSubAgentTool — carries the child run ID and persona.
+    pub fn sub_agent_spawned(child_run_id: &str, child_persona: &str, parent_call_id: &str) -> Self {
+        Self {
+            event_type: "sub_agent_spawned".to_string(),
+            task_key: None,
+            tool_name: Some("spawn_sub_agent".to_string()),
+            call_id: Some(parent_call_id.to_string()),
+            success: true,
+            message: format!("spawned child run {} for persona {}", child_run_id, child_persona),
+            ts_ms: chrono::Utc::now().timestamp_millis(),
+            input: Some(serde_json::json!({
+                "child_run_id": child_run_id,
+                "child_persona": child_persona,
+            })),
             stream_event: None,
             output_len: None,
         }
