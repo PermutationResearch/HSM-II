@@ -626,3 +626,16 @@ a held drag beyond the visible window edge against a long rendered response.
   for the emitted strings before crediting a harness's built-in ("Use skip=" existed in NO installed
   package — the observation came from a different harness entirely). Behavior claims about "the
   built-in tool" must name which of the in-process copies serves the call.
+
+## 2026-08-28 — Repository-scale continuity comes from committed objects, not larger windows
+
+- Principle: enlarging a coding agent's context window is not the primary scaling lever. Context is
+  transient working memory; completed work must become a committed, addressable object that later
+  workers can inherit, resume from, and query without re-deriving it.
+- Guardrail: before handoff, promote completed work into the appropriate durable objects—source
+  commits, versioned task state, verification evidence, run artifacts, memory, and explicit
+  dependency or remaining-work records. Use Company OS to bind and expose those objects; do not use
+  chat history as the system of record.
+- Verification rule: a handoff is resumable only when a later worker can reconstruct the completed
+  state and next action from repository and Company OS references without replaying the prior
+  worker's transcript.

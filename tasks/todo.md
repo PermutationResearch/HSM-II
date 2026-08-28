@@ -19553,3 +19553,484 @@ Risk 3: concurrent edits overlap the touched route/test files -> if this happens
 existing behavior, inspect the scoped diff, and patch surgically without staging unrelated files.
 Abort if: verification requires weakening tenant admission, redaction, immutable replay, or the
 server-authoritative contract.
+
+Outcome:
+
+- Added task/run lifecycle verification regressions and kept task replay checks bounded to the
+  requested aggregate, so unrelated corrupt history cannot poison a healthy task check.
+- Qualified the verification SQL against `public` and corrected the CLI task usage diagnostic to
+  include the supported `show` and `assign` subcommands.
+
+Verification: `npm --prefix services/company-os-mcp-server test` passed 106/106; isolated
+`CARGO_TARGET_DIR=/private/tmp/hsm-company-os-target-verification RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER= cargo check --tests`
+passed; scoped `rustfmt --check`, `git diff --check`, `bash scripts/agent-red-squigglies.sh`, and
+`node scripts/shared-tree-doctor.mjs --attribute` passed (0 fatal / 0 warning). Full repository
+`cargo fmt -- --check` remains blocked by pre-existing formatting drift in unrelated
+`http_worker/tests.rs`, `subagent_delegation.rs`, and `wait_poller*` files. SQLx runtime tests were
+not run because no local PostgreSQL listener or `DATABASE_URL` is available.
+
+## 2026-08-27 — Finish verification unknown-tenant error mapping
+
+PREFLIGHT
+
+Goal: map the database-owned unknown-company rejection from task/run verification to HTTP 404 while
+preserving 500 responses for unrelated transaction failures, with deterministic unit coverage.
+Risk 1: SQLSTATE 22023 is reused for another verification failure -> if this happens: scope the
+mapping to the tenant-context boundary and keep query failures as 500.
+Risk 2: shared edits overlap the HTTP helper or verification routes -> if this happens: inspect the
+scoped diff and patch only the smallest attributable seam.
+Risk 3: Rust checks remain blocked by unavailable PostgreSQL -> if this happens: run deterministic
+unit/static checks and report SQLx runtime coverage as unavailable.
+Abort if: the fix weakens tenant admission, changes authorization status, or requires broad cleanup.
+
+Plan:
+
+- [x] Add a failing unit test for the tenant-context SQLSTATE mapping.
+- [x] Implement the narrow helper and use it in task/run verification transaction setup.
+- [x] Run focused tests and repository guards; record any environment blockers.
+
+Outcome:
+
+- Verification now maps the database-owned unknown-company SQLSTATE (22023) to HTTP 404 while
+  preserving HTTP 500 for unrelated transaction failures. Both task and run verification routes
+  use the shared mapping at the tenant-context boundary.
+- Added deterministic unit coverage for the SQLSTATE classifier and the real SQLx error mapping.
+
+Verification: filtered Rust helper tests passed 2/2; `bash scripts/cargo-reliable.sh check --tests`
+passed; `npm --prefix services/company-os-mcp-server test` passed 106/106; scoped rustfmt with
+`skip_children=true`, `git diff --check`, `bash scripts/agent-red-squigglies.sh`, and
+`node scripts/shared-tree-doctor.mjs --attribute` passed (0 fatal / 0 warning). Full repository
+rustfmt still reports pre-existing drift in unrelated worker/delegation/poller files. SQLx runtime
+verification tests remain unavailable because no PostgreSQL listener or `DATABASE_URL` is present.
+
+## 2026-08-27 — Whole-repository state verification
+
+PREFLIGHT
+
+Goal: produce an evidence-backed snapshot of repository integrity, active programs, verification
+health, runtime readiness, and the highest-priority remaining work.
+Risk 1: the shared working tree contains concurrent or unrelated edits -> if this happens: attribute
+the dirty inventory, avoid mutations beyond this task-trail entry, and separate repository state
+from committed-product state in the report.
+Risk 2: status documents, Beads, and executable gates disagree -> if this happens: report the
+disagreement explicitly and prefer fresh executable evidence for readiness claims.
+Risk 3: broad verification is blocked by missing services, credentials, or excessive runtime -> if
+this happens: run deterministic/static gates, capture exact blockers, and do not imply runtime proof.
+Abort if: verification would require destructive cleanup, changing shared state, or making an
+external production action.
+
+Plan:
+
+- [x] Capture Git/shared-tree integrity and repository composition.
+- [x] Reconcile open Beads, canonical plans, task trail, and recent commits.
+- [x] Run proportional Rust, Console, drift, and readiness verification.
+- [x] Report current state, evidence gaps, and prioritized next work.
+
+Outcome:
+
+- The core product path is implemented and documented, but Gate 7 remains open behind verified
+  identity/convergence and the first fully observed self-improvement cycle. Beads currently reports
+  48 active items: 5 P0, 18 P1, 14 P2, and 11 P3; 13 are in progress and one is blocked.
+- The shared branch advanced during the audit and ended two commits ahead of its upstream with a
+  substantial dirty tree. The shared-tree doctor reports 0 fatal / 1 warning for the untracked
+  `20260827160000__native_action_approval_doorbell.sql` migration.
+- Deterministic passes: Rust `check --lib`; Console Oxlint; MCP server 106/106 tests; docs-site
+  build; Company OS truth-manifest references; `git diff --check`; Beads drift gate (0 critical,
+  one non-critical warning).
+- Deterministic failures: Console production build and TypeScript fail on the invalid `proxy` Route
+  export and dictation `Buffer[]`/`BlobPart[]` mismatch; Console tests stop before execution because
+  Node cannot resolve the `@/app` alias. The canonical local API/runtime are unhealthy.
+- Full Rust library tests finished 2,294 passed / 1,247 failed / 4 ignored. The first and systemic
+  causes are missing `DATABASE_URL`, no Postgres response on 5432, and sandbox-denied loopback test
+  listeners; therefore a green database/socket-backed suite is not established in this session.
+- The market-readiness wrapper recorded FAIL for status, Console TypeScript, and Console tests, then
+  was interrupted while its Rust check waited behind another session's active compiler. GitHub
+  Actions is also unavailable as a signal because every job is rejected before steps start by the
+  account payment/spending-limit gate.
+
+Verification artifact: `runs/market-readiness/20260827T184736Z/report.md`. No product fixes were
+made by this audit; only this task-trail entry and the required Beads drift evidence were recorded.
+
+## 2026-08-27 — Fix THE WEBSITE closing-section overlap
+
+PREFLIGHT
+
+Goal: prevent the oversized closing-section wordmark, CTA controls, and footer from overlapping or
+clipping at the reported 3392×1754 viewport and adjacent desktop/mobile breakpoints while preserving
+the established visual direction.
+Risk 1: the screenshot comes from a route or build path other than `web_interface` -> if this
+happens: identify the rendered text/styles from the repository before editing and target the owning
+surface only.
+Risk 2: a viewport-only patch fixes 3392×1754 but regresses nearby sizes -> if this happens: assert
+geometry across a small desktop/tablet/mobile viewport matrix and use fluid/container-aware CSS.
+Risk 3: concurrent shared-tree edits overlap the same website files -> if this happens: inspect and
+attribute the dirty state, then patch only the smallest CSS/component seam without reverting others.
+Abort if: reproducing or verifying the fix requires destructive cleanup, overwriting another
+session's changes, or changing the site’s content/brand direction beyond the reported layout bug.
+
+Plan:
+
+- [x] Establish a browser-driven geometry assertion for the reported overlap.
+- [x] Reproduce and rank falsifiable layout hypotheses.
+- [x] Apply the smallest responsive fix at the owning component/style seam.
+- [x] Re-run viewport checks, website build/tests, red-squigglies, and shared-tree doctor.
+
+Outcome:
+
+- Confirmed the 3392×1754 attachment is a 1696×877 CSS viewport at 2× device scale and reproduced
+  204.03px of CTA/wordmark overlap in headless Chrome.
+- Reserved a responsive 280–320px lower clear zone in the desktop closing panel. The visual
+  wordmark remains oversized, but the CTA actions now finish before its line box begins; the
+  existing mobile closing-panel override remains unchanged.
+- No durable browser regression file was added because root THE WEBSITE has no browser-test package;
+  the correct-seam Playwright geometry assertion was run directly against the served page.
+
+Verification: the exact 1696×877@2× assertion passed with zero overlap and 88.93px clearance; an
+eight-viewport 1920→390px Chrome matrix passed with at least 43.55px desktop clearance and no
+horizontal overflow; `node web_interface/company-os-site/render.mjs --check` and
+`node web_interface/company-os-site/verify.mjs` passed. `bash scripts/agent-red-squigglies.sh`
+exited 0 with one unrelated package-manager warning in `tools/omp-extensions/README.md`.
+`node scripts/shared-tree-doctor.mjs --attribute` exited 0 with one unrelated warning for the
+untracked `migrations/20260827160000__native_action_approval_doorbell.sql` migration.
+
+## 2026-08-27 — Center the Company OS route checkmark
+
+PREFLIGHT
+
+Goal: center the checkmark fully within the illustrated Company OS route cube’s top face while
+preserving the cube, price label, and animation at desktop and mobile sizes.
+Risk 1: the screenshot maps to a repeated SVG motif -> if this happens: identify the instance by its
+adjacent “Company OS route” text and edit only that check path.
+Risk 2: a coordinate fix looks correct at one scale but clips after responsive scaling -> if this
+happens: verify the check against its top-face bounds at desktop and mobile viewports.
+Risk 3: concurrent edits overlap the owning website file -> if this happens: inspect the scoped diff
+and patch only the path geometry without reverting other work.
+Abort if: the correction requires changing the illustration’s broader composition or another
+session’s changes.
+
+Plan:
+
+- [x] Reproduce the check/top-face containment failure with a browser SVG-geometry assertion.
+- [x] Adjust only the owning check path or transform.
+- [x] Re-run geometry, visual, website-contract, and repository guard checks.
+
+Outcome:
+
+- Measured the top-face center at `(125, 87)` and the original check center at `(154, 97)`, proving
+  that the mark was 29 SVG units right and 10 units low.
+- Translated only the check path points by `(-29, -10)`; the cube, station transform, labels, and
+  animation remain unchanged.
+
+Verification: the browser SVG assertion passed with center delta `(0, 0)` at 1280×900, 760×900,
+and 390×844 with no horizontal overflow; the corrected parent-panel screenshot was visually
+inspected; `node web_interface/company-os-site/render.mjs --check` and
+`node web_interface/company-os-site/verify.mjs` passed. `bash scripts/agent-red-squigglies.sh`
+exited 0 with the existing unrelated package-manager warning, and
+`node scripts/shared-tree-doctor.mjs --attribute` exited 0 with the existing unrelated untracked
+migration warning.
+
+## 2026-08-27 — Publish THE WEBSITE visual fixes to main
+
+PREFLIGHT
+
+Goal: commit only the verified closing-panel, route-check, cursor, and deep-navy capability-grid
+changes plus their task evidence, then push that commit to `origin/main`.
+Risk 1: the shared index or worktree contains another session’s changes -> if this happens: stage
+website code normally but construct the task-trail index entry surgically from `HEAD` plus only this
+work’s four evidence blocks.
+Risk 2: local `main` is behind or diverged from `origin/main` -> if this happens: fetch and inspect
+the graph; abort rather than force-push or rewrite shared history.
+Risk 3: a final verification or staged-diff check fails -> if this happens: do not commit or push;
+report the failing output and leave the recoverable local edits intact.
+Abort if: the publish would include unrelated files/hunks, require force push, or overwrite remote
+history.
+Rollback: before push, remove only this task’s staged entries; after push, use a forward revert
+commit rather than rewriting `main`.
+Confirmation gate: satisfied by the user’s explicit “continue and push to main” instruction.
+
+Plan:
+
+- [ ] Attribute worktree/index state and confirm local/remote main topology.
+- [ ] Stage only the four website fixes and their evidence; inspect the exact staged diff.
+- [ ] Commit, push to `origin/main`, and verify the remote branch contains the commit.
+
+## 2026-08-27 — Retint the capability grid deep navy
+
+PREFLIGHT
+
+Goal: replace the gray capability-grid surface with a cohesive deep navy while retaining readable
+headings, supporting copy, tags, dividers, and the violet/cyan illustration hierarchy.
+Risk 1: the visible gray comes from layered gradients/overrides -> if this happens: inspect the final
+computed surface and change the last owning rule rather than stacking another broad override.
+Risk 2: a darker navy reduces text or divider contrast -> if this happens: tune tinted foregrounds
+and validate representative contrast ratios against the final computed background.
+Risk 3: concurrent edits overlap `web_interface/index.html` -> if this happens: preserve the prior
+closing-panel, checkmark, and cursor fixes and patch only the capability-grid palette seam.
+Abort if: achieving the requested color requires recoloring the illustrations or changing the grid
+composition beyond this surface treatment.
+
+Plan:
+
+- [x] Identify the final capability-grid surface, divider, and foreground colors.
+- [x] Apply a restrained deep-navy palette at the owning rule.
+- [x] Verify rendered color, contrast, responsive layout, website contract, and repository guards.
+
+Outcome:
+
+- Confirmed the gray appearance came from translucent near-black capability cards composited over
+  the pale section background, then moved the grid itself to an opaque OKLCH deep navy without
+  changing the surrounding light section or the illustrations.
+- Added cool blue-tinted headings/copy/metadata, indigo dividers, and a restrained navy radial lift
+  so the grid reads as a cohesive instrument panel instead of neutral gray glass.
+
+Verification: actual-file renders passed at 1440×1000, 760×900, and 390×844 with the expected navy
+computed colors, intended two/one-column layouts, and no horizontal overflow. Representative WCAG
+contrast ratios against the navy base are 16.79:1 for headings, 9.43:1 for copy, 7.61:1 for tags,
+and 6.56:1 for index labels. `node web_interface/company-os-site/render.mjs --check` and
+`node web_interface/company-os-site/verify.mjs` passed. `bash scripts/agent-red-squigglies.sh`
+exited 0 with one unrelated MCP-convention warning, and `node scripts/shared-tree-doctor.mjs
+--attribute` exited 0 with the existing unrelated untracked migration warning.
+
+## 2026-08-27 — Fix the proof-task card cursor
+
+PREFLIGHT
+
+Goal: correct the blue cursor shown over the “Give it one real task” input/submit interaction while
+preserving the card layout, input behavior, and keyboard focus treatment.
+Risk 1: the blue triangle is browser/app chrome rather than site-authored UI -> if this happens:
+inspect rendered DOM and computed cursor styles before editing and avoid papering over host behavior.
+Risk 2: fixing pointer placement breaks touch or keyboard states -> if this happens: scope changes to
+fine-pointer hover behavior and verify focus/mobile behavior separately.
+Risk 3: concurrent edits overlap `web_interface/index.html` -> if this happens: preserve the existing
+closing-panel and SVG fixes, then patch only the cursor-owning seam.
+Abort if: the cursor comes from the host application and cannot be corrected from the website
+without hiding or replacing native browser behavior globally.
+
+Plan:
+
+- [x] Reproduce and identify the cursor owner on the exact local page.
+- [x] Apply the smallest hotspot/visibility/interaction correction.
+- [x] Verify pointer, keyboard, mobile, website-contract, and repository guards.
+
+Outcome:
+
+- Confirmed the blue shape is the site-authored `.how-pointer`, not host/browser chrome. It was a
+  rotated border triangle with no cursor stem and `pointer-events:auto` despite being decorative.
+- Replaced the triangle with a compact clipped arrow silhouette, anchored scaling to its tip,
+  removed the unnecessary rotation, and made it click-through while preserving its approach/tap
+  timing and target.
+
+Verification: the original browser assertion now passes for silhouette, zero border-triangle
+geometry, click-through behavior, and submit-target hotspot. Desktop tap, mobile tap, and
+reduced-motion resting-state hit tests passed with no horizontal overflow; the corrected Retina
+card crop was visually inspected. `node web_interface/company-os-site/render.mjs --check` and
+`node web_interface/company-os-site/verify.mjs` passed. `bash scripts/agent-red-squigglies.sh`
+exited 0 with two unrelated convention warnings, and `node scripts/shared-tree-doctor.mjs
+--attribute` exited 0 with the existing unrelated untracked migration warning.
+
+## 2026-08-27 — Release-convergence completion program
+
+PREFLIGHT
+
+Goal: stabilize the shared checkout, restore deterministic and live verification, close the two P0
+proof programs and Gate 7 with recorded evidence, then reduce the dependency-ordered P1 queue.
+Risk 1: concurrent sessions still own dirty files or active compiler/runtime processes -> if this
+happens: attribute every path/process, preserve active work, and land only coherent ownership slices.
+Risk 2: live proof needs operator credentials, approvals, or destructive process control -> if this
+happens: complete safe preparation, record the exact confirmation gate, and stop before assuming
+authority.
+Risk 3: broad suites mix product regressions with absent database/network prerequisites -> if this
+happens: restore prerequisites first, isolate the first failing seam, and retain exact failure output.
+Abort if: progress would require deleting unattributed work, weakening governance/security gates,
+fabricating live evidence, or performing an unapproved production/external mutation.
+Rollback: keep migrations append-only; make source fixes in independently testable slices; preserve
+the current branch commits and shared dirty inventory until each owner/coherent slice is verified.
+
+Plan:
+
+- [ ] Attribute and reconcile the shared-tree migration and in-progress diff.
+- [ ] RED→GREEN the three committed Console build/test failures.
+- [ ] Restore Postgres/canonical stack and run complete market-readiness/runtime verification.
+- [ ] Close the identity/convergence and observed-SI proof programs with immutable evidence.
+- [ ] Execute Gate 7 rollback/reviews, then reduce the dependency-ordered P1 queue.
+
+## 2026-08-27 — hsm-denial-one-shot-grant-dwsc (doorbell) — implemented, uncommitted
+- New: migrations/20260827160000__native_action_approval_doorbell.sql, doorbell + one-shot grant in
+  src/company_os/run_capability_actions.rs (deny-path + ask-path), operator decision route
+  /native-action-approvals/:id/decision, hook doorbell hint in .codex/hooks/company_os_governance_hook.py.
+- Module tests 11/11 green (includes repairing 3 tests that were already red at HEAD: sealed
+  native-tool ceiling + append-only governance_events broke them earlier).
+- [ ] Commit alongside branch work; [ ] Console list surface for pending doorbells;
+  [ ] WebAuthn decision signing after eoqe.3; [ ] live lane end-to-end.
+
+## 2026-08-28 — Resume interrupted Claude sessions
+
+PREFLIGHT
+
+Goal: reconcile the four interrupted Claude sessions into independently reviewed and verified
+continuation slices: control liveness/refusal receipts, AI-news analyst synthesis, and the separate
+review-calibration fixture repair.
+Risk 1: the shared checkout contains unrelated concurrent edits -> if this happens: attribute every
+path before editing and preserve all changes outside the verified slice.
+Risk 2: historical chat claims overstate what completed -> if this happens: trust only current diffs,
+command artifacts, and fresh focused verification.
+Risk 3: security tests tempt a broad grant or weakened guard -> if this happens: repair fixtures or
+use narrowly scoped database probes while keeping production denials intact.
+Abort if: continuation would require overwriting unattributed work, weakening a security invariant,
+or treating the smoke-only Company OS tenant as canonical project authority.
+Rollback: keep each slice separable by path and diff; do not stage or commit until focused tests and
+shared-tree attribution support the exact slice.
+
+Plan:
+
+- [ ] Attribute dirty paths and reconstruct the exact stopping state for all four sessions.
+- [ ] Review and verify control-liveness plus refusal-receipt changes.
+- [ ] Review and verify AI-news gateway plus analyst-brief changes.
+- [ ] Reproduce and repair the review-calibration/token-permission fixture drift.
+- [ ] Run drift guards and record exact verification evidence.
+
+## 2026-08-28 — Company OS nontechnical install-and-operation readiness audit
+
+PREFLIGHT
+
+Goal: determine whether Company OS currently supports a simple install and complete nontechnical
+operation, using live-state, installation-path, UI, and readiness-gate evidence.
+Risk 1: a healthy developer stack could be mistaken for installer readiness -> if this happens:
+evaluate clean-install prerequisites separately from runtime health.
+Risk 2: automated gates may prove APIs but not usability -> if this happens: separate functional
+coverage from no-code discoverability and operator burden.
+Risk 3: current work-in-progress may distort results -> if this happens: use read-only evidence,
+timestamp conclusions, and label ambiguous findings.
+Abort if: neither live operational evidence nor install/user-flow evidence is accessible.
+
+Plan:
+
+- [x] Audit the clean-install, upgrade, signing, and first-run path.
+- [x] Inspect current desktop/Console UX and map visible functions against claimed capability.
+- [x] Run current live-state and market-readiness evidence that is safe in the shared checkout.
+- [x] Produce a dated go/no-go judgment with blocking gaps and a practical release threshold.
+
+Outcome:
+
+- No-go as of 2026-08-28 for a general nontechnical install claiming complete functionality. The
+  Docker browser installer is one-command only after Docker is installed; the native macOS preview
+  remains repository-coupled, technically provisioned, and not a signed/notarized public release.
+- The live API/Postgres and all 11 registered workers reported healthy, but the canonical status
+  command exited 1 and live logs showed Company-adopted model authority missing, OpenRouter credit
+  exhaustion, Ollama unavailable, and all configured model providers failing. Process health is not
+  equivalent to usable execution.
+- Browser inspection found a promising plain-language Chat/Result/Evidence/Task workflow, but the
+  live developer instance exposed smoke-test companies and Next.js Dev Tools. Selecting an existing
+  company produced a principal-binding error; recovery exists under Operate -> Governance and
+  requires a principal token, while the setup-readiness details are buried under the Evidence tab.
+- The system map itself labels first-run onboarding, OAuth/productized auth, triggers, browser
+  harness, trace-to-skill promotion, routine UX, import/export, and plugin/connector configuration
+  partial, and names protected assignment, notification wiring, worktree recovery, routine secrets,
+  and local-cloud sync as gaps. Therefore "all functionality" is not supportable as a release claim.
+
+Verification:
+
+- `bash scripts/install-company-os-desktop-app.test.sh` passed.
+- `web/company-console/node_modules/.bin/tsc --noEmit --project web/company-console/tsconfig.json`
+  passed.
+- `npm --prefix web/company-console test` failed; the focused governance contract was 8/9, with the
+  company-creation/bootstrap-principal-token assertion failing.
+- `bash scripts/cargo-reliable.sh check --lib` remained blocked on the shared build lock for more
+  than 90 seconds and was stopped; result is inconclusive, not passing.
+- `bash scripts/agent-red-squigglies.sh` exited 0 with one MCP-convention warning.
+- `node scripts/shared-tree-doctor.mjs --attribute` exited 0 with one unrelated untracked-migration
+  warning.
+- The full market-readiness script was not run because its endpoint/browser checks create governed
+  product state; existing 2026-08-27 artifacts were read instead and were red/incomplete.
+
+## 2026-08-28 — GPUiX self-serve Company OS implementation
+
+PREFLIGHT
+
+Goal: ship a GPUiX customer shell against the real Company OS runtime and make the signed,
+self-contained, nontechnical release gates in
+`.hermes/plans/2026-08-28_044358-company-os-self-serve-release.md` pass.
+Risk 1: GPUiX's GPUI fork conflicts with the existing raw-GPUI shell -> if this happens: isolate
+GPUiX as the only renderer process and reuse Rust through typed RPC.
+Risk 2: a UI scaffold could be mistaken for product parity -> if this happens: keep the capability
+gate fail-closed and require real runtime, recovery, and clean-machine evidence.
+Risk 3: shared-tree changes may be unrelated -> if this happens: attribute the tree before each
+slice, edit only owned paths, and preserve unrelated work.
+Abort if: implementation requires Apple credentials, destructive operator-data cleanup, or
+weakening identity/model governance without approval.
+
+Plan:
+
+- [ ] Complete the pinned GPUiX feasibility slice against the real headless engine/RPC boundary.
+- [ ] Package the GPUiX shell plus supervised Postgres/pgvector, `hsm_console`, and runtime binaries.
+- [ ] Close the fail-closed Console/raw-GPUI-to-GPUiX capability parity inventory.
+- [ ] Implement the resumable onboarding wizard and typed recovery registry in GPUiX.
+- [ ] Add production hygiene, signed update/uninstall, and clean-machine lifecycle gates.
+
+## 2026-08-28 — Explain Company OS morphogenesis
+
+PREFLIGHT
+
+Goal: explain, with repository evidence, how Company OS turns local work and feedback into persistent,
+governed changes to organizational behavior.
+Risk 1: the legacy Hyper-Stigmergy engine could be confused with the canonical Company OS runtime ->
+if this happens: separate historical/experimental mechanisms from live Company OS paths.
+Risk 2: architecture claims could overstate what is currently closed-loop -> if this happens: label
+implemented, governed, and aspirational mechanisms separately.
+Risk 3: metaphor could obscure concrete data flow -> if this happens: map every claimed loop to its
+task, memory, trace, policy, skill, or organization artifact.
+Abort if: canonical docs and runtime surfaces contradict each other too deeply to support a coherent
+mechanism without a live-state audit.
+
+Plan:
+
+- [x] Identify the project-specific meaning of morphogenesis.
+- [x] Trace the Company OS feedback loops and their governance boundaries.
+- [x] Explain the resulting mechanism and current limitations plainly.
+
+Outcome:
+
+- In the canonical product, morphogenesis means persistent changes to the company operational graph
+  alter the context, capabilities, and policy seen by later workers. The smallest stigmergic unit is
+  the task: state, context notes, attachments, capability references, ownership, and evidence let a
+  later worker continue from environmental traces rather than chat-only coordination.
+- Company OS compounds those traces through governed memory, trace-to-skill, and eval-to-runtime
+  promotion loops. Proposals remain inert until provenance, rerun/eval, independent verification,
+  review, activation, and rollback requirements are satisfied.
+- The historical `HyperStigmergicMorphogenesis` simulation directly mutates graph weights and agent
+  coupling, but it is not the canonical product runtime. Production authority is the Postgres ledger;
+  selectors, memories, skills, hypergraph projections, and learned rules remain advisory unless a
+  governed promotion changes an active runtime input.
+
+Verification:
+
+- Read-only analysis grounded in `docs/HSMII_FIELD_COORDINATION.md`, canonical Company OS world-model,
+  memory-arbitration, trace-to-skill, runtime-policy, anti-lock-in, and product-path contracts, plus
+  the worker context assembly and task contract in `src/company_os/`.
+- No build or test suite was run because this task changed no product code; repository drift guards
+  were run instead. `bash scripts/agent-red-squigglies.sh` exited 0 with one existing MCP-convention
+  warning; `node scripts/shared-tree-doctor.mjs --attribute` exited 0 with 0 fatal / 0 warning.
+
+## 2026-08-28 — Consolidate HSM-II conversation work
+
+PREFLIGHT
+
+Goal: preserve and land every coherent HSM-II code change into current `main`, with clean
+worktrees and verification evidence.
+Risk 1: stale worktrees contain accidental deletions or generated files -> if this happens: exclude
+them from product commits and preserve ambiguous content separately.
+Risk 2: branches overlap or conflict -> if this happens: merge on a dedicated integration branch
+and resolve from repository intent and tests.
+Risk 3: shared work changes during landing -> if this happens: re-run the shared-tree inventory
+before every commit and stop on concurrent drift.
+Abort if: a conflict cannot be resolved from repository evidence without choosing between competing
+product behaviors.
+
+Plan:
+
+- [ ] Inventory every worktree, branch, dirty path, divergence, and generated/accidental file.
+- [ ] Record preservation commits for coherent changes in dirty worktrees.
+- [ ] Merge candidate branches on a fresh integration branch from current `origin/main`.
+- [ ] Resolve conflicts and run focused plus repository-wide verification.
+- [ ] Merge the verified result into `main`, push normally, and confirm intended work is clean and
+  reachable.
