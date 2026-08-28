@@ -2934,8 +2934,30 @@
       border: 0;
     }
     .cap-head .lead { color: rgba(16,20,22,.58); }
-    .capabilities .cap-list { border-radius: 26px; box-shadow: 0 40px 100px rgba(25,35,35,.16); }
-    .capabilities .cap-item { color: #f1f3ed; }
+    .capabilities .cap-list {
+      border-color: oklch(67% .08 260 / .24);
+      border-radius: 26px;
+      background: oklch(18% .05 260);
+      box-shadow: 0 40px 100px oklch(16% .04 260 / .28);
+    }
+    .capabilities .cap-item {
+      color: oklch(96% .015 255);
+      border-color: oklch(67% .08 260 / .24);
+      background:
+        radial-gradient(circle at 50% 30%, oklch(38% .1 270 / .28), transparent 52%),
+        oklch(18% .05 260);
+    }
+    .capabilities .cap-detail p { color: oklch(78% .03 255); }
+    .capabilities .cap-num { color: oklch(68% .04 255); }
+    .capabilities .cap-tags span {
+      color: oklch(72% .035 255);
+      border-color: oklch(67% .08 260 / .3);
+      background: oklch(62% .06 260 / .06);
+    }
+    .capabilities .cap-item:hover .cap-tags span {
+      color: oklch(82% .035 255);
+      border-color: oklch(72% .08 260 / .48);
+    }
 
     .quote-band {
       width: calc(100% - 24px);
@@ -3597,13 +3619,13 @@
       position: absolute;
       right: 8px;
       top: 54%;
-      width: 0;
-      height: 0;
-      border-top: 22px solid #4b63ff;
-      border-left: 14px solid transparent;
-      border-right: 5px solid transparent;
+      width: 22px;
+      height: 28px;
+      background: #4b63ff;
+      clip-path: polygon(0 0, 0 23px, 6px 17px, 11px 28px, 16px 25px, 11px 16px, 22px 16px);
       filter: drop-shadow(0 4px 3px rgba(16,20,22,.2));
-      transform: rotate(-32deg);
+      transform-origin: 0 0;
+      pointer-events: none;
       animation: how-pointer-tap 3.6s var(--ease) infinite;
     }
     .how-assembly {
@@ -3670,9 +3692,9 @@
     }
     @keyframes how-caret { 0%,48% { opacity: 1; } 49%,100% { opacity: 0; } }
     @keyframes how-pointer-tap {
-      0%,18%,100% { transform: translate3d(12px,12px,0) rotate(-32deg); }
-      36%,62% { transform: translate3d(-12px,-12px,0) rotate(-32deg); }
-      48% { transform: translate3d(-12px,-9px,0) rotate(-32deg) scale(.9); }
+      0%,18%,100% { transform: translate3d(12px,12px,0); }
+      36%,62% { transform: translate3d(-12px,-12px,0); }
+      48% { transform: translate3d(-12px,-9px,0) scale(.9); }
     }
     @keyframes how-stack-left { 0%,18%,100% { transform: translateX(10px) rotate(-2deg); } 36%,78% { transform: translateX(0) rotate(0); } }
     @keyframes how-stack-right { 0%,18%,100% { transform: translateX(-10px) rotate(2deg); } 36%,78% { transform: translateX(0) rotate(0); } }
@@ -4157,7 +4179,7 @@
       width: 100% !important;
       min-height: clamp(820px, 94svh, 1040px) !important;
       margin: 0 !important;
-      padding: clamp(92px, 10vw, 156px) 0 0 !important;
+      padding: clamp(92px, 10vw, 156px) 0 clamp(280px, 18vw, 320px) !important;
       display: grid !important;
       align-items: start !important;
       overflow: hidden !important;
@@ -4637,7 +4659,7 @@
               <circle class="route-halo-pulse" cx="125" cy="132" r="116" fill="url(#route-halo)"/>
               <path class="svg-platform" d="M0 135 125 70 250 135 125 202Z"/><path class="svg-block-side" d="M0 135v28l125 67v-28Z"/><path class="svg-block" d="M250 135v28l-125 67v-28Z"/>
               <path d="M55 87 125 50l70 37v70l-70 37-70-37Z" fill="url(#cash)" stroke="#71f0ff"/><path d="m55 87 70-37 70 37-70 37Z" fill="#9af2ff"/><path d="m55 87 70 37v70l-70-37Z" fill="#197481"/>
-              <path d="M75 113 113 133M75 133l38 20" stroke="#57deef" opacity=".56"/><circle fill="#9af6ff" cx="149" cy="145" r="5"/><path d="m136 97 12 9 24-18" fill="none" stroke="#0e5d68" stroke-width="7"/>
+              <path d="M75 113 113 133M75 133l38 20" stroke="#57deef" opacity=".56"/><circle fill="#9af6ff" cx="149" cy="145" r="5"/><path d="m107 87 12 9 24-18" fill="none" stroke="#0e5d68" stroke-width="7"/>
               <text class="svg-accent" x="125" y="260" text-anchor="middle" font-size="16">Company OS route</text><text class="svg-accent" x="125" y="287" text-anchor="middle" font-size="23" font-weight="700">$3 / task</text></g>
             </g>
           </svg>
