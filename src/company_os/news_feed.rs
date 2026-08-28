@@ -24,6 +24,7 @@ const MAX_ITEMS: usize = 30;
 const MAX_TITLE_BYTES: usize = 512;
 const MAX_LINK_BYTES: usize = 2048;
 const MAX_SUMMARY_BYTES: usize = 4096;
+const MAX_AUTHOR_BYTES: usize = 128;
 
 /// Effective policy for one company. Absence of a stored row yields
 /// [`NewsFeedPolicy::deny_all`].
@@ -140,6 +141,10 @@ pub struct FeedItem {
     pub link: String,
     pub summary: String,
     pub published_raw: Option<String>,
+    /// RSS `<author>` — the posting account/handle when the feed carries one.
+    pub author: Option<String>,
+    /// First RSS `<category>` on the item.
+    pub category: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,6 +259,8 @@ pub fn parse_rss(text: &str) -> Result<FetchedFeed, String> {
         link: String,
         summary: String,
         published_raw: Option<String>,
+        author: Option<String>,
+        category: Option<String>,
     }
 
     let mut feed_title: Option<String> = None;
@@ -286,6 +293,14 @@ pub fn parse_rss(text: &str) -> Result<FetchedFeed, String> {
                     }
                     b"pubDate" if in_item => {
                         field = Some("pubDate");
+                        text_buf.clear();
+                    }
+                    b"author" if in_item => {
+                        field = Some("author");
+                        text_buf.clear();
+                    }
+                    b"category" if in_item => {
+                        field = Some("category");
                         text_buf.clear();
                     }
                     _ => field = None,
@@ -353,6 +368,18 @@ pub fn parse_rss(text: &str) -> Result<FetchedFeed, String> {
                             pending.published_raw = Some(published);
                         }
                     }
+                    (b"author", Some("author")) => {
+                        let author = bound_text(&text_buf, MAX_AUTHOR_BYTES);
+                        if !author.is_empty() {
+                            pending.author = Some(author);
+                        }
+                    }
+                    (b"category", Some("category")) => {
+                        let category = bound_text(&text_buf, MAX_AUTHOR_BYTES);
+                        if !category.is_empty() && pending.category.is_none() {
+                            pending.category = Some(category);
+                        }
+                    }
                     (b"item", _) => {
                         in_item = false;
                         if items.len() < MAX_ITEMS
@@ -364,6 +391,8 @@ pub fn parse_rss(text: &str) -> Result<FetchedFeed, String> {
                                 link: std::mem::take(&mut pending.link),
                                 summary: std::mem::take(&mut pending.summary),
                                 published_raw: pending.published_raw.take(),
+                                author: pending.author.take(),
+                                category: pending.category.take(),
                             });
                         }
                     }
@@ -394,6 +423,8 @@ mod tests {
     <link>https://alignednews.com/stories/one</link>
     <description><![CDATA[<p>Tom&rsquo;s Hardware reports <b>revenue</b> above $96 billion.</p>]]></description>
     <pubDate>Wed, 27 Aug 2026 02:00:00 GMT</pubDate>
+    <author>tomshardware</author>
+    <category>chips</category>
   </item>
   <item>
     <title>Meta settlement</title>
@@ -424,7 +455,10 @@ mod tests {
             feed.items[0].published_raw.as_deref(),
             Some("Wed, 27 Aug 2026 02:00:00 GMT")
         );
+        assert_eq!(feed.items[0].author.as_deref(), Some("tomshardware"));
+        assert_eq!(feed.items[0].category.as_deref(), Some("chips"));
         assert_eq!(feed.items[1].published_raw, None);
+        assert_eq!(feed.items[1].author, None);
     }
 
     #[test]

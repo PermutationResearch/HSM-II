@@ -4697,29 +4697,22 @@ async fn get_news_digest(
     Ok(Json(json!({ "digest": row })))
 }
 
-#[derive(Deserialize, Default)]
-struct RunNewsDigestBody {
-    #[serde(default)]
-    model: Option<String>,
-}
-
 /// On-demand digest run. Registered in `HANDLER_OWNED_ADMISSION_ROUTES`:
 /// transaction A authorizes against the fail-closed feed policy and receipts
 /// the fetch BEFORE any wire call; the bounded fetch (15s) and synthesis
-/// (45s) run with no transaction held; transaction B re-locks, revalidates,
-/// and commits the digest row atomically with its `news_digest_created`
-/// receipt.
+/// (45s) run with no transaction held — the synthesis inside the company LLM
+/// gateway scope (spend caps, kill switch, host model binding); transaction B
+/// re-locks, revalidates, and commits the digest row atomically with its
+/// `news_digest_created` receipt.
 async fn run_news_digest(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
     Extension(admission): Extension<VerifiedMutationAdmission>,
-    body: Option<Json<RunNewsDigestBody>>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(pool) = st.company_db.clone() else {
         return Err(no_db());
     };
-    let body = body.map(|Json(b)| b).unwrap_or_default();
     admission.require_company(company_id)?;
 
     // Transaction A: authorize against the fail-closed policy and receipt the
@@ -4754,20 +4747,91 @@ async fn run_news_digest(
             })),
         ));
     };
-    let Some(model) = policy_model
+    // Model authority: unattended Console work may use only the parity-gated
+    // adopted Company model. A feed policy may pin that same model, but it
+    // cannot relabel an arbitrary override as company-adopted authority.
+    let adopted_model: Option<String> =
+        sqlx::query_scalar("SELECT model_id FROM company_active_model WHERE company_id=$1")
+            .bind(company_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err_json)?;
+    let Some(model) = adopted_model
         .as_deref()
-        .or(body.model.as_deref())
         .map(str::trim)
-        .filter(|m| !m.is_empty())
+        .filter(|model| !model.is_empty())
         .map(str::to_string)
     else {
         return Err((
             StatusCode::PRECONDITION_FAILED,
             Json(json!({
-                "error": "no model configured: set model_id on the news feed policy or pass model",
+                "error": "no adopted Company model is available for unattended news synthesis",
             })),
         ));
     };
+    if let Some(policy_model) = policy_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|policy_model| !policy_model.is_empty())
+    {
+        if policy_model != model {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "news feed policy model does not match the adopted Company model",
+                    "policy_model": policy_model,
+                    "adopted_model": model,
+                })),
+            ));
+        }
+    }
+    let host_model_binding = HostModelBinding::company_adopted_fallback(&model).map_err(|error| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": format!("news digest model binding invalid: {error}") })),
+        )
+    })?;
+    // The synthesis is a first-class governed run: the guardrail contract,
+    // spend attribution, and lifecycle all anchor to this row, sealed in the
+    // same transaction that authorizes the fetch. It carries a real task
+    // because Company OS refuses to record LLM spend with no task identity —
+    // every model call must be attributable to a unit of work.
+    let display_number = next_task_display_number_tx(&mut tx, company_id)
+        .await
+        .map_err(db_err_json)?;
+    let task_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO tasks
+             (company_id, title, specification, state, owner_persona, priority,
+              display_number, requires_human)
+           VALUES ($1, $2, $3, 'open', 'daemon', 3, $4, false)
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind("AI news digest")
+    .bind(format!("On-demand AI news digest synthesis from {feed_url}"))
+    .bind(display_number)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err_json)?;
+    // `task_lifecycle_authority: none` is the accurate declaration, not a
+    // dodge: this handler settles the run AND its task itself, in one
+    // transaction, so the run never drives task lifecycle implicitly.
+    let run_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO agent_runs (company_id, task_id, external_system, status, summary, meta)
+           VALUES ($1, $2, 'news_digest', 'running', 'AI news digest synthesis',
+                   '{"task_lifecycle_authority":"none"}'::jsonb)
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err_json)?;
+    super::effective_guardrails::resolve_and_seal_existing_run_tx(
+        &mut tx, company_id, run_id, None, None,
+    )
+    .await
+    .map_err(db_err_json)?;
     record_http_companies_receipt_tx(
         &mut tx,
         company_id,
@@ -4779,6 +4843,7 @@ async fn run_news_digest(
             "schema": "company_os.news_digest_fetch_authorized.v1",
             "feed_url": feed_url,
             "model_id": model,
+            "run_id": run_id,
         }),
     )
     .await
@@ -4786,40 +4851,115 @@ async fn run_news_digest(
     tx.commit().await.map_err(db_err_json)?;
 
     // No transaction held: bounded external fetch, then bounded synthesis.
-    let feed = super::news_feed::fetch_feed(&feed_url)
-        .await
-        .map_err(|error| (StatusCode::BAD_GATEWAY, Json(json!({ "error": error }))))?;
-    let context = super::news_digest_generation::NewsDigestGenerationContext {
-        company_id,
-        source_url: &feed_url,
-        items: &feed.items,
-    };
-    let executor = super::news_digest_generation::NewsDigestRuntimeExecutor::new(
-        &model,
-        4096,
-        std::time::Duration::from_secs(45),
-    )
-    .map_err(|error| {
+    // Every failure from here until settlement marks the governed run
+    // `error` (best-effort) so the ledger never shows a phantom live run.
+    let attempt: Result<
         (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": error })),
-        )
-    })?;
-    let receipt_handle = executor.receipt_handle();
-    let generated =
-        super::news_digest_generation::generate_digest_with_executor(&context, executor)
+            super::news_feed::FetchedFeed,
+            super::news_digest_generation::NewsDigestGenerationResult,
+            Option<Value>,
+        ),
+        (StatusCode, Json<Value>),
+    > = async {
+        let feed = super::news_feed::fetch_feed(&feed_url)
             .await
-            .map_err(|error| {
+            .map_err(|error| (StatusCode::BAD_GATEWAY, Json(json!({ "error": error }))))?;
+        let context = super::news_digest_generation::NewsDigestGenerationContext {
+            company_id,
+            source_url: &feed_url,
+            items: &feed.items,
+        };
+        let executor = super::news_digest_generation::NewsDigestRuntimeExecutor::new(
+            &model,
+            8192,
+            std::time::Duration::from_secs(90),
+        )
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": error })),
+            )
+        })?;
+        let receipt_handle = executor.receipt_handle();
+        // Synthesis runs inside the company LLM gateway scope: spend caps and
+        // the kill switch apply against the sealed run, and the executor
+        // resolves the exact host model binding minted above instead of any
+        // ambient default.
+        let _llm_permit = st
+            .llm_gateway_run_sem
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| {
                 (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": error })),
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(
+                        json!({ "error": "too many concurrent LLM gateway runs; retry shortly" }),
+                    ),
                 )
             })?;
-    let provider_receipt = receipt_handle
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone())
-        .and_then(|receipt| serde_json::to_value(receipt).ok());
+        let gateway = self::model_gateway::enter_company_llm_scope(
+            &pool,
+            st.company_db_executor.as_ref(),
+            company_id,
+            None,
+            Some(task_id),
+            run_id,
+            hash_bearer_for_audit(&headers),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({ "error": error })),
+            )
+        })?;
+        // The runtime drives the executor on a spawned task, so the admitted
+        // gateway + binding travel inside the executor rather than as
+        // task-locals around this call.
+        let executor = executor.with_gateway_scope(gateway, host_model_binding);
+        let generated =
+            super::news_digest_generation::generate_digest_with_executor(&context, executor)
+                .await
+                .map_err(|error| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": error })),
+                    )
+                })?;
+        let provider_receipt = receipt_handle
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .and_then(|receipt| serde_json::to_value(receipt).ok());
+        Ok((feed, generated, provider_receipt))
+    }
+    .await;
+    let (feed, generated, provider_receipt) = match attempt {
+        Ok(parts) => parts,
+        Err(error) => {
+            let _ = sqlx::query(
+                "UPDATE agent_runs SET status='error', finished_at=now()
+                  WHERE company_id=$1 AND id=$2 AND status='running'",
+            )
+            .bind(company_id)
+            .bind(run_id)
+            .execute(&pool)
+            .await;
+            let _ = sqlx::query(
+                "UPDATE tasks SET state='blocked' WHERE company_id=$1 AND id=$2 AND state='open'",
+            )
+            .bind(company_id)
+            .bind(task_id)
+            .execute(&pool)
+            .await;
+            return Err(error);
+        }
+    };
     let (status, fallback_refusal) = match &generated.outcome {
         super::news_digest_generation::DigestOutcome::Completed => {
             (super::news_digest::STATUS_COMPLETED, None)
@@ -4832,13 +4972,21 @@ async fn run_news_digest(
     let generation_receipt = json!({
         "provider": provider_receipt,
         "fallback_refusal": fallback_refusal,
+        "run_id": run_id,
     });
     let digest_body = json!({
         "sections": generated.proposal.sections,
+        "innovations": generated.proposal.innovations,
+        "direction_markdown": generated.proposal.direction_markdown,
+        "noise": generated.proposal.noise,
+        "follow": generated.proposal.follow,
     });
 
     // Transaction B: re-lock, revalidate, and commit the row atomically with
-    // its receipt.
+    // its receipt. Wrapped like the fetch/synthesis attempt so a failure here
+    // — a refused settlement, a lost race — cannot strand the run this
+    // handler already committed as `running` in transaction A.
+    let persisted: Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> = async {
     let mut tx = pool.begin().await.map_err(db_err_json)?;
     lock_mutation_authority_tx(
         &mut tx,
@@ -4901,6 +5049,59 @@ async fn run_news_digest(
     )
     .await
     .map_err(db_err_json)?;
+    // Settle the governed run and its task in the same transaction as the
+    // digest row: the ledger's success and the stored deliverable commit or
+    // roll back as one. Settling the task also keeps it out of the automation
+    // dispatcher, which claims open daemon-owned tasks.
+    sqlx::query(
+        "UPDATE agent_runs SET status='success', finished_at=now()
+          WHERE company_id=$1 AND id=$2 AND status='running'",
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err_json)?;
+    // Terminal task states are fenced against raw runtime UPDATEs: go through
+    // the canonical settlement, which validates the run binding and writes the
+    // terminal receipt. A refusal is surfaced, never silently ignored.
+    match super::task_terminal_settlement::settle_task_terminal_tx(
+        &mut tx,
+        company_id,
+        task_id,
+        super::task_terminal_settlement::TerminalTaskState::Done,
+        Some(run_id),
+    )
+    .await
+    .map_err(db_err_json)?
+    {
+        Ok(_proof) => {}
+        Err(refusal) => {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "news digest task settlement refused",
+                    "refusal": refusal.code(),
+                })),
+            ))
+        }
+    }
     tx.commit().await.map_err(db_err_json)?;
     Ok((StatusCode::CREATED, Json(json!({ "digest": row }))))
+    }
+    .await;
+    match persisted {
+        Ok(created) => Ok(created),
+        Err(error) => {
+            let _ = sqlx::query(
+                "UPDATE agent_runs SET status='error', finished_at=now()
+                  WHERE company_id=$1 AND id=$2 AND status='running'",
+            )
+            .bind(company_id)
+            .bind(run_id)
+            .execute(&pool)
+            .await;
+            Err(error)
+        }
+    }
 }

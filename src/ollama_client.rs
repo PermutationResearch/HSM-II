@@ -351,6 +351,25 @@ pub fn is_cloud_model_pub(model: &str) -> bool {
     is_cloud_model(model)
 }
 
+/// Wire model id for an OpenRouter call.
+///
+/// A Company-adopted id namespaces the provider (`openrouter/<vendor>/<model>`),
+/// but OpenRouter's API addresses vendor models bare (`<vendor>/<model>`) and
+/// 400s on the prefixed form. Strip the prefix ONLY when the remainder is still
+/// vendor-namespaced; OpenRouter's own meta-models (`openrouter/free`,
+/// `openrouter/auto`) are real ids that must be sent unchanged.
+///
+/// This is the exact inverse of the allowance in
+/// [`host_bound_reported_model_matches`], which already accepts a provider
+/// reporting the stripped id against an `openrouter/`-prefixed binding.
+fn openrouter_wire_model_id(model: &str) -> String {
+    model
+        .strip_prefix("openrouter/")
+        .filter(|rest| rest.contains('/'))
+        .unwrap_or(model)
+        .to_string()
+}
+
 fn is_cloud_model(model: &str) -> bool {
     let m = model.to_lowercase();
     // `:free` is an OpenRouter-only tier suffix; no local Ollama tag uses it.
@@ -394,6 +413,7 @@ fn get_cloud_config(model: &str) -> Option<CloudConfig> {
     } else {
         std::env::var("CLOUD_MODEL_ID").unwrap_or_else(|_| model.to_string())
     };
+    let default_model_id = openrouter_wire_model_id(&default_model_id);
 
     // Company OS model gateway: scoped OpenRouter (platform key vs BYO vault key).
     if let Some(g) = crate::company_os::model_gateway::peek_active() {
@@ -529,6 +549,23 @@ async fn call_cloud_chat(
     let provider_finished = json["choices"][0]["finish_reason"]
         .as_str()
         .is_some_and(|reason| !reason.trim().is_empty());
+    if !provider_finished {
+        // An HTTP 200 with no finish_reason is the provider reporting failure
+        // in the body (upstream error, moderation, exhausted routing). Without
+        // this the caller only sees "no complete bounded response" and cannot
+        // tell a refusal from an outage. Log the provider's own diagnostic
+        // fields only — never the generated content, which is untrusted.
+        tracing::warn!(
+            target: "hsm.harness.llm",
+            model = %config.model_id,
+            keys = %json.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>().join(",")).unwrap_or_default(),
+            error = %json["error"].to_string().chars().take(400).collect::<String>(),
+            choice_error = %json["choices"][0]["error"].to_string().chars().take(400).collect::<String>(),
+            native_finish = %json["choices"][0]["native_finish_reason"],
+            content_len = content.len(),
+            "cloud provider returned 200 without a finish_reason"
+        );
+    }
     let prompt_tokens = json["usage"]["prompt_tokens"]
         .as_u64()
         .or_else(|| json["usage"]["input_tokens"].as_u64())
@@ -1593,6 +1630,35 @@ mod tests {
             "frob/unlimited-ocr:Q8_0",
         ] {
             assert!(!is_cloud_model(local), "{local} must stay local");
+        }
+    }
+
+    /// A Company-adopted vendor model namespaces the provider, but OpenRouter
+    /// 400s on `openrouter/<vendor>/<model>`. Its own meta-models are real ids
+    /// and must survive unchanged, so the strip is conditional on the
+    /// remainder still being vendor-namespaced.
+    #[test]
+    fn openrouter_wire_ids_strip_only_the_provider_namespace() {
+        assert_eq!(
+            openrouter_wire_model_id("openrouter/minimax/minimax-m3:free"),
+            "minimax/minimax-m3:free"
+        );
+        assert_eq!(
+            openrouter_wire_model_id("openrouter/x-ai/grok-4"),
+            "x-ai/grok-4"
+        );
+        for unchanged in [
+            "openrouter/free",
+            "openrouter/auto",
+            "openrouter/elephant-alpha",
+            "minimax/minimax-m3:free",
+            "qwen2.5:1.5b",
+        ] {
+            assert_eq!(
+                openrouter_wire_model_id(unchanged),
+                unchanged,
+                "{unchanged} must reach the provider unchanged"
+            );
         }
     }
 

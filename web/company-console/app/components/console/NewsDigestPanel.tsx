@@ -35,9 +35,27 @@ type DigestStory = {
   url: string;
 };
 
+type DigestInnovation = {
+  headline: string;
+  company: string;
+  why_it_matters: string;
+  url: string;
+};
+
+type DigestFollow = {
+  handle: string;
+  reason: string;
+};
+
 type DigestDetail = DigestSummary & {
   lead_markdown: string;
-  digest: { sections?: { heading: string; stories: DigestStory[] }[] };
+  digest: {
+    sections?: { heading: string; stories: DigestStory[] }[];
+    innovations?: DigestInnovation[];
+    direction_markdown?: string;
+    noise?: string[];
+    follow?: DigestFollow[];
+  };
 };
 
 async function readError(r: Response, fallback: string): Promise<string> {
@@ -138,12 +156,12 @@ function PolicyEditor({
           />
         </label>
         <label className="text-[11px] text-muted-foreground">
-          Model id (used for synthesis)
+          Model id (optional pin; must match the adopted Company model)
           <input
             value={modelId}
             onChange={(e) => setModelId(e.target.value)}
             className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-[12px] text-foreground font-mono"
-            placeholder="e.g. qwen3:latest"
+            placeholder="Leave blank to use the adopted Company model"
           />
         </label>
         <div className="flex items-center gap-2">
@@ -167,6 +185,10 @@ function PolicyEditor({
 
 function DigestDetailView({ digest }: { digest: DigestDetail }) {
   const sections = digest.digest.sections ?? [];
+  const innovations = digest.digest.innovations ?? [];
+  const direction = digest.digest.direction_markdown ?? "";
+  const noise = digest.digest.noise ?? [];
+  const follow = digest.digest.follow ?? [];
   return (
     <div className="flex flex-col gap-4">
       <div>
@@ -182,6 +204,78 @@ function DigestDetailView({ digest }: { digest: DigestDetail }) {
         </p>
       </div>
       <WorkspaceMarkdownBody text={digest.lead_markdown} className="text-foreground" />
+      {innovations.length > 0 ? (
+        <section>
+          <h3 className="text-[13px] font-semibold text-foreground mb-2">
+            Real innovations &amp; deployments
+          </h3>
+          <ol className="space-y-2">
+            {innovations.map((innovation, index) => (
+              <li
+                key={`${innovation.url}-${index}`}
+                className="bg-background border border-border rounded-lg p-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-[12px] font-medium text-foreground">
+                    <span className="text-muted-foreground mr-1.5">{index + 1}.</span>
+                    {innovation.headline}
+                  </span>
+                  <a
+                    href={innovation.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="shrink-0 text-muted-foreground hover:text-foreground"
+                    title={innovation.url}
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+                <span className="inline-block mt-1 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground">
+                  {innovation.company}
+                </span>
+                <p className="text-[11px] text-muted-foreground mt-1">
+                  {innovation.why_it_matters}
+                </p>
+              </li>
+            ))}
+          </ol>
+        </section>
+      ) : null}
+      {direction ? (
+        <section>
+          <h3 className="text-[13px] font-semibold text-foreground mb-2">
+            Where this is going
+          </h3>
+          <WorkspaceMarkdownBody text={direction} className="text-foreground" />
+        </section>
+      ) : null}
+      {noise.length > 0 ? (
+        <section>
+          <h3 className="text-[13px] font-semibold text-foreground mb-2">Ignore as noise</h3>
+          <ul className="space-y-1">
+            {noise.map((entry, index) => (
+              <li key={index} className="text-[11px] text-muted-foreground">
+                — {entry}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {follow.length > 0 ? (
+        <section>
+          <h3 className="text-[13px] font-semibold text-foreground mb-2">Worth following</h3>
+          <ul className="space-y-1.5">
+            {follow.map((f) => (
+              <li key={f.handle} className="text-[11px]">
+                <span className="font-mono font-medium text-foreground">
+                  {f.handle.startsWith("@") ? f.handle : `@${f.handle}`}
+                </span>{" "}
+                <span className="text-muted-foreground">— {f.reason}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {sections.map((section) => (
         <section key={section.heading}>
           <h3 className="text-[13px] font-semibold text-foreground mb-2">{section.heading}</h3>
