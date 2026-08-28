@@ -26,8 +26,9 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::company_os::agent_channel::{
-    ensure_channel, heartbeat, live_presence_for_principal, read_since_for_principal,
-    send_message_with_reply, ChannelSpec, EnvelopeScope,
+    ensure_channel, find_reply_for_principal, heartbeat, live_presence_for_principal,
+    read_since_for_principal, record_request_timeout, send_message_with_reply, ChannelSpec,
+    EnvelopeScope,
 };
 use crate::tools::{Tool, ToolOutput};
 
@@ -35,6 +36,11 @@ use crate::tools::{Tool, ToolOutput};
 const PRESENCE_TTL_SECS: i64 = 300;
 /// Read page bound.
 const MAX_READ_LIMIT: i64 = 50;
+/// await_reply bounds: a hard cap on how long a governed run may block on a
+/// peer, and how often the durable store is polled while it waits.
+const DEFAULT_AWAIT_TIMEOUT_SECS: i64 = 20;
+const MAX_AWAIT_TIMEOUT_SECS: i64 = 60;
+const AWAIT_POLL_MILLIS: u64 = 500;
 
 pub struct AgentChannelTool {
     pool: PgPool,
@@ -186,8 +192,11 @@ impl Tool for AgentChannelTool {
     fn description(&self) -> &str {
         "Durable agent-to-agent messaging: send short prose to a direct (DM), named, \
          task_thread (bead-keyed reply thread), or broadcast channel; read new messages; \
-         list the live roster. Messages are bounded, rate-limited, receipted, and scoped \
-         to your company. Long content belongs in dialogue/artifacts, not here."
+         list the live roster. For request/reply, the message_id a send returns is the \
+         correlation id: a peer answers with reply_to_message_id set to it, and await_reply \
+         blocks (bounded) for that answer — timing out with a durable receipt, never hanging. \
+         Messages are bounded, rate-limited, receipted, and scoped to your company. Long \
+         content belongs in dialogue/artifacts, not here."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -196,8 +205,8 @@ impl Tool for AgentChannelTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["send", "read", "roster"],
-                    "description": "send a message, read new messages, or list live principals"
+                    "enum": ["send", "read", "roster", "await_reply"],
+                    "description": "send a message, read new messages, list live principals, or block (bounded) for a reply to a message you sent"
                 },
                 "kind": {
                     "type": "string",
@@ -211,7 +220,9 @@ impl Tool for AgentChannelTool {
                 "reply_to_message_id": { "type": "string", "format": "uuid", "description": "send: optional existing message in this same company and channel to reply to" },
                 "idempotency_key": { "type": "string", "description": "send: optional dedupe key for safe retries" },
                 "after_seq": { "type": "integer", "description": "read: return messages after this sequence; omit or -1 for all (messages are 0-indexed)" },
-                "limit": { "type": "integer", "description": "read: max messages (default 20, max 50)" }
+                "limit": { "type": "integer", "description": "read: max messages (default 20, max 50)" },
+                "message_id": { "type": "string", "format": "uuid", "description": "await_reply: the correlation id — the message_id returned when you sent the request" },
+                "timeout_secs": { "type": "integer", "description": "await_reply: how long to wait (default 20, max 60)" }
             },
             "required": ["action"]
         })
@@ -359,6 +370,98 @@ impl Tool for AgentChannelTool {
                     Err(error) => ToolOutput::error(format!("read refused: {error}")),
                 }
             }
+            "await_reply" => {
+                let Some(raw_id) = params.get("message_id").and_then(Value::as_str) else {
+                    return ToolOutput::error(
+                        "await_reply requires `message_id` (the correlation id a send returned)",
+                    );
+                };
+                let Ok(request_id) = Uuid::parse_str(raw_id.trim()) else {
+                    return ToolOutput::error("await_reply requires `message_id` to be a UUID");
+                };
+                let timeout_secs = params
+                    .get("timeout_secs")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(DEFAULT_AWAIT_TIMEOUT_SECS)
+                    .clamp(1, MAX_AWAIT_TIMEOUT_SECS);
+                let deadline = tokio::time::Instant::now()
+                    + std::time::Duration::from_secs(timeout_secs as u64);
+                loop {
+                    match find_reply_for_principal(
+                        &self.pool,
+                        company_id,
+                        channel.id,
+                        self.principal.as_str(),
+                        request_id,
+                    )
+                    .await
+                    {
+                        Ok(Some(reply)) => {
+                            let _ = heartbeat(
+                                &self.pool,
+                                company_id,
+                                channel.id,
+                                self.principal.as_str(),
+                                PRESENCE_TTL_SECS,
+                                chrono::Utc::now(),
+                            )
+                            .await;
+                            return ToolOutput::success(
+                                json!({
+                                    "channel_id": channel.id,
+                                    "timed_out": false,
+                                    "reply": {
+                                        "sequence": reply.sequence,
+                                        "sender": reply.sender,
+                                        "body": reply.body,
+                                        "message_id": reply.id,
+                                        "reply_to_message_id": reply.reply_to_message_id,
+                                        "created_at": reply.created_at.to_rfc3339(),
+                                    },
+                                })
+                                .to_string(),
+                            );
+                        }
+                        Ok(None) => {
+                            if tokio::time::Instant::now() >= deadline {
+                                break;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(
+                                AWAIT_POLL_MILLIS,
+                            ))
+                            .await;
+                        }
+                        Err(error) => {
+                            return ToolOutput::error(format!("await refused: {error}"))
+                        }
+                    }
+                }
+                // Unanswered: the hard deadline already kept the asker from
+                // hanging; the receipt makes the silence auditable.
+                match record_request_timeout(
+                    &self.pool,
+                    company_id,
+                    channel.id,
+                    self.principal.as_str(),
+                    request_id,
+                    timeout_secs as u64,
+                )
+                .await
+                {
+                    Ok(receipt_id) => ToolOutput::success(
+                        json!({
+                            "channel_id": channel.id,
+                            "timed_out": true,
+                            "waited_secs": timeout_secs,
+                            "timeout_receipt_id": receipt_id,
+                        })
+                        .to_string(),
+                    ),
+                    Err(error) => ToolOutput::error(format!(
+                        "reply did not arrive within {timeout_secs}s and the timeout receipt failed: {error}"
+                    )),
+                }
+            }
             "roster" => match live_presence_for_principal(
                 &self.pool,
                 company_id,
@@ -373,7 +476,9 @@ impl Tool for AgentChannelTool {
                 ),
                 Err(error) => ToolOutput::error(format!("roster unavailable: {error}")),
             },
-            other => ToolOutput::error(format!("unknown action `{other}` (send | read | roster)")),
+            other => ToolOutput::error(format!(
+                "unknown action `{other}` (send | read | roster | await_reply)"
+            )),
         }
     }
 }
@@ -696,5 +801,113 @@ mod tests {
             messages[1]["reply_to_message_id"],
             messages[0]["message_id"]
         );
+    }
+
+    /// Request/reply round trip: the message_id a send returns is the
+    /// correlation id, and await_reply resolves as soon as a peer answers it —
+    /// including an answer that lands only after the await has started polling.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn await_reply_resolves_when_the_peer_answers(pool: PgPool) {
+        let scope = company(&pool).await;
+        let alice = tool(&pool, "alice", &scope);
+
+        let sent = alice
+            .execute(json!({
+                "action": "send", "kind": "direct", "peer": "bob",
+                "body": "which migration owns the tasks index?",
+            }))
+            .await;
+        assert!(sent.success, "{:?}", sent.error);
+        let request_id = parse(&sent)["message_id"].as_str().unwrap().to_string();
+
+        // Bob answers concurrently, after the await has begun waiting.
+        let reply_pool = pool.clone();
+        let reply_scope = scope.clone();
+        let reply_request_id = request_id.clone();
+        let bob_task = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            let bob = tool(&reply_pool, "bob", &reply_scope);
+            bob.execute(json!({
+                "action": "send", "kind": "direct", "peer": "alice",
+                "body": "20260731 — derived from pg_constraint",
+                "reply_to_message_id": reply_request_id,
+            }))
+            .await
+        });
+
+        let awaited = alice
+            .execute(json!({
+                "action": "await_reply", "kind": "direct", "peer": "bob",
+                "message_id": request_id, "timeout_secs": 10,
+            }))
+            .await;
+        let bob_sent = bob_task.await.expect("bob task");
+        assert!(bob_sent.success, "{:?}", bob_sent.error);
+        assert!(awaited.success, "{:?}", awaited.error);
+        let outcome = parse(&awaited);
+        assert_eq!(outcome["timed_out"], false);
+        assert_eq!(outcome["reply"]["sender"], "bob");
+        assert_eq!(outcome["reply"]["reply_to_message_id"], request_id);
+    }
+
+    /// An unanswered await must end at the deadline AND leave a durable
+    /// governance receipt — silence is a ledger fact, not a lost future.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_unanswered_await_times_out_with_a_durable_receipt(pool: PgPool) {
+        let scope = company(&pool).await;
+        let alice = tool(&pool, "alice", &scope);
+        let sent = alice
+            .execute(json!({
+                "action": "send", "kind": "direct", "peer": "bob", "body": "anyone there?",
+            }))
+            .await;
+        let request_id = parse(&sent)["message_id"].as_str().unwrap().to_string();
+
+        let awaited = alice
+            .execute(json!({
+                "action": "await_reply", "kind": "direct", "peer": "bob",
+                "message_id": request_id, "timeout_secs": 1,
+            }))
+            .await;
+        assert!(awaited.success, "{:?}", awaited.error);
+        let outcome = parse(&awaited);
+        assert_eq!(outcome["timed_out"], true);
+        let receipt_id = outcome["timeout_receipt_id"].as_str().unwrap().to_string();
+
+        let (actor, action): (String, String) = sqlx::query_as(
+            "SELECT actor, action FROM governance_events WHERE company_id=$1 AND id=$2::uuid",
+        )
+        .bind(scope.company_id)
+        .bind(&receipt_id)
+        .fetch_one(&pool)
+        .await
+        .expect("timeout receipt persisted");
+        assert_eq!(actor, "alice");
+        assert_eq!(
+            action,
+            crate::company_os::agent_channel::REQUEST_TIMEOUT_RECEIPT_ACTION
+        );
+    }
+
+    /// Awaiting on a channel the caller is not a member of is refused by the
+    /// same access rule as read — a correlation id is not a capability.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_non_member_cannot_await_on_someone_elses_channel(pool: PgPool) {
+        let scope = company(&pool).await;
+        let alice = tool(&pool, "alice", &scope);
+        let sent = alice
+            .execute(json!({ "action": "send", "kind": "named", "name": "ops", "body": "req" }))
+            .await;
+        assert!(sent.success, "{:?}", sent.error);
+        let request_id = parse(&sent)["message_id"].as_str().unwrap().to_string();
+
+        let eve = tool(&pool, "eve", &scope);
+        let refused = eve
+            .execute(json!({
+                "action": "await_reply", "kind": "named", "name": "ops",
+                "message_id": request_id, "timeout_secs": 1,
+            }))
+            .await;
+        assert!(!refused.success, "membership must gate await_reply");
     }
 }

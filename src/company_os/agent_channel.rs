@@ -41,6 +41,7 @@ pub const MODERATION_RECEIPT_ACTION: &str = "authored_channel_moderation";
 pub const MEMBERSHIP_RECEIPT_ACTION: &str = "authored_channel_membership_add";
 pub const CREATE_RECEIPT_ACTION: &str = "authored_channel_create";
 pub const PRESENCE_RECEIPT_ACTION: &str = "authored_channel_presence";
+pub const REQUEST_TIMEOUT_RECEIPT_ACTION: &str = "authored_channel_request_timeout";
 
 const MAX_BODY_CHARS: usize = 16_384;
 const MAX_ATTACHMENTS: usize = 32;
@@ -1204,6 +1205,86 @@ pub async fn read_since_for_principal(
 ) -> Result<Vec<ChannelMessage>, ChannelError> {
     require_channel_access(pool, company_id, channel_id, principal).await?;
     read_since(pool, company_id, channel_id, after_seq, limit).await
+}
+
+/// The first visible reply to `request_message_id`, if one has landed.
+///
+/// This is the read half of request/reply: the request's own message id —
+/// server-issued at send time — is the correlation id, so a caller can only
+/// await a correlation it received from a real send. Access and moderation
+/// visibility rules are identical to [`read_since_for_principal`].
+pub async fn find_reply_for_principal(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    principal: &str,
+    request_message_id: Uuid,
+) -> Result<Option<ChannelMessage>, ChannelError> {
+    require_channel_access(pool, company_id, channel_id, principal).await?;
+    let row = sqlx::query_as::<_, ChannelMessage>(
+        r#"SELECT m.* FROM agent_channel_messages m
+           LEFT JOIN LATERAL (
+             SELECT action FROM agent_channel_moderation_events e
+             WHERE e.company_id=m.company_id AND e.message_id=m.id
+             ORDER BY e.sequence DESC LIMIT 1
+           ) moderation ON true
+           WHERE m.company_id = $1 AND m.channel_id = $2 AND m.reply_to_message_id = $3
+             AND COALESCE(moderation.action, 'restore') NOT IN ('hide','expire')
+           ORDER BY sequence
+           LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(request_message_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+/// Durable receipt that an awaited request expired unanswered.
+///
+/// The in-memory timeout already guarantees the asker never hangs; this
+/// receipt is what turns "nobody answered" into an auditable ledger fact
+/// instead of a silently absent reply.
+pub async fn record_request_timeout(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    principal: &str,
+    request_message_id: Uuid,
+    waited_secs: u64,
+) -> Result<Uuid, ChannelError> {
+    require_channel_access(pool, company_id, channel_id, principal).await?;
+    let mut tx = pool.begin().await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_channel_messages WHERE company_id=$1 AND channel_id=$2 AND id=$3)",
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(request_message_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !exists {
+        return Err(ChannelError::Refused(
+            "request message not found in this channel".into(),
+        ));
+    }
+    let receipt_id = insert_receipt_tx(
+        &mut tx,
+        company_id,
+        principal.trim(),
+        REQUEST_TIMEOUT_RECEIPT_ACTION,
+        &request_message_id.to_string(),
+        json!({
+            "schema": "company_os.channel_request_timeout.v1",
+            "channel_id": channel_id,
+            "message_id": request_message_id,
+            "waited_secs": waited_secs,
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(receipt_id)
 }
 
 fn validate_moderation_reason(reason: &str) -> Result<String, ChannelError> {
