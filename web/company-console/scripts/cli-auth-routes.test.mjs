@@ -8,7 +8,29 @@ process.env.HSM_COMPANY_API_BEARER_TOKEN = "cli-route-internal-transport";
 
 const { GET: reviewDeviceAuthorization, POST: authorize } = await import("../app/api/cli-auth/authorize/route.ts");
 const { POST: startDeviceAuthorization } = await import("../app/api/cli-auth/device/route.ts");
-const { proxy } = await import("../app/api/cli-proxy/[[...path]]/route.ts");
+const cliProxyRoute = await import("../app/api/cli-proxy/[[...path]]/route.ts");
+const { proxy } = await import("../app/lib/cli-proxy-server.ts");
+
+test("CLI proxy route exports only Next-supported route fields", () => {
+  const allowed = new Set([
+    "GET",
+    "POST",
+    "PATCH",
+    "PUT",
+    "DELETE",
+    "HEAD",
+    "OPTIONS",
+    "config",
+    "dynamic",
+    "dynamicParams",
+    "revalidate",
+    "fetchCache",
+    "runtime",
+    "preferredRegion",
+    "maxDuration",
+  ]);
+  assert.deepEqual(Object.keys(cliProxyRoute).filter((name) => !allowed.has(name)), []);
+});
 
 test("CLI approval requires the existing Console and active company sessions", async () => {
   const unauthenticated = await authorize(new NextRequest("http://console.test/api/cli-auth/authorize", {
