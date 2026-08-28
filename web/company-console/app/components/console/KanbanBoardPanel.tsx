@@ -136,7 +136,7 @@ function priorityColor(priority: number): string {
   if (priority >= 8) return "text-red-500";
   if (priority >= 5) return "text-amber-500";
   if (priority >= 3) return "text-blue-500";
-  return "text-gray-400";
+  return "text-muted-foreground";
 }
 
 function priorityLabel(priority: number): string {
@@ -180,7 +180,7 @@ function RunStatusDot({ status }: { status?: string | null }) {
     return <CheckCircle2 className="w-3 h-3 text-emerald-400" />;
   if (status === "error" || status === "failed")
     return <AlertCircle className="w-3 h-3 text-red-400" />;
-  return <Circle className="w-3 h-3 text-gray-400" />;
+  return <Circle className="w-3 h-3 text-muted-foreground" />;
 }
 
 // ── Task card ─────────────────────────────────────────────────────────────────
@@ -216,8 +216,8 @@ function TaskCard({
       onDragStart={(e) => draggable && onDragStart(e, task.id)}
       onClick={() => onClick(task)}
       className={cn(
-        "group relative bg-[#1a1a1a] border border-[#2a2a2a] rounded-lg p-3 cursor-pointer",
-        "hover:border-[#3a3a3a] hover:bg-[#1e1e1e] transition-all select-none",
+        "group relative bg-background border border-border rounded-lg p-3 cursor-pointer",
+        "hover:border-ring/40 hover:bg-accent/50 transition-all select-none",
         "active:scale-[0.98] active:shadow-lg",
       )}
     >
@@ -225,7 +225,7 @@ function TaskCard({
       <div className="flex items-center justify-between mb-2">
         <div className="flex items-center gap-1.5">
           {task.display_number != null && (
-            <span className="text-[10px] font-mono text-gray-500">
+            <span className="text-[10px] font-mono text-muted-foreground">
               #{task.display_number}
             </span>
           )}
@@ -244,7 +244,7 @@ function TaskCard({
       </div>
 
       {/* Title */}
-      <p className="text-[13px] text-gray-200 font-medium leading-snug line-clamp-2 mb-2">
+      <p className="text-[13px] text-foreground font-medium leading-snug line-clamp-2 mb-2">
         {task.title}
       </p>
 
@@ -253,19 +253,19 @@ function TaskCard({
         <div className="flex items-center gap-1.5">
           {assignee ? (
             <div className="flex items-center gap-1">
-              <div className="w-5 h-5 rounded-full bg-indigo-600/40 border border-indigo-500/40 flex items-center justify-center">
-                <span className="text-[9px] font-bold text-indigo-300">
+              <div className="w-5 h-5 rounded-full bg-accent border border-border flex items-center justify-center">
+                <span className="text-[9px] font-bold text-foreground">
                   {agentInitials(assignee.name)}
                 </span>
               </div>
-              <span className="text-[10px] text-gray-400 truncate max-w-[80px]">
+              <span className="text-[10px] text-muted-foreground truncate max-w-[80px]">
                 {assignee.name}
               </span>
             </div>
           ) : task.owner_persona ? (
             <div className="flex items-center gap-1">
-              <Bot className="w-3 h-3 text-gray-500" />
-              <span className="text-[10px] text-gray-500 truncate max-w-[80px]">
+              <Bot className="w-3 h-3 text-muted-foreground" />
+              <span className="text-[10px] text-muted-foreground truncate max-w-[80px]">
                 {task.owner_persona}
               </span>
             </div>
@@ -276,7 +276,7 @@ function TaskCard({
           <div
             className={cn(
               "flex items-center gap-0.5 text-[10px]",
-              overdue ? "text-red-400" : "text-gray-500",
+              overdue ? "text-red-500" : "text-muted-foreground",
             )}
           >
             {overdue ? <AlertCircle className="w-2.5 h-2.5" /> : <Clock className="w-2.5 h-2.5" />}
@@ -297,7 +297,7 @@ function TaskCard({
 
       {/* Why this card is in this attention column */}
       {showAttentionReason && task.attention_reason && (
-        <p className="mt-1.5 text-[10px] text-gray-500 italic">{task.attention_reason}</p>
+        <p className="mt-1.5 text-[10px] text-muted-foreground italic">{task.attention_reason}</p>
       )}
     </div>
   );
@@ -333,8 +333,8 @@ function KanbanColumn({
     <div
       className={cn(
         "flex flex-col flex-shrink-0 w-[240px] rounded-xl transition-all",
-        "bg-[#141414] border",
-        isDropTarget ? "border-[color:var(--col-color)] shadow-[0_0_0_1px_var(--col-color)]" : "border-[#222]",
+        "bg-card border",
+        isDropTarget ? "border-[color:var(--col-color)] shadow-[0_0_0_1px_var(--col-color)]" : "border-border",
       )}
       style={columnStyle}
       onDragOver={(e) => onDragOver(e, col.state)}
@@ -342,17 +342,17 @@ function KanbanColumn({
       onDrop={(e) => onDrop(e, col.state)}
     >
       {/* Column header */}
-      <div className="flex items-center justify-between px-3 py-2.5 border-b border-[#1e1e1e]">
+      <div className="flex items-center justify-between px-3 py-2.5 border-b border-border">
         <div className="flex items-center gap-2">
           <div
             className="w-2 h-2 rounded-full flex-shrink-0"
             style={{ backgroundColor: col.color }}
           />
-          <span className="text-[12px] font-semibold text-gray-300">{col.label}</span>
+          <span className="text-[12px] font-semibold text-foreground">{col.label}</span>
         </div>
         <Badge
           variant="secondary"
-          className="text-[10px] h-4 px-1.5 bg-[#222] text-gray-400 border-0"
+          className="text-[10px] h-4 px-1.5 bg-muted text-muted-foreground border-0"
         >
           {tasks.length}
         </Badge>
@@ -377,7 +377,7 @@ function KanbanColumn({
           />
         ))}
         {tasks.length === 0 && (
-          <p className="text-[11px] text-gray-600 text-center py-4">No tasks</p>
+          <p className="text-[11px] text-muted-foreground/70 text-center py-6">No tasks</p>
         )}
       </div>
     </div>
@@ -404,18 +404,18 @@ function AttentionColumnView({
   onCardClick: (task: BoardTask) => void;
 }) {
   return (
-    <div className="flex flex-col flex-shrink-0 w-[240px] rounded-xl bg-[#141414] border border-[#222]">
-      <div className="flex items-center justify-between px-3 py-2.5 border-b border-[#1e1e1e]">
+    <div className="flex flex-col flex-shrink-0 w-[240px] rounded-xl bg-card border border-border">
+      <div className="flex items-center justify-between px-3 py-2.5 border-b border-border">
         <div className="flex items-center gap-2">
           <div
             className="w-2 h-2 rounded-full flex-shrink-0"
             style={{ backgroundColor: col.color }}
           />
-          <span className="text-[12px] font-semibold text-gray-300">{col.label}</span>
+          <span className="text-[12px] font-semibold text-foreground">{col.label}</span>
         </div>
         <Badge
           variant="secondary"
-          className="text-[10px] h-4 px-1.5 bg-[#222] text-gray-400 border-0"
+          className="text-[10px] h-4 px-1.5 bg-muted text-muted-foreground border-0"
         >
           {tasks.length}
         </Badge>
@@ -434,7 +434,7 @@ function AttentionColumnView({
           />
         ))}
         {tasks.length === 0 && (
-          <p className="text-[11px] text-gray-600 text-center py-4">Nothing here</p>
+          <p className="text-[11px] text-muted-foreground/70 text-center py-6">{col.id === "needs_you" ? "Nothing needs you" : "Nothing here"}</p>
         )}
       </div>
     </div>
@@ -468,11 +468,11 @@ function TaskDetailDrawer({
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-[400px] h-full bg-[#111] border-l border-[#222] flex flex-col overflow-hidden z-10">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[#222]">
+      <div className="relative w-[400px] h-full bg-card border-l border-border flex flex-col overflow-hidden z-10">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-border">
           <div className="flex items-center gap-2">
             {task.display_number != null && (
-              <span className="text-xs font-mono text-gray-500">#{task.display_number}</span>
+              <span className="text-xs font-mono text-muted-foreground">#{task.display_number}</span>
             )}
             <span className={cn("text-xs font-bold", priorityColor(task.priority ?? 0))}>
               {priorityLabel(task.priority ?? 0)}
@@ -480,18 +480,18 @@ function TaskDetailDrawer({
           </div>
           <button
             onClick={onClose}
-            className="text-gray-500 hover:text-gray-300 text-lg leading-none"
+            className="text-muted-foreground hover:text-foreground text-lg leading-none"
           >
             ×
           </button>
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          <h2 className="text-base font-semibold text-gray-100 leading-snug">{task.title}</h2>
+          <h2 className="text-base font-semibold text-foreground leading-snug">{task.title}</h2>
 
           {/* State selector */}
           <div>
-            <p className="text-[10px] text-gray-500 uppercase tracking-wide mb-1.5">Move to</p>
+            <p className="text-[10px] text-muted-foreground uppercase tracking-wide mb-1.5">Move to</p>
             <div className="flex flex-wrap gap-1.5">
               {COLUMNS.map((col) => (
                 <button
@@ -501,8 +501,8 @@ function TaskDetailDrawer({
                   className={cn(
                     "px-2.5 py-1 rounded text-[11px] font-medium transition-colors",
                     task.state === col.state
-                      ? "bg-[#222] text-gray-400 cursor-default"
-                      : "bg-[#1a1a1a] text-gray-300 hover:bg-[#252525] border border-[#2a2a2a]",
+                      ? "bg-muted text-muted-foreground cursor-default"
+                      : "bg-background text-foreground hover:bg-accent border border-border",
                   )}
                 >
                   {col.label}
@@ -529,14 +529,14 @@ function TaskDetailDrawer({
             {assignee && (
               <Row label="Assignee">
                 <div className="flex items-center gap-1.5">
-                  <div className="w-5 h-5 rounded-full bg-indigo-600/40 flex items-center justify-center">
-                    <span className="text-[9px] font-bold text-indigo-300">
+                  <div className="w-5 h-5 rounded-full bg-accent flex items-center justify-center">
+                    <span className="text-[9px] font-bold text-foreground">
                       {agentInitials(assignee.name)}
                     </span>
                   </div>
-                  <span className="text-gray-300">{assignee.name}</span>
+                  <span className="text-foreground">{assignee.name}</span>
                   {assignee.title && (
-                    <span className="text-gray-500 text-xs">— {assignee.title}</span>
+                    <span className="text-muted-foreground text-xs">— {assignee.title}</span>
                   )}
                 </div>
               </Row>
@@ -550,7 +550,7 @@ function TaskDetailDrawer({
 
             {task.due_at && (
               <Row label="Due">
-                <span className={cn("text-xs", isOverdue(task.due_at, nowMs) ? "text-red-400" : "text-gray-400")}>
+                <span className={cn("text-xs", isOverdue(task.due_at, nowMs) ? "text-red-500" : "text-muted-foreground")}>
                   {formatDue(task.due_at, true)}
                 </span>
               </Row>
@@ -568,10 +568,10 @@ function TaskDetailDrawer({
           {/* Specification */}
           {task.specification && (
             <div>
-              <p className="text-[10px] text-gray-500 uppercase tracking-wide mb-1.5">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wide mb-1.5">
                 Specification
               </p>
-              <pre className="text-[12px] text-gray-300 whitespace-pre-wrap font-mono bg-[#0e0e0e] rounded p-3 max-h-[300px] overflow-y-auto border border-[#1e1e1e]">
+              <pre className="text-[12px] text-foreground whitespace-pre-wrap font-mono bg-muted rounded p-3 max-h-[300px] overflow-y-auto border border-border">
                 {task.specification}
               </pre>
             </div>
@@ -585,7 +585,7 @@ function TaskDetailDrawer({
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-start gap-2">
-      <span className="text-[11px] text-gray-500 w-24 flex-shrink-0 pt-0.5">{label}</span>
+      <span className="text-[11px] text-muted-foreground w-24 flex-shrink-0 pt-0.5">{label}</span>
       <div className="flex-1">{children}</div>
     </div>
   );
@@ -660,7 +660,7 @@ export function KanbanBoardPanel() {
 
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center h-full text-gray-500">
+      <div className="flex items-center justify-center h-full text-muted-foreground">
         <Loader2 className="w-5 h-5 animate-spin mr-2" />
         <span className="text-sm">Loading board…</span>
       </div>
@@ -671,7 +671,7 @@ export function KanbanBoardPanel() {
     return (
       <div className="flex flex-col items-center justify-center h-full gap-3">
         <AlertCircle className="w-6 h-6 text-red-400" />
-        <p className="text-sm text-gray-400">Failed to load board</p>
+        <p className="text-sm text-muted-foreground">Failed to load board</p>
         <Button size="sm" variant="ghost" onClick={() => refetch()}>
           Retry
         </Button>
@@ -680,15 +680,15 @@ export function KanbanBoardPanel() {
   }
 
   return (
-    <div className="flex flex-col h-full overflow-hidden bg-[#0d0d0d]">
+    <div className="flex flex-col h-full overflow-hidden bg-background">
       {/* Toolbar */}
-      <div className="flex items-center justify-between px-4 py-2.5 border-b border-[#1e1e1e] flex-shrink-0">
+      <div className="flex items-center justify-between px-4 py-2.5 border-b border-border flex-shrink-0">
         <div className="flex items-center gap-2">
-          <h2 className="text-[13px] font-semibold text-gray-200">Board</h2>
-          <Badge variant="secondary" className="text-[10px] h-4 px-1.5 bg-[#1e1e1e] text-gray-500 border-0">
+          <h2 className="text-[13px] font-semibold text-foreground">Board</h2>
+          <Badge variant="secondary" className="text-[10px] h-4 px-1.5 bg-muted text-muted-foreground border-0">
             {data.total_tasks}
           </Badge>
-          <div className="flex items-center rounded-md border border-[#2a2a2a] overflow-hidden ml-2">
+          <div className="flex items-center rounded-md border border-border overflow-hidden ml-2">
             {(
               [
                 ["state", "State"],
@@ -701,8 +701,8 @@ export function KanbanBoardPanel() {
                 className={cn(
                   "px-2 py-0.5 text-[11px] font-medium transition-colors",
                   view === id
-                    ? "bg-[#252525] text-gray-200"
-                    : "bg-transparent text-gray-500 hover:text-gray-300",
+                    ? "bg-accent text-accent-foreground"
+                    : "bg-transparent text-muted-foreground hover:text-foreground",
                 )}
               >
                 {label}
@@ -720,7 +720,7 @@ export function KanbanBoardPanel() {
           <button
             onClick={() => refetch()}
             disabled={isFetching}
-            className="text-gray-500 hover:text-gray-300 transition-colors"
+            className="text-muted-foreground hover:text-foreground transition-colors"
             title="Refresh board"
           >
             <RefreshCw className={cn("w-3.5 h-3.5", isFetching && "animate-spin")} />
