@@ -669,6 +669,10 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/agent-runs", SCOPE_TASKS),
     MutationScopeRule::contains("/dri-assignments", SCOPE_TASKS),
     MutationScopeRule::contains("/issue-labels", SCOPE_TASKS),
+    // News-digest configuration and runs are egress-policy mutations: both
+    // handlers lock and revalidate SCOPE_POLICY in their own transactions.
+    MutationScopeRule::contains("/news-feed-policy", SCOPE_POLICY),
+    MutationScopeRule::contains("/news-digests", SCOPE_POLICY),
     MutationScopeRule::contains("/squads", SCOPE_TASKS),
     MutationScopeRule::contains("/beads/", SCOPE_TASKS),
     MutationScopeRule::contains("/execution-events", SCOPE_TASKS),
@@ -802,6 +806,13 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // condition's own row so the poller re-admits through the one resume door.
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/agent-runs/*/pause"),
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/agent-runs/*/resume"),
+    // The news-digest trigger performs a bounded external feed fetch and one
+    // LLM synthesis between two handler-owned SCOPE_POLICY transactions
+    // (authorize+receipt before the wire call; persist+receipt after).
+    // Holding the central admission guard across ~60s of external latency
+    // would starve the pool, so the handler re-takes the authority lock
+    // itself in each transaction.
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/news-digests"),
     // Governed Analytics executes source SQL in a separate database-enforced read-only
     // transaction, then owns one canonical SCOPE_TOOLS transaction that revalidates the
     // principal and appends the immutable result receipt before anything is returned.
@@ -1246,6 +1257,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/go-live-checklist"),
     MutationRoutePattern::template("/api/company/companies/*/issue-labels"),
     MutationRoutePattern::template("/api/company/companies/*/issue-labels/seed-defaults"),
+    MutationRoutePattern::template("/api/company/companies/*/news-feed-policy"),
     MutationRoutePattern::template("/api/company/companies/*/projects"),
     MutationRoutePattern::template("/api/company/companies/*/projects/*"),
     MutationRoutePattern::template("/api/company/companies/*/sync/paperclip-dris"),
@@ -5259,24 +5271,30 @@ pub(crate) async fn enforce_runtime_budget_stop(
     company_id: Uuid,
     agent_ref: &str,
 ) -> Result<super::spend_identity::ResolvedSpendAgent, (StatusCode, Json<Value>)> {
-    let identity = super::spend_identity::resolve_active_spend_agent(pool, company_id, agent_ref)
+    let resolved = super::spend_identity::resolve_active_spend_agent(pool, company_id, agent_ref)
         .await
         .map_err(|error| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": error.to_string() })),
             )
-        })?
-        .ok_or_else(|| {
-            (
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "active company agent identity is required for hard budget admission",
-                    "code": "active_agent_identity_required",
-                    "agent_ref": agent_ref,
-                })),
-            )
         })?;
+    let Some(identity) = resolved else {
+        super::control_liveness::stamp_fire_and_forget(
+            pool,
+            company_id,
+            super::control_liveness::CONTROL_ACTOR_IDENTITY_GATE,
+        )
+        .await;
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "active company agent identity is required for hard budget admission",
+                "code": "active_agent_identity_required",
+                "agent_ref": agent_ref,
+            })),
+        ));
+    };
     paperclip_parity::enforce_resolved_agent_monthly_budget(pool, company_id, &identity).await?;
 
     let company_home: Option<String> =

@@ -26,10 +26,11 @@ pub enum OperatorUtility {
     Mcp,
     Context,
     Stats,
+    Canary,
 }
 
 impl OperatorUtility {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Doctor,
         Self::Status,
         Self::Usage,
@@ -37,6 +38,7 @@ impl OperatorUtility {
         Self::Mcp,
         Self::Context,
         Self::Stats,
+        Self::Canary,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -48,6 +50,7 @@ impl OperatorUtility {
             Self::Mcp => "mcp",
             Self::Context => "context",
             Self::Stats => "stats",
+            Self::Canary => "canary",
         }
     }
 }
@@ -69,49 +72,63 @@ pub struct OperatorUtilities {
 }
 
 pub fn operator_utilities() -> OperatorUtilities {
-    use OperatorDisposition::ReadOnly;
+    use OperatorDisposition::{Governed, ReadOnly};
     let entries = [
         (
             OperatorUtility::Doctor,
+            ReadOnly,
             "/api/company/health",
             "health",
             "bounded service, database, and worker health",
         ),
         (
             OperatorUtility::Status,
+            ReadOnly,
             "/api/company/health",
             "health",
             "service status and supervision state",
         ),
         (
             OperatorUtility::Usage,
+            ReadOnly,
             "/api/company/companies/:company_id/models/status",
             "run_execution_events",
             "token usage from immutable run receipts",
         ),
         (
             OperatorUtility::Cost,
+            ReadOnly,
             "/api/company/companies/:company_id/models/status",
             "run_execution_events",
             "provider-reported cost from immutable run receipts",
         ),
         (
             OperatorUtility::Mcp,
+            ReadOnly,
             "/api/company/companies/:company_id/agent-runs/:run_id/control",
             "runtime_control",
             "typed MCP lifecycle status projection",
         ),
         (
             OperatorUtility::Context,
+            ReadOnly,
             "/api/company/companies/:company_id/agent-runs/:run_id/control",
             "runtime_control",
             "bounded context accounting projection",
         ),
         (
             OperatorUtility::Stats,
+            ReadOnly,
             "/api/console/stats",
             "console_stats",
             "aggregate operator dashboard counters",
+        ),
+        (
+            OperatorUtility::Canary,
+            Governed,
+            "/api/company/companies/:company_id/operator/canary",
+            "governance_events",
+            "deliberately drive governance deny-paths and receipt each observed refusal",
         ),
     ];
     OperatorUtilities {
@@ -120,9 +137,9 @@ pub fn operator_utilities() -> OperatorUtilities {
         utilities: entries
             .into_iter()
             .map(
-                |(utility, route, evidence, reason)| OperatorUtilityContract {
+                |(utility, disposition, route, evidence, reason)| OperatorUtilityContract {
                     utility,
-                    disposition: ReadOnly,
+                    disposition,
                     route,
                     evidence,
                     reason,
@@ -456,6 +473,19 @@ mod tests {
                 .any(|entry| entry.utility == utility));
         }
         let encoded = serde_json::to_value(utilities).expect("operator utility JSON");
-        assert_eq!(encoded["utilities"].as_array().unwrap().len(), 7);
+        assert_eq!(encoded["utilities"].as_array().unwrap().len(), 8);
+    }
+
+    #[test]
+    fn canary_is_the_only_governed_utility_and_reads_stay_read_only() {
+        let utilities = operator_utilities();
+        for entry in &utilities.utilities {
+            let expected = if entry.utility == OperatorUtility::Canary {
+                OperatorDisposition::Governed
+            } else {
+                OperatorDisposition::ReadOnly
+            };
+            assert_eq!(entry.disposition, expected, "utility {:?}", entry.utility);
+        }
     }
 }

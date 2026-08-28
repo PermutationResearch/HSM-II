@@ -8,7 +8,7 @@
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -23,10 +23,15 @@ use super::{no_db, verify_company};
 pub const OPERATOR_UTILITY_SCHEMA_V1: &str = "hsm.company_os.operator_utility.v1";
 
 pub(crate) fn router() -> Router<ConsoleState> {
-    Router::new().route(
-        "/api/company/companies/:company_id/operator/:utility",
-        get(get_operator_utility),
-    )
+    Router::new()
+        .route(
+            "/api/company/companies/:company_id/operator/:utility",
+            get(get_operator_utility),
+        )
+        .route(
+            "/api/company/companies/:company_id/operator/canary",
+            post(post_operator_canary),
+        )
 }
 
 #[derive(Debug, Deserialize)]
@@ -59,6 +64,12 @@ async fn get_operator_utility(
     };
     let actor = super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     let utility = utility.trim().to_ascii_lowercase();
+    if utility == "canary" {
+        return Err((
+            StatusCode::METHOD_NOT_ALLOWED,
+            Json(json!({"error":"the canary utility mutates receipt state and requires POST"})),
+        ));
+    }
     if !matches!(
         utility.as_str(),
         "doctor" | "status" | "usage" | "cost" | "mcp" | "context" | "stats"
@@ -66,7 +77,7 @@ async fn get_operator_utility(
         return Err((
             StatusCode::NOT_FOUND,
             Json(
-                json!({"error":"unknown operator utility","allowed":["doctor","status","usage","cost","mcp","context","stats"]}),
+                json!({"error":"unknown operator utility","allowed":["doctor","status","usage","cost","mcp","context","stats","canary"]}),
             ),
         ));
     }
@@ -95,6 +106,32 @@ async fn get_operator_utility(
         "utility": utility,
         "authenticated_principal": actor,
         "read_only": true,
+        "payload": payload,
+    })))
+}
+
+/// POST-only: the negative-path canary deliberately drives governance
+/// deny-paths and receipts each observed refusal into `governance_events`
+/// (hsm-control-liveness-0qzh). It writes only its own receipts and
+/// heartbeats, so it needs the writable pool and the mutation admission the
+/// POST surface already carries.
+async fn post_operator_canary(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    let actor = super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
+    verify_company(pool, company_id).await?;
+    let payload = super::control_liveness::run_negative_path_canaries(pool, company_id, &actor).await?;
+    Ok(Json(json!({
+        "schema": OPERATOR_UTILITY_SCHEMA_V1,
+        "company_id": company_id,
+        "utility": "canary",
+        "authenticated_principal": actor,
+        "read_only": false,
         "payload": payload,
     })))
 }

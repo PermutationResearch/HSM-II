@@ -73,6 +73,18 @@ pub(super) fn router() -> Router<ConsoleState> {
             get(list_issue_labels).post(create_issue_label),
         )
         .route(
+            "/api/company/companies/:company_id/news-feed-policy",
+            get(get_news_feed_policy).post(configure_news_feed_policy),
+        )
+        .route(
+            "/api/company/companies/:company_id/news-digests",
+            get(list_news_digests).post(run_news_digest),
+        )
+        .route(
+            "/api/company/companies/:company_id/news-digests/:digest_id",
+            get(get_news_digest),
+        )
+        .route(
             "/api/company/companies/:company_id/dashboard",
             get(get_company_dashboard),
         )
@@ -181,6 +193,7 @@ pub(crate) async fn company_health(State(st): State<ConsoleState>) -> Json<Value
             "model_gateway": self::model_gateway::gateway_status_json(),
             "agent_runtime": agent_runtime::agent_runtime_status_json(),
             "worker_supervision": super::worker_supervisor::health_json(),
+            "control_liveness": {"schema": super::control_liveness::CONTROL_LIVENESS_SCHEMA, "ok": false, "error": "postgres not configured"},
         }));
     };
     let ok = sqlx::query_scalar::<_, i32>("SELECT 1")
@@ -194,6 +207,7 @@ pub(crate) async fn company_health(State(st): State<ConsoleState>) -> Json<Value
         "model_gateway": self::model_gateway::gateway_status_json(),
         "agent_runtime": agent_runtime::agent_runtime_status_json(),
         "worker_supervision": super::worker_supervisor::health_json(),
+        "control_liveness": super::control_liveness::health_json(pool).await,
     }))
 }
 
@@ -4560,4 +4574,333 @@ async fn post_agent_chat(
                 .into_response()
         }
     }
+}
+
+// ── AI news digest (on-demand, governed) ─────────────────────────────────────
+
+#[derive(sqlx::FromRow, serde::Serialize)]
+struct NewsFeedPolicyRow {
+    feed_url: String,
+    enabled: bool,
+    model_id: Option<String>,
+    updated_by: String,
+    updated_at: String,
+}
+
+async fn get_news_feed_policy(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let row = sqlx::query_as::<_, NewsFeedPolicyRow>(
+        r#"SELECT feed_url, enabled, model_id, updated_by, updated_at::text
+           FROM company_news_feed_policy WHERE company_id = $1"#,
+    )
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err_json)?;
+    Ok(Json(json!({ "configured": row.is_some(), "policy": row })))
+}
+
+#[derive(Deserialize)]
+struct ConfigureNewsFeedPolicyBody {
+    feed_url: String,
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default)]
+    model_id: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn configure_news_feed_policy(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<ConfigureNewsFeedPolicyBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    admission.require_company(company_id)?;
+    let mut tx = pool.begin().await.map_err(db_err_json)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    let (actor, _) = revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    let receipt_id = super::news_feed::configure_news_feed_policy_tx(
+        &mut tx,
+        company_id,
+        &body.feed_url,
+        body.enabled,
+        body.model_id.as_deref(),
+        &actor,
+    )
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(db_err_json)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "receipt_id": receipt_id })),
+    ))
+}
+
+async fn list_news_digests(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rows = super::news_digest::list_digests(pool, company_id, 50)
+        .await
+        .map_err(db_err_json)?;
+    Ok(Json(json!({ "digests": rows })))
+}
+
+async fn get_news_digest(
+    State(st): State<ConsoleState>,
+    Path((company_id, digest_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let row = super::news_digest::get_digest(pool, company_id, digest_id)
+        .await
+        .map_err(db_err_json)?
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "digest not found" })),
+            )
+        })?;
+    Ok(Json(json!({ "digest": row })))
+}
+
+#[derive(Deserialize, Default)]
+struct RunNewsDigestBody {
+    #[serde(default)]
+    model: Option<String>,
+}
+
+/// On-demand digest run. Registered in `HANDLER_OWNED_ADMISSION_ROUTES`:
+/// transaction A authorizes against the fail-closed feed policy and receipts
+/// the fetch BEFORE any wire call; the bounded fetch (15s) and synthesis
+/// (45s) run with no transaction held; transaction B re-locks, revalidates,
+/// and commits the digest row atomically with its `news_digest_created`
+/// receipt.
+async fn run_news_digest(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    body: Option<Json<RunNewsDigestBody>>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(pool) = st.company_db.clone() else {
+        return Err(no_db());
+    };
+    let body = body.map(|Json(b)| b).unwrap_or_default();
+    admission.require_company(company_id)?;
+
+    // Transaction A: authorize against the fail-closed policy and receipt the
+    // egress before the wire call (web_run_egress discipline).
+    let mut tx = pool.begin().await.map_err(db_err_json)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    let (actor, _) = revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    let policy: Option<(String, bool, Option<String>)> = sqlx::query_as(
+        "SELECT feed_url, enabled, model_id
+           FROM company_news_feed_policy WHERE company_id = $1",
+    )
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err_json)?;
+    let Some((feed_url, true, policy_model)) = policy else {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "news feed is not configured or not enabled for this company",
+            })),
+        ));
+    };
+    let Some(model) = policy_model
+        .as_deref()
+        .or(body.model.as_deref())
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+    else {
+        return Err((
+            StatusCode::PRECONDITION_FAILED,
+            Json(json!({
+                "error": "no model configured: set model_id on the news feed policy or pass model",
+            })),
+        ));
+    };
+    record_http_companies_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "news_digest_fetch_authorized",
+        "news_feed",
+        &company_id.to_string(),
+        json!({
+            "schema": "company_os.news_digest_fetch_authorized.v1",
+            "feed_url": feed_url,
+            "model_id": model,
+        }),
+    )
+    .await
+    .map_err(db_err_json)?;
+    tx.commit().await.map_err(db_err_json)?;
+
+    // No transaction held: bounded external fetch, then bounded synthesis.
+    let feed = super::news_feed::fetch_feed(&feed_url)
+        .await
+        .map_err(|error| (StatusCode::BAD_GATEWAY, Json(json!({ "error": error }))))?;
+    let context = super::news_digest_generation::NewsDigestGenerationContext {
+        company_id,
+        source_url: &feed_url,
+        items: &feed.items,
+    };
+    let executor = super::news_digest_generation::NewsDigestRuntimeExecutor::new(
+        &model,
+        4096,
+        std::time::Duration::from_secs(45),
+    )
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error })),
+        )
+    })?;
+    let receipt_handle = executor.receipt_handle();
+    let generated =
+        super::news_digest_generation::generate_digest_with_executor(&context, executor)
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": error })),
+                )
+            })?;
+    let provider_receipt = receipt_handle
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .and_then(|receipt| serde_json::to_value(receipt).ok());
+    let (status, fallback_refusal) = match &generated.outcome {
+        super::news_digest_generation::DigestOutcome::Completed => {
+            (super::news_digest::STATUS_COMPLETED, None)
+        }
+        super::news_digest_generation::DigestOutcome::Fallback { refusal } => (
+            super::news_digest::STATUS_FALLBACK,
+            Some(super::work_package_governance::redact_secret_text(refusal)),
+        ),
+    };
+    let generation_receipt = json!({
+        "provider": provider_receipt,
+        "fallback_refusal": fallback_refusal,
+    });
+    let digest_body = json!({
+        "sections": generated.proposal.sections,
+    });
+
+    // Transaction B: re-lock, revalidate, and commit the row atomically with
+    // its receipt.
+    let mut tx = pool.begin().await.map_err(db_err_json)?;
+    lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    let (actor, _) = revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    let section_count = generated.proposal.sections.len();
+    let story_count: usize = generated
+        .proposal
+        .sections
+        .iter()
+        .map(|s| s.stories.len())
+        .sum();
+    let receipt_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO governance_events
+             (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, 'news_digest_created', 'news_digest', $1::text, $3, 'info', 'system')
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .bind(SqlxJson(super::work_package_governance::redact_value(
+        &json!({
+            "schema": "company_os.news_digest_created.v1",
+            "source_url": feed_url,
+            "status": status,
+            "fetched_item_count": feed.items.len(),
+            "model_id": model,
+            "section_count": section_count,
+            "story_count": story_count,
+            "generation_receipt": generation_receipt,
+        }),
+    )))
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err_json)?;
+    let row = super::news_digest::insert_digest_tx(
+        &mut tx,
+        super::news_digest::NewDigest {
+            company_id,
+            status,
+            source_url: &feed_url,
+            feed_title: feed.feed_title.as_deref(),
+            fetched_item_count: i32::try_from(feed.items.len()).unwrap_or(i32::MAX),
+            title: &generated.proposal.title,
+            lead_markdown: &generated.proposal.lead_markdown,
+            digest: &digest_body,
+            model_id: Some(&model),
+            generation_receipt: Some(&generation_receipt),
+            receipt_id,
+        },
+    )
+    .await
+    .map_err(db_err_json)?;
+    tx.commit().await.map_err(db_err_json)?;
+    Ok((StatusCode::CREATED, Json(json!({ "digest": row }))))
 }
