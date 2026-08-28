@@ -325,6 +325,99 @@ async fn expired_delegation_canary(
     })
 }
 
+/// Actor stamped on receipts written by the scheduled canary driver.
+const CANARY_DAEMON_ACTOR: &str = "control-liveness-daemon";
+
+const DEFAULT_CANARY_TICK_SECS: u64 = 6 * 3600;
+
+fn canary_enabled() -> bool {
+    std::env::var("HSM_GOVERNANCE_CANARY")
+        .map(|v| v.trim() != "0")
+        .unwrap_or(true)
+}
+
+fn canary_tick_interval() -> std::time::Duration {
+    // Any interval below the 26-h control cadence keeps observed controls
+    // fresh; the clamp floor stops a typo from turning the canary into load.
+    let secs = std::env::var("HSM_GOVERNANCE_CANARY_INTERVAL_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_CANARY_TICK_SECS)
+        .clamp(300, 86_400);
+    std::time::Duration::from_secs(secs)
+}
+
+/// One pass: drive the deny-path canaries for every company. Per-company
+/// errors are logged and skipped so one company's failure cannot starve the
+/// rest; a canary that observes a NON-refusal is the loudest possible log
+/// line short of the stale-heartbeat alarm that follows it.
+pub async fn canary_tick(pool: &PgPool) -> Result<(), sqlx::Error> {
+    let companies: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM companies ORDER BY id")
+        .fetch_all(pool)
+        .await?;
+    for company_id in companies {
+        match run_negative_path_canaries(pool, company_id, CANARY_DAEMON_ACTOR).await {
+            Ok(report) => {
+                if report["all_ok"] == serde_json::json!(true) {
+                    tracing::debug!(%company_id, "governance canaries observed all refusals");
+                } else {
+                    tracing::error!(
+                        %company_id,
+                        %report,
+                        "GOVERNANCE CONTROL FAILURE: a deny-path canary was not refused"
+                    );
+                }
+            }
+            Err((_, Json(body))) => {
+                tracing::warn!(%company_id, %body, "governance canary run failed");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The canary's scheduled driver. Without this loop every cadenced control
+/// goes permanently stale and the staleness alarm is pure noise — the driver
+/// is what makes heartbeat expectations meaningful.
+pub fn start_canary_daemon(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
+    if !canary_enabled() {
+        tracing::info!(
+            target: "hsm_control_liveness",
+            "governance canary daemon disabled via HSM_GOVERNANCE_CANARY=0"
+        );
+        return None;
+    }
+    let interval = canary_tick_interval();
+    super::worker_supervisor::configure_supervision(
+        "governance_canary",
+        super::worker_supervisor::SupervisionPolicy::periodic(interval),
+    );
+    Some(super::worker_supervisor::spawn_supervised_loop(
+        "governance_canary",
+        move || {
+            let pool = pool.clone();
+            async move {
+                loop {
+                    match canary_tick(&pool).await {
+                        Ok(()) => super::worker_supervisor::heartbeat("governance_canary"),
+                        Err(error) => {
+                            super::worker_supervisor::tick_failed(
+                                "governance_canary",
+                                "governance_canary_tick_failed",
+                            );
+                            tracing::warn!(
+                                target: "hsm_control_liveness",
+                                "governance canary tick failed: {error}"
+                            );
+                        }
+                    }
+                    tokio::time::sleep(interval).await;
+                }
+            }
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

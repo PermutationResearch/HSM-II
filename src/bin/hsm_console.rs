@@ -288,6 +288,12 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!(
             "Company OS retention collector started (1-h interval; HSM_RETENTION_COLLECTOR=0 disables)"
         );
+        unattended_workers.retain(
+            hyper_stigmergy::company_os::control_liveness::start_canary_daemon(pool.clone()),
+        );
+        tracing::info!(
+            "Company OS governance canary daemon started (6-h interval; HSM_GOVERNANCE_CANARY=0 disables)"
+        );
         unattended_workers.retain(hyper_stigmergy::company_os::wait_poller::start_wait_poller(
             pool.clone(),
         ));
