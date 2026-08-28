@@ -701,6 +701,12 @@ impl HybridMemory {
             .filter(|e| e.network == network)
             .collect()
     }
+
+    /// Return a cloned snapshot of all entries — used by cross-agent propagation
+    /// to inspect the memory without blocking the write lock.
+    pub fn entries_snapshot(&self) -> Vec<MemoryEntry> {
+        self.entries.clone()
+    }
 }
 
 /// Extract likely entities from a query string (simple heuristic)

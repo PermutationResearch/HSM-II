@@ -12,6 +12,7 @@ import { cn } from "@/app/lib/utils";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
+/** Flattened for stat cards — derived from `GET /api/paperclip/summary` nested JSON. */
 type PaperclipSummary = {
   total_goals: number;
   open_goals: number;
@@ -46,9 +47,141 @@ type DriEntry = {
   id: string;
   name: string;
   domain: string;
-  authority_scope: string[];
+  authority_perm_count: number;
   budget_authority_cents: number | null;
 };
+
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+function normalizeSummary(raw: unknown): PaperclipSummary {
+  const o = asRecord(raw) ?? {};
+  const goals = asRecord(o.goals) ?? {};
+  const caps = asRecord(o.capabilities) ?? {};
+  const dris = asRecord(o.dris) ?? {};
+  const totalCaps = Number(caps.total) || 0;
+  const healthFrac = Number(caps.health) || 0;
+  return {
+    total_goals: Number(goals.total) || 0,
+    open_goals: Number(goals.open) || 0,
+    in_progress_goals: Number(goals.in_progress) || 0,
+    done_goals: Number(goals.done) || 0,
+    total_capabilities: totalCaps,
+    healthy_capabilities: Math.min(totalCaps, Math.round(healthFrac * totalCaps)),
+    total_dris: Number(dris.total) || 0,
+    queued_signals: Number(o.signal_queue) || 0,
+  };
+}
+
+function goalStatusLabel(status: unknown): string {
+  if (typeof status === "string") return status;
+  const s = asRecord(status);
+  if (!s) return "unknown";
+  const k = Object.keys(s)[0];
+  return k ?? "unknown";
+}
+
+function normalizeGoals(raw: unknown): Goal[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) => {
+    const g = asRecord(item) ?? {};
+    const assignee = asRecord(g.assignee) ?? {};
+    const roleType = String(assignee.role_type ?? "unassigned");
+    let assignee_type = roleType;
+    let assignee_id: string | null = null;
+    if (roleType === "ic") {
+      assignee_id = assignee.agent_ref != null ? String(assignee.agent_ref) : null;
+    } else if (roleType === "dri") {
+      assignee_id = assignee.agent_ref != null ? String(assignee.agent_ref) : null;
+    } else if (roleType === "player_coach") {
+      assignee_id = assignee.agent_ref != null ? String(assignee.agent_ref) : null;
+    }
+    const created = g.created_at;
+    const created_at =
+      typeof created === "number"
+        ? new Date(created * 1000).toISOString()
+        : created != null
+          ? String(created)
+          : "";
+    const parent = g.parent_id;
+    return {
+      id: String(g.id ?? ""),
+      title: String(g.title ?? ""),
+      status: goalStatusLabel(g.status),
+      assignee_type,
+      assignee_id,
+      parent_goal_id: parent == null ? null : String(parent),
+      created_at,
+    };
+  });
+}
+
+function normalizeCapabilities(raw: unknown): Capability[] {
+  let list: unknown[] = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else {
+    const o = asRecord(raw);
+    const caps = o?.capabilities;
+    if (Array.isArray(caps)) {
+      list = caps;
+    } else if (caps && typeof caps === "object") {
+      // Some proxies / older shapes may send a map instead of an array
+      list = Object.values(caps as Record<string, unknown>);
+    }
+  }
+  return list.map((item) => {
+    const c = asRecord(item) ?? {};
+    const domains = Array.isArray(c.domains) ? (c.domains as unknown[]).map(String) : [];
+    const domain = domains.length ? domains.join(", ") : "—";
+    const metrics = asRecord(c.metrics) ?? {};
+    const inv = Number(metrics.total_invocations) || 0;
+    const succ = Number(metrics.successes) || 0;
+    const health_score = inv > 0 ? succ / inv : 1;
+    const target = asRecord(c.target) ?? {};
+    const reliability_target = typeof target.reliability === "number" ? target.reliability : 0.95;
+    const costUsd = typeof target.cost_per_invocation === "number" ? target.cost_per_invocation : null;
+    const cost_per_run_cents = costUsd != null ? Math.round(costUsd * 100) : null;
+    return {
+      id: String(c.id ?? ""),
+      name: String(c.name ?? c.id ?? "—"),
+      domain,
+      health_score,
+      reliability_target,
+      cost_per_run_cents,
+    };
+  });
+}
+
+function countAuthorityPerms(authority: Record<string, unknown>): number {
+  const keys = [
+    "can_spawn_agents",
+    "can_reallocate_budget",
+    "can_pause_work",
+    "can_create_goals",
+    "can_cancel_goals",
+  ] as const;
+  return keys.filter((k) => authority[k] === true).length;
+}
+
+function normalizeDris(raw: unknown): DriEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) => {
+    const d = asRecord(item) ?? {};
+    const domains = Array.isArray(d.domains) ? (d.domains as unknown[]).map(String) : [];
+    const domain = domains.length ? domains.join(", ") : "—";
+    const authority = asRecord(d.authority) ?? {};
+    const budget = authority.budget_authority_cents;
+    return {
+      id: String(d.id ?? ""),
+      name: String(d.name ?? d.id ?? "—"),
+      domain,
+      authority_perm_count: countAuthorityPerms(authority),
+      budget_authority_cents: typeof budget === "number" ? budget : budget != null ? Number(budget) : null,
+    };
+  });
+}
 
 // ── Fetchers ───────────────────────────────────────────────────────────────
 
@@ -92,27 +225,29 @@ export default function IntelligencePage() {
 
   const { data: summary, isLoading: sumLoading } = useQuery<PaperclipSummary>({
     queryKey: ["paperclip", "summary"],
-    queryFn: () => fetchJson("summary"),
+    queryFn: async () => normalizeSummary(await fetchJson<unknown>("summary")),
     refetchInterval: 15_000,
   });
 
   const { data: goals = [], isLoading: goalsLoading, error: goalsError } = useQuery<Goal[]>({
     queryKey: ["paperclip", "goals"],
-    queryFn: () => fetchJson("goals"),
+    queryFn: async () => normalizeGoals(await fetchJson<unknown>("goals")),
     refetchInterval: 15_000,
   });
 
-  const { data: capabilities = [], isLoading: capsLoading } = useQuery<Capability[]>({
+  const { data: capabilitiesData, isLoading: capsLoading } = useQuery<Capability[]>({
     queryKey: ["paperclip", "capabilities"],
-    queryFn: () => fetchJson("capabilities"),
+    queryFn: async () => normalizeCapabilities(await fetchJson<unknown>("capabilities")),
     refetchInterval: 30_000,
   });
+  const capabilities = Array.isArray(capabilitiesData) ? capabilitiesData : [];
 
-  const { data: dris = [], isLoading: drisLoading } = useQuery<DriEntry[]>({
+  const { data: drisData, isLoading: drisLoading } = useQuery<DriEntry[]>({
     queryKey: ["paperclip", "dris"],
-    queryFn: () => fetchJson("dris"),
+    queryFn: async () => normalizeDris(await fetchJson<unknown>("dris")),
     refetchInterval: 30_000,
   });
+  const dris = Array.isArray(drisData) ? drisData : [];
 
   // ── Create goal ──
   const [newGoalTitle, setNewGoalTitle] = useState("");
@@ -319,7 +454,7 @@ export default function IntelligencePage() {
                           <span className="truncate text-xs text-foreground">{d.name}</span>
                           <span className="truncate font-mono text-[11px] text-muted-foreground">{d.domain}</span>
                           <span className="font-mono text-[11px] text-muted-foreground">
-                            {d.authority_scope.length} perms
+                            {d.authority_perm_count} perms
                           </span>
                         </div>
                       ))}

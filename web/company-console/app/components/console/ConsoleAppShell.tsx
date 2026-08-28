@@ -7,6 +7,7 @@ import {
   Bot,
   BrainCircuit,
   CircleDollarSign,
+  ClipboardList,
   Command as CommandIcon,
   FolderKanban,
   LayoutDashboard,
@@ -24,6 +25,7 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/app/components/ui/breadcrumb";
+import { AgentsSidebar } from "./AgentsSidebar";
 import { Button } from "@/app/components/ui/button";
 import {
   CommandDialog,
@@ -54,6 +56,7 @@ const nav = [
   { href: "/workspace/graph", label: "Graph", icon: Network },
   { href: "/workspace/architecture", label: "Architecture", icon: Layers },
   { href: "/workspace/intelligence", label: "Intelligence", icon: BrainCircuit },
+  { href: "/workspace/my-work", label: "My Work", icon: ClipboardList },
 ] as const;
 
 type Crumb = { label: string; href: string | null };
@@ -68,6 +71,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/graph")) return [root, { label: "Graph", href: null }];
   if (pathname.startsWith("/workspace/architecture")) return [root, { label: "Architecture", href: null }];
   if (pathname.startsWith("/workspace/intelligence")) return [root, { label: "Intelligence", href: null }];
+  if (pathname.startsWith("/workspace/my-work")) return [root, { label: "My Work", href: null }];
   return [root];
 }
 
@@ -221,36 +225,13 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
           <main className="pc-workspace-canvas nd-dashboard-shell p-4 md:p-6">{children}</main>
 
           {propsOpen ? (
-            <aside className="hidden w-72 shrink-0 border-l border-admin-border bg-admin-panel/80 lg:block">
-              <div className="border-b border-admin-border px-3 py-2 font-mono text-[11px] font-semibold uppercase tracking-wide text-admin-muted">
-                Properties
-              </div>
-              <div className="p-3 text-sm text-muted-foreground">
-                {!propertiesSelection ? (
-                  <p className="text-xs leading-relaxed">
-                    Select a task or agent on Issues/Agents to pin details here. Command palette:{" "}
-                    <kbd className="rounded border border-admin-border px-1 font-mono text-[10px]">⌘K</kbd>
-                  </p>
-                ) : propertiesSelection.kind === "task" ? (
-                  <div className="space-y-2">
-                    <p className="font-mono text-[10px] uppercase text-admin-muted">Task</p>
-                    <p className="font-medium text-foreground">{propertiesSelection.title ?? propertiesSelection.id}</p>
-                    <p className="break-all font-mono text-xs text-muted-foreground">{propertiesSelection.id}</p>
-                    <Button variant="outline" size="xs" className="mt-2" onClick={() => setPropertiesSelection(null)}>
-                      Clear
-                    </Button>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <p className="font-mono text-[10px] uppercase text-admin-muted">Agent</p>
-                    <p className="font-medium text-foreground">{propertiesSelection.name ?? propertiesSelection.id}</p>
-                    <p className="break-all font-mono text-xs text-muted-foreground">{propertiesSelection.id}</p>
-                    <Button variant="outline" size="xs" className="mt-2" onClick={() => setPropertiesSelection(null)}>
-                      Clear
-                    </Button>
-                  </div>
-                )}
-              </div>
+            <aside className="hidden w-64 shrink-0 border-l border-admin-border bg-admin-panel/80 lg:block">
+              <AgentsSidebar
+                apiBase={apiBase}
+                companyId={companyId}
+                propertiesSelection={propertiesSelection}
+                setPropertiesSelection={setPropertiesSelection}
+              />
             </aside>
           ) : null}
         </div>
@@ -269,6 +250,7 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             <CommandItem onSelect={() => runCommand(() => router.push("/workspace/graph"))}>Graph</CommandItem>
             <CommandItem onSelect={() => runCommand(() => router.push("/workspace/architecture"))}>Architecture</CommandItem>
             <CommandItem onSelect={() => runCommand(() => router.push("/workspace/intelligence"))}>Intelligence</CommandItem>
+            <CommandItem onSelect={() => runCommand(() => router.push("/workspace/my-work"))}>My Work</CommandItem>
             <CommandItem onSelect={() => runCommand(() => router.push("/"))}>Legacy console</CommandItem>
           </CommandGroup>
           <CommandSeparator />

@@ -3,7 +3,7 @@
 use axum::{
     extract::{Path, State},
     http::StatusCode,
-    routing::{get, patch},
+    routing::{get, patch, post},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
@@ -817,18 +817,32 @@ async fn get_task_llm_context(
                     Json(json!({ "error": e.to_string() })),
                 )
             })?;
-    let company_context_markdown: Option<String> =
-        sqlx::query_scalar("SELECT context_markdown FROM companies WHERE id = $1")
-            .bind(t.company_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": e.to_string() })),
-                )
-            })?;
-    let company_addon = build_company_wide_context_addon(company_context_markdown.as_deref());
+    // Try the queryable knowledge pool first; fall back to legacy context_markdown blob.
+    let (company_addon, company_context_markdown) = {
+        let pool_block =
+            super::knowledge_pool::query_knowledge_pool(pool, t.company_id, checkout_ref, None, 8)
+                .await
+                .unwrap_or_default();
+        if pool_block.is_empty() {
+            // Legacy fallback
+            let cm: Option<String> =
+                sqlx::query_scalar("SELECT context_markdown FROM companies WHERE id = $1")
+                    .bind(t.company_id)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(|e| {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": e.to_string() })),
+                        )
+                    })?
+                    .flatten();
+            let addon = build_company_wide_context_addon(cm.as_deref());
+            (addon, cm)
+        } else {
+            (pool_block, None)
+        }
+    };
     let company_context_addon_bytes = company_addon.len();
     let combined_system_addon = format!("{company_addon}{}", profile.system_context_addon);
     let combined_system_addon_bytes = combined_system_addon.len();
@@ -860,4 +874,189 @@ struct AgentListItem {
     agent: CompanyAgentRow,
     live_in_runs_surfaces: &'static [&'static str],
     profile_only_surfaces: &'static [&'static str],
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Agent bootstrap — seed MEMORY.md from company onboarding WorldFact entries
+// ═══════════════════════════════════════════════════════════════════════════════
+
+#[derive(Deserialize)]
+pub struct BootstrapAgentBody {
+    /// Override output path; default: `{hsmii_home}/agents/{agent_name}/MEMORY.md`
+    #[serde(default)]
+    pub output_path: Option<String>,
+    /// Append to existing MEMORY.md instead of overwriting.
+    #[serde(default)]
+    pub append: bool,
+}
+
+pub async fn bootstrap_agent_memory(
+    State(st): State<ConsoleState>,
+    Path((company_id, agent_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<BootstrapAgentBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+
+    // Verify agent belongs to company and fetch its name
+    let agent: Option<(String,)> = sqlx::query_as(
+        "SELECT name FROM company_agents WHERE id = $1 AND company_id = $2",
+    )
+    .bind(agent_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let Some((agent_name,)) = agent else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "agent not found in this company" })),
+        ));
+    };
+
+    // Fetch hsmii_home
+    let hsmii_home: Option<String> =
+        sqlx::query_scalar("SELECT hsmii_home FROM companies WHERE id = $1")
+            .bind(company_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?
+            .flatten();
+
+    let output_path = if let Some(ref p) = body.output_path {
+        std::path::PathBuf::from(p)
+    } else {
+        let Some(ref home) = hsmii_home else {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "company has no hsmii_home; provide output_path explicitly" })),
+            ));
+        };
+        std::path::PathBuf::from(home)
+            .join("agents")
+            .join(&agent_name)
+            .join("MEMORY.md")
+    };
+
+    // Query onboarding WorldFact entries
+    let content = render_bootstrap_memory_md(pool, company_id).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+
+    let entry_count = content.lines().filter(|l| l.starts_with("## ")).count();
+
+    if entry_count == 0 {
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "written": false,
+                "entry_count": 0,
+                "reason": "no onboarding WorldFact entries found in knowledge pool"
+            })),
+        ));
+    }
+
+    // Create parent directories if needed
+    if let Some(parent) = output_path.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("create dirs: {e}") })),
+            )
+        })?;
+    }
+
+    if body.append {
+        use tokio::io::AsyncWriteExt;
+        let mut f = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&output_path)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("open for append: {e}") })),
+                )
+            })?;
+        f.write_all(content.as_bytes()).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("write: {e}") })),
+            )
+        })?;
+    } else {
+        tokio::fs::write(&output_path, &content).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("write: {e}") })),
+            )
+        })?;
+    }
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "written": true,
+            "path": output_path.to_string_lossy(),
+            "entry_count": entry_count,
+        })),
+    ))
+}
+
+async fn render_bootstrap_memory_md(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<String, sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct BootstrapRow {
+        content: String,
+        tags: sqlx::types::Json<Vec<String>>,
+    }
+
+    let rows: Vec<BootstrapRow> = sqlx::query_as(
+        r#"SELECT content, tags
+           FROM company_knowledge_entries
+           WHERE company_id = $1
+             AND network = 'WorldFact'
+             AND tags @> '["onboarding"]'::jsonb
+           ORDER BY importance DESC
+           LIMIT 100"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut out = String::from(
+        "<!-- Auto-generated by bootstrap_agent_memory — edit freely -->\n\n",
+    );
+    for row in &rows {
+        out.push_str(&format!("## {}\n\n", row.content.trim()));
+        let tag_str = row
+            .tags
+            .0
+            .iter()
+            .filter(|t| t.as_str() != "onboarding")
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !tag_str.is_empty() {
+            out.push_str(&format!("_Tags: {tag_str}_\n\n"));
+        }
+    }
+    Ok(out)
 }

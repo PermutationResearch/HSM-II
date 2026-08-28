@@ -580,7 +580,10 @@ impl EnhancedPersonalAgent {
     fn post_turn_hooks(&self, msg: &Message, response: &AgentResponse) {
         let journal = self.memory_journal_enabled();
         let url = self.outbound_webhook_url();
-        if !journal && url.is_none() {
+        let honcho_mem = std::sync::Arc::clone(&self.honcho_memory);
+        let propagation_url = std::env::var("HSM_COMPANY_PROPAGATION_URL").ok();
+        let propagation_company_id = std::env::var("HSM_COMPANY_PROPAGATION_COMPANY_ID").ok();
+        if !journal && url.is_none() && propagation_url.is_none() {
             return;
         }
         let base = self.base_path.clone();
@@ -604,8 +607,26 @@ impl EnhancedPersonalAgent {
                     warn!(target: "hsm_outbound", "webhook failed: {e}");
                 }
             }
+            // Cross-agent propagation: push high-importance shared memories to company pool.
+            if let (Some(base_url), Some(company_id)) = (propagation_url, propagation_company_id) {
+                propagate_shared_memories(&honcho_mem, &base_url, &company_id).await;
+            }
         });
     }
+
+    /// Fire-and-forget propagation of high-importance `shared`-tagged memories to the
+    /// company knowledge pool via `HSM_COMPANY_PROPAGATION_URL`.
+    ///
+    /// Reads recent entries from the Honcho HybridMemory where:
+    ///   - `importance > 0.8`
+    ///   - tags contains `"shared"`
+    ///
+    /// Each qualifying entry is POSTed to
+    /// `{base_url}/api/company/companies/{company_id}/knowledge`.
+    ///
+    /// Failures are logged and silently ignored so the agent turn is never blocked.
+    /// This method exists only as documentation; propagation runs via the free function
+    /// `propagate_shared_memories` spawned from `post_turn_hooks`.
 
     async fn load_markdown_excerpt(path: &Path, max_bytes: usize) -> Option<String> {
         let s = tokio::fs::read_to_string(path).await.ok()?;
@@ -3010,5 +3031,86 @@ impl crate::personal::gateway::MessageHandler for ChannelMessageHandler {
         self.sender.send((msg, tx)).await?;
         let response = rx.await?;
         Ok(response)
+    }
+}
+
+// ── Cross-agent memory propagation ────────────────────────────────────────────
+
+/// Push high-importance `shared`-tagged entries from `honcho_memory` to the
+/// company knowledge pool.
+///
+/// Activated when both `HSM_COMPANY_PROPAGATION_URL` and
+/// `HSM_COMPANY_PROPAGATION_COMPANY_ID` are set. Runs fire-and-forget inside
+/// `post_turn_hooks`.
+async fn propagate_shared_memories(
+    honcho_mem: &std::sync::Arc<tokio::sync::RwLock<crate::memory::HybridMemory>>,
+    base_url: &str,
+    company_id: &str,
+) {
+    let candidates: Vec<crate::memory::MemoryEntry> = {
+        let mem = honcho_mem.read().await;
+        mem.entries_snapshot()
+            .into_iter()
+            .filter(|e| e.importance > 0.8 && e.tags.iter().any(|t| t == "shared"))
+            .take(10)
+            .collect()
+    };
+
+    if candidates.is_empty() {
+        return;
+    }
+
+    let url = format!(
+        "{}/api/company/companies/{}/knowledge",
+        base_url.trim_end_matches('/'),
+        company_id
+    );
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(target: "hsm_propagation", "build client failed: {e}");
+            return;
+        }
+    };
+
+    for entry in candidates {
+        let network_str = match entry.network {
+            crate::memory::MemoryNetwork::WorldFact => "WorldFact",
+            crate::memory::MemoryNetwork::Experience => "Experience",
+            crate::memory::MemoryNetwork::EntitySummary => "EntitySummary",
+            crate::memory::MemoryNetwork::Belief => "Belief",
+        };
+        let body = serde_json::json!({
+            "content": entry.content,
+            "network": network_str,
+            "entities": entry.entities,
+            "tags": entry.tags,
+            "importance": entry.importance,
+            "tick": entry.tick,
+        });
+        match client.post(&url).json(&body).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                tracing::debug!(
+                    target: "hsm_propagation",
+                    "propagated entry (importance={:.2}): {}",
+                    entry.importance,
+                    entry.content.chars().take(80).collect::<String>()
+                );
+            }
+            Ok(resp) => {
+                tracing::warn!(
+                    target: "hsm_propagation",
+                    "server rejected entry: {} {}",
+                    resp.status(),
+                    resp.text().await.unwrap_or_default()
+                );
+            }
+            Err(e) => {
+                tracing::warn!(target: "hsm_propagation", "HTTP error: {e}");
+            }
+        }
     }
 }

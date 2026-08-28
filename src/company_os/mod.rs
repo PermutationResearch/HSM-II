@@ -4,9 +4,11 @@
 
 mod agents;
 mod bundle;
+pub mod knowledge_pool;
 pub mod onboarding_contracts;
 mod paperclip_import;
 mod spend;
+mod workspace_index;
 
 use axum::{
     extract::{Path, Query, State},
@@ -185,6 +187,33 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/tasks/:task_id/run-telemetry",
             post(post_task_run_telemetry),
+        )
+        // ── Knowledge pool ─────────────────────────────────────────────────
+        .route(
+            "/api/company/companies/:company_id/knowledge",
+            get(list_knowledge_entries).post(create_knowledge_entry),
+        )
+        .route(
+            "/api/company/companies/:company_id/knowledge/:entry_id",
+            axum::routing::delete(delete_knowledge_entry),
+        )
+        .route(
+            "/api/company/companies/:company_id/knowledge/query",
+            post(query_knowledge_endpoint),
+        )
+        // ── Agent bootstrap ────────────────────────────────────────────────
+        .route(
+            "/api/company/companies/:company_id/agents/:agent_id/bootstrap",
+            post(agents::bootstrap_agent_memory),
+        )
+        // ── Workspace index ────────────────────────────────────────────────
+        .route(
+            "/api/company/companies/:company_id/workspace/reindex",
+            post(reindex_workspace),
+        )
+        .route(
+            "/api/company/companies/:company_id/workspace/files",
+            get(search_workspace_files),
         )
 }
 
@@ -4841,4 +4870,210 @@ async fn apply_onboarding_draft(
             "message": "onboarding draft applied"
         })),
     ))
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Knowledge Pool handlers
+// ═══════════════════════════════════════════════════════════════════════════════
+
+#[derive(Deserialize)]
+struct ListKnowledgeQuery {
+    #[serde(default)]
+    network: Option<String>,
+    #[serde(default)]
+    tag: Option<String>,
+    #[serde(default = "default_limit")]
+    limit: i64,
+    #[serde(default)]
+    offset: i64,
+}
+
+fn default_limit() -> i64 {
+    50
+}
+
+async fn list_knowledge_entries(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Query(q): Query<ListKnowledgeQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rows = knowledge_pool::list_entries(
+        pool,
+        company_id,
+        q.network.as_deref(),
+        q.tag.as_deref(),
+        q.limit.min(200),
+        q.offset,
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({ "entries": rows, "count": rows.len() })))
+}
+
+async fn create_knowledge_entry(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<knowledge_pool::NewKnowledgeEntry>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    if body.content.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "content must not be empty" })),
+        ));
+    }
+    let id = knowledge_pool::insert_entry(pool, company_id, &body)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
+}
+
+async fn delete_knowledge_entry(
+    State(st): State<ConsoleState>,
+    Path((company_id, entry_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let deleted = knowledge_pool::delete_entry(pool, company_id, entry_id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    if deleted {
+        Ok(Json(json!({ "deleted": true })))
+    } else {
+        Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "entry not found" })),
+        ))
+    }
+}
+
+#[derive(Deserialize)]
+struct KnowledgeQueryBody {
+    q: String,
+    #[serde(default = "default_k")]
+    k: usize,
+}
+
+fn default_k() -> usize {
+    6
+}
+
+async fn query_knowledge_endpoint(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<KnowledgeQueryBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let block = knowledge_pool::query_knowledge_pool(pool, company_id, &body.q, None, body.k)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    Ok(Json(json!({ "context_block": block })))
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Workspace index handlers
+// ═══════════════════════════════════════════════════════════════════════════════
+
+async fn reindex_workspace(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    // Fetch hsmii_home for this company
+    let hsmii_home: Option<String> =
+        sqlx::query_scalar("SELECT hsmii_home FROM companies WHERE id = $1")
+            .bind(company_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?
+            .flatten();
+    let Some(home) = hsmii_home else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "company has no hsmii_home configured" })),
+        ));
+    };
+    let home_path = std::path::PathBuf::from(&home);
+    let count = workspace_index::reindex_company_workspace(pool, company_id, &home_path)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    Ok(Json(json!({ "indexed": count })))
+}
+
+#[derive(Deserialize)]
+struct WorkspaceSearchQuery {
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    agent: Option<String>,
+    #[serde(default = "default_limit")]
+    limit: i64,
+    #[serde(default)]
+    offset: i64,
+}
+
+async fn search_workspace_files(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    Query(params): Query<WorkspaceSearchQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let rows = workspace_index::search_workspace(
+        pool,
+        company_id,
+        params.q.as_deref().unwrap_or(""),
+        params.agent.as_deref(),
+        params.limit.min(200),
+        params.offset,
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({ "files": rows, "count": rows.len() })))
 }
