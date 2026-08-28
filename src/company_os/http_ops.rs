@@ -1904,7 +1904,12 @@ async fn admit_company_mutation_guard(
     {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({ "error": format!("delegation required for {scope}") })),
+            Json(json!({
+                "error": format!("delegation required for {scope}"),
+                "code": "delegation_required",
+                "scope": scope,
+                "actor": actor,
+            })),
         ));
     }
     Ok(Some((

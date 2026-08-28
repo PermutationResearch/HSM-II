@@ -89,7 +89,12 @@ pub(crate) async fn require_governed_principal_tx(
         if !is_owner_or_admin {
             return Err((
                 StatusCode::FORBIDDEN,
-                Json(json!({"error":format!("delegation required for {scope}")})),
+                Json(json!({
+                    "error": format!("delegation required for {scope}"),
+                    "code": "delegation_required",
+                    "scope": scope,
+                    "actor": principal,
+                })),
             ));
         }
     }
@@ -150,7 +155,12 @@ pub(crate) async fn require_governed_principal_read_only_tx(
     {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({"error":format!("delegation required for {scope}")})),
+            Json(json!({
+                "error": format!("delegation required for {scope}"),
+                "code": "delegation_required",
+                "scope": scope,
+                "actor": principal,
+            })),
         ));
     }
     Ok((principal, governance))
@@ -2128,6 +2138,60 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.0, StatusCode::UNAUTHORIZED);
+    }
+
+    /// hsm-refusal-receipts-g3ki: a FORBIDDEN from the tool surface must land
+    /// a `tool_admission_refused` governance event carrying the tool identity,
+    /// not just an HTTP refusal the ledger never sees.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn undelegated_tool_call_is_refused_and_receipted(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('tool-refusal-receipt','Tool refusal receipt') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // Token-bound worker, no company_os:tools delegation; enforcement
+        // defaults ON (tbh.1).
+        let worker = principal_headers(&pool, company_id, "worker_probe", "worker").await;
+        let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "worker_probe".to_string(),
+            platform_authority: false,
+        };
+        let (status, Json(refusal)) = call_tool(
+            State(state),
+            Path((company_id, "echo".to_string())),
+            worker,
+            Extension(admission),
+            Json(CallBody {
+                args: None,
+                flow: None,
+                dry_run: None,
+                simulate_pause: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(refusal["code"], "delegation_required");
+        let (actor, payload): (String, SqlxJson<Value>) = sqlx::query_as(
+            "SELECT actor,payload FROM governance_events \
+             WHERE company_id=$1 AND action='tool_admission_refused' \
+               AND subject_type='tool' AND subject_id='echo'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("refusal must be ledgered, not just returned to the caller");
+        assert_eq!(actor, "worker_probe");
+        assert_eq!(payload.0["reason"], "delegation_required");
+        assert_eq!(payload.0["http_status"], 403);
+        assert_eq!(
+            payload.0["scope"],
+            super::super::work_package_governance::SCOPE_TOOLS
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

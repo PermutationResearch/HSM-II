@@ -3481,6 +3481,101 @@ async fn dispatch_refusal_is_ledgered_as_task_event(pool: PgPool) {
     assert_eq!(payload["detail"]["error"], "human_approval_required");
 }
 
+/// hsm-refusal-receipts-g3ki: a 4xx from the subagent spawn surface must land
+/// a `subagent_spawn_refused` governance event anchored on the parent run.
+#[sqlx::test(migrations = "./migrations")]
+async fn ungranted_subagent_spawn_is_refused_and_receipted(pool: PgPool) {
+    let (company_id, task_id) = seed_native_receipt_task(&pool, "subagent-spawn-refusal").await;
+    let parent_run_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO agent_runs(company_id,task_id,status,meta,external_system)
+           VALUES($1,$2,'running','{"task_lifecycle_authority":"none"}'::jsonb,'spawn-refusal-test')
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed running parent run without a subagent ceiling");
+    let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+    let admission = super::super::http_api::VerifiedMutationAdmission {
+        company_id,
+        actor: "spawn-refusal-requester".to_string(),
+        platform_authority: false,
+    };
+
+    let (status, body) = post_spawn_subagent(
+        State(state),
+        Path((company_id, parent_run_id)),
+        HeaderMap::new(),
+        Extension(admission),
+        Json(SpawnSubagentBody {
+            role: "scout".to_string(),
+            directive: "probe the refusal ledger".to_string(),
+            spawn_key: None,
+            approval_event_id: None,
+            confirm: false,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body.0["error"], "subagent_capability_not_granted");
+
+    let (actor, payload): (String, SqlxJson<Value>) = sqlx::query_as(
+        "SELECT actor,payload FROM governance_events \
+          WHERE company_id=$1 AND action='subagent_spawn_refused' \
+            AND subject_type='agent_run' AND subject_id=$2",
+    )
+    .bind(company_id)
+    .bind(parent_run_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("refusal must be ledgered, not just returned to the caller");
+    assert_eq!(actor, "spawn-refusal-requester");
+    assert_eq!(payload.0["reason"], "subagent_capability_not_granted");
+    assert_eq!(payload.0["http_status"], 403);
+}
+
+/// hsm-refusal-receipts-g3ki: the execute half of the subagent surface has its
+/// own receipt boundary — a 4xx must land `subagent_execute_refused`.
+#[sqlx::test(migrations = "./migrations")]
+async fn unknown_subagent_execution_is_refused_and_receipted(pool: PgPool) {
+    let (company_id, _task_id) = seed_native_receipt_task(&pool, "subagent-execute-refusal").await;
+    let spawn_id = Uuid::new_v4();
+    let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+    let admission = super::super::http_api::VerifiedMutationAdmission {
+        company_id,
+        actor: "execute-refusal-requester".to_string(),
+        platform_authority: false,
+    };
+
+    let (status, body) = post_execute_subagent_spawn(
+        State(state),
+        Path((company_id, spawn_id)),
+        HeaderMap::new(),
+        Extension(admission),
+        Json(ExecuteTaskWorkerBody::default()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body.0["error"], "subagent spawn not found");
+
+    let (actor, payload): (String, SqlxJson<Value>) = sqlx::query_as(
+        "SELECT actor,payload FROM governance_events \
+          WHERE company_id=$1 AND action='subagent_execute_refused' \
+            AND subject_type='subagent_spawn' AND subject_id=$2",
+    )
+    .bind(company_id)
+    .bind(spawn_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("refusal must be ledgered, not just returned to the caller");
+    assert_eq!(actor, "execute-refusal-requester");
+    assert_eq!(payload.0["reason"], "subagent spawn not found");
+    assert_eq!(payload.0["http_status"], 404);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn dispatch_refusal_receipt_records_machine_code_for_code_shaped_bodies(pool: PgPool) {
     let (company_id, task_id) =

@@ -138,6 +138,42 @@ async fn seed_agent_token(
     .execute(pool)
     .await
     .expect("seed decision identity token");
+    grant_validation_scope(pool, company_id, name, agent_id).await;
+}
+
+/// `record_selection` revalidates through `require_governed_principal_tx`
+/// (SCOPE_VALIDATION), and delegation enforcement is fail-closed by default
+/// (tbh.1): a live token alone is refused. Grant the scope so these tests
+/// exercise the identity rules they exist for rather than stopping at the
+/// delegation gate. Same grantor pattern as `seed_selection_test_author` in the
+/// sibling test module.
+async fn grant_validation_scope(pool: &PgPool, company_id: Uuid, principal: &str, agent_id: Uuid) {
+    let grantor_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_agents(company_id,name,role,status)
+           VALUES($1,'selection-validation-root','owner','active')
+           ON CONFLICT(company_id,name) DO UPDATE SET role='owner',status='active'
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .expect("seed decision identity grantor");
+    sqlx::query(
+        r#"INSERT INTO company_delegations(
+               company_id,grantor,grantee,action_scope,expires_at,
+               grantor_kind,grantor_id,grantee_kind,grantee_id
+           ) VALUES($1,'selection-validation-root',$2,$3,now()+interval '1 hour',
+                    'company_agent',$4,'company_agent',$5)
+           ON CONFLICT DO NOTHING"#,
+    )
+    .bind(company_id)
+    .bind(principal)
+    .bind(crate::company_os::work_package_governance::SCOPE_VALIDATION)
+    .bind(grantor_id)
+    .bind(agent_id)
+    .execute(pool)
+    .await
+    .expect("grant decision identity validation scope");
 }
 
 #[test]
@@ -181,9 +217,11 @@ async fn anonymous_selection_creation_is_rejected_without_side_effects(pool: PgP
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-    // tbh.1's fail-closed require_principal_token gate fires before the
-    // route's own author check; anonymous callers now stop at company policy.
-    assert_eq!(body["error"], "principal token required by company policy");
+    // Fail-closed governance fires before the route's own author check, so an
+    // anonymous caller never reaches it. The scope guard on record_selection
+    // (SCOPE_VALIDATION) is now the first refusal: it demands the principal
+    // token itself before any policy lookup.
+    assert_eq!(body["error"], "principal token required");
     let decision_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM company_flywheel_selection_decisions WHERE company_id=$1",
     )
@@ -864,7 +902,10 @@ async fn selection_replay_is_bound_to_immutable_author_not_reused_name(pool: PgP
     assert_eq!(revoked_status, StatusCode::UNAUTHORIZED, "{revoked}");
     assert_eq!(
         revoked["error"],
-        "invalid, expired, revoked, or inactive principal token"
+        // The SCOPE_VALIDATION guard authenticates the token before the
+        // route's own author lookup, so its wording is what a caller sees.
+        // The refusal is unchanged: 401, no decision written.
+        "invalid principal token"
     );
 
     let (rotated_status, rotated) =
@@ -915,7 +956,10 @@ async fn expired_token_and_inactive_author_are_rejected_before_replay(pool: PgPo
     assert_eq!(expired_status, StatusCode::UNAUTHORIZED, "{expired}");
     assert_eq!(
         expired["error"],
-        "invalid, expired, revoked, or inactive principal token"
+        // The SCOPE_VALIDATION guard authenticates the token before the
+        // route's own author lookup, so its wording is what a caller sees.
+        // The refusal is unchanged: 401, no decision written.
+        "invalid principal token"
     );
 
     sqlx::query("UPDATE company_agents SET status='inactive' WHERE company_id=$1 AND id=$2")
@@ -929,7 +973,10 @@ async fn expired_token_and_inactive_author_are_rejected_before_replay(pool: PgPo
     assert_eq!(inactive_status, StatusCode::UNAUTHORIZED, "{inactive}");
     assert_eq!(
         inactive["error"],
-        "invalid, expired, revoked, or inactive principal token"
+        // The SCOPE_VALIDATION guard authenticates the token before the
+        // route's own author lookup, so its wording is what a caller sees.
+        // The refusal is unchanged: 401, no decision written.
+        "invalid principal token"
     );
     let decision_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM company_flywheel_selection_decisions WHERE company_id=$1",
@@ -1093,6 +1140,7 @@ async fn selection_author_identity_is_tenant_and_principal_kind_scoped(pool: PgP
     .execute(&pool)
     .await
     .expect("seed cross-kind author credentials");
+    grant_validation_scope(&pool, company_id, "author", shared_id).await;
 
     let request = json!({
         "task_id":task_id,

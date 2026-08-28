@@ -603,6 +603,76 @@ mod tests {
         assert_eq!(stuck.len(), 3);
     }
 
+    /// hsm-refusal-receipts-g3ki: the goal-graph delegation denial must land a
+    /// `delegation_refused` governance event, not just an HTTP 403 — the
+    /// guard's tx rolls back, so the receipt goes through the pool.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn undelegated_plan_materialization_is_refused_and_receipted(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('goal-graph-refusal', 'Goal Graph Refusal') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        // Token-bound worker, no company_os:tasks delegation; enforcement
+        // defaults ON (tbh.1).
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'worker_probe','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let token = format!("hsmp_gov_refusal_{}", Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'worker_probe',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(crate::company_os::work_package_governance::hash_principal_token(&token))
+        .bind(agent_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-goal-graph-refusal-test"),
+            Some(pool.clone()),
+        );
+
+        let (status, Json(refusal)) = materialize_plan(
+            State(state),
+            Path(company_id),
+            headers,
+            Json(MaterializePlanBody {
+                goal_title: "Refused plan".to_string(),
+                goal_description: None,
+                actor: Some("worker_probe".to_string()),
+                atoms: vec![atom("only", &[])],
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(refusal["code"], "delegation_required");
+
+        let (actor, payload): (String, sqlx::types::Json<Value>) = sqlx::query_as(
+            "SELECT actor,payload FROM governance_events \
+             WHERE company_id=$1 AND action='delegation_refused' \
+               AND subject_type='goal_graph' AND subject_id='plan_materialization'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("refusal must be ledgered, not just returned to the caller");
+        assert_eq!(actor, "worker_probe");
+        assert_eq!(payload.0["reason"], "delegation_required");
+        assert_eq!(payload.0["http_status"], 403);
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn materialize_persists_graph_and_frontier_respects_edges(pool: sqlx::PgPool) {
         let company_id = sqlx::query_scalar::<_, Uuid>(

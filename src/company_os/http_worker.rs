@@ -3239,7 +3239,13 @@ pub(crate) async fn execute_worker_with_authority(
     let task_id = authority.task_id();
     let requested_actor = authority.requested_actor();
     let runtime_surface = authority.runtime_surface();
-    let result = execute_worker_inner_for_surface_timed(st, authority).await;
+    // The dispatch future is very large: this one state machine inlines
+    // admission, host-model resolution, subagent admission, prompt assembly and
+    // settlement. Held inline it overflowed the default 2 MiB stack of a tokio
+    // worker (and of a test thread) in unoptimized builds. Box it so the state
+    // machine lives on the heap and every dispatch surface keeps a shallow
+    // frame regardless of build profile.
+    let result = Box::pin(execute_worker_inner_for_surface_timed(st, authority)).await;
     timer.finish(if result.is_ok() {
         PhaseOutcome::Ok
     } else {

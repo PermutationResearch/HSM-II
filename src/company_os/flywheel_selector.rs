@@ -1000,13 +1000,46 @@ async fn record_selection(
             )
         })?;
     super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_VALIDATION).await?;
-    let (actor, admission_governance) = super::tool_catalog::require_governed_principal_tx(
+    let (actor, admission_governance) = match super::tool_catalog::require_governed_principal_tx(
         &mut tx,
         company_id,
         &headers,
         SCOPE_VALIDATION,
     )
-    .await?;
+    .await
+    {
+        Ok(admitted) => admitted,
+        Err((status, Json(refusal))) => {
+            // The guard's tx rolls back with this error, so the receipt must
+            // go through the pool (hsm-refusal-receipts-g3ki). Only the
+            // identified-principal delegation denial is receipted; anonymous
+            // transport failures are noise, not governance decisions.
+            if status == StatusCode::FORBIDDEN {
+                drop(tx);
+                let denied_actor = refusal["actor"].as_str().unwrap_or("unknown");
+                let write = sqlx::query(
+                    r#"INSERT INTO governance_events
+                       (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                       VALUES($1,$2,'delegation_refused','flywheel_selection',$3,$4,'warning','system')"#,
+                )
+                .bind(company_id)
+                .bind(denied_actor)
+                .bind(body.task_id.to_string())
+                .bind(SqlxJson(json!({
+                    "reason": refusal["code"].as_str().unwrap_or("delegation_required"),
+                    "scope": refusal["scope"],
+                    "http_status": status.as_u16(),
+                    "detail": refusal,
+                })))
+                .execute(pool)
+                .await;
+                if let Err(error) = write {
+                    tracing::warn!(%company_id, %error, "selection delegation refusal receipt append failed");
+                }
+            }
+            return Err((status, Json(refusal)));
+        }
+    };
     let claimed_actor = body.actor.as_deref().unwrap_or("").trim();
     if !claimed_actor.is_empty() && claimed_actor != "operator" && claimed_actor != actor {
         return Err((

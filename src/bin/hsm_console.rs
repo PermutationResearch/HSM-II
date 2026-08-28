@@ -61,8 +61,28 @@ async fn shutdown_signal() -> &'static str {
     "shutdown signal"
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// Worker-thread stack for the Company OS runtime.
+///
+/// The unattended dispatch future (`execute_worker_inner_for_surface_timed`)
+/// is one large state machine — admission, host-model resolution, subagent
+/// admission, prompt assembly and settlement in a single `async fn`. Tokio's
+/// default worker stack is 2 MiB, which the unoptimized build of that path
+/// exhausts outright; optimized frames are smaller but the margin was never
+/// measured, and the failure mode is an abort of the whole process rather than
+/// a refusal anyone can audit. State the stack explicitly instead of inheriting
+/// a default nothing here was sized against.
+const COMPANY_RUNTIME_WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+fn main() -> anyhow::Result<()> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(COMPANY_RUNTIME_WORKER_STACK_BYTES)
+        .build()
+        .context("build Company OS console runtime")?
+        .block_on(run())
+}
+
+async fn run() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),

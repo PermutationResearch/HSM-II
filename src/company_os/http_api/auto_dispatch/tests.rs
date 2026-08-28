@@ -47,6 +47,20 @@ async fn seed_scheduler_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
     (company_id, task_id)
 }
 
+/// Fresh unattended native dispatch fails closed without an adopted company
+/// model (host_model_authority_invalid); tests that expect a run to start must
+/// adopt one. The AFTER INSERT trigger appends the baseline adoption event.
+async fn adopt_company_model(pool: &PgPool, company_id: Uuid) {
+    sqlx::query(
+        "INSERT INTO company_active_model(company_id,model_id,adopted_by) \
+         VALUES($1,'qwen2.5:1.5b','test')",
+    )
+    .bind(company_id)
+    .execute(pool)
+    .await
+    .expect("adopt company model for unattended dispatch");
+}
+
 async fn runtime_role_pool(pool: &PgPool) -> PgPool {
     sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
@@ -109,6 +123,34 @@ async fn prepare_guided_claim(
             TEST_SELECTION_PRINCIPAL_TOKEN,
         ),
     )
+    .bind(operator_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    // record_selection revalidates through require_governed_principal_tx
+    // (SCOPE_VALIDATION); with delegation enforcement on by default a worker
+    // principal needs an active delegation, not just a token.
+    let grantor_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_agents(company_id,name,role,status)
+           VALUES($1,'selection-validation-root','owner','active')
+           ON CONFLICT(company_id,name) DO UPDATE SET role='owner',status='active'
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO company_delegations(
+               company_id,grantor,grantee,action_scope,expires_at,
+               grantor_kind,grantor_id,grantee_kind,grantee_id
+           ) VALUES($1,'selection-validation-root','operator',$2,
+                    now()+interval '1 hour','company_agent',$3,'company_agent',$4)
+           ON CONFLICT DO NOTHING"#,
+    )
+    .bind(company_id)
+    .bind(crate::company_os::work_package_governance::SCOPE_VALIDATION)
+    .bind(grantor_id)
     .bind(operator_id)
     .execute(pool)
     .await
@@ -183,6 +225,117 @@ async fn prepare_guided_claim(
     .await
     .unwrap();
     operation
+}
+
+/// The SCOPE_VALIDATION guard on `record_selection` must keep firing for a
+/// principal without a delegation — and per hsm-refusal-receipts-g3ki the
+/// refusal must land a `delegation_refused` governance event, not just a 403.
+#[sqlx::test(migrations = "./migrations")]
+async fn undelegated_selection_author_is_refused_and_receipted(pool: PgPool) {
+    let (company_id, task_id) = seed_scheduler_task(&pool, "selection-undelegated-refusal").await;
+    let operator_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM company_agents WHERE company_id=$1 AND name='operator'")
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    // Token bound to the worker agent, but no company_os:validation delegation.
+    sqlx::query(
+        r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,status,created_by,principal_kind,principal_id)
+           VALUES($1,'operator',$2,'active','test','company_agent',$3)"#,
+    )
+    .bind(company_id)
+    .bind(
+        crate::company_os::work_package_governance::hash_principal_token(
+            TEST_SELECTION_PRINCIPAL_TOKEN,
+        ),
+    )
+    .bind(operator_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let response = crate::company_os::flywheel_selector::router()
+        .with_state(crate::console::ConsoleState::new(
+            "/tmp/selection-undelegated-refusal".into(),
+            Some(pool.clone()),
+        ))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/company/companies/{company_id}/flywheel/selection-decisions"
+                ))
+                .header("content-type", "application/json")
+                .header(
+                    crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                    TEST_SELECTION_PRINCIPAL_TOKEN,
+                )
+                .body(Body::from(
+                    json!({"task_id":task_id,"idempotency_key":"undelegated-refusal"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let refusal: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(refusal["code"], "delegation_required");
+    assert_eq!(refusal["scope"], "company_os:validation");
+    assert_eq!(refusal["actor"], "operator");
+    let (actor, payload): (String, sqlx::types::Json<serde_json::Value>) = sqlx::query_as(
+        "SELECT actor,payload FROM governance_events \
+         WHERE company_id=$1 AND action='delegation_refused' \
+           AND subject_type='flywheel_selection' AND subject_id=$2",
+    )
+    .bind(company_id)
+    .bind(task_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("refusal must be ledgered, not just returned to the caller");
+    assert_eq!(actor, "operator");
+    assert_eq!(payload.0["reason"], "delegation_required");
+    assert_eq!(payload.0["http_status"], 403);
+}
+
+/// Render every refusal receipt attached to the task so a 0-run assertion
+/// failure names its reason instead of failing as a silent zero
+/// (hsm-refusal-receipts-g3ki).
+async fn dispatch_refusal_evidence(pool: &PgPool, company_id: Uuid, task_id: Uuid) -> String {
+    let task_events: Vec<(String, sqlx::types::Json<serde_json::Value>)> = sqlx::query_as(
+        "SELECT event_type,payload FROM task_events \
+          WHERE company_id=$1 AND task_id=$2 ORDER BY created_at",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let governance: Vec<(String, String, sqlx::types::Json<serde_json::Value>)> = sqlx::query_as(
+        "SELECT action,actor,payload FROM governance_events \
+          WHERE company_id=$1 AND (subject_id=$2 OR action LIKE '%refused%') \
+          ORDER BY created_at",
+    )
+    .bind(company_id)
+    .bind(task_id.to_string())
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut lines = Vec::new();
+    for (event_type, payload) in task_events {
+        lines.push(format!("task_event {event_type}: {}", payload.0));
+    }
+    for (action, actor, payload) in governance {
+        lines.push(format!("governance {action} by {actor}: {}", payload.0));
+    }
+    if lines.is_empty() {
+        "no receipts on the task at all — the refusal site is un-receipted".to_string()
+    } else {
+        lines.join("\n")
+    }
 }
 
 async fn settle_guided_claim(pool: &PgPool, company_id: Uuid, operation_id: Uuid) {
@@ -277,6 +430,7 @@ async fn auto_dispatch_categorically_excludes_recovery_proposals(pool: PgPool) {
 async fn unattended_scheduler_starts_canonical_leased_native_run_not_hsm_auto(pool: PgPool) {
     let (company_id, task_id) =
         seed_scheduler_task(&pool, "canonical-unattended-native-dispatch").await;
+    adopt_company_model(&pool, company_id).await;
     let runtime_pool = runtime_role_pool(&pool).await;
     let home = tempfile::tempdir().expect("isolated worker home");
     let state =
@@ -318,7 +472,12 @@ async fn unattended_scheduler_starts_canonical_leased_native_run_not_hsm_auto(po
     .fetch_optional(&pool)
     .await
     .expect("load canonical lease identity");
-    assert_eq!(native_runs, 1);
+    assert_eq!(
+        native_runs,
+        1,
+        "no canonical run started; receipts:\n{}",
+        dispatch_refusal_evidence(&pool, company_id, task_id).await
+    );
     assert_eq!(legacy_runs, 0);
     let (run_id, session_id, generation) = lease.expect("leased native run exists");
     assert_eq!(session_id, format!("native-worker:{run_id}"));
@@ -343,6 +502,7 @@ async fn unattended_scheduler_starts_canonical_leased_native_run_not_hsm_auto(po
 async fn unresolved_agent_assignments_do_not_starve_dispatchable_work(pool: PgPool) {
     let (company_id, dispatchable_task_id) =
         seed_scheduler_task(&pool, "dispatch-skips-unresolved-agent-assignments").await;
+    adopt_company_model(&pool, company_id).await;
     let mut unresolved_task_ids = Vec::new();
     for index in 0..3 {
         let task_id: Uuid = sqlx::query_scalar(
@@ -377,8 +537,10 @@ async fn unresolved_agent_assignments_do_not_starve_dispatchable_work(pool: PgPo
     .await
     .expect("count dispatchable runs");
     assert_eq!(
-        dispatchable_runs, 1,
-        "invalid assignments consumed the dispatch cap"
+        dispatchable_runs,
+        1,
+        "invalid assignments consumed the dispatch cap; receipts:\n{}",
+        dispatch_refusal_evidence(&pool, company_id, dispatchable_task_id).await
     );
 
     let unresolved_runs: i64 = sqlx::query_scalar(
@@ -416,6 +578,7 @@ async fn unsettled_frontier_rows_cannot_starve_a_claimed_unattended_task(pool: P
         unsettled.push((company_id, task_id));
     }
     let (company_id, task_id) = seed_scheduler_task(&pool, "claimed-frontier-after-three").await;
+    adopt_company_model(&pool, company_id).await;
     let operation =
         prepare_guided_claim(&pool, company_id, task_id, "claimed-frontier-after-three").await;
     settle_guided_claim(&pool, company_id, operation.id).await;
@@ -453,7 +616,12 @@ async fn unsettled_frontier_rows_cannot_starve_a_claimed_unattended_task(pool: P
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(claimed_runs, 1);
+    assert_eq!(
+        claimed_runs,
+        1,
+        "no run for the settled claim; receipts:\n{}",
+        dispatch_refusal_evidence(&pool, company_id, task_id).await
+    );
     for (unsettled_company, unsettled_task) in unsettled {
         let runs: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2",

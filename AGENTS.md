@@ -209,6 +209,29 @@ If builds still fail, run Cargo with full permissions or install `pkgconf` and `
 brew install pkgconf zstd
 ```
 
+### Tests need `RUST_MIN_STACK` (>= 4 MiB)
+
+The unattended dispatch future (`execute_worker_inner_for_surface_timed`) is one
+large async state machine, and unoptimized its fresh-dispatch path needs more
+stack than the 2 MiB a libtest thread gets by default:
+
+```bash
+export RUST_MIN_STACK=8388608
+```
+
+`scripts/cargo-reliable.sh` exports this (respecting an existing value), so
+running tests through the helper needs nothing extra. `.cargo/config.toml` sets
+it as well, but **`.cargo/` is gitignored** — CI and fresh clones inherit it
+only from the helper, so invoke `cargo` directly there at your own risk.
+
+Without it, any test that reaches a fresh dispatch aborts the process with
+`has overflowed its stack` (SIGABRT). That kills the whole test binary, so the
+run blames whichever test got there first and silently drops every test that had
+not finished — across three runs of one module it accused three different tests.
+Do not chase the named test. The production twin is explicit: `hsm_console`
+builds its tokio runtime with `thread_stack_size` rather than inheriting
+tokio's 2 MiB worker default.
+
 ## Refusal Receipts (no silent zeros)
 
 Any admission/dispatch/delegation/tool refusal must emit a reason-coded ledger
