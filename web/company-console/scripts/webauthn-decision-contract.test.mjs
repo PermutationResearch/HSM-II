@@ -55,8 +55,12 @@ test("AgentChat completion is a channel-bound human request, never a direct done
   const channel = await source("src/company_os/agent_channel.rs");
   const markDone = chat.indexOf('case "mark_done"');
   const nextCase = chat.indexOf('case "requires_human"', markDone);
-  const branch = chat.slice(markDone, nextCase);
+  const dispatchBranch = chat.slice(markDone, nextCase);
+  const helperStart = chat.indexOf("async function executeMarkDoneAction");
+  const helperEnd = chat.indexOf("async function executeRequiresHumanAction", helperStart);
+  const branch = chat.slice(helperStart, helperEnd);
 
+  assert.match(dispatchBranch, /executeMarkDoneAction/);
   assert.doesNotMatch(branch, /JSON\.stringify\(\{ state: "done" \}\)/);
   assert.match(branch, /agent-channels/);
   assert.match(branch, /channel-decision-request/);
