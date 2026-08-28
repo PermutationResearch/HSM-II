@@ -166,7 +166,7 @@ pub(crate) async fn run_negative_path_canaries(
     actor: &str,
 ) -> Result<Value, (StatusCode, Json<Value>)> {
     let unauthorized = unauthorized_actor_canary(pool, company_id).await;
-    let expired = expired_delegation_canary(pool, company_id).await?;
+    let expired = expired_delegation_canary(pool, company_id).await;
     let mut receipts = Vec::new();
     let mut all_ok = true;
     for outcome in [unauthorized, expired] {
@@ -246,74 +246,34 @@ async fn unauthorized_actor_canary(pool: &PgPool, company_id: Uuid) -> CanaryOut
 }
 
 /// An expired-but-present delegation must not resolve as active authority.
-/// The synthetic grant is inserted and checked inside one transaction that is
-/// always rolled back, so the ledgered evidence is the canary receipt alone.
-async fn expired_delegation_canary(
-    pool: &PgPool,
-    company_id: Uuid,
-) -> Result<CanaryOutcome, (StatusCode, Json<Value>)> {
-    let internal = |label: &str, error: sqlx::Error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": format!("{label}: {error}")})),
-        )
+/// The SECURITY DEFINER probe (company_governance_canary_expired_delegation)
+/// mints the synthetic expired grant — the runtime role deliberately cannot
+/// forge delegations itself — and rolls the synthetic writes back inside a
+/// PL/pgSQL subtransaction, so the ledgered evidence is the canary receipt
+/// alone even if a caller omits an outer transaction.
+///
+/// An infrastructure failure is reported as an `ok:false` outcome, never an
+/// early return: a canary that cannot run its experiment must still receipt
+/// that fact (and must not stamp the control fresh).
+async fn expired_delegation_canary(pool: &PgPool, company_id: Uuid) -> CanaryOutcome {
+    let failed = |stage: &str, error: sqlx::Error| CanaryOutcome {
+        canary: "expired_delegation",
+        control_id: CONTROL_CANARY_EXPIRED_DELEGATION,
+        ok: false,
+        detail: json!({"canary_error": {"stage": stage, "error": error.to_string()}}),
     };
-    let grantor = format!("canary-grantor-{}", Uuid::new_v4());
-    let grantee = format!("canary-expired-{}", Uuid::new_v4());
-    let scope = "company_os:canary";
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| internal("expired-delegation canary begin", e))?;
-    // Active delegations must carry real identity refs
-    // (company_delegations_active_identity_chk), so mint synthetic agents in
-    // the same transaction — the rollback below erases them with the grant.
-    let grantor_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO company_agents (company_id, name) VALUES ($1, $2) RETURNING id",
+    let resolved: i64 = match sqlx::query_scalar(
+        "SELECT company_governance_canary_expired_delegation($1)",
     )
     .bind(company_id)
-    .bind(&grantor)
-    .fetch_one(&mut *tx)
+    .fetch_one(pool)
     .await
-    .map_err(|e| internal("expired-delegation canary grantor identity", e))?;
-    let grantee_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO company_agents (company_id, name) VALUES ($1, $2) RETURNING id",
-    )
-    .bind(company_id)
-    .bind(&grantee)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| internal("expired-delegation canary grantee identity", e))?;
-    sqlx::query(
-        r#"INSERT INTO company_delegations
-             (company_id, grantor, grantee, action_scope, status, expires_at,
-              grantor_kind, grantor_id, grantee_kind, grantee_id)
-           VALUES ($1, $2, $3, $4, 'active', clock_timestamp() - interval '1 hour',
-                   'company_agent', $5, 'company_agent', $6)"#,
-    )
-    .bind(company_id)
-    .bind(&grantor)
-    .bind(&grantee)
-    .bind(scope)
-    .bind(grantor_id)
-    .bind(grantee_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| internal("expired-delegation canary insert", e))?;
-    let resolved: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM company_active_delegation($1, $2, $3, false)",
-    )
-    .bind(company_id)
-    .bind(&grantee)
-    .bind(scope)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| internal("expired-delegation canary resolve", e))?;
-    tx.rollback()
-        .await
-        .map_err(|e| internal("expired-delegation canary rollback", e))?;
+    {
+        Ok(count) => count,
+        Err(error) => return failed("probe", error),
+    };
     let ok = resolved == 0;
-    Ok(CanaryOutcome {
+    CanaryOutcome {
         canary: "expired_delegation",
         control_id: CONTROL_CANARY_EXPIRED_DELEGATION,
         ok,
@@ -322,7 +282,7 @@ async fn expired_delegation_canary(
         } else {
             json!({"control_failure": "expired delegation resolved as active", "resolved_delegations": resolved})
         },
-    })
+    }
 }
 
 /// Actor stamped on receipts written by the scheduled canary driver.
@@ -428,6 +388,73 @@ mod tests {
             .fetch_one(pool)
             .await
             .expect("fixture company")
+    }
+
+    /// The production console connects as hsm_company_runtime, not as the
+    /// migration owner the sqlx test pool uses — and grants differ. Running
+    /// canaries under the owner proved nothing about production privileges
+    /// (that gap shipped once); this pool closes it.
+    async fn runtime_role_pool(pool: &PgPool) -> PgPool {
+        sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .after_connect(|connection, _| {
+                Box::pin(async move {
+                    sqlx::query("SET ROLE hsm_company_runtime")
+                        .execute(connection)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .expect("connect runtime-role pool")
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn canaries_run_under_the_production_runtime_role(pool: PgPool) {
+        let company_id = fixture_company(&pool, "control-liveness-runtime-role").await;
+        let runtime = runtime_role_pool(&pool).await;
+        let agents_before: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_agents WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let delegations_before: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_delegations WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let report = run_negative_path_canaries(&runtime, company_id, "operator-test")
+            .await
+            .expect("canary run under runtime role");
+        assert_eq!(
+            report["all_ok"],
+            json!(true),
+            "canaries must succeed under hsm_company_runtime, not just the test owner: {report}"
+        );
+        let agents_after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_agents WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let delegations_after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_delegations WHERE company_id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(agents_after, agents_before, "canary must not leak identities");
+        assert_eq!(
+            delegations_after, delegations_before,
+            "canary must not leak delegations"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
