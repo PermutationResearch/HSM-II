@@ -471,6 +471,227 @@ async fn post_run_steer(
     Ok(Json(json!({ "delivered": true, "run_id": run_id })))
 }
 
+// ── Durable nudges ────────────────────────────────────────────────────────────
+//
+// The governed complement to steer, per the ratified design
+// (claudedocs/AGENT_STEER_GOVERNANCE_DESIGN.md): steer stays the operator's
+// immediate, non-durable interrupt; a nudge is written to `run_nudges` first,
+// so guidance to a parked task survives and is delivered when a run over the
+// task next drains its seam. Send and delivery are separate ledger facts.
+
+/// Pending nudges held per task. Beyond this the sender is refused rather
+/// than growing unbounded state — a producer that outruns the drain by this
+/// much is misusing the channel. (The design sketch said oldest-drop; refusal
+/// is stricter and never silently discards guidance already accepted.)
+pub const MAX_PENDING_NUDGES_PER_TASK: i64 = 32;
+/// How many nudges one drain claims at once.
+const NUDGE_DRAIN_BATCH: i64 = 8;
+/// How often a live worker loop checks for pending nudges.
+pub const NUDGE_POLL_SECS: u64 = 15;
+
+pub const NUDGE_SENT_ACTION: &str = "run_nudge_sent";
+pub const NUDGE_DELIVERED_ACTION: &str = "run_nudge_delivered";
+
+/// Who is allowed to nudge which task. Callers attest the sender; this type
+/// carries only the authority *claim*, which [`send_nudge`] verifies against
+/// the spawn ledger before accepting anything.
+#[derive(Clone, Copy, Debug)]
+pub enum NudgeAuthority {
+    /// A run claiming ancestry over the target task: accepted only when the
+    /// spawn ledger records `source_run_id` as the task's direct parent run
+    /// or its tree root.
+    ParentRun { source_run_id: Uuid },
+    /// An attested in-process system principal (e.g. the SCM observer).
+    /// There is deliberately no HTTP surface minting this.
+    System,
+}
+
+#[derive(Debug)]
+pub enum NudgeError {
+    /// Empty or over [`MAX_STEER_BYTES`].
+    InvalidPayload,
+    /// The claimed authority does not hold for this task.
+    NotAuthorized,
+    /// The task already holds [`MAX_PENDING_NUDGES_PER_TASK`] undelivered nudges.
+    PendingFull,
+    Db(sqlx::Error),
+}
+
+impl std::fmt::Display for NudgeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidPayload => write!(
+                f,
+                "nudge text must be non-empty and at most {MAX_STEER_BYTES} bytes"
+            ),
+            Self::NotAuthorized => write!(f, "sender is not authorized to nudge this task"),
+            Self::PendingFull => write!(f, "task has too many undelivered nudges"),
+            Self::Db(error) => write!(f, "nudge storage failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for NudgeError {}
+
+impl From<sqlx::Error> for NudgeError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Db(error)
+    }
+}
+
+/// Accepts a nudge for `task_id`, durably, with a `run_nudge_sent` receipt in
+/// the same transaction. Refusals are loud: an unauthorized or over-quota
+/// sender is never told their guidance was accepted.
+pub async fn send_nudge(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    task_id: Uuid,
+    sender: &str,
+    authority: NudgeAuthority,
+    text: &str,
+) -> Result<Uuid, NudgeError> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_STEER_BYTES {
+        return Err(NudgeError::InvalidPayload);
+    }
+    let (authority_label, source_run_id) = match authority {
+        NudgeAuthority::ParentRun { source_run_id } => {
+            let is_ancestor: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS(
+                       SELECT 1 FROM company_os_subagent_spawns
+                       WHERE company_id = $1 AND child_task_id = $2
+                         AND (parent_run_id = $3 OR root_run_id = $3))"#,
+            )
+            .bind(company_id)
+            .bind(task_id)
+            .bind(source_run_id)
+            .fetch_one(pool)
+            .await?;
+            if !is_ancestor {
+                return Err(NudgeError::NotAuthorized);
+            }
+            ("parent_run", Some(source_run_id))
+        }
+        NudgeAuthority::System => ("system", None),
+    };
+    let body = super::work_package_governance::redact_text(trimmed);
+
+    let mut tx = pool.begin().await?;
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM run_nudges WHERE company_id=$1 AND task_id=$2 AND delivered_at IS NULL",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if pending >= MAX_PENDING_NUDGES_PER_TASK {
+        return Err(NudgeError::PendingFull);
+    }
+    let nudge_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO run_nudges (company_id, task_id, sender, authority, source_run_id, body)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .bind(sender.trim())
+    .bind(authority_label)
+    .bind(source_run_id)
+    .bind(&body)
+    .fetch_one(&mut *tx)
+    .await?;
+    super::execution_log::append_tx(
+        &mut tx,
+        task_id,
+        company_id,
+        NUDGE_SENT_ACTION,
+        sender.trim(),
+        json!({
+            "nudge_id": nudge_id,
+            "authority": authority_label,
+            "source_run_id": source_run_id,
+            "text": body,
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(nudge_id)
+}
+
+/// A claimed nudge, ready for injection into a live worker.
+pub struct ClaimedNudge {
+    pub id: Uuid,
+    pub sender: String,
+    pub authority: String,
+    pub body: String,
+}
+
+impl ClaimedNudge {
+    /// How the guidance is framed to the worker: attributed advisory content
+    /// from its recorded source — never synthetic operator input.
+    #[must_use]
+    pub fn as_worker_text(&self) -> String {
+        format!(
+            "[nudge from {} via {}] {}",
+            self.sender, self.authority, self.body
+        )
+    }
+}
+
+/// Claims up to a batch of pending nudges for `task_id`, stamping them
+/// delivered to `run_id` and receipting each in the same transaction.
+///
+/// Claim-then-inject is at-most-once by design: a nudge claimed by a run that
+/// dies before acting on it stays recorded as delivered to that exact run —
+/// an auditable fact — rather than being redelivered and possibly acted on
+/// twice. `FOR UPDATE SKIP LOCKED` keeps concurrent attempts (forked runs)
+/// from double-claiming.
+pub async fn claim_pending_nudges(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    task_id: Uuid,
+    run_id: Uuid,
+) -> Result<Vec<ClaimedNudge>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        r#"UPDATE run_nudges SET delivered_at = clock_timestamp(), delivered_run_id = $3
+           WHERE id IN (
+               SELECT id FROM run_nudges
+               WHERE company_id = $1 AND task_id = $2 AND delivered_at IS NULL
+               ORDER BY created_at
+               LIMIT $4
+               FOR UPDATE SKIP LOCKED)
+           RETURNING id, sender, authority, body"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .bind(run_id)
+    .bind(NUDGE_DRAIN_BATCH)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id, sender, authority, _) in &rows {
+        super::execution_log::append_tx(
+            &mut tx,
+            task_id,
+            company_id,
+            NUDGE_DELIVERED_ACTION,
+            sender,
+            json!({ "nudge_id": id, "authority": authority, "run_id": run_id }),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, sender, authority, body)| ClaimedNudge {
+            id,
+            sender,
+            authority,
+            body,
+        })
+        .collect())
+}
+
 // ── Live output attach ────────────────────────────────────────────────────────
 
 /// Replayable history per run. Large enough to show how a run got where it is;
@@ -914,6 +1135,154 @@ mod tests {
             deliver(run, "one too many").await,
             Err(SteerError::QueueFull)
         );
+    }
+
+    async fn nudge_task(pool: &sqlx::PgPool) -> (Uuid, Uuid) {
+        let company_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO companies (slug, display_name, hsmii_home, metadata)
+               VALUES ($1, 'Nudge Co', '/tmp/run-nudge-test', '{}')
+               RETURNING id"#,
+        )
+        .bind(format!("nudge-{}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .expect("company");
+        let task_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO tasks (company_id, title, state, display_number)
+               VALUES ($1, 'Nudge target', 'in_progress', 1)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("task");
+        (company_id, task_id)
+    }
+
+    /// The durable half of the design: guidance sent while no run is live
+    /// stays pending, and the next run's drain claims it exactly once, with
+    /// send and delivery as separate task-ledger facts.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_nudge_to_a_parked_task_is_claimed_by_the_next_run(pool: sqlx::PgPool) {
+        let (company_id, task_id) = nudge_task(&pool).await;
+        let nudge_id = send_nudge(
+            &pool,
+            company_id,
+            task_id,
+            "scm-observer",
+            NudgeAuthority::System,
+            "CI failed on branch feat/x: fix the build before continuing",
+        )
+        .await
+        .expect("accepted");
+
+        let run_id = Uuid::new_v4();
+        let claimed = claim_pending_nudges(&pool, company_id, task_id, run_id)
+            .await
+            .expect("claimed");
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].id, nudge_id);
+        assert_eq!(claimed[0].sender, "scm-observer");
+        assert!(claimed[0].as_worker_text().starts_with("[nudge from scm-observer via system]"));
+
+        // Exactly once: a second drain sees nothing.
+        let again = claim_pending_nudges(&pool, company_id, task_id, run_id)
+            .await
+            .expect("second drain");
+        assert!(again.is_empty());
+
+        // Send and delivery are both ledger facts.
+        for action in [NUDGE_SENT_ACTION, NUDGE_DELIVERED_ACTION] {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM task_events WHERE company_id=$1 AND task_id=$2 AND event_type=$3",
+            )
+            .bind(company_id)
+            .bind(task_id)
+            .bind(action)
+            .fetch_one(&pool)
+            .await
+            .expect("receipt count");
+            assert_eq!(count, 1, "{action} must be receipted exactly once");
+        }
+    }
+
+    /// The authority claim is verified against the spawn ledger, not trusted:
+    /// a run that never spawned this task cannot nudge it.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_unrelated_run_cannot_claim_parent_authority(pool: sqlx::PgPool) {
+        let (company_id, task_id) = nudge_task(&pool).await;
+        let refused = send_nudge(
+            &pool,
+            company_id,
+            task_id,
+            "rogue-agent",
+            NudgeAuthority::ParentRun {
+                source_run_id: Uuid::new_v4(),
+            },
+            "do something else",
+        )
+        .await;
+        assert!(matches!(refused, Err(NudgeError::NotAuthorized)));
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_nudges WHERE company_id=$1")
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count");
+        assert_eq!(stored, 0, "a refused nudge must not be stored");
+    }
+
+    /// Bounded pending: beyond the cap the sender is refused loudly rather
+    /// than guidance being silently dropped or state growing unbounded.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn pending_nudges_are_bounded_per_task(pool: sqlx::PgPool) {
+        let (company_id, task_id) = nudge_task(&pool).await;
+        for index in 0..MAX_PENDING_NUDGES_PER_TASK {
+            send_nudge(
+                &pool,
+                company_id,
+                task_id,
+                "scm-observer",
+                NudgeAuthority::System,
+                &format!("update {index}"),
+            )
+            .await
+            .expect("within cap");
+        }
+        let refused = send_nudge(
+            &pool,
+            company_id,
+            task_id,
+            "scm-observer",
+            NudgeAuthority::System,
+            "one too many",
+        )
+        .await;
+        assert!(matches!(refused, Err(NudgeError::PendingFull)));
+    }
+
+    /// Redaction happens before the insert: the store never holds the secret.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_nudge_body_is_redacted_before_it_is_stored(pool: sqlx::PgPool) {
+        let (company_id, task_id) = nudge_task(&pool).await;
+        let secret = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        send_nudge(
+            &pool,
+            company_id,
+            task_id,
+            "scm-observer",
+            NudgeAuthority::System,
+            &format!("rotate {secret} now"),
+        )
+        .await
+        .expect("accepted");
+        let stored: String =
+            sqlx::query_scalar("SELECT body FROM run_nudges WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .expect("body");
+        assert!(!stored.contains(secret), "secret reached the store: {stored}");
+        assert!(stored.contains("rotate"), "prose destroyed: {stored}");
     }
 
     /// The attach round trip: a viewer arriving mid-run replays what it

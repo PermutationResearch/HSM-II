@@ -2709,6 +2709,15 @@ async fn execute_coding_worker_in_workspace(
         None => {}
     }
 
+    // Durable-nudge drain: first tick fires immediately, so guidance parked
+    // while the task had no live run is injected at run start, then the seam
+    // is re-checked on a slow cadence. Only steer-capable workers drain —
+    // a nudge to a worker that cannot take a mid-run turn stays pending for
+    // a future attempt instead of being claimed and discarded.
+    let mut nudge_poll =
+        tokio::time::interval(std::time::Duration::from_secs(super::run_steer::NUDGE_POLL_SECS));
+    nudge_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
     if stream_failure.is_none() {
         loop {
             // Cancellation first, then queued operator guidance, then the
@@ -2739,6 +2748,42 @@ async fn execute_coding_worker_in_workspace(
                             stream_failure =
                                 Some(format!("coding_worker: steer encode failed: {error}"));
                             break;
+                        }
+                    }
+                }
+                _ = nudge_poll.tick(), if accepts_steer => {
+                    match super::run_steer::claim_pending_nudges(pool, company_id, task_id, run_id).await {
+                        Ok(nudges) => {
+                            let mut write_failed = false;
+                            for nudge in nudges {
+                                let frame = session.emit_steer(nudge.as_worker_text());
+                                match serde_json::to_string(&frame) {
+                                    Ok(encoded) => {
+                                        if stdin.write_all(format!("{encoded}\n").as_bytes()).await.is_err() {
+                                            stream_failure =
+                                                Some("coding_worker: nudge write failed".to_string());
+                                            write_failed = true;
+                                            break;
+                                        }
+                                    }
+                                    Err(error) => {
+                                        stream_failure =
+                                            Some(format!("coding_worker: nudge encode failed: {error}"));
+                                        write_failed = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if write_failed {
+                                break;
+                            }
+                            continue;
+                        }
+                        Err(error) => {
+                            // Claim failed before anything was stamped delivered:
+                            // the nudges stay pending and the next tick retries.
+                            tracing::warn!(target: "hsm_worker_receipts", %error, %run_id, "nudge drain failed; retrying next tick");
+                            continue;
                         }
                     }
                 }
