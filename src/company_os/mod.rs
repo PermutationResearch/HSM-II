@@ -49,7 +49,8 @@ pub mod compaction_guidelines;
 pub(crate) mod company_capacity;
 mod company_memory;
 mod company_resilience;
-pub(crate) mod control_liveness;
+// `pub` (not `pub(crate)`): the hsm_console bin crate starts the canary daemon.
+pub mod control_liveness;
 pub mod company_skills;
 pub mod config_contract;
 pub mod cow_workspace;
