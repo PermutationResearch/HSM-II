@@ -2658,6 +2658,10 @@ async fn execute_coding_worker_in_workspace(
         accepts_steer,
         Arc::new(move || cancellation_for_control.cancel()),
     );
+    // Outbound twin of the steer registration: the loop below publishes what
+    // the worker says so operators can attach live. RAII on the same exit
+    // paths, so attached viewers see Closed the moment this loop ends.
+    let live_output = super::run_steer::register_output(run_id);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(ttl_ms);
     let mut stdout = BufReader::new(stdout);
     let mut log_append = String::new();
@@ -2781,6 +2785,19 @@ async fn execute_coding_worker_in_workspace(
                 )
             {
                 observed_assistant_output = true;
+            }
+            if is_new {
+                match &projected_frame {
+                    WorkerFrame::TextDelta { text } => live_output.publish_text("assistant", text),
+                    WorkerFrame::ThinkingDelta { text } => live_output.publish_text("thinking", text),
+                    WorkerFrame::ToolRequest { tool_name, .. } => {
+                        live_output.publish_line("tool", &format!("→ {tool_name}"));
+                    }
+                    WorkerFrame::ToolResult { status, .. } => {
+                        live_output.publish_line("tool", &format!("← {status}"));
+                    }
+                    _ => {}
+                }
             }
             let is_terminal = matches!(frame.frame, WorkerFrame::Terminal { .. });
             if let WorkerFrame::Terminal { ref detail, .. } = frame.frame {

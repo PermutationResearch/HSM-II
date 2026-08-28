@@ -1,0 +1,242 @@
+"use client";
+
+/**
+ * RunLiveAttachPane — read-only live attach to a running agent's output.
+ *
+ * Streams GET /api/company/companies/:id/runs/:runId/attach (SSE): one
+ * `attached` event with replay metadata, redacted scrollback, then the live
+ * tail. Loss is explicit (`gap`), and `closed` means the run's loop ended.
+ * Attaching is a deliberate operator action (it is receipted server-side), so
+ * the stream only opens on click — never automatically.
+ *
+ * Parsed with fetch + ReadableStream rather than EventSource: a refusal
+ * (404 unknown run, 409 no live session) carries a real status and body this
+ * way, instead of EventSource's anonymous error event.
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertCircle, CircleDot, Radio, Square } from "lucide-react";
+import { getConsoleApiBase } from "@/app/lib/console-api-base";
+import { Button } from "@/app/components/ui/button";
+import { cn } from "@/app/lib/utils";
+
+const MAX_LINES = 2000;
+
+type AttachState =
+  | { kind: "idle" }
+  | { kind: "connecting" }
+  | { kind: "live"; replayedChunks: number; evictedBeforeAttach: number }
+  | { kind: "closed" }
+  | { kind: "refused"; message: string };
+
+type OutputLine = {
+  seq: number;
+  stream: string;
+  text: string;
+};
+
+function parseSseBlock(block: string): { event: string; data: string } | null {
+  let event = "message";
+  const data: string[] = [];
+  for (const line of block.split("\n")) {
+    if (line.startsWith("event:")) event = line.slice(6).trim();
+    else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
+  }
+  if (data.length === 0) return null;
+  return { event, data: data.join("\n") };
+}
+
+export function RunLiveAttachPane({
+  companyId,
+  runId,
+}: {
+  companyId: string;
+  runId: string;
+}) {
+  const apiBase = getConsoleApiBase();
+  const [state, setState] = useState<AttachState>({ kind: "idle" });
+  const [lines, setLines] = useState<OutputLine[]>([]);
+  const [gaps, setGaps] = useState(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const seqRef = useRef(0);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [lines]);
+
+  const detach = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setState((prev) => (prev.kind === "live" || prev.kind === "connecting" ? { kind: "closed" } : prev));
+  }, []);
+
+  const handleEvent = useCallback((event: string, data: string) => {
+    if (event === "attached") {
+      let replayedChunks = 0;
+      let evictedBeforeAttach = 0;
+      try {
+        const meta = JSON.parse(data) as Record<string, unknown>;
+        if (typeof meta.replayed_chunks === "number") replayedChunks = meta.replayed_chunks;
+        if (typeof meta.evicted_before_attach === "number") evictedBeforeAttach = meta.evicted_before_attach;
+      } catch {
+        // metadata is advisory; the stream is still usable
+      }
+      setState({ kind: "live", replayedChunks, evictedBeforeAttach });
+      return;
+    }
+    if (event === "output") {
+      let stream = "assistant";
+      let text = data;
+      try {
+        const parsed = JSON.parse(data) as Record<string, unknown>;
+        if (typeof parsed.s === "string") stream = parsed.s;
+        if (typeof parsed.t === "string") text = parsed.t;
+      } catch {
+        // fall through: render the raw payload rather than dropping it
+      }
+      seqRef.current += 1;
+      const line = { seq: seqRef.current, stream, text };
+      setLines((prev) => {
+        const next = [...prev, line];
+        return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
+      });
+      return;
+    }
+    if (event === "gap") {
+      setGaps((prev) => prev + 1);
+      seqRef.current += 1;
+      const line = { seq: seqRef.current, stream: "gap", text: "— output lost (viewer lagged) —" };
+      setLines((prev) => [...prev, line]);
+      return;
+    }
+    if (event === "closed") {
+      setState({ kind: "closed" });
+    }
+  }, []);
+
+  const attach = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setLines([]);
+    setGaps(0);
+    seqRef.current = 0;
+    setState({ kind: "connecting" });
+    try {
+      const response = await fetch(
+        `${apiBase}/api/company/companies/${companyId}/runs/${runId}/attach`,
+        { signal: controller.signal, headers: { Accept: "text/event-stream" } },
+      );
+      if (!response.ok || !response.body) {
+        let message = `attach refused (${response.status})`;
+        try {
+          const body = (await response.json()) as Record<string, unknown>;
+          if (typeof body.error === "string") message = body.error;
+        } catch {
+          // keep the status-based message
+        }
+        setState({ kind: "refused", message });
+        return;
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary >= 0) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const parsed = parseSseBlock(block);
+          if (parsed) handleEvent(parsed.event, parsed.data);
+          boundary = buffer.indexOf("\n\n");
+        }
+      }
+      setState((prev) => (prev.kind === "live" ? { kind: "closed" } : prev));
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setState({
+        kind: "refused",
+        message: error instanceof Error ? error.message : "attach stream failed",
+      });
+    }
+  }, [apiBase, companyId, runId, handleEvent]);
+
+  return (
+    <div className="rounded-lg border border-border bg-card">
+      <div className="flex items-center justify-between px-3 py-2 border-b border-border">
+        <div className="flex items-center gap-2">
+          <Radio className="w-3.5 h-3.5 text-muted-foreground" />
+          <span className="text-[13px] font-semibold">Live output</span>
+          {state.kind === "live" && (
+            <span className="flex items-center gap-1 text-[11px] text-emerald-500">
+              <CircleDot className="w-3 h-3 animate-pulse" /> attached
+              {state.evictedBeforeAttach > 0 && (
+                <span className="text-amber-500 ml-1">
+                  ({state.evictedBeforeAttach} chunks evicted before attach)
+                </span>
+              )}
+            </span>
+          )}
+          {state.kind === "closed" && (
+            <span className="text-[11px] text-muted-foreground">stream closed</span>
+          )}
+          {gaps > 0 && (
+            <span className="text-[11px] text-amber-500">{gaps} gap{gaps === 1 ? "" : "s"}</span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          {state.kind === "live" || state.kind === "connecting" ? (
+            <Button size="sm" variant="ghost" onClick={detach} className="h-6 px-2 text-[11px]">
+              <Square className="w-3 h-3 mr-1" /> Detach
+            </Button>
+          ) : (
+            <Button size="sm" variant="outline" onClick={attach} className="h-6 px-2 text-[11px]">
+              <Radio className="w-3 h-3 mr-1" />
+              {state.kind === "closed" ? "Re-attach" : "Attach live"}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {state.kind === "refused" && (
+        <div className="flex items-center gap-2 px-3 py-2 text-[12px] text-muted-foreground">
+          <AlertCircle className="w-3.5 h-3.5 text-amber-500" />
+          {state.message}
+        </div>
+      )}
+
+      {(state.kind === "live" || state.kind === "closed") && (
+        <div
+          ref={scrollRef}
+          className="max-h-[320px] overflow-y-auto bg-[#0d0d0d] font-mono text-[12px] leading-relaxed p-3 rounded-b-lg"
+        >
+          {lines.length === 0 ? (
+            <p className="text-gray-600">Waiting for output…</p>
+          ) : (
+            lines.map((line) => (
+              <p
+                key={line.seq}
+                className={cn(
+                  "whitespace-pre-wrap break-words",
+                  line.stream === "assistant" && "text-gray-200",
+                  line.stream === "thinking" && "text-gray-500 italic",
+                  line.stream === "tool" && "text-cyan-400",
+                  line.stream === "gap" && "text-amber-500",
+                )}
+              >
+                {line.text}
+              </p>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -3,6 +3,7 @@
 import { Suspense } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { VerifiedRunTimeline } from "@/app/components/console/VerifiedRunTimeline";
+import { RunLiveAttachPane } from "@/app/components/console/RunLiveAttachPane";
 import { CompanyScopeChooser, useCompanyScope } from "@/app/components/console/CompanyScopedRoute";
 
 function WorkspaceVerifiedRunPageContent() {
@@ -25,6 +26,7 @@ function WorkspaceVerifiedRunPageContent() {
           Follow canonical node state, evidence, spend, approvals, snapshots, rewind points, forks, and legal actions as one server-authored story.
         </p>
       </div>
+      <RunLiveAttachPane companyId={company.id} runId={runId} />
       <VerifiedRunTimeline runId={runId} companyId={company.id} />
     </div>
   );

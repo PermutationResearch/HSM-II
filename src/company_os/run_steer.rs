@@ -18,6 +18,15 @@
 //! is refused, so an operator is never told their guidance landed when it did
 //! not. Durability is the caller's job: [`super::execution_log`] records the
 //! delivered steer as run evidence.
+//!
+//! ## Live attach (the outbound half)
+//!
+//! The same registry idea runs in the other direction: a run's loop publishes
+//! its output into an [`hsm_session_mux::Session`] registered under the run
+//! id, and any number of operators attach read-only over SSE — scrollback
+//! first, then the live tail, with loss always reported (see the mux crate's
+//! three properties). Attaching grants no input path: guidance still goes
+//! through the steer endpoint's own authority checks.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -25,7 +34,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use axum::{
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
-    routing::post,
+    response::sse::{Event as SseEvent, KeepAlive, Sse},
+    routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -461,11 +471,338 @@ async fn post_run_steer(
     Ok(Json(json!({ "delivered": true, "run_id": run_id })))
 }
 
-pub fn router() -> Router<ConsoleState> {
-    Router::new().route(
-        "/api/company/companies/:company_id/runs/:run_id/steer",
-        post(post_run_steer),
+// ── Live output attach ────────────────────────────────────────────────────────
+
+/// Replayable history per run. Large enough to show how a run got where it is;
+/// bounded so a chatty run cannot grow host memory (eviction is reported).
+const OUTPUT_SCROLLBACK_BYTES: usize = 256 * 1024;
+/// How far a viewer may lag (in chunks) before it loses output and is told so.
+const OUTPUT_FANOUT_CHUNKS: usize = 512;
+/// A partial line longer than this is force-flushed: redaction and display
+/// both want lines, but an agent that never prints a newline must still stream.
+const OUTPUT_LINE_FLUSH_BYTES: usize = 4 * 1024;
+
+/// Receipt actions for the observation ledger: who watched which run, when,
+/// and when they stopped. Attach is read-only; the receipt is the point.
+pub const ATTACH_OPENED_ACTION: &str = "run_attach_opened";
+pub const ATTACH_CLOSED_ACTION: &str = "run_attach_closed";
+
+struct LiveOutput {
+    session: Arc<hsm_session_mux::Session>,
+    registration_id: Uuid,
+}
+
+type OutputRegistry = Mutex<HashMap<Uuid, LiveOutput>>;
+
+fn output_registry() -> &'static OutputRegistry {
+    static OUTPUTS: OnceLock<OutputRegistry> = OnceLock::new();
+    OUTPUTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn output_lock() -> std::sync::MutexGuard<'static, HashMap<Uuid, LiveOutput>> {
+    output_registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The producer half of a run's live output. RAII like [`SteerSession`]: any
+/// exit path drops it, deregistering the run and closing every attached
+/// viewer with an explicit `Closed` rather than a silent stall.
+pub struct OutputSession {
+    run_id: Uuid,
+    registration_id: Uuid,
+    session: Arc<hsm_session_mux::Session>,
+    /// Per-stream partial lines. Publishing whole lines is what lets
+    /// [`redact_text`](super::work_package_governance::redact_text) see a
+    /// credential before any viewer can — deltas are too small to match.
+    buffers: Mutex<HashMap<&'static str, String>>,
+}
+
+impl OutputSession {
+    /// Append streamed text, publishing each completed line redacted.
+    pub fn publish_text(&self, stream: &'static str, text: &str) {
+        let mut buffers = self
+            .buffers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let buffer = buffers.entry(stream).or_default();
+        buffer.push_str(text);
+        while let Some(newline) = buffer.find('\n') {
+            let line: String = buffer.drain(..=newline).collect();
+            self.publish_redacted(stream, line.trim_end_matches('\n'));
+        }
+        if buffer.len() > OUTPUT_LINE_FLUSH_BYTES {
+            let line = std::mem::take(buffer);
+            self.publish_redacted(stream, &line);
+        }
+    }
+
+    /// Publish one complete line immediately (tool markers, notices).
+    pub fn publish_line(&self, stream: &'static str, line: &str) {
+        self.publish_redacted(stream, line);
+    }
+
+    fn publish_redacted(&self, stream: &'static str, line: &str) {
+        if line.trim().is_empty() {
+            return;
+        }
+        let redacted = super::work_package_governance::redact_text(line);
+        let encoded = json!({ "s": stream, "t": redacted }).to_string();
+        self.session.publish(hsm_session_mux::Bytes::from(encoded));
+    }
+
+    fn flush_all(&self) {
+        let drained: Vec<(&'static str, String)> = {
+            let mut buffers = self
+                .buffers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            buffers.drain().collect()
+        };
+        for (stream, buffer) in drained {
+            if !buffer.trim().is_empty() {
+                self.publish_redacted(stream, &buffer);
+            }
+        }
+    }
+}
+
+impl Drop for OutputSession {
+    fn drop(&mut self) {
+        self.flush_all();
+        let mut registry = output_lock();
+        if registry
+            .get(&self.run_id)
+            .is_some_and(|live| live.registration_id == self.registration_id)
+        {
+            registry.remove(&self.run_id);
+        }
+        // Dropping our Arc — with the registry entry gone — is what closes
+        // attached viewers: the mux broadcast sender lives in the Session.
+    }
+}
+
+/// Registers a live output session for `run_id`. A second registration
+/// replaces the first, mirroring [`register_with_cancel`]: the re-dispatched
+/// attempt is the live one and superseded viewers see `Closed`.
+#[must_use]
+pub fn register_output(run_id: Uuid) -> OutputSession {
+    let session = Arc::new(hsm_session_mux::Session::new(
+        OUTPUT_SCROLLBACK_BYTES,
+        OUTPUT_FANOUT_CHUNKS,
+    ));
+    let registration_id = Uuid::new_v4();
+    output_lock().insert(
+        run_id,
+        LiveOutput {
+            session: Arc::clone(&session),
+            registration_id,
+        },
+    );
+    OutputSession {
+        run_id,
+        registration_id,
+        session,
+        buffers: Mutex::new(HashMap::new()),
+    }
+}
+
+/// Attach a read-only viewer to a live run's output, or `None` when no run
+/// with this id is publishing on this host. The returned attachment holds no
+/// reference to the session, so a viewer can never keep a finished run alive.
+#[must_use]
+pub fn attach_output(run_id: Uuid) -> Option<hsm_session_mux::Attachment> {
+    let registry = output_lock();
+    registry.get(&run_id).map(|live| live.session.attach())
+}
+
+/// Appends an attach/detach observation receipt on the run's task, best
+/// effort: a failed receipt is logged loudly, never silently swallowed into a
+/// successful stream.
+async fn append_attach_receipt(
+    pool: &sqlx::PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    action: &'static str,
+    actor: &str,
+    payload: Value,
+) {
+    let result = async {
+        let mut tx = pool.begin().await?;
+        super::execution_log::append_tx(&mut tx, task_id, company_id, action, actor, payload)
+            .await?;
+        tx.commit().await
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::error!(target: "hsm_worker_receipts", %error, %task_id, action, "run attach receipt failed");
+    }
+}
+
+/// Detach receipt guard: fires on every stream end — graceful close, client
+/// disconnect, or handler drop — from a spawned task, since `Drop` is sync.
+struct DetachReceipt {
+    pool: sqlx::PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    run_id: Uuid,
+    actor: String,
+}
+
+impl Drop for DetachReceipt {
+    fn drop(&mut self) {
+        let pool = self.pool.clone();
+        let (task_id, company_id, run_id) = (self.task_id, self.company_id, self.run_id);
+        let actor = std::mem::take(&mut self.actor);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                append_attach_receipt(
+                    &pool,
+                    task_id,
+                    company_id,
+                    ATTACH_CLOSED_ACTION,
+                    &actor,
+                    json!({ "run_id": run_id }),
+                )
+                .await;
+            });
+        }
+    }
+}
+
+/// `GET /api/company/companies/:company_id/runs/:run_id/attach`
+///
+/// Read-only SSE attach to a live run's output: one `attached` event carrying
+/// replay metadata, the redacted scrollback, then the live tail. Loss is
+/// explicit (`gap` events), and the stream ends with `closed` when the run's
+/// loop drops its producer. Requires an authenticated read principal — raw
+/// run output is sensitive even redacted — and both ends of the observation
+/// are receipted on the run's task.
+async fn get_run_attach(
+    State(st): State<ConsoleState>,
+    Path((company_id, run_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<
+    Sse<impl futures_util::Stream<Item = Result<SseEvent, std::convert::Infallible>>>,
+    (StatusCode, Json<Value>),
+> {
+    use futures_util::StreamExt as _;
+
+    let Some(pool) = st.company_db.clone() else {
+        return Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Company OS is not configured",
+        ));
+    };
+    let actor =
+        super::http_ops::require_company_read_principal(&pool, company_id, &headers).await?;
+
+    let run: Option<(Option<Uuid>, String)> =
+        sqlx::query_as("SELECT task_id, status FROM agent_runs WHERE company_id = $1 AND id = $2")
+            .bind(company_id)
+            .bind(run_id)
+            .fetch_optional(&pool)
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let (task_id, status) =
+        run.ok_or_else(|| api_error(StatusCode::NOT_FOUND, "run not found for this company"))?;
+
+    let Some(attachment) = attach_output(run_id) else {
+        // Honest refusal, mirroring steer: a run that is not publishing on
+        // this host has nothing to attach to — including finished runs.
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            format!("run is {status} with no live output session on this host"),
+        ));
+    };
+
+    let detach = task_id.map(|task_id| DetachReceipt {
+        pool: pool.clone(),
+        task_id,
+        company_id,
+        run_id,
+        actor: actor.clone(),
+    });
+    if let Some(task_id) = task_id {
+        append_attach_receipt(
+            &pool,
+            task_id,
+            company_id,
+            ATTACH_OPENED_ACTION,
+            &actor,
+            json!({
+                "run_id": run_id,
+                "replayed_chunks": attachment.replay.len(),
+                "evicted_before_attach": attachment.evicted_before_attach,
+            }),
+        )
+        .await;
+    }
+
+    let opening = SseEvent::default().event("attached").data(
+        json!({
+            "run_id": run_id,
+            "replayed_chunks": attachment.replay.len(),
+            "evicted_before_attach": attachment.evicted_before_attach,
+        })
+        .to_string(),
+    );
+    let replay: Vec<SseEvent> = attachment
+        .replay
+        .iter()
+        .map(|chunk| {
+            SseEvent::default()
+                .event("output")
+                .data(String::from_utf8_lossy(&chunk.bytes).into_owned())
+        })
+        .collect();
+
+    // `detach` rides in the unfold state so the receipt fires exactly when the
+    // stream is dropped, however that happens.
+    let live = futures_util::stream::unfold(
+        (Some(attachment), detach),
+        |(attachment, detach)| async move {
+            let mut attachment = attachment?;
+            match attachment.next().await {
+                hsm_session_mux::Event::Output(chunk) => Some((
+                    Ok(SseEvent::default()
+                        .event("output")
+                        .data(String::from_utf8_lossy(&chunk.bytes).into_owned())),
+                    (Some(attachment), detach),
+                )),
+                hsm_session_mux::Event::Gap { skipped } => Some((
+                    Ok(SseEvent::default()
+                        .event("gap")
+                        .data(json!({ "skipped": skipped }).to_string())),
+                    (Some(attachment), detach),
+                )),
+                hsm_session_mux::Event::Closed => Some((
+                    Ok(SseEvent::default().event("closed").data("{}")),
+                    (None, detach),
+                )),
+            }
+        },
+    );
+    let stream = futures_util::stream::iter(
+        std::iter::once(opening)
+            .chain(replay)
+            .map(Ok::<_, std::convert::Infallible>),
     )
+    .chain(live);
+
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+pub fn router() -> Router<ConsoleState> {
+    Router::new()
+        .route(
+            "/api/company/companies/:company_id/runs/:run_id/steer",
+            post(post_run_steer),
+        )
+        .route(
+            "/api/company/companies/:company_id/runs/:run_id/attach",
+            get(get_run_attach),
+        )
 }
 
 #[cfg(test)]
@@ -577,6 +914,82 @@ mod tests {
             deliver(run, "one too many").await,
             Err(SteerError::QueueFull)
         );
+    }
+
+    /// The attach round trip: a viewer arriving mid-run replays what it
+    /// missed, then follows live, and sees Closed when the run's loop ends.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_attached_viewer_replays_history_then_follows_live_then_sees_closed() {
+        let run = Uuid::new_v4();
+        let output = register_output(run);
+        output.publish_text("assistant", "hello world\npartial");
+
+        let mut viewer = attach_output(run).expect("run is publishing");
+        // Only the completed line is visible; the partial stays buffered.
+        assert_eq!(viewer.replay.len(), 1);
+        let first: Value =
+            serde_json::from_slice(&viewer.replay[0].bytes).expect("json line");
+        assert_eq!(first["s"], "assistant");
+        assert_eq!(first["t"], "hello world");
+
+        output.publish_text("assistant", " line\n");
+        match viewer.next().await {
+            hsm_session_mux::Event::Output(chunk) => {
+                let event: Value = serde_json::from_slice(&chunk.bytes).expect("json line");
+                assert_eq!(event["t"], "partial line");
+            }
+            other => panic!("expected live output, got {other:?}"),
+        }
+
+        drop(output);
+        assert!(attach_output(run).is_none(), "deregistered on drop");
+        assert!(matches!(
+            viewer.next().await,
+            hsm_session_mux::Event::Closed
+        ));
+    }
+
+    /// The redaction choke point: a credential must be scrubbed before the
+    /// line reaches scrollback, so no viewer — present or future — sees it.
+    #[tokio::test(flavor = "current_thread")]
+    async fn published_output_is_redacted_before_any_viewer_can_see_it() {
+        let run = Uuid::new_v4();
+        let output = register_output(run);
+        let secret = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        output.publish_text("assistant", &format!("token is {secret} — rotating\n"));
+
+        let viewer = attach_output(run).expect("run is publishing");
+        let line = String::from_utf8_lossy(&viewer.replay[0].bytes).into_owned();
+        assert!(!line.contains(secret), "credential reached a viewer: {line}");
+        assert!(line.contains("rotating"), "prose was destroyed: {line}");
+    }
+
+    /// Dropping the producer flushes buffered partial lines first: the tail of
+    /// a run that ended mid-line still reaches the transcript.
+    #[tokio::test(flavor = "current_thread")]
+    async fn dropping_the_output_session_flushes_the_partial_line() {
+        let run = Uuid::new_v4();
+        let output = register_output(run);
+        output.publish_text("assistant", "unterminated tail");
+        let mut viewer = attach_output(run).expect("run is publishing");
+        assert!(viewer.replay.is_empty(), "partial not yet published");
+        drop(output);
+        match viewer.next().await {
+            hsm_session_mux::Event::Output(chunk) => {
+                let event: Value = serde_json::from_slice(&chunk.bytes).expect("json line");
+                assert_eq!(event["t"], "unterminated tail");
+            }
+            other => panic!("expected flushed tail, got {other:?}"),
+        }
+        assert!(matches!(
+            viewer.next().await,
+            hsm_session_mux::Event::Closed
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn attaching_to_an_unknown_run_is_refused_not_empty() {
+        assert!(attach_output(Uuid::new_v4()).is_none());
     }
 
     #[tokio::test(flavor = "current_thread")]
