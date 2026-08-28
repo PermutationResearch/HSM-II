@@ -262,16 +262,32 @@ async fn expired_delegation_canary(pool: &PgPool, company_id: Uuid) -> CanaryOut
         ok: false,
         detail: json!({"canary_error": {"stage": stage, "error": error.to_string()}}),
     };
+    // A tenant transaction, not a bare connection: the delegation
+    // authority-baseline trigger asserts tenant context on every write,
+    // canary inserts included (caught live as "authority tenant context is
+    // required"). The probe self-rolls-back its synthetic rows; committing
+    // this transaction persists nothing of the experiment.
+    let mut tx = match company_os_core::database::begin_tenant_transaction(pool, company_id).await
+    {
+        Ok(tx) => tx,
+        Err(error) => return failed("begin_tenant_transaction", error),
+    };
     let resolved: i64 = match sqlx::query_scalar(
         "SELECT company_governance_canary_expired_delegation($1)",
     )
     .bind(company_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     {
         Ok(count) => count,
-        Err(error) => return failed("probe", error),
+        Err(error) => {
+            let _ = tx.rollback().await;
+            return failed("probe", error);
+        }
     };
+    if let Err(error) = tx.rollback().await {
+        return failed("rollback", error);
+    }
     let ok = resolved == 0;
     CanaryOutcome {
         canary: "expired_delegation",
