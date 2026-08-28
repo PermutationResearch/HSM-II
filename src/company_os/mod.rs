@@ -1743,7 +1743,9 @@ Execution rules:\n\
 - Assign work according to the imported workforce roles instead of spreading tasks blindly.\n\
 - Use the skill templates as the operating playbook when deciding what to accept, dispatch, or cancel.\n\
 - Protect runway and prestige together; do not chase short-term revenue that violates the company profile.\n\
-- Keep a compact scratchpad of observed employee strengths and task economics.",
+- Keep a compact scratchpad of observed employee strengths and task economics.\n\
+- When task handoff notes contain messages from `operator`, answer them directly and substantively — \
+do not emit runtime status text or describe your own execution state.",
         company.display_name,
         top_domains,
         if top_agents.is_empty() {
@@ -4115,7 +4117,11 @@ async fn checkout_task(
             state = CASE WHEN state = 'open' THEN 'in_progress' ELSE state END,
             updated_at = NOW()
            WHERE id = $3
-             AND (checked_out_by IS NULL OR checked_out_until < NOW())
+             AND (
+               checked_out_by IS NULL
+               OR checked_out_until < NOW()
+               OR lower(trim(checked_out_by)) = lower($1)
+             )
            RETURNING id, company_id, primary_goal_id, project_id, goal_ancestry, title, specification, workspace_attachment_paths, capability_refs, state,
                      owner_persona, parent_task_id, spawned_by_rule_id, checked_out_by, checked_out_until, priority, display_number, requires_human, created_at::text"#,
     )

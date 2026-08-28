@@ -254,6 +254,75 @@ export function useAgentOperatorThread(apiBase: string, companyId: string | null
   });
 }
 
+export type AgentRunSummary = {
+  id: string;
+  status: "running" | "success" | "error" | "cancelled";
+  started_at: string;
+  finished_at: string | null;
+  summary: string | null;
+  external_system: string;
+  external_run_id: string | null;
+};
+
+export type RunFeedbackEvent = {
+  id: string;
+  run_id: string;
+  step_index: number | null;
+  actor: string;
+  kind: "comment" | "correction" | "blocker" | "praise" | "tool_use";
+  body: string;
+  created_at: string;
+  spawned_task_id: string | null;
+};
+
+/** Latest runs for an agent; polls at 5s when any run is active. */
+export function useAgentRuns(apiBase: string, companyId: string | null, agentId: string | null) {
+  return useQuery({
+    queryKey: ["hsm", "agent-runs", apiBase, companyId, agentId],
+    queryFn: async () => {
+      if (!companyId || !agentId) return { runs: [] as AgentRunSummary[] };
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/agent-runs?company_agent_id=${agentId}&limit=20`),
+      );
+      const j = (await r.json().catch(() => ({}))) as { runs?: AgentRunSummary[]; error?: string };
+      if (!r.ok) throw new Error(j.error ?? `agent-runs ${r.status}`);
+      return { runs: j.runs ?? [] };
+    },
+    enabled: !!companyId && !!agentId,
+    refetchInterval: (query) => {
+      const runs = query.state.data?.runs ?? [];
+      return runs.some((r) => r.status === "running") ? 5000 : 30000;
+    },
+  });
+}
+
+/** Detail (feedback events) for a single run; polls at 3s when running. */
+export function useAgentRunDetail(
+  apiBase: string,
+  companyId: string | null,
+  runId: string | null,
+  isRunning: boolean,
+) {
+  return useQuery({
+    queryKey: ["hsm", "agent-run", apiBase, companyId, runId],
+    queryFn: async () => {
+      if (!companyId || !runId) return { feedback: [] as RunFeedbackEvent[] };
+      const r = await fetch(
+        companyOsUrl(apiBase, `/api/company/companies/${companyId}/agent-runs/${runId}`),
+      );
+      const j = (await r.json().catch(() => ({}))) as {
+        run?: AgentRunSummary;
+        feedback?: RunFeedbackEvent[];
+        error?: string;
+      };
+      if (!r.ok) throw new Error(j.error ?? `agent-run ${r.status}`);
+      return { feedback: j.feedback ?? [] };
+    },
+    enabled: !!companyId && !!runId,
+    refetchInterval: isRunning ? 3000 : false,
+  });
+}
+
 export function useCompanyIntelligenceSummary(apiBase: string, companyId: string | null) {
   return useQuery({
     queryKey: ["hsm", "intelligence", apiBase, companyId],

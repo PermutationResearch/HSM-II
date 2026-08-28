@@ -2,14 +2,174 @@
 
 import { useCallback, useState } from "react";
 import Link from "next/link";
-import { Check, Copy, MessageSquare } from "lucide-react";
+import { Check, Copy, MessageSquare, FileEdit, FileSearch, Terminal, FilePlus, Search, FolderSearch } from "lucide-react";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
 import { ScrollArea } from "@/app/components/ui/scroll-area";
 import { Skeleton } from "@/app/components/ui/skeleton";
-import { useAgentOperatorThread } from "@/app/lib/hsm-queries";
+import { useAgentOperatorThread, useAgentRuns, useAgentRunDetail } from "@/app/lib/hsm-queries";
+import type { RunFeedbackEvent } from "@/app/lib/hsm-queries";
 import { cn } from "@/app/lib/utils";
+
+// ── Tool stream (reused from AgentRunsPanel logic) ────────────────────────────
+
+type ToolPayload = {
+  tool: string;
+  path?: string;
+  added?: number;
+  removed?: number;
+  lines?: number;
+  command?: string;
+  pattern?: string;
+  matches?: number;
+  description?: string;
+};
+
+function parseToolPayload(body: string): ToolPayload | null {
+  try {
+    const p = JSON.parse(body);
+    if (p && typeof p.tool === "string") return p as ToolPayload;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function truncatePath(p: string, max = 48): string {
+  if (p.length <= max) return p;
+  const parts = p.split("/");
+  const tail = parts.slice(-3).join("/");
+  return tail.length < max ? `…/${tail}` : `…/${parts[parts.length - 1]}`;
+}
+
+const TOOL_ICON: Record<string, React.ReactNode> = {
+  Edit:  <FileEdit     className="size-3 shrink-0" />,
+  Write: <FilePlus     className="size-3 shrink-0" />,
+  Read:  <FileSearch   className="size-3 shrink-0" />,
+  Bash:  <Terminal     className="size-3 shrink-0" />,
+  Glob:  <FolderSearch className="size-3 shrink-0" />,
+  Grep:  <Search       className="size-3 shrink-0" />,
+};
+
+function ToolLine({ payload }: { payload: ToolPayload }) {
+  const icon = TOOL_ICON[payload.tool] ?? <Terminal className="size-3 shrink-0" />;
+  const isEdit   = payload.tool === "Edit" || payload.tool === "Write";
+  const isRead   = payload.tool === "Read";
+  const isBash   = payload.tool === "Bash";
+  const isSearch = payload.tool === "Glob" || payload.tool === "Grep";
+
+  return (
+    <div className="flex flex-col gap-0.5 border-b border-[#21262d] py-1 last:border-0">
+      <div className="flex items-center gap-1.5 font-mono text-[11px]">
+        <span className="text-muted-foreground/60">{icon}</span>
+        {payload.path && (
+          <span className="min-w-0 flex-1 truncate text-foreground/80" title={payload.path}>
+            {truncatePath(payload.path)}
+          </span>
+        )}
+        {isBash && payload.command && (
+          <span className="min-w-0 flex-1 truncate text-foreground/80">{payload.command}</span>
+        )}
+        {isSearch && payload.pattern && (
+          <span className="min-w-0 flex-1 truncate text-foreground/80">{payload.pattern}</span>
+        )}
+        {isEdit && (
+          <span className="ml-auto flex shrink-0 items-center gap-1">
+            {(payload.added ?? 0) > 0 && <span className="text-[#3fb950]">+{payload.added}</span>}
+            {(payload.removed ?? 0) > 0 && <span className="text-[#f85149]">-{payload.removed}</span>}
+          </span>
+        )}
+        {isSearch && payload.matches != null && (
+          <span className="ml-auto shrink-0 text-muted-foreground">
+            {payload.matches} match{payload.matches === 1 ? "" : "es"}
+          </span>
+        )}
+      </div>
+      {isRead && payload.lines != null && (
+        <p className="pl-5 font-mono text-[10px] text-muted-foreground/60">
+          Read {payload.lines} lines
+        </p>
+      )}
+      {payload.description && (
+        <p className="pl-5 font-mono text-[10px] text-muted-foreground/60 truncate">
+          {payload.description}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function LiveRunWidget({
+  apiBase,
+  companyId,
+  agentId,
+}: {
+  apiBase: string;
+  companyId: string;
+  agentId: string;
+}) {
+  const { data: runsData } = useAgentRuns(apiBase, companyId, agentId);
+  const runs = runsData?.runs ?? [];
+  const activeRun = runs.find((r) => r.status === "running") ?? runs[0] ?? null;
+  const isRunning = activeRun?.status === "running";
+
+  const { data: detail } = useAgentRunDetail(apiBase, companyId, activeRun?.id ?? null, isRunning);
+  const toolEvents = (detail?.feedback ?? []).filter((e: RunFeedbackEvent) => e.kind === "tool_use");
+
+  if (!activeRun) return null;
+
+  return (
+    <Card className="border-admin-border">
+      <CardHeader className="space-y-1 pb-2">
+        <div className="flex items-center gap-2">
+          <CardTitle className="text-base">Active run</CardTitle>
+          {isRunning && (
+            <span className="inline-flex items-center gap-1 font-mono text-[10px] text-[#3fb950]">
+              <span className="size-1.5 animate-pulse rounded-full bg-[#3fb950]" />
+              live
+            </span>
+          )}
+          <Badge
+            variant={isRunning ? "secondary" : activeRun.status === "success" ? "default" : "destructive"}
+            className="ml-auto text-[9px]"
+          >
+            {activeRun.status}
+          </Badge>
+        </div>
+        {activeRun.summary && (
+          <p className="truncate font-mono text-[11px] text-muted-foreground">
+            {activeRun.summary}
+          </p>
+        )}
+      </CardHeader>
+      <CardContent className="pt-0">
+        {toolEvents.length === 0 ? (
+          <p className="font-mono text-[10px] text-muted-foreground/60">
+            {isRunning ? "Waiting for agent actions…" : "No tool events recorded."}
+          </p>
+        ) : (
+          <ScrollArea className="max-h-[min(40vh,320px)] rounded border border-[#30363d] bg-[#0d1117] px-3 py-2">
+            {toolEvents.map((ev: RunFeedbackEvent) => {
+              const payload = parseToolPayload(ev.body);
+              return payload ? (
+                <ToolLine key={ev.id} payload={payload} />
+              ) : (
+                <p key={ev.id} className="font-mono text-[11px] text-muted-foreground/60">
+                  {ev.body}
+                </p>
+              );
+            })}
+          </ScrollArea>
+        )}
+        <p className="mt-2 font-mono text-[10px] text-muted-foreground/50">
+          {activeRun.external_system}
+          {activeRun.external_run_id ? ` · ${activeRun.external_run_id}` : ""}
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
 
 type Props = {
   apiBase: string;
@@ -62,6 +222,8 @@ export function AgentOperatorChatPanel({ apiBase, companyId, agentId, agentDispl
 
   return (
     <div className="space-y-6">
+      <LiveRunWidget apiBase={apiBase} companyId={companyId} agentId={agentId} />
+
       <Card className="border-admin-border">
         <CardHeader className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">

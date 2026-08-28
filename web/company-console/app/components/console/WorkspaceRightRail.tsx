@@ -3,10 +3,24 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Bot, FolderOpen, MessageSquare, RefreshCw, Send, X } from "lucide-react";
+import {
+  Bot,
+  FileEdit,
+  FilePlus,
+  FileSearch,
+  FolderOpen,
+  FolderSearch,
+  MessageSquare,
+  RefreshCw,
+  Search,
+  Send,
+  Terminal,
+  X,
+} from "lucide-react";
 
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
+import { ScrollArea } from "@/app/components/ui/scroll-area";
 import { Textarea } from "@/app/components/ui/textarea";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import type { HsmTaskRow } from "@/app/lib/hsm-api-types";
@@ -20,6 +34,51 @@ const CHANNEL_STORAGE_KEY = "pc-ws-agent-channels-v1";
 type StigNote = { at: string; actor: string; text: string };
 
 type ChannelPersist = { taskId: string; notes: StigNote[] };
+type ToolPayload = {
+  tool: string;
+  path?: string;
+  added?: number;
+  removed?: number;
+  lines?: number;
+  command?: string;
+  pattern?: string;
+  matches?: number;
+  description?: string;
+  success?: boolean;
+  duration_ms?: number;
+  result_excerpt?: string;
+  error?: string;
+};
+type LiveRunEvent = {
+  company_id?: string;
+  agent_id?: string;
+  run_id?: string;
+  task_id?: string;
+  event?: "run_started" | "assistant_delta" | "assistant_done" | "feedback" | "run_finished" | "run_error" | "lagged";
+  delta?: string;
+  text?: string;
+  summary?: string;
+  actor?: string;
+  body?: string;
+  feedback_kind?: string;
+  created_at?: string;
+  message?: string;
+};
+type TranscriptEntry =
+  | { key: string; kind: "assistant"; text: string; live: boolean }
+  | { key: string; kind: "tool"; actor: string; payload: ToolPayload }
+  | { key: string; kind: "feedback"; actor: string; feedbackKind: string; body: string }
+  | { key: string; kind: "system"; body: string };
+
+const TOOL_ICON: Record<string, React.ReactNode> = {
+  Edit: <FileEdit className="size-3.5 shrink-0" />,
+  Write: <FilePlus className="size-3.5 shrink-0" />,
+  Read: <FileSearch className="size-3.5 shrink-0" />,
+  Bash: <Terminal className="size-3.5 shrink-0" />,
+  Glob: <FolderSearch className="size-3.5 shrink-0" />,
+  Find: <FolderSearch className="size-3.5 shrink-0" />,
+  Grep: <Search className="size-3.5 shrink-0" />,
+};
 
 function loadChannels(companyId: string): Record<string, ChannelPersist> {
   if (typeof window === "undefined") return {};
@@ -61,6 +120,218 @@ function parseNotesFromResponse(v: unknown): StigNote[] {
     });
   }
   return out;
+}
+
+function parseToolPayload(body: string): ToolPayload | null {
+  try {
+    const p = JSON.parse(body);
+    if (p && typeof p.tool === "string") return p as ToolPayload;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function truncatePath(p: string, max = 44): string {
+  if (p.length <= max) return p;
+  const parts = p.split("/");
+  const tail = parts.slice(-3).join("/");
+  return tail.length < max ? `.../${tail}` : `.../${parts[parts.length - 1]}`;
+}
+
+function displayToolName(tool: string): string {
+  const normalized = tool.trim().toLowerCase();
+  if (normalized === "grep") return "Grep";
+  if (normalized === "find" || normalized === "glob") return "Find";
+  if (normalized === "bash") return "Bash";
+  if (normalized === "read") return "Read";
+  if (normalized === "write") return "Write";
+  if (normalized === "edit") return "Edit";
+  return tool;
+}
+
+function ToolTranscriptCard({ actor, payload }: { actor: string; payload: ToolPayload }) {
+  const toolName = displayToolName(payload.tool);
+  const icon = TOOL_ICON[toolName] ?? <Terminal className="size-3.5 shrink-0" />;
+  const summary =
+    payload.path || payload.command || payload.pattern || payload.description || toolName;
+
+  return (
+    <div className="rounded-md border border-[#2b2b2b] bg-[#101010] px-3 py-2">
+      <div className="flex items-start gap-2">
+        <span className="mt-0.5 text-[#8a8a8a]">{icon}</span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-[10px] uppercase tracking-wide text-[#999999]">
+              {actor} · {toolName}
+            </span>
+            <span
+              className={cn(
+                "rounded border px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wide",
+                payload.success === false
+                  ? "border-[#6a2a2a] text-[#f08989]"
+                  : "border-[#264a33] text-[#7bd88f]",
+              )}
+            >
+              {payload.success === false ? "error" : "ok"}
+            </span>
+            {typeof payload.duration_ms === "number" ? (
+              <span className="font-mono text-[10px] text-[#666666]">{payload.duration_ms}ms</span>
+            ) : null}
+          </div>
+          <p className="mt-1 truncate font-mono text-[12px] text-[#d9d9d9]" title={summary}>
+            {payload.path ? truncatePath(payload.path) : summary}
+          </p>
+          {typeof payload.lines === "number" ? (
+            <p className="mt-1 font-mono text-[10px] text-[#777777]">Read {payload.lines} lines</p>
+          ) : null}
+          {typeof payload.matches === "number" ? (
+            <p className="mt-1 font-mono text-[10px] text-[#777777]">
+              {payload.matches} match{payload.matches === 1 ? "" : "es"}
+            </p>
+          ) : null}
+          {(payload.added ?? 0) > 0 || (payload.removed ?? 0) > 0 ? (
+            <p className="mt-1 font-mono text-[10px] text-[#777777]">
+              {(payload.added ?? 0) > 0 ? `+${payload.added} ` : ""}
+              {(payload.removed ?? 0) > 0 ? `-${payload.removed}` : ""}
+            </p>
+          ) : null}
+          {payload.result_excerpt ? (
+            <div className="mt-2 rounded border border-[#202020] bg-black/40 px-2 py-2">
+              <p className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-[#a8a8a8]">
+                {payload.result_excerpt}
+              </p>
+            </div>
+          ) : null}
+          {payload.error ? (
+            <div className="mt-2 rounded border border-[#3a2222] bg-[#1b0d0d] px-2 py-2">
+              <p className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-[#f2a3a3]">
+                {payload.error}
+              </p>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function useLiveAgentTranscript(
+  apiBase: string,
+  companyId: string | null,
+  agentId: string | null,
+  onRunSettled?: (runId: string) => void,
+) {
+  const [entries, setEntries] = useState<TranscriptEntry[]>([]);
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const onRunSettledRef = useRef(onRunSettled);
+  useEffect(() => { onRunSettledRef.current = onRunSettled; }, [onRunSettled]);
+
+  useEffect(() => {
+    setEntries([]);
+    setActiveRunId(null);
+    if (!companyId || !agentId) return;
+    const url = companyOsUrl(
+      apiBase,
+      `/api/company/companies/${companyId}/agents/${agentId}/run-events/stream`,
+    );
+    const es = new EventSource(url);
+    es.onmessage = (msg) => {
+      let evt: LiveRunEvent;
+      try {
+        evt = JSON.parse(msg.data) as LiveRunEvent;
+      } catch {
+        return;
+      }
+      const runId = evt.run_id ?? null;
+      if (evt.event === "run_started" && runId) {
+        setActiveRunId(runId);
+        setEntries((prev) => [...prev, { key: `${runId}:start`, kind: "system", body: "Run started" }]);
+        return;
+      }
+      if (evt.event === "assistant_delta" && runId) {
+        setActiveRunId(runId);
+        const delta = evt.delta ?? "";
+        if (!delta) return;
+        setEntries((prev) => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (last?.kind === "assistant" && last.key === `assistant:${runId}`) {
+            next[next.length - 1] = { ...last, text: last.text + delta, live: true };
+            return next;
+          }
+          next.push({ key: `assistant:${runId}`, kind: "assistant", text: delta, live: true });
+          return next;
+        });
+        return;
+      }
+      if (evt.event === "assistant_done" && runId) {
+        setEntries((prev) =>
+          prev.map((entry) =>
+            entry.kind === "assistant" && entry.key === `assistant:${runId}` ? { ...entry, live: false } : entry,
+          ),
+        );
+        return;
+      }
+      if (evt.event === "feedback" && runId) {
+        setActiveRunId(runId);
+        const payload = parseToolPayload(evt.body ?? "");
+        if ((evt.feedback_kind ?? "") === "tool_use" && payload) {
+          setEntries((prev) => [
+            ...prev,
+            {
+              key: `tool:${runId}:${evt.created_at ?? prev.length}`,
+              kind: "tool",
+              actor: evt.actor ?? "agent",
+              payload,
+            },
+          ]);
+          return;
+        }
+        setEntries((prev) => [
+          ...prev,
+          {
+            key: `feedback:${runId}:${evt.created_at ?? prev.length}`,
+            kind: "feedback",
+            actor: evt.actor ?? "agent",
+            feedbackKind: evt.feedback_kind ?? "comment",
+            body: evt.body ?? "",
+          },
+        ]);
+        return;
+      }
+      if (evt.event === "run_finished" && runId) {
+        setActiveRunId(null);
+        setEntries((prev) => {
+          const next = prev.map((entry) =>
+            entry.kind === "assistant" && entry.key === `assistant:${runId}` ? { ...entry, live: false } : entry,
+          );
+          next.push({ key: `${runId}:done`, kind: "system", body: "Run finished" });
+          return next;
+        });
+        onRunSettledRef.current?.(runId);
+        return;
+      }
+      if (evt.event === "run_error") {
+        const errRunId = evt.run_id ?? null;
+        if (errRunId) setActiveRunId((prev) => (prev === errRunId ? null : prev));
+        setEntries((prev) => [
+          ...prev,
+          { key: `error:${errRunId ?? prev.length}`, kind: "system", body: evt.message ?? "Run failed" },
+        ]);
+        if (errRunId) onRunSettledRef.current?.(errRunId);
+        return;
+      }
+      if (evt.event === "lagged") {
+        setEntries((prev) => [...prev, { key: `lagged:${prev.length}`, kind: "system", body: "Live stream lagged" }]);
+      }
+    };
+    return () => {
+      es.close();
+    };
+  }, [apiBase, companyId, agentId]);
+
+  return { entries, activeRunId };
 }
 
 function taskActivityTs(t: HsmTaskRow): number {
@@ -143,6 +414,7 @@ export function WorkspaceRightRail() {
   const [sendErr, setSendErr] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
+  const transcriptEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!companyId) {
@@ -193,6 +465,67 @@ export function WorkspaceRightRail() {
     propertiesSelection?.kind === "task"
       ? tasks.find((task) => task.id === propertiesSelection.id) ?? null
       : null;
+
+  const persistNotes = useCallback(
+    (persona: string, taskId: string, notes: StigNote[]) => {
+      if (!companyId) return;
+      saveChannel(companyId, persona, { taskId, notes });
+      setChannels((prev) => ({ ...prev, [persona]: { taskId, notes } }));
+    },
+    [companyId],
+  );
+
+  // After the agent's run settles (run_finished / run_error), refresh notes from operator-thread
+  // so the agent's response appears in the persistent chat thread.
+  const refreshChannelAfterRun = useCallback(
+    async (_runId: string) => {
+      if (!companyId || !focusedPersona) return;
+      const agentRegistryId = selectedRow?.registryId;
+      if (!agentRegistryId) return;
+      try {
+        const r = await fetch(
+          companyOsUrl(
+            apiBase,
+            `/api/company/companies/${companyId}/agents/${agentRegistryId}/operator-thread`,
+          ),
+        );
+        if (!r.ok) return;
+        const j = (await r.json().catch(() => ({}))) as {
+          notes_flat?: Array<{ task_id?: string; note?: unknown }>;
+        };
+        const flat = j.notes_flat ?? [];
+        if (flat.length === 0) return;
+        const allNotes: StigNote[] = [];
+        for (const item of flat) {
+          const n = item.note;
+          if (!n || typeof n !== "object") continue;
+          const o = n as Record<string, unknown>;
+          const text = typeof o.text === "string" ? o.text : "";
+          if (!text) continue;
+          allNotes.push({
+            at: typeof o.at === "string" ? o.at : "",
+            actor: typeof o.actor === "string" ? o.actor : "",
+            text,
+          });
+        }
+        if (allNotes.length === 0) return;
+        const refreshTaskId: string | null =
+          channels[focusedPersona]?.taskId ?? (flat[0]?.task_id ?? null);
+        if (!refreshTaskId) return;
+        persistNotes(focusedPersona, refreshTaskId, allNotes);
+      } catch {
+        /* best-effort */
+      }
+    },
+    [apiBase, companyId, focusedPersona, selectedRow, channels, persistNotes],
+  );
+
+  const { entries: liveTranscript, activeRunId } = useLiveAgentTranscript(
+    apiBase,
+    companyId,
+    selectedRow?.registryId ?? null,
+    refreshChannelAfterRun,
+  );
 
   const buildIssue = useMutation({
     mutationFn: async (task: HsmTaskRow) => {
@@ -251,15 +584,6 @@ export function WorkspaceRightRail() {
     }
   }, [propertiesSelection, setPropertiesSelection]);
 
-  const persistNotes = useCallback(
-    (persona: string, taskId: string, notes: StigNote[]) => {
-      if (!companyId) return;
-      saveChannel(companyId, persona, { taskId, notes });
-      setChannels((prev) => ({ ...prev, [persona]: { taskId, notes } }));
-    },
-    [companyId],
-  );
-
   const sendHandoff = useCallback(async () => {
     if (!companyId || !focusedPersona) return;
     const text = draft.trim();
@@ -270,7 +594,8 @@ export function WorkspaceRightRail() {
     setSendErr(null);
     setSending(true);
     try {
-      let taskId =
+      let heartbeatErr: string | null = null;
+      let taskId: string | null =
         channels[focusedPersona]?.taskId ?? findBestTaskForPersona(tasks, focusedPersona) ?? null;
 
       if (taskId) {
@@ -283,10 +608,21 @@ export function WorkspaceRightRail() {
           context_notes?: unknown;
           error?: string;
         };
-        if (!r.ok) throw new Error(j.error ?? r.statusText);
-        const notes = parseNotesFromResponse(j.context_notes);
-        persistNotes(focusedPersona, taskId, notes);
-      } else {
+        if (r.status === 404 || r.status === 409) {
+          // Task gone or inaccessible — clear stale channel and fall through to create new task
+          taskId = null;
+          if (companyId) {
+            saveChannel(companyId, focusedPersona, { taskId: "", notes: [] });
+            setChannels((prev) => { const c = { ...prev }; delete c[focusedPersona]; return c; });
+          }
+        } else if (!r.ok) {
+          throw new Error(j.error ?? r.statusText);
+        } else {
+          const notes = parseNotesFromResponse(j.context_notes);
+          persistNotes(focusedPersona, taskId, notes);
+        }
+      }
+      if (!taskId) {
         const r = await fetch(`${apiBase}/api/company/companies/${companyId}/tasks`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -309,11 +645,36 @@ export function WorkspaceRightRail() {
       }
 
       setDraft("");
+      if (selectedRow?.registryId) {
+        try {
+          const heartbeatRes = await fetch(
+            companyOsUrl(
+              apiBase,
+              `/api/company/companies/${companyId}/agents/${selectedRow.registryId}/run-heartbeat`,
+            ),
+            { method: "POST" },
+          );
+          if (!heartbeatRes.ok) {
+            const j = (await heartbeatRes.json().catch(() => ({}))) as { error?: string };
+            throw new Error(j.error ?? `heartbeat ${heartbeatRes.status}`);
+          }
+        } catch (e) {
+          heartbeatErr = e instanceof Error ? e.message : String(e);
+        }
+      }
       await refreshWorkspace();
       if (propertiesSelection?.kind === "agent" && companyId) {
         void qc.invalidateQueries({
           queryKey: ["hsm", "operator-thread", apiBase, companyId, propertiesSelection.id],
         });
+      }
+      if (selectedRow?.registryId) {
+        void qc.invalidateQueries({
+          queryKey: ["hsm", "agent-runs", apiBase, companyId, selectedRow.registryId],
+        });
+      }
+      if (heartbeatErr) {
+        setSendErr(`Message sent, but heartbeat failed: ${heartbeatErr}`);
       }
     } catch (e) {
       setSendErr(e instanceof Error ? e.message : String(e));
@@ -330,6 +691,7 @@ export function WorkspaceRightRail() {
     propertiesSelection,
     qc,
     refreshWorkspace,
+    selectedRow,
     tasks,
   ]);
 
@@ -344,6 +706,18 @@ export function WorkspaceRightRail() {
   const visibleNotes = threadNotes.slice(-24);
   const showChat = focusedPersona.length > 0;
   const humanLabel = selectedRow?.title?.trim() || selectedRow?.role?.trim() || focusedPersona;
+  const visibleNotesWithoutDuplicateFinal = useMemo(() => {
+    const assistantTexts = new Set(
+      liveTranscript
+        .filter((entry): entry is Extract<TranscriptEntry, { kind: "assistant" }> => entry.kind === "assistant")
+        .map((entry) => entry.text.trim())
+        .filter((text) => text.length > 0),
+    );
+    return visibleNotes.filter((note) => {
+      if (note.actor.trim().toLowerCase() !== focusedPersona.trim().toLowerCase()) return true;
+      return !assistantTexts.has(note.text.trim());
+    });
+  }, [focusedPersona, liveTranscript, visibleNotes]);
 
   useEffect(() => {
     if (!showChat || !focusedPersona) return;
@@ -352,6 +726,14 @@ export function WorkspaceRightRail() {
     });
     return () => cancelAnimationFrame(id);
   }, [showChat, focusedPersona]);
+
+  useEffect(() => {
+    if (!showChat) return;
+    const id = requestAnimationFrame(() => {
+      transcriptEndRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [activeRunId, liveTranscript, showChat, visibleNotesWithoutDuplicateFinal]);
 
   const headerBar = (
     <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#222222] px-3 py-3">
@@ -593,23 +975,100 @@ export function WorkspaceRightRail() {
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4">
-            {visibleNotes.length === 0 ? (
-              <p className="px-1 text-center text-sm text-[#666666]">
-                No messages yet. Send one to create a task for {focusedPersona}.
-              </p>
-            ) : (
-              <div className="space-y-3">
-                {visibleNotes.map((n, i) => (
-                  <div key={`${n.at}-${i}`} className="text-xs leading-snug">
-                    <span className="font-mono text-[10px] uppercase tracking-wide text-[#666666]">
-                      {n.actor}
-                      {n.at ? ` · ${n.at.slice(0, 19)}` : ""}
+            <div className="space-y-4">
+              {selectedRow?.registryId ? (
+                <div className="rounded-md border border-[#222222] bg-[#0b0b0b]">
+                  <div className="flex items-center justify-between gap-2 border-b border-[#222222] px-3 py-2">
+                    <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-[#999999]">
+                      Chat transcript
                     </span>
-                    <p className="mt-1 whitespace-pre-wrap text-[#c8c8c8]">{n.text}</p>
+                    {activeRunId ? (
+                      <span className="font-mono text-[10px] text-[#4A9E5C]">thinking</span>
+                    ) : (
+                      <span className="font-mono text-[10px] text-[#666666]">idle</span>
+                    )}
                   </div>
-                ))}
-              </div>
-            )}
+                  <ScrollArea className="max-h-[420px] px-3 py-3">
+                    {visibleNotesWithoutDuplicateFinal.length === 0 && liveTranscript.length === 0 ? (
+                      <p className="text-xs leading-relaxed text-[#666666]">
+                        Send a message to start a live agent transcript here.
+                      </p>
+                    ) : (
+                      <div className="space-y-3">
+                        {visibleNotesWithoutDuplicateFinal.map((note, i) => {
+                          const isOperator = note.actor === "operator";
+                          const isAgent = note.actor.trim().toLowerCase() === focusedPersona.trim().toLowerCase();
+                          return (
+                            <div
+                              key={`note:${note.at}:${i}`}
+                              className={cn("flex", isOperator ? "justify-end" : "justify-start")}
+                            >
+                              <div
+                                className={cn(
+                                  "max-w-[92%] rounded-md border px-3 py-2",
+                                  isOperator
+                                    ? "border-[#2b3f5c] bg-[#0f1a28]"
+                                    : isAgent
+                                      ? "border-[#1b2f22] bg-[#0d1711]"
+                                      : "border-[#2a2a2a] bg-[#121212]",
+                                )}
+                              >
+                                <div className="mb-1 font-mono text-[10px] uppercase tracking-wide text-[#999999]">
+                                  {note.actor}
+                                  {note.at ? ` · ${note.at.slice(0, 19)}` : ""}
+                                </div>
+                                <p className="whitespace-pre-wrap text-sm leading-relaxed text-[#d8d8d8]">
+                                  {note.text}
+                                </p>
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {liveTranscript.map((entry) => {
+                          if (entry.kind === "assistant") {
+                            return (
+                              <div key={entry.key} className="flex justify-start">
+                                <div className="max-w-[92%] rounded-md border border-[#1b2f22] bg-[#0d1711] px-3 py-2">
+                                  <div className="mb-1 font-mono text-[10px] uppercase tracking-wide text-[#999999]">
+                                    {focusedPersona}
+                                    {entry.live ? " · streaming" : ""}
+                                  </div>
+                                  <p className="whitespace-pre-wrap text-sm leading-relaxed text-[#d8d8d8]">
+                                    {entry.text}
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          }
+                          if (entry.kind === "tool") {
+                            return <ToolTranscriptCard key={entry.key} actor={entry.actor} payload={entry.payload} />;
+                          }
+                          if (entry.kind === "feedback") {
+                            return (
+                              <div key={entry.key} className="rounded-md border border-[#2b2b2b] px-3 py-2">
+                                <div className="mb-1 font-mono text-[10px] uppercase tracking-wide text-[#999999]">
+                                  {entry.actor} · {entry.feedbackKind}
+                                </div>
+                                <p className="whitespace-pre-wrap text-xs leading-relaxed text-[#b8b8b8]">
+                                  {entry.body}
+                                </p>
+                              </div>
+                            );
+                          }
+                          return (
+                            <p key={entry.key} className="font-mono text-[10px] uppercase tracking-wide text-[#666666]">
+                              {entry.body}
+                            </p>
+                          );
+                        })}
+                        <div ref={transcriptEndRef} />
+                      </div>
+                    )}
+                  </ScrollArea>
+                </div>
+              ) : null}
+            </div>
           </div>
 
           <div className="shrink-0 border-t border-[#222222] bg-[#0a0a0a] p-3">

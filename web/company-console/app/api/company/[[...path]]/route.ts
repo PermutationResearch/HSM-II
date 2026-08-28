@@ -34,7 +34,15 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
   if (req.method !== "GET" && req.method !== "HEAD") {
     init.body = await req.arrayBuffer();
   }
-  const res = await fetch(dest, init);
+  let res: Response;
+  try {
+    res = await fetch(dest, init);
+  } catch {
+    return new Response(JSON.stringify({ error: "Backend unreachable" }), {
+      status: 502,
+      headers: { "content-type": "application/json" },
+    });
+  }
   const out = new Headers(res.headers);
   out.delete("transfer-encoding");
   return new Response(res.body, {

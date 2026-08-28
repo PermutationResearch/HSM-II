@@ -3,13 +3,16 @@
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
+    response::sse::{Event, KeepAlive, Sse},
     routing::{get, post},
     Json, Router,
 };
+use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::FromRow;
+use std::convert::Infallible;
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -38,6 +41,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/agent-runs/:run_id/feedback/:event_id/promote-task",
             post(post_promote_feedback_to_task),
+        )
+        .route(
+            "/api/company/companies/:company_id/agents/:agent_id/run-events/stream",
+            get(stream_agent_run_events),
         )
 }
 
@@ -151,7 +158,8 @@ fn normalize_feedback_kind(s: &str) -> Result<&'static str, &'static str> {
         "correction" => Ok("correction"),
         "blocker" => Ok("blocker"),
         "praise" => Ok("praise"),
-        _ => Err("kind must be comment|correction|blocker|praise"),
+        "tool_use" => Ok("tool_use"),
+        _ => Err("kind must be comment|correction|blocker|praise|tool_use"),
     }
 }
 
@@ -480,6 +488,52 @@ async fn patch_agent_run(
     Ok(Json(json!({ "run": row })))
 }
 
+async fn stream_agent_run_events(
+    State(st): State<ConsoleState>,
+    Path((company_id, agent_id)): Path<(Uuid, Uuid)>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    let rx = st.run_event_tx.subscribe();
+    let out = stream::unfold(rx, move |mut rx| async move {
+        loop {
+            let evt = match rx.recv().await {
+                Ok(v) => v,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    let json = json!({
+                        "company_id": company_id,
+                        "agent_id": agent_id,
+                        "event": "lagged",
+                    })
+                    .to_string();
+                    return Some((Ok(Event::default().data(json)), rx));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            };
+            let parsed: Value = match serde_json::from_str(&evt) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            if parsed
+                .get("company_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s == company_id.to_string())
+                != Some(true)
+            {
+                continue;
+            }
+            if parsed
+                .get("agent_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s == agent_id.to_string())
+                != Some(true)
+            {
+                continue;
+            }
+            return Some((Ok(Event::default().data(evt)), rx));
+        }
+    });
+    Sse::new(out).keep_alive(KeepAlive::default())
+}
+
 async fn post_run_feedback(
     State(st): State<ConsoleState>,
     Path((company_id, run_id)): Path<(Uuid, Uuid)>,
@@ -558,6 +612,30 @@ async fn post_run_feedback(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+
+    let run_ctx_for_stream: Option<(Option<Uuid>,)> = sqlx::query_as(
+        "SELECT company_agent_id FROM agent_runs WHERE id = $1 AND company_id = $2",
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    if let Some((Some(agent_id),)) = run_ctx_for_stream {
+        st.publish_run_event(json!({
+            "company_id": company_id,
+            "agent_id": agent_id,
+            "run_id": run_id,
+            "event": "feedback",
+            "feedback_kind": row.kind,
+            "actor": row.actor,
+            "body": row.body,
+            "created_at": row.created_at,
+            "step_index": row.step_index,
+            "step_external_id": row.step_external_id,
+        }));
+    }
 
     if kind == "blocker" {
         let run_ctx: Option<(Option<Uuid>, Option<Uuid>, String, Option<String>, SqlxJson<Value>)> =

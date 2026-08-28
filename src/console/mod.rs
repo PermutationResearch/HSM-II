@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{broadcast, Mutex};
 use tower_http::cors::CorsLayer;
 use tracing::error;
 
@@ -35,6 +35,8 @@ pub struct ConsoleState {
     pub home: PathBuf,
     /// When set (`HSM_COMPANY_OS_DATABASE_URL`), Company OS CRUD is available under `/api/company/*`.
     pub company_db: Option<PgPool>,
+    /// Live agent-run event bus for SSE consumers in the company console.
+    pub run_event_tx: broadcast::Sender<String>,
     /// When set, `POST …/sync/paperclip-goals` and `…/sync/paperclip-dris` can read from this layer without a JSON body.
     pub paperclip: Option<Arc<Mutex<crate::paperclip::IntelligenceLayer>>>,
     /// Lazy-loaded agent for `/api/console/email-draft` (first request may take several seconds).
@@ -43,9 +45,11 @@ pub struct ConsoleState {
 
 impl ConsoleState {
     pub fn new(home: PathBuf, company_db: Option<PgPool>) -> Self {
+        let (run_event_tx, _rx) = broadcast::channel(2048);
         Self {
             home,
             company_db,
+            run_event_tx,
             paperclip: None,
             draft_agent: Arc::new(Mutex::new(None)),
         }
@@ -57,12 +61,18 @@ impl ConsoleState {
         company_db: Option<PgPool>,
         layer: Arc<Mutex<crate::paperclip::IntelligenceLayer>>,
     ) -> Self {
+        let (run_event_tx, _rx) = broadcast::channel(2048);
         Self {
             home,
             company_db,
+            run_event_tx,
             paperclip: Some(layer),
             draft_agent: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn publish_run_event(&self, event: Value) {
+        let _ = self.run_event_tx.send(event.to_string());
     }
 }
 

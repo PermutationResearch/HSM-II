@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useMemo } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { MessageSquare, Pause, Play } from "lucide-react";
@@ -69,6 +69,29 @@ function AgentDetailContent() {
     if (!(TAB_VALUES as readonly string[]).includes(next)) return;
     router.replace(`/workspace/agents/${agentId}?tab=${next}`, { scroll: false });
   };
+
+  const [heartbeatState, setHeartbeatState] = useState<"idle" | "running" | "done" | "error">("idle");
+
+  const runHeartbeat = useCallback(async () => {
+    if (!companyId || !agentId || heartbeatState === "running") return;
+    setHeartbeatState("running");
+    setTab("chat");
+    try {
+      const res = await fetch(
+        `${apiBase}/api/company/companies/${companyId}/agents/${agentId}/run-heartbeat`,
+        { method: "POST" },
+      );
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({})) as { error?: string };
+        throw new Error(j.error ?? `heartbeat ${res.status}`);
+      }
+      setHeartbeatState("done");
+    } catch {
+      setHeartbeatState("error");
+    } finally {
+      window.setTimeout(() => setHeartbeatState("idle"), 4000);
+    }
+  }, [companyId, agentId, apiBase, heartbeatState, setTab]);
 
   useEffect(() => {
     if (!agent) return;
@@ -141,9 +164,22 @@ function AgentDetailContent() {
           <Button type="button" size="sm" variant="secondary" asChild>
             <Link href="/workspace/issues">Assign task</Link>
           </Button>
-          <Button type="button" size="sm" variant="outline" disabled title="Not wired in company-console">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={heartbeatState === "running"}
+            onClick={runHeartbeat}
+            title="Find pending task with operator notes, call LLM, and write response"
+          >
             <Play className="mr-1 h-3.5 w-3.5" />
-            Run heartbeat
+            {heartbeatState === "running"
+              ? "Running…"
+              : heartbeatState === "done"
+                ? "Done ✓"
+                : heartbeatState === "error"
+                  ? "Failed ✗"
+                  : "Run heartbeat"}
           </Button>
           <Button type="button" size="sm" variant="outline" disabled title="Not wired in company-console">
             <Pause className="mr-1 h-3.5 w-3.5" />

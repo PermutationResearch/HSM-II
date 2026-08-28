@@ -3,10 +3,12 @@
 use axum::{
     extract::{Path, State},
     http::StatusCode,
-    routing::{get, patch},
+    routing::{get, patch, post},
     Json, Router,
 };
 use chrono::Utc;
+use futures_util::StreamExt;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
@@ -15,6 +17,9 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
+use crate::llm::client::{LlmClient, LlmRequest, Message};
+use crate::llm::LlmStreamEvent;
+use crate::tools::{register_all_tools, ToolCall, ToolRegistry};
 
 use super::company_memory::{fetch_agent_memory_addon, fetch_shared_memory_addon};
 use super::company_memory_hybrid::HybridSearchOptions;
@@ -45,6 +50,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/tasks/:task_id/llm-context",
             get(get_task_llm_context),
+        )
+        .route(
+            "/api/company/companies/:company_id/agents/:agent_id/run-heartbeat",
+            post(post_run_heartbeat),
         )
 }
 
@@ -1196,6 +1205,14 @@ pub async fn resolve_run_profile_for_task(
     Ok(empty_run_profile())
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct HeartbeatTaskRow {
+    id: Uuid,
+    title: String,
+    specification: Option<String>,
+    context_notes: SqlxJson<Value>,
+}
+
 #[derive(sqlx::FromRow)]
 struct TaskLlmContextRow {
     company_id: Uuid,
@@ -1401,15 +1418,27 @@ async fn get_task_llm_context(
         if !arr.is_empty() {
             task_addon.push_str("\n### Task handoff notes (stigmergic)\n\n");
             let take = arr.len().saturating_sub(20);
+            let mut has_operator_note = false;
             for n in arr.iter().skip(take) {
                 let text = n.get("text").and_then(|x| x.as_str()).unwrap_or("");
                 let actor = n.get("actor").and_then(|x| x.as_str()).unwrap_or("");
                 let at = n.get("at").and_then(|x| x.as_str()).unwrap_or("");
                 if !text.is_empty() {
                     task_addon.push_str(&format!("- **{at}** `{actor}`: {text}\n"));
+                    if actor == "operator" {
+                        has_operator_note = true;
+                    }
                 }
             }
             task_addon.push('\n');
+            if has_operator_note {
+                task_addon.push_str(
+                    "**Operator instruction:** One or more notes above are from `operator` — \
+                     the human running this company. Read them carefully and reply directly to \
+                     their question or request in your response. Do not describe your own runtime \
+                     state; answer as the agent you are.\n\n",
+                );
+            }
         }
     }
     if let Some(home) = hsmii_home_for_task
@@ -1550,4 +1579,578 @@ struct AgentListItem {
     agent: CompanyAgentRow,
     live_in_runs_surfaces: &'static [&'static str],
     profile_only_surfaces: &'static [&'static str],
+}
+
+/// Trigger an in-process LLM heartbeat for a single agent:
+/// finds the most recent task with operator notes, calls the LLM, appends the
+/// response as a stigmergic note, and records the run in `agent_runs`.
+async fn post_run_heartbeat(
+    State(st): State<ConsoleState>,
+    Path((company_id, agent_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+
+    // ── 1. Load agent ──────────────────────────────────────────────
+    let agent = sqlx::query_as::<_, CompanyAgentRow>(
+        r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
+                  adapter_config, budget_monthly_cents, briefing, status, sort_order,
+                  created_at::text, updated_at::text
+           FROM company_agents WHERE id = $1 AND company_id = $2"#,
+    )
+    .bind(agent_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?
+    .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"error": "agent not found"}))))?;
+
+    // ── 2. Find most recent task with an operator note ─────────────
+    let task = sqlx::query_as::<_, HeartbeatTaskRow>(
+        r#"SELECT id, title, specification, context_notes
+           FROM tasks
+           WHERE company_id = $1
+             AND (lower(trim(checked_out_by)) = lower($2) OR lower(trim(owner_persona)) = lower($2))
+             AND state NOT IN ('done','closed','cancelled')
+             AND EXISTS (
+                 SELECT 1 FROM jsonb_array_elements(context_notes) n
+                 WHERE n->>'actor' = 'operator'
+             )
+           ORDER BY updated_at DESC
+           LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(&agent.name)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    let Some(task) = task else {
+        return Ok(Json(json!({
+            "status": "nothing_to_do",
+            "message": "No pending tasks with operator notes found for this agent"
+        })));
+    };
+
+    // ── 3. Build system + user prompts ─────────────────────────────
+    let agent_addon = build_llm_system_addon(&agent);
+
+    let mut task_ctx = format!("## Current task\n\n- **Title:** {}\n", task.title);
+    if let Some(spec) = task.specification.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        task_ctx.push_str(&format!("\n### Specification\n\n{spec}\n"));
+    }
+    let mut has_operator_note = false;
+    if let Value::Array(arr) = &task.context_notes.0 {
+        if !arr.is_empty() {
+            task_ctx.push_str("\n### Task handoff notes (stigmergic)\n\n");
+            let take = arr.len().saturating_sub(20);
+            for n in arr.iter().skip(take) {
+                let text = n.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                let actor = n.get("actor").and_then(|x| x.as_str()).unwrap_or("");
+                let at = n.get("at").and_then(|x| x.as_str()).unwrap_or("");
+                if !text.is_empty() {
+                    task_ctx.push_str(&format!("- **{at}** `{actor}`: {text}\n"));
+                    if actor == "operator" {
+                        has_operator_note = true;
+                    }
+                }
+            }
+            task_ctx.push('\n');
+        }
+    }
+    if has_operator_note {
+        task_ctx.push_str(
+            "**Operator instruction:** One or more notes above are from `operator` — \
+             the human running this company. Read them carefully and reply directly to \
+             their question or request in your response. Do not describe your own runtime \
+             state; answer as the agent you are.\n\n",
+        );
+    }
+
+    let system_prompt = format!(
+        "{agent_addon}\n\n{task_ctx}\n\
+         Tool-use protocol:\n\
+         - You may use tools when needed to inspect files, search the workspace, read company memory, or record structured run feedback.\n\
+         - When calling a tool, respond with either a minimal JSON object like {{\"tool\":\"read\",\"args\":{{...}}}} or XML-style tool tags such as <read><path>...</path></read>.\n\
+         - Do not wrap a final non-tool answer in JSON.\n\
+         - After tool results are returned, continue the conversation and produce the next step or final answer.\n"
+    );
+    let user_message = "Respond to the latest operator message above. Be direct and substantive.";
+
+    // ── 4. Create agent_run (status = running) ─────────────────────
+    let run_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO agent_runs
+               (id, company_id, company_agent_id, task_id, external_system, status, started_at)
+           VALUES ($1, $2, $3, $4, 'console_heartbeat', 'running', NOW())"#,
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .bind(agent_id)
+    .bind(task.id)
+    .execute(pool)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    st.publish_run_event(json!({
+        "company_id": company_id,
+        "agent_id": agent_id,
+        "run_id": run_id,
+        "task_id": task.id,
+        "event": "run_started",
+        "external_system": "console_heartbeat",
+    }));
+
+    let st_bg = st.clone();
+    let pool_bg = pool.clone();
+    let agent_name = agent.name.clone();
+    tokio::spawn(async move {
+        run_heartbeat_background(
+            st_bg,
+            pool_bg,
+            company_id,
+            agent_id,
+            run_id,
+            task.id,
+            agent_name,
+            system_prompt,
+            user_message.to_string(),
+        )
+        .await;
+    });
+
+    Ok(Json(json!({
+        "run_id": run_id,
+        "task_id": task.id,
+        "status": "running",
+    })))
+}
+
+async fn run_heartbeat_background(
+    st: ConsoleState,
+    pool: PgPool,
+    company_id: Uuid,
+    agent_id: Uuid,
+    run_id: Uuid,
+    task_id: Uuid,
+    agent_name: String,
+    system_prompt: String,
+    user_message: String,
+) {
+    let mut tool_registry = ToolRegistry::new();
+    register_all_tools(&mut tool_registry);
+    let llm = match LlmClient::new() {
+        Ok(v) => v,
+        Err(e) => {
+            let msg = e.to_string();
+            let _ = sqlx::query(
+                "UPDATE agent_runs SET status='error', finished_at=NOW(), summary=$2 WHERE id=$1",
+            )
+            .bind(run_id)
+            .bind(&msg)
+            .execute(&pool)
+            .await;
+            st.publish_run_event(json!({
+                "company_id": company_id,
+                "agent_id": agent_id,
+                "run_id": run_id,
+                "event": "run_error",
+                "message": msg,
+            }));
+            return;
+        }
+    };
+
+    let model = std::env::var("DEFAULT_LLM_MODEL")
+        .unwrap_or_else(|_| "claude-sonnet-4-5".to_string());
+    let mut conversation = vec![Message::system(&system_prompt), Message::user(&user_message)];
+    let mut response_text = String::new();
+    for iteration in 0..6u32 {
+        let request = LlmRequest {
+            model: model.clone(),
+            messages: conversation.clone(),
+            temperature: 0.7,
+            max_tokens: Some(4000),
+            ..Default::default()
+        };
+        let mut assistant_turn = String::new();
+        let mut stream = match llm.chat_stream(request).await {
+            Ok(s) => s,
+            Err(e) => {
+                let msg = e.to_string();
+                let _ = sqlx::query(
+                    "UPDATE agent_runs SET status='error', finished_at=NOW(), summary=$2 WHERE id=$1",
+                )
+                .bind(run_id)
+                .bind(&msg)
+                .execute(&pool)
+                .await;
+                st.publish_run_event(json!({
+                    "company_id": company_id,
+                    "agent_id": agent_id,
+                    "run_id": run_id,
+                    "event": "run_error",
+                    "message": msg,
+                }));
+                return;
+            }
+        };
+
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(LlmStreamEvent::Delta { text }) => {
+                    assistant_turn.push_str(&text);
+                    st.publish_run_event(json!({
+                        "company_id": company_id,
+                        "agent_id": agent_id,
+                        "run_id": run_id,
+                        "task_id": task_id,
+                        "event": "assistant_delta",
+                        "delta": text,
+                    }));
+                }
+                Ok(LlmStreamEvent::Done { model, usage, provider }) => {
+                    st.publish_run_event(json!({
+                        "company_id": company_id,
+                        "agent_id": agent_id,
+                        "run_id": run_id,
+                        "task_id": task_id,
+                        "event": "assistant_done",
+                        "model": model,
+                        "provider": format!("{provider:?}"),
+                        "usage": usage,
+                    }));
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let _ = sqlx::query(
+                        "UPDATE agent_runs SET status='error', finished_at=NOW(), summary=$2 WHERE id=$1",
+                    )
+                    .bind(run_id)
+                    .bind(&msg)
+                    .execute(&pool)
+                    .await;
+                    st.publish_run_event(json!({
+                        "company_id": company_id,
+                        "agent_id": agent_id,
+                        "run_id": run_id,
+                        "event": "run_error",
+                        "message": msg,
+                    }));
+                    return;
+                }
+            }
+        }
+
+        let cleaned_turn = assistant_turn.trim().to_string();
+        conversation.push(Message::assistant(&cleaned_turn));
+        let tool_calls = parse_company_tool_calls(&cleaned_turn);
+        if tool_calls.is_empty() {
+            response_text = cleaned_turn;
+            break;
+        }
+
+        let mut last_tool_outputs = Vec::new();
+        for tool_call in tool_calls.into_iter().take(4) {
+            st.publish_run_event(json!({
+                "company_id": company_id,
+                "agent_id": agent_id,
+                "run_id": run_id,
+                "task_id": task_id,
+                "event": "feedback",
+                "feedback_kind": "tool_use",
+                "actor": agent_name,
+                "body": json!({
+                    "tool": tool_call.name,
+                    "description": summarize_tool_call(&tool_call),
+                }).to_string(),
+            }));
+
+            let tool_result = tool_registry.execute(tool_call.clone()).await;
+            let tool_payload = tool_feedback_payload(&tool_call, &tool_result);
+            let _ = sqlx::query(
+                r#"INSERT INTO run_feedback_events
+                   (run_id, company_id, actor, kind, body)
+                   VALUES ($1, $2, $3, 'tool_use', $4)"#,
+            )
+            .bind(run_id)
+            .bind(company_id)
+            .bind(&agent_name)
+            .bind(tool_payload.to_string())
+            .execute(&pool)
+            .await;
+            st.publish_run_event(json!({
+                "company_id": company_id,
+                "agent_id": agent_id,
+                "run_id": run_id,
+                "task_id": task_id,
+                "event": "feedback",
+                "feedback_kind": "tool_use",
+                "actor": agent_name,
+                "body": tool_payload.to_string(),
+            }));
+
+            let tool_output_text = if tool_result.output.success {
+                tool_result.output.result.clone()
+            } else {
+                tool_result
+                    .output
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "Tool execution failed".to_string())
+            };
+            last_tool_outputs.push(format!(
+                "Tool `{}` finished (success={}):\n{}",
+                tool_call.name, tool_result.output.success, tool_output_text
+            ));
+            conversation.push(Message::user(format!(
+                "Tool result for {}:\n{}",
+                tool_call.name, tool_output_text
+            )));
+        }
+
+        if iteration == 5 {
+            response_text = if last_tool_outputs.is_empty() {
+                cleaned_turn
+            } else {
+                format!(
+                    "Stopping after maximum tool iterations.\n\n{}",
+                    last_tool_outputs.join("\n\n")
+                )
+            };
+        }
+    }
+
+    if let Ok(Some((SqlxJson(notes_val),))) =
+        sqlx::query_as::<_, (SqlxJson<Value>,)>("SELECT context_notes FROM tasks WHERE id = $1")
+            .bind(task_id)
+            .fetch_optional(&pool)
+            .await
+    {
+        let mut arr = match notes_val {
+            Value::Array(a) => a,
+            _ => Vec::new(),
+        };
+        arr.push(json!({
+            "at": Utc::now().to_rfc3339(),
+            "actor": agent_name,
+            "text": response_text.trim(),
+        }));
+        if arr.len() > 200 {
+            let drop = arr.len() - 200;
+            arr = arr.split_off(drop);
+        }
+        let _ = sqlx::query("UPDATE tasks SET context_notes = $2, updated_at = NOW() WHERE id = $1")
+            .bind(task_id)
+            .bind(SqlxJson(Value::Array(arr)))
+            .execute(&pool)
+            .await;
+    }
+
+    let summary: String = response_text.chars().take(200).collect();
+    let _ = sqlx::query(
+        "UPDATE agent_runs SET status='success', finished_at=NOW(), summary=$2 WHERE id=$1",
+    )
+    .bind(run_id)
+    .bind(&summary)
+    .execute(&pool)
+    .await;
+    st.publish_run_event(json!({
+        "company_id": company_id,
+        "agent_id": agent_id,
+        "run_id": run_id,
+        "task_id": task_id,
+        "event": "run_finished",
+        "summary": summary,
+        "text": response_text,
+    }));
+}
+
+fn parse_company_tool_calls(response: &str) -> Vec<ToolCall> {
+    let mut calls: Vec<ToolCall> = Vec::new();
+    let mut next_id: u64 = 1;
+    let mut push_call = |name: String, parameters: Value| {
+        calls.push(ToolCall {
+            name,
+            parameters,
+            call_id: format!("company_run_call_{next_id}"),
+            harness_run: None,
+            idempotency_key: None,
+        });
+        next_id += 1;
+    };
+
+    let patterns = [
+        ("read", r"(?is)<read>\s*<path>(.*?)</path>\s*</read>"),
+        (
+            "write",
+            r"(?is)<write>\s*<path>(.*?)</path>\s*<content>(.*?)</content>\s*</write>",
+        ),
+        (
+            "edit",
+            r"(?is)<edit>\s*<path>(.*?)</path>\s*<oldText>(.*?)</oldText>\s*<newText>(.*?)</newText>\s*</edit>",
+        ),
+        ("bash", r"(?is)<bash>\s*<command>(.*?)</command>\s*</bash>"),
+        (
+            "grep",
+            r"(?is)<grep>\s*<pattern>(.*?)</pattern>\s*(?:<path>(.*?)</path>)?\s*</grep>",
+        ),
+        ("find", r"(?is)<find>\s*<pattern>(.*?)</pattern>\s*</find>"),
+        ("find", r"(?is)<glob>\s*<pattern>(.*?)</pattern>\s*</glob>"),
+        ("ls", r"(?is)<ls>\s*(?:<path>(.*?)</path>)?\s*</ls>"),
+    ];
+
+    for (tool_name, pattern) in patterns {
+        if let Ok(re) = Regex::new(pattern) {
+            for cap in re.captures_iter(response) {
+                let args = match tool_name {
+                    "read" => json!({"path": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim()}),
+                    "write" => json!({
+                        "path": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim(),
+                        "content": cap.get(2).map(|m| m.as_str()).unwrap_or("").trim()
+                    }),
+                    "edit" => json!({
+                        "path": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim(),
+                        "oldText": cap.get(2).map(|m| m.as_str()).unwrap_or("").trim(),
+                        "newText": cap.get(3).map(|m| m.as_str()).unwrap_or("").trim()
+                    }),
+                    "bash" => json!({"command": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim()}),
+                    "grep" => json!({
+                        "pattern": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim(),
+                        "path": cap.get(2).map(|m| m.as_str()).unwrap_or(".").trim()
+                    }),
+                    "find" => json!({"pattern": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim()}),
+                    "ls" => json!({"path": cap.get(1).map(|m| m.as_str()).unwrap_or(".").trim()}),
+                    _ => json!({}),
+                };
+                push_call(tool_name.to_string(), args);
+            }
+        }
+    }
+
+    if let Ok(root) = serde_json::from_str::<Value>(response.trim()) {
+        parse_tool_calls_from_json(&root, &mut push_call);
+    }
+    if let Ok(re_json_block) = Regex::new(r"(?is)```json\s*(.*?)```") {
+        for cap in re_json_block.captures_iter(response) {
+            if let Some(block) = cap.get(1).map(|m| m.as_str()) {
+                if let Ok(root) = serde_json::from_str::<Value>(block.trim()) {
+                    parse_tool_calls_from_json(&root, &mut push_call);
+                }
+            }
+        }
+    }
+
+    calls
+}
+
+fn parse_tool_calls_from_json<F>(node: &Value, push_call: &mut F)
+where
+    F: FnMut(String, Value),
+{
+    if let Some(arr) = node.as_array() {
+        for item in arr {
+            parse_tool_calls_from_json(item, push_call);
+        }
+        return;
+    }
+    if let Some(obj) = node.as_object() {
+        if let Some(inner) = obj.get("tools") {
+            parse_tool_calls_from_json(inner, push_call);
+        }
+        let raw_name = obj
+            .get("name")
+            .or_else(|| obj.get("tool"))
+            .and_then(|v| v.as_str());
+        if let Some(name) = raw_name {
+            let args = obj
+                .get("args")
+                .or_else(|| obj.get("parameters"))
+                .or_else(|| obj.get("input"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            push_call(name.trim().to_string(), adapt_tool_args(name.trim(), args));
+        }
+    }
+}
+
+fn adapt_tool_args(tool_name: &str, args: Value) -> Value {
+    let mut args = args;
+    if let Some(obj) = args.as_object_mut() {
+        if let Some(v) = obj.remove("file_path") {
+            obj.insert("path".to_string(), v);
+        }
+        if tool_name.eq_ignore_ascii_case("edit") {
+            if let Some(v) = obj.remove("old_string") {
+                obj.insert("oldText".to_string(), v);
+            }
+            if let Some(v) = obj.remove("new_string") {
+                obj.insert("newText".to_string(), v);
+            }
+        }
+    }
+    args
+}
+
+fn summarize_tool_call(call: &ToolCall) -> String {
+    if let Some(path) = call.parameters.get("path").and_then(|v| v.as_str()) {
+        return path.to_string();
+    }
+    if let Some(command) = call.parameters.get("command").and_then(|v| v.as_str()) {
+        return command.to_string();
+    }
+    if let Some(pattern) = call.parameters.get("pattern").and_then(|v| v.as_str()) {
+        return pattern.to_string();
+    }
+    call.name.clone()
+}
+
+fn tool_feedback_payload(call: &ToolCall, result: &crate::tools::ToolCallResult) -> Value {
+    let mut body = json!({
+        "tool": call.name,
+        "description": summarize_tool_call(call),
+    });
+    if let Some(obj) = body.as_object_mut() {
+        if let Some(path) = call.parameters.get("path").and_then(|v| v.as_str()) {
+            obj.insert("path".to_string(), Value::String(path.to_string()));
+        }
+        if let Some(command) = call.parameters.get("command").and_then(|v| v.as_str()) {
+            obj.insert("command".to_string(), Value::String(command.to_string()));
+        }
+        if let Some(pattern) = call.parameters.get("pattern").and_then(|v| v.as_str()) {
+            obj.insert("pattern".to_string(), Value::String(pattern.to_string()));
+        }
+        if call.name.eq_ignore_ascii_case("grep") || call.name.eq_ignore_ascii_case("find") {
+            let match_count = result.output.result.lines().count();
+            obj.insert("matches".to_string(), json!(match_count));
+        }
+        if call.name.eq_ignore_ascii_case("read") {
+            let line_count = result.output.result.lines().count();
+            obj.insert("lines".to_string(), json!(line_count));
+        }
+        if call.name.eq_ignore_ascii_case("edit") || call.name.eq_ignore_ascii_case("write") {
+            let new_text = call
+                .parameters
+                .get("newText")
+                .or_else(|| call.parameters.get("content"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            obj.insert("added".to_string(), json!(new_text.lines().count()));
+        }
+        obj.insert("success".to_string(), json!(result.output.success));
+        obj.insert("duration_ms".to_string(), json!(result.duration_ms));
+        if result.output.success {
+            let excerpt: String = result.output.result.chars().take(240).collect();
+            if !excerpt.trim().is_empty() {
+                obj.insert("result_excerpt".to_string(), Value::String(excerpt));
+            }
+        } else if let Some(err) = result.output.error.as_deref() {
+            let excerpt: String = err.chars().take(240).collect();
+            if !excerpt.trim().is_empty() {
+                obj.insert("error".to_string(), Value::String(excerpt));
+            }
+        }
+    }
+    body
 }

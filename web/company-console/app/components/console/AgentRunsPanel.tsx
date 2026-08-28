@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, ArrowUpRight } from "lucide-react";
+import { ChevronDown, ChevronRight, ArrowUpRight, FileEdit, FileSearch, Terminal, FilePlus, Search, FolderSearch } from "lucide-react";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/app/components/ui/card";
@@ -11,6 +11,7 @@ import { Skeleton } from "@/app/components/ui/skeleton";
 import { Textarea } from "@/app/components/ui/textarea";
 import { Input } from "@/app/components/ui/input";
 import { useSelfImprovementSummary } from "@/app/lib/hsm-queries";
+import { cn } from "@/app/lib/utils";
 
 // ── API types ────────────────────────────────────────────────────────────────
 
@@ -32,12 +33,122 @@ type FeedbackEvent = {
   id: string;
   run_id: string;
   step_index: number | null;
+  step_external_id: string | null;
   actor: string;
-  kind: "comment" | "correction" | "blocker" | "praise";
+  kind: "comment" | "correction" | "blocker" | "praise" | "tool_use";
   body: string;
   created_at: string;
   spawned_task_id: string | null;
 };
+
+// ── Tool event payload (kind === "tool_use") ──────────────────────────────────
+
+type ToolPayload = {
+  tool: string;       // "Edit" | "Read" | "Write" | "Bash" | "Glob" | "Grep" | ...
+  path?: string;
+  added?: number;
+  removed?: number;
+  lines?: number;
+  command?: string;
+  pattern?: string;
+  matches?: number;
+  description?: string;
+};
+
+function parseToolPayload(body: string): ToolPayload | null {
+  try {
+    const p = JSON.parse(body);
+    if (p && typeof p.tool === "string") return p as ToolPayload;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function truncatePath(p: string, max = 52): string {
+  if (p.length <= max) return p;
+  const parts = p.split("/");
+  // keep filename + up to 2 parent dirs
+  const tail = parts.slice(-3).join("/");
+  return tail.length < max ? `…/${tail}` : `…/${parts[parts.length - 1]}`;
+}
+
+const TOOL_ICON: Record<string, React.ReactNode> = {
+  Edit:  <FileEdit  className="size-3 shrink-0" />,
+  Write: <FilePlus  className="size-3 shrink-0" />,
+  Read:  <FileSearch className="size-3 shrink-0" />,
+  Bash:  <Terminal  className="size-3 shrink-0" />,
+  Glob:  <FolderSearch className="size-3 shrink-0" />,
+  Grep:  <Search    className="size-3 shrink-0" />,
+};
+
+function ToolEventLine({ payload }: { payload: ToolPayload }) {
+  const icon = TOOL_ICON[payload.tool] ?? <Terminal className="size-3 shrink-0" />;
+  const isEdit  = payload.tool === "Edit" || payload.tool === "Write";
+  const isRead  = payload.tool === "Read";
+  const isBash  = payload.tool === "Bash";
+  const isSearch = payload.tool === "Glob" || payload.tool === "Grep";
+
+  return (
+    <div className="flex flex-col gap-0.5 py-0.5">
+      <div className="flex items-center gap-1.5 font-mono text-[11px]">
+        <span className="text-muted-foreground/70">{icon}</span>
+
+        {/* path-based tools */}
+        {payload.path && (
+          <span className="min-w-0 flex-1 truncate text-foreground/80" title={payload.path}>
+            {truncatePath(payload.path)}
+          </span>
+        )}
+
+        {/* bash command */}
+        {isBash && payload.command && (
+          <span className="min-w-0 flex-1 truncate text-foreground/80">
+            {payload.command}
+          </span>
+        )}
+
+        {/* search pattern */}
+        {isSearch && payload.pattern && (
+          <span className="min-w-0 flex-1 truncate text-foreground/80">
+            {payload.pattern}
+          </span>
+        )}
+
+        {/* diff counts for Edit/Write */}
+        {isEdit && (
+          <span className="ml-auto flex shrink-0 items-center gap-1">
+            {payload.added != null && payload.added > 0 && (
+              <span className="text-[#3fb950]">+{payload.added}</span>
+            )}
+            {payload.removed != null && payload.removed > 0 && (
+              <span className="text-[#f85149]">-{payload.removed}</span>
+            )}
+          </span>
+        )}
+
+        {/* match count for search */}
+        {isSearch && payload.matches != null && (
+          <span className="ml-auto shrink-0 text-muted-foreground">
+            {payload.matches} match{payload.matches === 1 ? "" : "es"}
+          </span>
+        )}
+      </div>
+
+      {/* secondary line: Read X lines / description */}
+      {isRead && payload.lines != null && (
+        <p className="pl-5 font-mono text-[10px] text-muted-foreground/70">
+          Read {payload.lines} lines
+        </p>
+      )}
+      {payload.description && (
+        <p className="pl-5 font-mono text-[10px] text-muted-foreground/70 truncate">
+          {payload.description}
+        </p>
+      )}
+    </div>
+  );
+}
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -56,7 +167,7 @@ function kindVariant(
   if (kind === "praise") return "default";
   if (kind === "comment") return "secondary";
   if (kind === "blocker") return "destructive";
-  return "outline"; // correction
+  return "outline";
 }
 
 function fmtTs(ts: string | null): string {
@@ -98,11 +209,11 @@ function RunDetail({
       if (!r.ok) throw new Error(`${r.status}`);
       return r.json() as Promise<{ run: AgentRun; feedback: FeedbackEvent[] }>;
     },
-    refetchInterval: run.status === "running" ? 8000 : false,
+    refetchInterval: run.status === "running" ? 4000 : false,
   });
 
   const [feedBody, setFeedBody] = useState("");
-  const [feedKind, setFeedKind] = useState<FeedbackEvent["kind"]>("comment");
+  const [feedKind, setFeedKind] = useState<Exclude<FeedbackEvent["kind"], "tool_use">>("comment");
   const [feedStep, setFeedStep] = useState("");
   const [promoteEventId, setPromoteEventId] = useState<string | null>(null);
   const [promoteTitle, setPromoteTitle] = useState("");
@@ -163,6 +274,8 @@ function RunDetail({
   });
 
   const feedback = data?.feedback ?? [];
+  const toolEvents = feedback.filter((e) => e.kind === "tool_use");
+  const humanEvents = feedback.filter((e) => e.kind !== "tool_use");
 
   return (
     <div className="space-y-4 px-1 pb-1 pt-2">
@@ -172,26 +285,72 @@ function RunDetail({
         {run.finished_at && <span>finished {fmtTs(run.finished_at)}</span>}
         {run.summary && <span className="text-foreground/80">{run.summary}</span>}
         {run.external_run_id && (
-          <span>
-            {run.external_system}:{run.external_run_id}
-          </span>
+          <span>{run.external_system}:{run.external_run_id}</span>
         )}
       </div>
 
-      {/* Feedback thread */}
+      {/* Tool event stream */}
+      {(toolEvents.length > 0 || run.status === "running") && (
+        <div>
+          <div className="mb-1.5 flex items-center gap-2">
+            <p className="text-[11px] font-medium text-foreground/70">
+              Tool stream ({toolEvents.length})
+            </p>
+            {run.status === "running" && (
+              <span className="inline-flex items-center gap-1 font-mono text-[10px] text-[#3fb950]">
+                <span className="size-1.5 animate-pulse rounded-full bg-[#3fb950]" />
+                live
+              </span>
+            )}
+          </div>
+          {isLoading ? (
+            <Skeleton className="h-16 w-full" />
+          ) : toolEvents.length === 0 ? (
+            <p className="font-mono text-[10px] text-muted-foreground/60">
+              Waiting for agent actions…
+            </p>
+          ) : (
+            <div className="rounded border border-[#30363d] bg-[#0d1117] px-3 py-2">
+              {toolEvents.map((ev) => {
+                const payload = parseToolPayload(ev.body);
+                if (!payload) {
+                  return (
+                    <p key={ev.id} className="font-mono text-[11px] text-muted-foreground/60">
+                      {ev.body}
+                    </p>
+                  );
+                }
+                return (
+                  <div
+                    key={ev.id}
+                    className={cn(
+                      "border-b border-[#21262d] last:border-0",
+                      ev.step_index != null && "opacity-80"
+                    )}
+                  >
+                    <ToolEventLine payload={payload} />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Human feedback thread */}
       <div>
         <p className="mb-2 text-[11px] font-medium text-foreground/70">
-          Feedback ({feedback.length})
+          Feedback ({humanEvents.length})
         </p>
         {isLoading ? (
           <Skeleton className="h-16 w-full" />
-        ) : feedback.length === 0 ? (
+        ) : humanEvents.length === 0 ? (
           <p className="text-[11px] text-muted-foreground">
             No feedback yet. Add the first observation below.
           </p>
         ) : (
           <div className="space-y-2">
-            {feedback.map((ev) => (
+            {humanEvents.map((ev) => (
               <div
                 key={ev.id}
                 className="rounded border border-admin-border bg-black/10 p-2"
@@ -274,9 +433,7 @@ function RunDetail({
           </div>
           {promoteTask.error && (
             <p className="text-[11px] text-destructive">
-              {promoteTask.error instanceof Error
-                ? promoteTask.error.message
-                : "Failed"}
+              {promoteTask.error instanceof Error ? promoteTask.error.message : "Failed"}
             </p>
           )}
         </div>
@@ -325,9 +482,7 @@ function RunDetail({
           </Button>
           {addFeedback.error && (
             <p className="text-[11px] text-destructive">
-              {addFeedback.error instanceof Error
-                ? addFeedback.error.message
-                : "Failed"}
+              {addFeedback.error instanceof Error ? addFeedback.error.message : "Failed"}
             </p>
           )}
         </div>
@@ -368,6 +523,7 @@ export function AgentRunsPanel({
   const invalidateRuns = () => void qc.invalidateQueries({ queryKey: runsKey });
 
   const runs = data?.runs ?? [];
+  const activeRun = runs.find((r) => r.status === "running") ?? null;
 
   if (!companyId) {
     return (
@@ -380,8 +536,8 @@ export function AgentRunsPanel({
       <CardHeader className="pb-2">
         <CardTitle className="text-base">Agent runs</CardTitle>
         <CardDescription>
-          Execution sessions for this agent. Expand a run to view the timeline, leave
-          structured feedback, and promote observations to tasks.
+          Execution sessions for this agent. Expand a run to view the live tool
+          stream, leave structured feedback, and promote observations to tasks.
         </CardDescription>
         <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[10px] text-muted-foreground">
           <Badge variant="outline" className="text-[9px]">
@@ -393,6 +549,12 @@ export function AgentRunsPanel({
           <Badge variant="outline" className="text-[9px]">
             applied fixes: {selfImprove?.proposals_applied_7d ?? 0}
           </Badge>
+          {activeRun && (
+            <span className="ml-auto inline-flex items-center gap-1 text-[#3fb950]">
+              <span className="size-1.5 animate-pulse rounded-full bg-[#3fb950]" />
+              run active
+            </span>
+          )}
         </div>
       </CardHeader>
       <CardContent className="p-0">
@@ -427,7 +589,6 @@ export function AgentRunsPanel({
             ) : (
               runs.map((run) => (
                 <div key={run.id} className="border-b border-admin-border">
-                  {/* Row */}
                   <button
                     type="button"
                     onClick={() => setExpanded(expanded === run.id ? null : run.id)}
@@ -463,7 +624,6 @@ export function AgentRunsPanel({
                     </span>
                   </button>
 
-                  {/* Expanded detail */}
                   {expanded === run.id && (
                     <div className="border-t border-admin-border/50 bg-black/10 px-4">
                       <RunDetail
