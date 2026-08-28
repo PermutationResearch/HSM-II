@@ -58,15 +58,20 @@ Company OS also does not mean that AI may run a company without supervision. Acc
 
 ## Choose the right front door
 
-Company OS currently has several operator surfaces. They share the same company authority but serve different needs.
+Company OS currently has several operator surfaces. GPUiX is the selected sole
+customer shell, but its self-serve release gates are not complete. The other
+surfaces remain internal, development, or migration references.
 
 | Surface | Best for | What you do there |
 | --- | --- | --- |
-| **Company Console** in a browser | Business operators and first-time users | Create or select a company, describe work, review tasks, results, approvals, memory, costs, and system health. This is the primary nontechnical starting point. |
-| **Company OS Desktop** native preview | People directing agents inside project folders | Open a project, start an agent session, request an outcome, watch the work, inspect changes and receipts, and stop the run when needed. |
+| **Company OS Desktop (GPUiX)** | Future nontechnical customer front door; release blocked today | Install, complete guided company/identity/model setup, run work, recover, update, and uninstall without technical tooling. |
+| **Company Console** in a browser | Internal operators and capability/API reference during migration | Create or select a company, describe work, review tasks, results, approvals, memory, costs, and system health. |
+| **Raw-GPUI desktop preview** | Engineering migration reference | Exercise existing project/session behavior while it is ported or deliberately excluded. |
 | **API and command-line tools** | Administrators, developers, and automations | Start services, integrate other systems, diagnose the runtime, and automate governed workflows. |
 
-The repository also contains an Electron shell under `web/company-console-desktop`. That shell packages the browser console for development. It is not the native Company OS Desktop product described below.
+The repository also contains an Electron shell under `web/company-console-desktop`.
+It packages the browser Console for development. It is non-canonical and will
+not ship as a customer fallback. See [ADR 0001](adr/0001-canonical-self-serve-desktop.md).
 
 ## Start with the Company Console
 

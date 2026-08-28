@@ -1,4 +1,9 @@
-# HSM Company OS (desktop)
+# HSM Company OS Electron development shell (non-canonical)
+
+> This is an internal development wrapper only. GPUiX is the sole selected
+> customer desktop under
+> [`docs/company-os/adr/0001-canonical-self-serve-desktop.md`](../../docs/company-os/adr/0001-canonical-self-serve-desktop.md).
+> Do not distribute this Electron shell or use it as a release fallback.
 
 Electron shell modeled after [paperclip-desktop](https://github.com/aronprins/paperclip-desktop): one app launches **`hsm_console`** (Rust) and the **company-console** Next.js UI, then opens a native window.
 

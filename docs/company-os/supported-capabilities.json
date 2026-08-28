@@ -1,0 +1,144 @@
+{
+  "schemaVersion": 1,
+  "product": "Company OS",
+  "canonicalShell": "gpuix",
+  "asOf": "2026-08-28",
+  "releaseGate": "blocked",
+  "statuses": {
+    "release-supported": "Visible to customers only after its evidence gates pass for the release candidate.",
+    "must-port": "Required for the release claim and blocks release until implemented and evidenced in GPUiX.",
+    "preview": "Excluded from the release claim and production navigation.",
+    "developer-only": "Unavailable in production builds."
+  },
+  "capabilities": [
+    {
+      "id": "runtime-bootstrap",
+      "label": "Start and connect to the private local runtime",
+      "source": "raw-gpui",
+      "gpuixSurface": "bootstrap",
+      "status": "must-port",
+      "evidence": ["real-engine-rpc-feasibility-pass"],
+      "remaining": ["authenticated transport", "packaged supervisor", "renderer crash recovery"]
+    },
+    {
+      "id": "company-create-connect",
+      "label": "Create or connect a company",
+      "source": "company-console",
+      "gpuixSurface": "first-run/company",
+      "status": "must-port",
+      "evidence": []
+    },
+    {
+      "id": "principal-activation",
+      "label": "Activate a verified company principal",
+      "source": "company-console",
+      "gpuixSurface": "first-run/identity",
+      "status": "must-port",
+      "evidence": []
+    },
+    {
+      "id": "model-configuration-adoption",
+      "label": "Configure, test, prove parity, and adopt a working model",
+      "source": "company-console",
+      "gpuixSurface": "first-run/model",
+      "status": "must-port",
+      "evidence": []
+    },
+    {
+      "id": "proof-task",
+      "label": "Run one proof task and show result, evidence, and receipt",
+      "source": "company-console",
+      "gpuixSurface": "first-run/proof",
+      "status": "must-port",
+      "evidence": []
+    },
+    {
+      "id": "task-workspace",
+      "label": "Create, assign, inspect, and continue governed tasks",
+      "source": "company-console",
+      "gpuixSurface": "work",
+      "status": "must-port",
+      "evidence": []
+    },
+    {
+      "id": "agent-run-stream",
+      "label": "Stream work, cancel safely, and inspect terminal outcome",
+      "source": "company-console+raw-gpui",
+      "gpuixSurface": "runs",
+      "status": "must-port",
+      "evidence": []
+    },
+    {
+      "id": "approvals",
+      "label": "Review and decide authorized human approval requests",
+      "source": "company-console",
+      "gpuixSurface": "approvals",
+      "status": "must-port",
+      "evidence": []
+    },
+    {
+      "id": "evidence-receipts",
+      "label": "Inspect evidence, tool receipts, and replayable run history",
+      "source": "company-console+raw-gpui",
+      "gpuixSurface": "evidence",
+      "status": "must-port",
+      "evidence": []
+    },
+    {
+      "id": "memory",
+      "label": "Find and inspect governed company memory with provenance",
+      "source": "company-console",
+      "gpuixSurface": "memory",
+      "status": "must-port",
+      "evidence": []
+    },
+    {
+      "id": "recovery",
+      "label": "Recover every product-visible blocked state without a terminal",
+      "source": "new",
+      "gpuixSurface": "recovery",
+      "status": "must-port",
+      "evidence": []
+    },
+    {
+      "id": "update-uninstall",
+      "label": "Upgrade, roll back a failed update, and uninstall",
+      "source": "raw-gpui",
+      "gpuixSurface": "settings/lifecycle",
+      "status": "must-port",
+      "evidence": []
+    },
+    {
+      "id": "organization-modeling",
+      "label": "Advanced semantic, role, metric, and policy administration",
+      "source": "company-console",
+      "gpuixSurface": null,
+      "status": "preview",
+      "evidence": []
+    },
+    {
+      "id": "repository-worktrees",
+      "label": "Repository, branch, worktree, and checkout management",
+      "source": "raw-gpui",
+      "gpuixSurface": null,
+      "status": "preview",
+      "evidence": []
+    },
+    {
+      "id": "terminal",
+      "label": "Embedded terminal and direct shell control",
+      "source": "raw-gpui",
+      "gpuixSurface": null,
+      "status": "developer-only",
+      "evidence": []
+    },
+    {
+      "id": "harness-debugging",
+      "label": "Direct harness/model switching and debug inspectors",
+      "source": "company-console+raw-gpui",
+      "gpuixSurface": null,
+      "status": "developer-only",
+      "evidence": []
+    }
+  ]
+}

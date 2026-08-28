@@ -6,9 +6,10 @@ This document labels the **supported product spine** vs legacy/research surfaces
 
 | Layer | Path |
 |-------|------|
+| Customer desktop | `external/company-os-desktop/apps/gpuix/` (GPUiX; release program in progress) |
 | HTTP API | `src/bin/hsm_console.rs` → `src/company_os/` |
 | Database | `migrations/` (Postgres via `HSM_COMPANY_OS_DATABASE_URL`) |
-| Operator UI | `web/company-console/` |
+| Internal/admin web UI | `web/company-console/` |
 | One-command up | `bash scripts/company-os-up.sh` |
 | Sacred loop tests | `bash scripts/company-os-sacred-loops.sh` |
 | Eval → runtime promotion | `scripts/meta-harness/company_os_promote_runtime_policy.py` |
@@ -33,6 +34,14 @@ This document labels the **supported product spine** vs legacy/research surfaces
 | `HSM_COMPANY_OS_HARNESS_POLICY_PATH` file policy | **Fallback only** — agent-chat prefers `runtime_policy_versions` via `/runtime-policy/active`; file path for local/dev when DB policy is unset |
 | Eval harness refiner steps marked “not implemented” | Research — `docs/company-os/continual-harness-implementation-plan.md` |
 | Binary upload in company-console | Not implemented — `AgentWorkspacePanel.tsx` |
+| `web/company-console-desktop/` | Non-canonical Electron development shell; never a customer fallback |
+| `external/company-os-desktop/crates/ui/` | Raw-GPUI migration donor; retire after GPUiX parity |
+
+The desktop decision and fail-closed release inventory live in
+[ADR 0001](adr/0001-canonical-self-serve-desktop.md) and
+[`supported-capabilities.json`](supported-capabilities.json). A capability is
+not release-supported merely because it exists in the web Console or old
+raw-GPUI shell.
 
 ## Operator checklist
 
