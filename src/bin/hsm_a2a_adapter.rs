@@ -1,3 +1,12 @@
+//! DEPRECATED (hsm-a2a-adapter-decision-o8vq, 2026-08-27): retired in place.
+//!
+//! No production caller mounts this sidecar; its delegation and messaging
+//! roles are owned by the governed substrate (`subagent_delegation`,
+//! `agent_channel`). Do not bind new work to it. Deletion of the bin target
+//! and schemas is operator-ratified after one quiet cycle — see
+//! claudedocs/A2A_ADAPTER_DECISION.md. `hsm_transcript_indexer` reads only
+//! this adapter's historical output files and is unaffected.
+
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
