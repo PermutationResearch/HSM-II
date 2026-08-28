@@ -1,4 +1,4 @@
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::company_os::http_worker::ExecuteTaskRow;
@@ -7,6 +7,55 @@ pub(super) struct AutoDispatchClaim {
     pub(super) run_id: Uuid,
     pub(super) actor: String,
     pub(super) task: ExecuteTaskRow,
+}
+
+/// Actor recorded on refusals observed before a checkout identity resolves.
+const SCHEDULER_ACTOR: &str = "auto-dispatch-scheduler";
+
+/// Terminally refuse this claim attempt, receipting the reason into
+/// `governance_events` (hsm-refusal-receipts-g3ki: no silent zeros). The
+/// receipt is evidence, never control flow — a failed write is logged and the
+/// refusal still stands, so this consumes the transaction and cannot error.
+async fn refuse(
+    mut tx: Transaction<'_, Postgres>,
+    company_id: Uuid,
+    task_id: Uuid,
+    actor: &str,
+    reason: &str,
+    detail: serde_json::Value,
+) -> Option<AutoDispatchClaim> {
+    // Detail fields stay top-level in the payload — established by the
+    // pre-existing capability-refusal event shape that tests and dashboards
+    // already read.
+    let mut payload = match detail {
+        serde_json::Value::Object(map) => map,
+        other => serde_json::Map::from_iter([("detail".to_string(), other)]),
+    };
+    payload.insert("reason".to_string(), serde_json::json!(reason));
+    payload.insert("source".to_string(), serde_json::json!("auto_dispatch"));
+    let write = sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES($1,$2,'task_auto_dispatch_refused','task',$3,$4,'warning','system')"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(task_id.to_string())
+    .bind(sqlx::types::Json(serde_json::Value::Object(payload)))
+    .execute(&mut *tx)
+    .await;
+    match write {
+        Ok(_) => {
+            if let Err(error) = tx.commit().await {
+                tracing::warn!(%task_id, reason, %error, "auto-dispatch refusal receipt commit failed");
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%task_id, reason, %error, "auto-dispatch refusal receipt write failed");
+            let _ = tx.rollback().await;
+        }
+    }
+    None
 }
 
 /// Atomically claim one scheduler task and return the exact execution snapshot
@@ -23,7 +72,15 @@ pub(super) async fn claim_auto_dispatch(
     )
     .await?
     {
-        return Ok(None);
+        return Ok(refuse(
+            tx,
+            company_id,
+            task_id,
+            SCHEDULER_ACTOR,
+            "admission_scope_lock_unavailable",
+            serde_json::json!({}),
+        )
+        .await);
     }
     let Some(requested_agent) = sqlx::query_scalar::<_, Option<String>>(
         r#"SELECT COALESCE(
@@ -38,26 +95,48 @@ pub(super) async fn claim_auto_dispatch(
     .fetch_optional(&mut *tx)
     .await?
     .flatten() else {
-        return Ok(None);
+        return Ok(refuse(
+            tx,
+            company_id,
+            task_id,
+            SCHEDULER_ACTOR,
+            "checkout_identity_missing",
+            serde_json::json!({}),
+        )
+        .await);
     };
-    if crate::company_os::task_admission::check_checkout_admission_tx(
+    if let Err(refusal) = crate::company_os::task_admission::check_checkout_admission_tx(
         &mut tx,
         company_id,
         task_id,
         &requested_agent,
     )
     .await?
-    .is_err()
     {
-        return Ok(None);
+        return Ok(refuse(
+            tx,
+            company_id,
+            task_id,
+            &requested_agent,
+            refusal.code(),
+            serde_json::json!({"admission": format!("{refusal:?}")}),
+        )
+        .await);
     }
 
     if super::super::company_capacity::lock_company_capacity_tx(&mut tx, company_id, task_id)
         .await?
         .is_some_and(|capacity| !capacity.available())
     {
-        tx.commit().await?;
-        return Ok(None);
+        return Ok(refuse(
+            tx,
+            company_id,
+            task_id,
+            &requested_agent,
+            "company_capacity_unavailable",
+            serde_json::json!({}),
+        )
+        .await);
     }
 
     let task = sqlx::query_as::<_, ExecuteTaskRow>(
@@ -95,22 +174,15 @@ pub(super) async fn claim_auto_dispatch(
                 })
             })
             .collect::<Vec<_>>();
-        sqlx::query(
-            r#"INSERT INTO governance_events
-               (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
-               VALUES($1,$2,'task_auto_dispatch_refused','task',$3,$4,'warning','system')"#,
+        return Ok(refuse(
+            tx,
+            company_id,
+            task_id,
+            &requested_agent,
+            reason,
+            serde_json::json!({"unresolved_required_capabilities": unresolved}),
         )
-        .bind(company_id)
-        .bind(&requested_agent)
-        .bind(task_id.to_string())
-        .bind(sqlx::types::Json(serde_json::json!({
-            "reason": reason,
-            "unresolved_required_capabilities": unresolved,
-        })))
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        return Ok(None);
+        .await);
     }
 
     let sql = format!(
@@ -155,8 +227,48 @@ pub(super) async fn claim_auto_dispatch(
         .fetch_optional(&mut *tx)
         .await?;
     let Some(run_id) = run_id else {
-        tx.commit().await?;
-        return Ok(None);
+        // The atomic claim gate conflates four distinct refusals into "no
+        // row"; re-read the gate inputs so the receipt carries which one
+        // actually held. Best-effort: a failed read falls back to the
+        // undifferentiated code rather than blocking the refusal.
+        let diagnose = format!(
+            r#"SELECT t.state <> 'open',
+                      t.capability_refs @>
+                          '[{{"kind":"replanner","ref":"replan_proposal"}}]'::jsonb,
+                      EXISTS (
+                          SELECT 1 FROM agent_runs running
+                          WHERE running.company_id=t.company_id
+                            AND running.task_id=t.id
+                            AND running.status='running'
+                      ),
+                      NOT ({dependency_gate})
+               FROM tasks t WHERE t.id=$1 AND t.company_id=$2"#,
+            dependency_gate = crate::company_os::task_admission::FRONTIER_DEPENDENCY_GATE_SQL,
+        );
+        let observed: Option<(bool, bool, bool, bool)> = sqlx::query_as(&diagnose)
+            .bind(task_id)
+            .bind(company_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .unwrap_or(None);
+        let reason = match observed {
+            Some((true, _, _, _)) => "task_state_not_open",
+            Some((_, true, _, _)) => "replan_proposal_flagged",
+            Some((_, _, true, _)) => "concurrent_run_active",
+            Some((_, _, _, true)) => "dependency_gate_unsatisfied",
+            // The gate inputs all look satisfiable now: another claimer won
+            // the race between our read and the UPDATE, or the read failed.
+            _ => "claim_not_admitted",
+        };
+        return Ok(refuse(
+            tx,
+            company_id,
+            task_id,
+            &requested_agent,
+            reason,
+            serde_json::json!({}),
+        )
+        .await);
     };
     super::super::effective_guardrails::resolve_and_seal_existing_run_tx(
         &mut tx,

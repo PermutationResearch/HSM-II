@@ -1078,7 +1078,79 @@ async fn execute_registered_native_tool(
     Some(result.output)
 }
 
+/// A FORBIDDEN from the tool surface is a governance decision, not just an
+/// HTTP response: receipt it into `governance_events` with the tool identity
+/// the generic scope guard cannot see (hsm-refusal-receipts-g3ki).
+/// Fire-and-forget — the receipt never blocks the refusal.
+async fn record_tool_admission_refusal(
+    st: &ConsoleState,
+    company_id: Uuid,
+    actor: &str,
+    subject_type: &str,
+    subject_id: &str,
+    status: StatusCode,
+    body: &Value,
+) {
+    let Some(pool) = st.company_db.as_ref() else {
+        return;
+    };
+    let reason = body
+        .get("code")
+        .or_else(|| body.get("error"))
+        .and_then(Value::as_str)
+        .unwrap_or("refused");
+    let write = sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES($1,$2,'tool_admission_refused',$3,$4,$5,'warning','system')"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(subject_type)
+    .bind(subject_id)
+    .bind(SqlxJson(json!({
+        "reason": reason,
+        "scope": super::work_package_governance::SCOPE_TOOLS,
+        "http_status": status.as_u16(),
+        "detail": body,
+    })))
+    .execute(pool)
+    .await;
+    if let Err(error) = write {
+        tracing::warn!(%company_id, subject_id, %error, "tool admission refusal receipt append failed");
+    }
+}
+
+/// Refusal-receipt boundary for tool execution: every FORBIDDEN — the scope
+/// guard, the delegation recheck, or a deeper approval gate — lands one
+/// reason-coded governance event carrying the tool key.
 async fn call_tool(
+    State(st): State<ConsoleState>,
+    Path((company_id, tool_key)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<CallBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let actor = admission.actor.clone();
+    let subject = sanitize_tool_key(&tool_key);
+    let result = call_tool_inner(
+        State(st.clone()),
+        Path((company_id, tool_key)),
+        headers,
+        Extension(admission),
+        Json(body),
+    )
+    .await;
+    if let Err((status, Json(refusal))) = &result {
+        if *status == StatusCode::FORBIDDEN {
+            record_tool_admission_refusal(&st, company_id, &actor, "tool", &subject, *status, refusal)
+                .await;
+        }
+    }
+    result
+}
+
+async fn call_tool_inner(
     State(st): State<ConsoleState>,
     Path((company_id, tool_key)): Path<(Uuid, String)>,
     headers: HeaderMap,
@@ -1387,7 +1459,43 @@ struct ResumeBody {
     resume_token: String,
 }
 
+/// Refusal-receipt boundary, same discipline as [`call_tool`]: a FORBIDDEN
+/// from the resume gates (scope guard, actor mismatch, owner/admin approval
+/// gate) is receipted with the execution as subject.
 async fn resume_execution(
+    State(st): State<ConsoleState>,
+    Path((company_id, execution_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<ResumeBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let actor = admission.actor.clone();
+    let result = resume_execution_inner(
+        State(st.clone()),
+        Path((company_id, execution_id)),
+        headers,
+        Extension(admission),
+        Json(body),
+    )
+    .await;
+    if let Err((status, Json(refusal))) = &result {
+        if *status == StatusCode::FORBIDDEN {
+            record_tool_admission_refusal(
+                &st,
+                company_id,
+                &actor,
+                "tool_execution",
+                &execution_id.to_string(),
+                *status,
+                refusal,
+            )
+            .await;
+        }
+    }
+    result
+}
+
+async fn resume_execution_inner(
     State(st): State<ConsoleState>,
     Path((company_id, execution_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,

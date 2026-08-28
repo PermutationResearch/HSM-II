@@ -209,6 +209,36 @@ If builds still fail, run Cargo with full permissions or install `pkgconf` and `
 brew install pkgconf zstd
 ```
 
+## Refusal Receipts (no silent zeros)
+
+Any admission/dispatch/delegation/tool refusal must emit a reason-coded ledger
+event — `task_events` (`dispatch_refused`) when a task anchors it, otherwise
+`governance_events` (`task_auto_dispatch_refused`, `subagent_spawn_refused`,
+`subagent_execute_refused`, `tool_admission_refused`, `delegation_refused`,
+`authored_flywheel_claim_refused`, `negative_path_canary`). Origin:
+hsm-refusal-receipts-g3ki.
+
+Rules:
+
+- The receipt is evidence, never control flow: fire-and-forget, a failed
+  receipt write must not block (or error) the refusal itself.
+- Prefer a wrapper at the HTTP/choke boundary (see
+  `execute_worker_with_authority` → `record_dispatch_refusal`,
+  `post_spawn_subagent`, `call_tool`) over per-exit inserts — deep tx-scoped
+  refusals roll their tx back, so receipts written inside it vanish; write via
+  the pool after the tx is gone, or commit deliberately (see
+  `finish_claim_preparation`).
+- Reason codes are machine strings (`code` key first, `error` fallback);
+  reuse existing vocabularies (`TaskAdmissionRefusal::code()`) before minting
+  new ones.
+
+**Test pattern for every refusal site: assert the request was refused AND
+assert the refusal event exists** (see
+`dispatch_refusal_is_ledgered_as_task_event` in
+`src/company_os/http_worker/tests.rs`). Deny-path canaries
+(`control_liveness.rs`) assert against these receipts on a schedule — a
+refusal site without a receipt is invisible to them.
+
 ## Execution Discipline
 
 Use these defaults for Company OS engineering work.

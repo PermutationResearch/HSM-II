@@ -1694,6 +1694,10 @@ async fn action_status(
         "kind": payload.get("kind").cloned().unwrap_or(Value::Null),
         "tool_name": payload.get("tool_name").cloned().unwrap_or(Value::Null),
         "command_digest": payload.get("command_digest").cloned().unwrap_or(Value::Null),
+        // A denial that opened a doorbell keeps its linkage on read-back: a
+        // caller polling status after the fact must see the same
+        // approval_request_id the synchronous refusal carried.
+        "approval_request_id": payload.get("approval_request_id").cloned().unwrap_or(Value::Null),
     })))
 }
 

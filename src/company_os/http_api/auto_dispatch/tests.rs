@@ -877,3 +877,57 @@ async fn dispatch_serializes_with_a_concurrent_company_capacity_writer(pool: PgP
         "dispatch must observe the committed occupied slot"
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn refused_claim_ledgers_a_reason_coded_event(pool: PgPool) {
+    let (company_id, task_id) = seed_scheduler_task(&pool, "dispatch-refusal-receipt").await;
+    sqlx::query("UPDATE tasks SET state='in_progress' WHERE id=$1 AND company_id=$2")
+        .bind(task_id)
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let claim = claim_auto_dispatch(&pool, task_id, company_id).await.unwrap();
+    assert!(claim.is_none());
+    let payload: serde_json::Value = sqlx::query_scalar(
+        r#"SELECT payload FROM governance_events
+           WHERE company_id=$1 AND subject_id=$2::text
+             AND action='task_auto_dispatch_refused'
+           ORDER BY created_at DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("a refused claim must ledger its reason, never a silent None");
+    assert_eq!(payload["reason"], "task_state_not_open");
+    assert_eq!(payload["source"], "auto_dispatch");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn concurrent_run_refusal_is_reason_coded(pool: PgPool) {
+    let (company_id, task_id) = seed_scheduler_task(&pool, "dispatch-refusal-running").await;
+    sqlx::query(
+        "INSERT INTO agent_runs(company_id,task_id,external_system,status) \
+         VALUES($1,$2,'hsm_auto','running')",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let claim = claim_auto_dispatch(&pool, task_id, company_id).await.unwrap();
+    assert!(claim.is_none());
+    let payload: serde_json::Value = sqlx::query_scalar(
+        r#"SELECT payload FROM governance_events
+           WHERE company_id=$1 AND subject_id=$2::text
+             AND action='task_auto_dispatch_refused'
+           ORDER BY created_at DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("a refused claim must ledger its reason, never a silent None");
+    assert_eq!(payload["reason"], "running_execution");
+}

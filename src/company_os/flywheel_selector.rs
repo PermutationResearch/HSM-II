@@ -1835,12 +1835,15 @@ async fn finish_claim_preparation(
             Ok(prepared_claim_response(outcome))
         }
         Err(error) => {
+            // Forbidden refusals also carry a receipt now
+            // (hsm-refusal-receipts-g3ki) and are raised strictly before any
+            // outbox mutation, so committing persists only the receipt.
             let has_refusal_receipt = matches!(
                 error,
                 super::claim_preparation::ClaimPreparationError::Conflict {
                     reason: Some(_),
                     ..
-                }
+                } | super::claim_preparation::ClaimPreparationError::Forbidden(_)
             );
             if has_refusal_receipt {
                 tx.commit().await.map_err(|commit_error| {

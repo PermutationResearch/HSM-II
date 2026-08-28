@@ -184,11 +184,14 @@ fn agent_skills(capabilities: Option<&str>, adapter_config: &Value) -> BTreeSet<
     normalized(capabilities.chain(adapter_skills))
 }
 
-async fn persist_refusal(
+/// Append the reason-coded refusal receipt. Every claim refusal must land
+/// here regardless of which error shape it surfaces as
+/// (hsm-refusal-receipts-g3ki: no silent zeros).
+async fn append_refusal_event_tx(
     tx: &mut Transaction<'_, Postgres>,
     request: &ClaimPreparationRequest<'_>,
     reason: &str,
-) -> Result<ClaimPreparationError, ClaimPreparationError> {
+) -> Result<(), ClaimPreparationError> {
     let request_hash = preparation_request_hash(request);
     let (subject_type, subject_id) = request
         .selection_decision_id
@@ -214,6 +217,15 @@ async fn persist_refusal(
     .execute(&mut **tx)
     .await
     .map_err(ClaimPreparationError::internal)?;
+    Ok(())
+}
+
+async fn persist_refusal(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &ClaimPreparationRequest<'_>,
+    reason: &str,
+) -> Result<ClaimPreparationError, ClaimPreparationError> {
+    append_refusal_event_tx(tx, request, reason).await?;
     Ok(ClaimPreparationError::Conflict {
         message: "flywheel claim refused",
         reason: Some(reason.to_string()),
@@ -446,6 +458,7 @@ pub(crate) async fn prepare_claim_tx(
             ));
         }
         if !exact_active_agent_token_tx(tx, &eligibility_request).await? {
+            append_refusal_event_tx(tx, &request, "principal_token_inactive").await?;
             return Err(ClaimPreparationError::Forbidden(
                 "claim preparation requires an active company-agent principal token",
             ));
@@ -515,6 +528,7 @@ pub(crate) async fn prepare_claim_tx(
     // Re-attest wall-clock-bounded authority after every admission wait and
     // gate, immediately before the external-effect intent is created.
     if !exact_active_agent_token_tx(tx, &eligibility_request).await? {
+        append_refusal_event_tx(tx, &request, "principal_token_inactive").await?;
         return Err(ClaimPreparationError::Forbidden(
             "claim preparation requires an active company-agent principal token",
         ));
@@ -523,9 +537,7 @@ pub(crate) async fn prepare_claim_tx(
         .not_after
         .is_some_and(|not_after| Utc::now() >= not_after)
     {
-        return Err(ClaimPreparationError::eligibility_refusal(
-            "claim_offer_expired",
-        ));
+        return Err(persist_refusal(tx, &request, "claim_offer_expired").await?);
     }
 
     let (operation, created) = super::bead_outbox::prepare_claim_tx(

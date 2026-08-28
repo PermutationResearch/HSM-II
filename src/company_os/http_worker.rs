@@ -3305,6 +3305,50 @@ async fn record_dispatch_refusal(
         }),
     )
     .await;
+    super::control_liveness::stamp_fire_and_forget(
+        pool,
+        company_id,
+        super::control_liveness::CONTROL_DISPATCH_REFUSAL_RECEIPT,
+    )
+    .await;
+}
+
+/// Governance twin of [`record_dispatch_refusal`] for 4xx refusals that have
+/// no task to anchor a task event on (hsm-refusal-receipts-g3ki: no silent
+/// zeros). Fire-and-forget: the receipt is evidence, never control flow.
+async fn record_governance_refusal(
+    st: &ConsoleState,
+    company_id: Uuid,
+    actor: &str,
+    action: &str,
+    subject_type: &str,
+    subject_id: String,
+    status: StatusCode,
+    body: &Value,
+) {
+    let Some(pool) = st.company_db.as_ref() else {
+        return;
+    };
+    let result = sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES($1,$2,$3,$4,$5,$6,'warning','system')"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(action)
+    .bind(subject_type)
+    .bind(&subject_id)
+    .bind(sqlx::types::Json(json!({
+        "reason": dispatch_refusal_reason(body),
+        "http_status": status.as_u16(),
+        "detail": body,
+    })))
+    .execute(pool)
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(%company_id, action, %error, "governance refusal receipt append failed");
+    }
 }
 
 async fn execute_worker_inner_for_surface_timed(
@@ -6403,7 +6447,44 @@ struct SpawnSubagentBody {
     confirm: bool,
 }
 
+/// Refusal-receipt boundary: every 4xx refusal of a spawn request — from the
+/// shallow shape checks to the deep tx-scoped delegation denials wrapped as
+/// `subagent_spawn_refused` — lands one reason-coded governance event.
 async fn post_spawn_subagent(
+    State(st): State<ConsoleState>,
+    Path((company_id, parent_run_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<SpawnSubagentBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let actor = admission.actor.clone();
+    let result = post_spawn_subagent_inner(
+        State(st.clone()),
+        Path((company_id, parent_run_id)),
+        headers,
+        Extension(admission),
+        Json(body),
+    )
+    .await;
+    if let Err((status, Json(body))) = &result {
+        if status.is_client_error() {
+            record_governance_refusal(
+                &st,
+                company_id,
+                &actor,
+                "subagent_spawn_refused",
+                "agent_run",
+                parent_run_id.to_string(),
+                *status,
+                body,
+            )
+            .await;
+        }
+    }
+    result
+}
+
+async fn post_spawn_subagent_inner(
     State(st): State<ConsoleState>,
     Path((company_id, parent_run_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
@@ -6620,7 +6701,42 @@ async fn post_spawn_subagent(
     })))
 }
 
+/// Refusal-receipt boundary, same discipline as [`post_spawn_subagent`].
 async fn post_execute_subagent_spawn(
+    State(st): State<ConsoleState>,
+    Path((company_id, spawn_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<ExecuteTaskWorkerBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let actor = admission.actor.clone();
+    let result = post_execute_subagent_spawn_inner(
+        State(st.clone()),
+        Path((company_id, spawn_id)),
+        headers,
+        Extension(admission),
+        Json(body),
+    )
+    .await;
+    if let Err((status, Json(body))) = &result {
+        if status.is_client_error() {
+            record_governance_refusal(
+                &st,
+                company_id,
+                &actor,
+                "subagent_execute_refused",
+                "subagent_spawn",
+                spawn_id.to_string(),
+                *status,
+                body,
+            )
+            .await;
+        }
+    }
+    result
+}
+
+async fn post_execute_subagent_spawn_inner(
     State(st): State<ConsoleState>,
     Path((company_id, spawn_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,

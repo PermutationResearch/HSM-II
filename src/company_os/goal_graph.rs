@@ -176,9 +176,12 @@ async fn goal_graph_mutation_guard_tx(
         if !is_admin {
             return Err((
                 StatusCode::FORBIDDEN,
-                Json(
-                    json!({"error":"company_os:tasks delegation required for plan materialization"}),
-                ),
+                Json(json!({
+                    "error":"company_os:tasks delegation required for plan materialization",
+                    "code":"delegation_required",
+                    "scope": SCOPE_TASKS,
+                    "actor": actor,
+                })),
             ));
         }
     }
@@ -241,7 +244,39 @@ async fn materialize_plan(
         .map_err(|e| db_err("goal_graph.materialize.begin", e))?;
     let claimed = body.actor.as_deref().unwrap_or("").trim();
     let (actor, governance) =
-        goal_graph_mutation_guard_tx(&mut tx, company_id, &headers, claimed).await?;
+        match goal_graph_mutation_guard_tx(&mut tx, company_id, &headers, claimed).await {
+            Ok(admitted) => admitted,
+            Err((status, Json(refusal))) => {
+                // The guard's tx rolls back with this error, so the receipt
+                // must go through the pool (hsm-refusal-receipts-g3ki). Only
+                // the identified-principal delegation denial is receipted;
+                // anonymous transport failures are noise, not governance
+                // decisions.
+                if status == StatusCode::FORBIDDEN {
+                    drop(tx);
+                    let denied_actor = refusal["actor"].as_str().unwrap_or("unknown");
+                    let write = sqlx::query(
+                        r#"INSERT INTO governance_events
+                           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                           VALUES($1,$2,'delegation_refused','goal_graph','plan_materialization',$3,'warning','system')"#,
+                    )
+                    .bind(company_id)
+                    .bind(denied_actor)
+                    .bind(sqlx::types::Json(json!({
+                        "reason": refusal["code"].as_str().unwrap_or("delegation_required"),
+                        "scope": refusal["scope"],
+                        "http_status": status.as_u16(),
+                        "detail": refusal,
+                    })))
+                    .execute(pool)
+                    .await;
+                    if let Err(error) = write {
+                        tracing::warn!(%company_id, %error, "delegation refusal receipt append failed");
+                    }
+                }
+                return Err((status, Json(refusal)));
+            }
+        };
 
     let goal_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO goals (company_id, title, description, status)
