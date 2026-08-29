@@ -704,6 +704,25 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/quality-ratchet", SCOPE_VALIDATION),
     MutationScopeRule::contains("/work-packages/signing-keys", SCOPE_SIGNING_KEYS),
     MutationScopeRule::contains("/runs/", SCOPE_TASKS),
+    // Same reasoning, second batch: nine more routes reached SCOPE_ANY through the
+    // absence of any rule, which lets a principal scoped to anything at all reach
+    // them. Each scope below is the one the handler ALREADY revalidates in its own
+    // transaction, so this narrows the central guard to agree with the handler
+    // rather than inventing a new lane:
+    //   gateway inbound            -> SCOPE_TASKS  (revalidate_mutation_admission_tx)
+    //   gateway outbox/claim/…     -> SCOPE_TOOLS  (revalidate_mutation_admission_tx)
+    //   native-action decision     -> SCOPE_TASKS  (revalidate_mutation_admission_tx)
+    // The remaining two have no scope of their own to copy. `/cli-auth/` mints and
+    // revokes principal tokens, so it shares the lane of the principal-token route
+    // above; both are specialised/bootstrap lanes that never open a guard
+    // transaction, and the rule states the lane the way that one does. The operator
+    // canary drives governance deny-paths and appends `governance_events` receipts
+    // for the controls it exercised, which is the policy lane too.
+    MutationScopeRule::contains("/gateway/inbound", SCOPE_TASKS),
+    MutationScopeRule::contains("/gateway/outbox", SCOPE_TOOLS),
+    MutationScopeRule::contains("/native-action-approvals", SCOPE_TASKS),
+    MutationScopeRule::contains("/cli-auth/", SCOPE_POLICY),
+    MutationScopeRule::contains("/operator/canary", SCOPE_POLICY),
     MutationScopeRule::company_root(SCOPE_ANY),
 ];
 
@@ -1437,6 +1456,41 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
         "POST",
         "/api/company/companies/*/memory/*/promote-to-canonical",
     ),
+    // The route families below all shipped with handler-owned admission already
+    // written — each opens its own transaction, takes `lock_mutation_authority_tx`
+    // on it, revalidates the admission on it, and commits its DML there — but
+    // were never added to this list. That combination is not a weakening, it is a
+    // SELF-DEADLOCK: the central guard still held the same company advisory lock
+    // in its own transaction across `next.run`, so the handler's request for it
+    // could only be granted after the handler returned. Registering them is what
+    // makes the admission these handlers already perform reachable.
+    //
+    // Adaptation adoption verbs: one SCOPE_VALIDATION transaction apiece, locked
+    // and revalidated before the adoption row and its receipt.
+    MutationRoutePattern::template("/api/company/companies/*/dsh-adaptations/*/prepare"),
+    MutationRoutePattern::template("/api/company/companies/*/dsh-adaptations/*/validate"),
+    MutationRoutePattern::template("/api/company/companies/*/dsh-adaptations/*/promote"),
+    MutationRoutePattern::template("/api/company/companies/*/dsh-adaptations/*/disable"),
+    // Extension lifecycle transitions lock SCOPE_POLICY, revalidate through
+    // `require_governed_principal_tx`, and take the target version `FOR UPDATE`
+    // under the generation-epoch fence in that same transaction.
+    MutationRoutePattern::template("/api/company/companies/*/extensions/*/lifecycle"),
+    // The presence gateway: inbound locks and revalidates SCOPE_TASKS, the outbox
+    // verbs SCOPE_TOOLS, each with its idempotency key, state transition and
+    // receipt on that one transaction.
+    MutationRoutePattern::template("/api/company/companies/*/gateway/inbound"),
+    MutationRoutePattern::template("/api/company/companies/*/gateway/outbox"),
+    MutationRoutePattern::template("/api/company/companies/*/gateway/outbox/*/claim"),
+    MutationRoutePattern::template("/api/company/companies/*/gateway/outbox/*/complete"),
+    // Host model handoff binds a run to a host-provided model under the canonical
+    // SCOPE_TASKS lock and revalidation before recording the binding.
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/host-model-binding"),
+    // The denied-native-action doorbell decision: SCOPE_TASKS lock and
+    // revalidation, then the immutable decision receipt, in one transaction.
+    MutationRoutePattern::template("/api/company/companies/*/native-action-approvals/*/decision"),
+    // The provider-neutral runtime_event.v2 append: SCOPE_TASKS lock and
+    // revalidation ahead of the validated envelope insert.
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/execution-events/v2"),
 ];
 
 /// Deliberately a separate match kind from [`MutationScopeRule`]. Scope rules are intentionally
@@ -1578,12 +1632,35 @@ const NON_MUTATING_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // company authority lock across it would serialize every mutation in the
     // company behind a liveness ping.
     MutationRoutePattern::template("/api/company/companies/*/beads/outbox/heartbeat"),
-    // The four below are not classified as non-mutating, so each declares an explicit
+    // Two more POSTs that only compute. Canonical Company Skill validation takes no
+    // State at all and never reaches the database; extension negotiation reads the
+    // registered manifest and matches it against the requested capabilities. Both
+    // carry `read_only_operation`, so any DML appearing in either fails the gate.
+    MutationRoutePattern::template("/api/company/companies/*/company-skills/validate"),
+    MutationRoutePattern::template("/api/company/companies/*/extensions/*/negotiate"),
+    // The seven below are not classified as non-mutating, so each declares an explicit
     // `guard_release` argument in the classification document for why the central lock serializes
     // nothing it does. The inventory pins every one of those arguments to a string in the
     // handler body.
     MutationRoutePattern::exact("/api/company/onboarding/contracts/validate"),
     MutationRoutePattern::exact("/api/company/onboarding/draft"),
+    // The tenant extension lifecycle transport issues no SQL of its own; every
+    // durable write belongs to the governed extension host it dispatches to, and
+    // holding the company lock across an extension invocation is the same
+    // pool-starvation shape as the RLM bridge below.
+    MutationRoutePattern::template("/api/company/companies/*/extensions/lifecycle"),
+    // The operator canary's only durable effects are append-only: one receipt per
+    // canary and a monotonic heartbeat stamp, neither a read-modify-write the
+    // company lock orders.
+    MutationRoutePattern::template("/api/company/companies/*/operator/canary"),
+    // The Passport import-review verbs are pre-company session writes, but unlike
+    // their siblings this path shape is NOT in `specialized_or_bootstrap_mutation`,
+    // so the guard does open a transaction for them and would hold it across the
+    // handler. There is no tenant object for that company lock to order here — the
+    // session row is fenced by its own optimistic version in the same transaction
+    // as its hash-chained receipt — so release it and let the version fence do the
+    // ordering, exactly as `/api/company/onboarding/draft` above does.
+    MutationRoutePattern::template("/api/company/passports/*/import-review"),
     MutationRoutePattern::template("/api/company/companies/*/tasks/*/rlm-tools/tools/call"),
     MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/rewind-points/*/restore"),
 ];
