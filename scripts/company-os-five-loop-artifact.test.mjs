@@ -1,7 +1,56 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { validateFiveLoopArtifact } from "../services/company-os-mcp-server/scripts/five-loop-artifact.mjs";
+import {
+  modelAuthorityFromActiveResponse,
+  validateFiveLoopArtifact,
+} from "../services/company-os-mcp-server/scripts/five-loop-artifact.mjs";
+
+test("a force-adopted lane is read from the real /models/active shape", () => {
+  // This is the shape the endpoint actually returns, verbatim from a live
+  // force-adopted proof tenant on 2026-08-29. The first implementation read
+  // active_model as an object, which produced model_id null and forced false —
+  // a force-adopted lane that would have looked merely unreadable.
+  const authority = modelAuthorityFromActiveResponse({
+    active_model: "openrouter/free",
+    adopted_by: "operator",
+    forced: true,
+  });
+  assert.equal(authority.model_id, "openrouter/free");
+  assert.equal(authority.forced, true);
+  assert.equal(authority.adopted_by, "operator");
+});
+
+test("a cleanly adopted lane reports forced false without inventing a model", () => {
+  const authority = modelAuthorityFromActiveResponse({
+    active_model: "qwen2.5:1.5b",
+    adopted_by: "parity-gate",
+    forced: false,
+    parity_verdict_id: "33333333-3333-3333-3333-333333333333",
+  });
+  assert.equal(authority.model_id, "qwen2.5:1.5b");
+  assert.equal(authority.forced, false);
+  assert.equal(authority.parity_verdict_id, "33333333-3333-3333-3333-333333333333");
+});
+
+test("a nested active-model object is still understood", () => {
+  const authority = modelAuthorityFromActiveResponse({
+    active_model: { model_id: "openrouter/free", forced: true },
+  });
+  assert.equal(authority.model_id, "openrouter/free");
+  assert.equal(authority.forced, true);
+});
+
+test("an absent active model yields no model id and is therefore unacceptable", () => {
+  for (const input of [null, undefined, {}, { active_model: null }]) {
+    const authority = modelAuthorityFromActiveResponse(input);
+    assert.equal(authority.model_id, null);
+    assert.equal(authority.forced, false);
+    const artifact = completeArtifact();
+    artifact.model_authority = authority;
+    assert.equal(validateFiveLoopArtifact(artifact).ok, false);
+  }
+});
 
 function completeArtifact() {
   return {

@@ -22,6 +22,30 @@ function phase(failures, value, name) {
   return value;
 }
 
+/**
+ * Map a GET /models/active response into the artifact's model_authority record.
+ *
+ * The endpoint returns the adopted model as a STRING with `forced` alongside it
+ * — `{active_model: "openrouter/free", adopted_by: "operator", forced: true}` —
+ * not as a nested object. Reading it as an object silently yields a null
+ * model_id and `forced: false`, which is precisely the "looks clean, was
+ * forced" artifact this record exists to prevent. Both shapes are handled so a
+ * future response change cannot quietly reintroduce that.
+ */
+export function modelAuthorityFromActiveResponse(active) {
+  const record = isObject(active) ? active : {};
+  const nested = isObject(record.active_model) ? record.active_model : null;
+  const modelId = typeof record.active_model === "string" && record.active_model.length > 0
+    ? record.active_model
+    : (nested?.model_id ?? null);
+  return {
+    model_id: modelId,
+    forced: record.forced === true || nested?.forced === true,
+    adopted_by: record.adopted_by ?? nested?.adopted_by ?? null,
+    parity_verdict_id: record.parity_verdict_id ?? nested?.parity_verdict_id ?? null,
+  };
+}
+
 export function validateFiveLoopArtifact(artifact) {
   const failures = [];
   if (!isObject(artifact)) {

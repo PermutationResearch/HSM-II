@@ -74,7 +74,10 @@ test("five-loop proof is MCP-driven, isolated, crash-capable, and evidence-compl
   // weaken the validator instead of recording the fact.
   assert.match(source, /evidence\.model_authority/);
   assert.match(source, /models\/active/);
-  assert.match(source, /forced: record\?\.forced === true/);
+  // The response shape is parsed by a single exported, unit-tested mapper
+  // rather than inline field access — reading active_model as an object is the
+  // mistake that made a force-adopted lane report forced=false.
+  assert.match(source, /modelAuthorityFromActiveResponse/);
 });
 
 test("five-loop preflight reports readiness without entering the proof", () => {

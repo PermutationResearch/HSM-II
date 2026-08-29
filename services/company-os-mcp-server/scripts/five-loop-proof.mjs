@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { validateFiveLoopArtifact } from "./five-loop-artifact.mjs";
+import { modelAuthorityFromActiveResponse, validateFiveLoopArtifact } from "./five-loop-artifact.mjs";
 
 const serviceRoot = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(serviceRoot, "../..");
@@ -620,13 +620,7 @@ async function run() {
     // the active-model record itself, not from what the harness believes it did.
     try {
       const active = await apiRequest("GET", `api/company/companies/${companyId}/models/active`);
-      const record = active?.active_model ?? null;
-      evidence.model_authority = {
-        model_id: record?.model_id ?? null,
-        forced: record?.forced === true,
-        adopted_at: record?.adopted_at ?? null,
-        parity_verdict_id: record?.parity_verdict_id ?? null,
-      };
+      evidence.model_authority = modelAuthorityFromActiveResponse(active);
     } catch (error) {
       // An unreadable active-model record must not pass as "adopted, not
       // forced". `forced: false` here is not a claim that it wasn't forced — it
