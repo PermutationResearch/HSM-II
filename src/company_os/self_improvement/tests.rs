@@ -2234,3 +2234,57 @@ async fn a_not_yet_evidenced_rejection_does_not_retire_its_rule(pool: PgPool) {
         "an unevidenced rejection must leave the rule available to try again"
     );
 }
+
+async fn exhaustion_events(pool: &PgPool, company_id: Uuid) -> i64 {
+    sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint FROM governance_events
+            WHERE company_id = $1 AND action = 'self_improvement_ladder_exhausted'"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .expect("count exhaustion events")
+}
+
+/// Exhausting the ladder is the loop's most actionable output, so it has to be
+/// queryable rather than a log line. The receipt is also load-bearing: without
+/// it the failure produces no proposal, stays un-proposed, and is therefore
+/// re-selected every cycle forever, burning a LIMIT slot that newer failures need.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_exhausted_failure_is_receipted_once_and_stops_consuming_cycles(pool: PgPool) {
+    let company_id = seed_company(&pool, "si-ladder-exhausted").await;
+    seed_failure(&pool, company_id, "tool_runtime").await;
+
+    generate_proposals(&pool, company_id, 10)
+        .await
+        .expect("cycle 1");
+    refute_latest_proposal(&pool, company_id, REJECT_KIND_HARD_BLOCKED).await;
+    generate_proposals(&pool, company_id, 10)
+        .await
+        .expect("cycle 2");
+    refute_latest_proposal(&pool, company_id, REJECT_KIND_HARD_BLOCKED).await;
+
+    assert_eq!(
+        generate_proposals(&pool, company_id, 10)
+            .await
+            .expect("cycle 3"),
+        0
+    );
+    assert_eq!(
+        exhaustion_events(&pool, company_id).await,
+        1,
+        "ladder exhaustion must leave a governance receipt"
+    );
+
+    assert_eq!(
+        generate_proposals(&pool, company_id, 10)
+            .await
+            .expect("cycle 4"),
+        0
+    );
+    assert_eq!(
+        exhaustion_events(&pool, company_id).await,
+        1,
+        "a parked failure was re-selected and re-receipted; it will do so every cycle"
+    );
+}

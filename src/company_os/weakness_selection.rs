@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 const PAPER_ID: &str = "arXiv:2301.12987v4";
-const TEMPLATE_LANGUAGE_VERSION: &str = "hsm.si.guardrail-language.v1";
+pub(crate) const TEMPLATE_LANGUAGE_VERSION: &str = "hsm.si.guardrail-language.v1";
 /// The degenerate rung of every class ladder. Never a model of the observed
 /// task, so the selector never picks it; named here so the rule text has one
 /// definition shared by the ladder filter and the candidate receipt.

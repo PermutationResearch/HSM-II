@@ -30,6 +30,8 @@ mod candidate_effect;
 mod candidate_effect_tests;
 mod failure_recording;
 #[cfg(test)]
+mod optimizer_tests;
+#[cfg(test)]
 mod weakness_tests;
 pub(crate) use failure_recording::record_published_feedback_failure_tx;
 pub use failure_recording::{record_failure_event, FailureInput};
@@ -287,11 +289,25 @@ async fn generate_proposals_tx(
                WHERE p.company_id = f.company_id AND p.failure_event_id = f.id
                  AND p.status NOT IN ('rejected', 'rolled_back')
              )
+             -- A failure whose rule ladder is exhausted produces no proposal, so
+             -- the NOT EXISTS above would re-select it every cycle forever and
+             -- starve newer failures of the LIMIT. Its exhaustion receipt is
+             -- keyed to the rule-language version, so bumping that version
+             -- brings every parked failure back for reconsideration.
+             AND NOT EXISTS (
+               SELECT 1 FROM governance_events g
+               WHERE g.company_id = f.company_id
+                 AND g.action = 'self_improvement_ladder_exhausted'
+                 AND g.subject_type = 'run_failure_event'
+                 AND g.subject_id = f.id::text
+                 AND g.payload->>'language_version' = $3
+             )
            ORDER BY f.created_at DESC
            LIMIT $2"#,
     )
     .bind(company_id)
     .bind(limit)
+    .bind(super::weakness_selection::TEMPLATE_LANGUAGE_VERSION)
     .fetch_all(&mut **tx)
     .await?;
     // LLM-backed proposal synthesis is unattended Company OS work.  Resolve
@@ -368,6 +384,14 @@ async fn generate_proposals_tx(
                             refuted_rules = refuted_rules.len(),
                             "no unrefuted rule remains for this failure class; proposing nothing"
                         );
+                        record_ladder_exhausted(
+                            tx,
+                            company_id,
+                            f.id,
+                            &f.failure_class,
+                            &refuted_rules,
+                        )
+                        .await?;
                         continue;
                     }
                 }
@@ -547,8 +571,15 @@ async fn load_prior_attempts(
                    ORDER BY created_at DESC
                    LIMIT 1
              ) s ON true
-             LEFT JOIN self_improvement_applies a
-                    ON a.proposal_id = p.id AND a.outcome = 'rolled_back'
+             -- Lateral, not a plain join: a proposal that was applied, rolled
+             -- back, re-applied and rolled back again has two matching rows,
+             -- which would duplicate it in the prompt and burn the LIMIT below.
+             LEFT JOIN LATERAL (
+                  SELECT evidence FROM self_improvement_applies
+                   WHERE proposal_id = p.id AND outcome = 'rolled_back'
+                   ORDER BY rolled_back_at DESC NULLS LAST, created_at DESC
+                   LIMIT 1
+             ) a ON true
             WHERE p.company_id = $1
               AND f.failure_class = $2
               AND p.status IN ('rejected', 'rolled_back')
@@ -583,6 +614,44 @@ async fn load_prior_attempts(
             },
         )
         .collect())
+}
+
+/// Record that a failure class has no rule left to try.
+///
+/// This is the loop's most actionable output — "this failure mode is beyond what
+/// a scaffolding patch can fix" — and a `tracing` line alone leaves it
+/// unqueryable by an operator. The row is also load-bearing: the failure query
+/// in [`generate_proposals_tx`] reads it back so an unactionable failure stops
+/// consuming a slot in every future cycle.
+///
+/// Keyed to the rule-language version rather than written once and forgotten:
+/// bumping `TEMPLATE_LANGUAGE_VERSION` (i.e. adding rungs to the ladder) brings
+/// every parked failure back for reconsideration. Enabling the optimizer does
+/// not, since that is process state rather than a change to the rule set.
+async fn record_ladder_exhausted(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    failure_event_id: Uuid,
+    failure_class: &str,
+    refuted_rules: &BTreeSet<String>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, 'self_improvement', 'self_improvement_ladder_exhausted',
+                   'run_failure_event', $2, $3, 'warn', 'system')"#,
+    )
+    .bind(company_id)
+    .bind(failure_event_id.to_string())
+    .bind(SqlxJson(json!({
+        "failure_class": failure_class,
+        "language_version": super::weakness_selection::TEMPLATE_LANGUAGE_VERSION,
+        "refuted_rules": refuted_rules.iter().cloned().collect::<Vec<String>>(),
+        "reason": "every rule in the built-in ladder has been tried and refuted for this failure class; a human needs to decide whether scaffolding can address it at all",
+    })))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Render the prior attempts for the proposer prompt, bounded by
@@ -683,6 +752,21 @@ async fn synthesize_patch(
     .await
     .ok()?;
     let text = resp.content;
+    parse_synthesized_patch(&text, failure_class, prior_attempts.len(), refuted_rules)
+}
+
+/// Parse and validate an optimizer response.
+///
+/// Split out from the provider call so the parts that actually decide what gets
+/// proposed — the no-action branch, the refuted-rule filter, the target-surface
+/// allowlist — are reachable in tests without a live model. Everything above
+/// this point is transport; everything here is policy.
+fn parse_synthesized_patch(
+    text: &str,
+    failure_class: &str,
+    prior_attempts_considered: usize,
+    refuted_rules: &BTreeSet<String>,
+) -> Option<SynthesizedPatch> {
     let start = text.find('{')?;
     let end = text.rfind('}')?;
     if end <= start {
@@ -738,7 +822,7 @@ async fn synthesize_patch(
             "rule": rule,
             "source": "llm",
             "failure_class": failure_class,
-            "prior_attempts_considered": prior_attempts.len(),
+            "prior_attempts_considered": prior_attempts_considered,
             "refuted_rules_excluded": refuted_rules.len(),
             "hypothesis_selection": super::weakness_selection::unscored_free_text_receipt(),
         }),
