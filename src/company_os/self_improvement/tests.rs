@@ -2131,3 +2131,106 @@ async fn lazy_seed_leaves_a_curated_pack_set_untouched(pool: PgPool) {
         "curated packs must survive untouched"
     );
 }
+
+/// Mark the newest live proposal as rejected, recording `reject_kind` the way
+/// the stage-1 gate does. This is what reopens the failure for a fresh proposal.
+async fn refute_latest_proposal(pool: &PgPool, company_id: Uuid, reject_kind: &str) -> String {
+    let (proposal_id, rule): (Uuid, String) = sqlx::query_as(
+        r#"SELECT id, proposed_patch->>'rule'
+             FROM self_improvement_proposals
+            WHERE company_id = $1 AND status = 'proposed'
+            ORDER BY created_at DESC
+            LIMIT 1"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .expect("a live proposal to refute");
+
+    sqlx::query(
+        r#"INSERT INTO si_eval_runs (company_id, proposal_id, stage, result, passed)
+           VALUES ($1, $2, 'statistical', jsonb_build_object('reject_kind', $3::text), false)"#,
+    )
+    .bind(company_id)
+    .bind(proposal_id)
+    .bind(reject_kind)
+    .execute(pool)
+    .await
+    .expect("record the stage-1 verdict");
+
+    sqlx::query("UPDATE self_improvement_proposals SET status = 'rejected' WHERE id = $1")
+        .bind(proposal_id)
+        .execute(pool)
+        .await
+        .expect("reject the proposal");
+
+    rule
+}
+
+/// A failure whose proposals were all refuted is re-enqueued by design. Both
+/// synthesis paths are pure functions of their inputs, so without the prior-
+/// attempt history the loop hands back the identical rule every cycle and the
+/// gate rejects it on identical grounds — forever.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_refuted_rule_is_never_re_proposed_for_the_same_failure_class(pool: PgPool) {
+    let company_id = seed_company(&pool, "si-ladder-refuted").await;
+    seed_failure(&pool, company_id, "tool_runtime").await;
+
+    let created = generate_proposals(&pool, company_id, 10)
+        .await
+        .expect("first cycle");
+    assert_eq!(created, 1, "first cycle must propose the top rung");
+    let first_rule = refute_latest_proposal(&pool, company_id, REJECT_KIND_HARD_BLOCKED).await;
+
+    let created = generate_proposals(&pool, company_id, 10)
+        .await
+        .expect("second cycle");
+    assert_eq!(created, 1, "the ladder still has a narrower rung");
+    let second_rule = refute_latest_proposal(&pool, company_id, REJECT_KIND_HARD_BLOCKED).await;
+    assert_ne!(
+        first_rule, second_rule,
+        "re-enqueued failure re-proposed the rule the gate already refuted"
+    );
+
+    let created = generate_proposals(&pool, company_id, 10)
+        .await
+        .expect("third cycle");
+    assert_eq!(
+        created, 0,
+        "with every rung refuted the loop must propose nothing, not a known-dead rule"
+    );
+}
+
+/// The recurrence gate rejects a patch when its class has not recurred enough to
+/// judge it. That is not evidence against the rule, so it must not retire it —
+/// otherwise every merely-new failure class is silenced after one cycle.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_not_yet_evidenced_rejection_does_not_retire_its_rule(pool: PgPool) {
+    let company_id = seed_company(&pool, "si-ladder-unevidenced").await;
+    seed_failure(&pool, company_id, "tool_runtime").await;
+
+    let created = generate_proposals(&pool, company_id, 10)
+        .await
+        .expect("first cycle");
+    assert_eq!(created, 1);
+    let first_rule = refute_latest_proposal(&pool, company_id, REJECT_KIND_NOT_YET_EVIDENCED).await;
+
+    let created = generate_proposals(&pool, company_id, 10)
+        .await
+        .expect("second cycle");
+    assert_eq!(created, 1);
+    let second_rule: String = sqlx::query_scalar(
+        r#"SELECT proposed_patch->>'rule' FROM self_improvement_proposals
+            WHERE company_id = $1 AND status = 'proposed'
+            ORDER BY created_at DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("second proposal");
+
+    assert_eq!(
+        first_rule, second_rule,
+        "an unevidenced rejection must leave the rule available to try again"
+    );
+}

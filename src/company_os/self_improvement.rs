@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use axum::{
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -309,25 +311,68 @@ async fn generate_proposals_tx(
         None => None,
     };
     let mut created = 0i64;
+    // Several re-enqueued failures usually share a class; load each class's
+    // losing history once per call rather than once per failure row.
+    let mut prior_by_class: BTreeMap<String, Vec<PriorAttempt>> = BTreeMap::new();
     for f in failures {
+        if !prior_by_class.contains_key(&f.failure_class) {
+            let loaded = load_prior_attempts(tx, company_id, &f.failure_class).await?;
+            prior_by_class.insert(f.failure_class.clone(), loaded);
+        }
+        let prior_attempts = &prior_by_class[&f.failure_class];
+        let refuted_rules: BTreeSet<String> = prior_attempts
+            .iter()
+            .filter(|attempt| attempt.refutes_rule())
+            .map(|attempt| attempt.rule.clone())
+            .collect();
+
         // Prefer a real optimizer-synthesized patch that reads the actual
         // failure evidence; fall back to the deterministic template. (The
         // evidence used to be discarded here — that was the "static rules table"
         // gap.) `source` records which path produced the patch.
-        let (target_surface, patch_kind, patch, source) =
-            match synthesize_patch(adopted_binding.as_ref(), &f.failure_class, &f.evidence).await {
-                Some((s, k, p)) => (s, k, p, "optimizer"),
-                None => {
-                    let selected =
-                        super::weakness_selection::select_proposal_template(&f.failure_class);
-                    (
+        let synthesized = synthesize_patch(
+            adopted_binding.as_ref(),
+            &f.failure_class,
+            &f.evidence,
+            prior_attempts,
+            &refuted_rules,
+        )
+        .await;
+        let (target_surface, patch_kind, patch, source) = match synthesized {
+            Some(SynthesizedPatch::Proposal(s, k, p)) => (s, k, p, "optimizer"),
+            // A deliberate no-action decision is materially different from an
+            // unavailable or malformed optimizer response. Falling through to
+            // the deterministic ladder here would discard the decision and
+            // re-propose one of the rules the optimizer was told was spent.
+            Some(SynthesizedPatch::NoAction) => continue,
+            None => {
+                match super::weakness_selection::select_proposal_template_excluding(
+                    &f.failure_class,
+                    &refuted_rules,
+                ) {
+                    Some(selected) => (
                         selected.target_surface.to_string(),
                         selected.patch_kind.to_string(),
                         selected.patch,
                         "weakest_valid_template",
-                    )
+                    ),
+                    // Both rungs of the built-in ladder are refuted for this
+                    // class. Proposing nothing is the honest outcome; the old
+                    // behaviour re-emitted the top rung and let the gate reject
+                    // it again on identical grounds, every cycle.
+                    None => {
+                        tracing::info!(
+                            target: "hsm.self_improvement",
+                            failure_class = %f.failure_class,
+                            failure_event_id = %f.id,
+                            refuted_rules = refuted_rules.len(),
+                            "no unrefuted rule remains for this failure class; proposing nothing"
+                        );
+                        continue;
+                    }
                 }
-            };
+            }
+        };
         let auto_eligible = matches!(
             target_surface.as_str(),
             "prompt_instruction" | "tool_description" | "skill_markdown"
@@ -385,6 +430,193 @@ async fn generate_proposals(
     Ok(generated)
 }
 
+/// Machine-readable discriminator for a stage-1 rejection, written into
+/// `si_eval_runs.result` beside the prose `reject_reason`.
+///
+/// The prose is for humans and drifts; these are what
+/// [`PriorAttempt::refutes_rule`] reads, so the classifier never parses English.
+const REJECT_KIND_HARD_BLOCKED: &str = "hard_blocked";
+const REJECT_KIND_MALFORMED_PATCH: &str = "malformed_patch";
+/// Not a refutation. The class had not recurred often enough in the 7-day window
+/// to judge the patch at all, so the same rule may well be right once evidence
+/// accumulates. Retiring a rule on this would silence proposals for every class
+/// that is merely new.
+const REJECT_KIND_NOT_YET_EVIDENCED: &str = "not_yet_evidenced";
+
+/// How many prior attempts to carry into a fresh proposal for the same class.
+const PRIOR_ATTEMPT_LIMIT: i64 = 8;
+/// Cap on the rendered prior-attempt block, so a long history cannot crowd the
+/// actual failure evidence out of the prompt.
+const PRIOR_ATTEMPT_PROMPT_BUDGET: usize = 1500;
+
+/// A valid optimizer response. `NoAction` must remain distinguishable from
+/// provider/parse failure, because only the latter permits the deterministic
+/// template fallback.
+enum SynthesizedPatch {
+    Proposal(String, String, Value),
+    NoAction,
+}
+
+/// A proposal for this failure class that the loop already tried and lost.
+///
+/// Every field here is written by the harness — the patch it proposed, the gate
+/// that rejected it, the effectiveness score that rolled it back. Feeding these
+/// forward is what stops [`generate_proposals_tx`] from re-deriving a patch it
+/// has already buried: both synthesis paths are pure functions of their inputs,
+/// so without this a re-enqueued failure produces the identical proposal every
+/// cycle, forever.
+#[derive(Debug, Clone)]
+struct PriorAttempt {
+    rule: String,
+    patch_kind: String,
+    status: String,
+    reject_kind: Option<String>,
+    reject_reason: Option<String>,
+    effectiveness_score: Option<f64>,
+}
+
+impl PriorAttempt {
+    /// Whether this attempt retires its rule from future proposals.
+    ///
+    /// A `rolled_back` proposal was applied and *measured* ineffective, and a
+    /// hard-blocked or malformed one can never pass the gate — both retire the
+    /// rule. A rejection for insufficient recurrence says nothing about the rule
+    /// and must not.
+    ///
+    /// Rows written before `reject_kind` existed carry `None` and are treated as
+    /// non-refuting: that degrades to the historical behaviour instead of
+    /// permanently suppressing a rule on evidence we cannot actually read.
+    fn refutes_rule(&self) -> bool {
+        match self.status.as_str() {
+            "rolled_back" => true,
+            "rejected" => matches!(
+                self.reject_kind.as_deref(),
+                Some(REJECT_KIND_HARD_BLOCKED | REJECT_KIND_MALFORMED_PATCH)
+            ),
+            _ => false,
+        }
+    }
+
+    /// One line of "what was tried and how it lost", for the proposer prompt.
+    fn outcome_line(&self) -> String {
+        match (self.status.as_str(), self.effectiveness_score) {
+            ("rolled_back", Some(score)) => {
+                format!("applied, then rolled back as ineffective (score {score:.2})")
+            }
+            ("rolled_back", None) => "applied, then rolled back as ineffective".to_string(),
+            _ => self
+                .reject_reason
+                .clone()
+                .unwrap_or_else(|| "rejected at the gate".to_string()),
+        }
+    }
+}
+
+/// Load the losing proposals for a failure **class**.
+///
+/// Keyed by class, not by `failure_event_id`, and that is the whole point. The
+/// dedupe index, the re-enqueue query and the proposal foreign key are all
+/// event-keyed, but what compounds across cycles is knowledge about a failure
+/// *mode*. Key this by event and a brand-new occurrence of a well-understood
+/// class re-learns everything from zero.
+async fn load_prior_attempts(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    failure_class: &str,
+) -> Result<Vec<PriorAttempt>, sqlx::Error> {
+    type Row = (
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<f64>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        r#"SELECT p.proposed_patch->>'rule',
+                  p.patch_kind,
+                  p.status,
+                  s.result->>'reject_kind',
+                  s.result->>'reject_reason',
+                  (a.evidence->>'effectiveness_score')::float8
+             FROM self_improvement_proposals p
+             JOIN run_failure_events f ON f.id = p.failure_event_id
+             LEFT JOIN LATERAL (
+                  SELECT result FROM si_eval_runs
+                   WHERE proposal_id = p.id AND stage = 'statistical'
+                   ORDER BY created_at DESC
+                   LIMIT 1
+             ) s ON true
+             LEFT JOIN self_improvement_applies a
+                    ON a.proposal_id = p.id AND a.outcome = 'rolled_back'
+            WHERE p.company_id = $1
+              AND f.failure_class = $2
+              AND p.status IN ('rejected', 'rolled_back')
+            ORDER BY p.created_at DESC
+            LIMIT $3"#,
+    )
+    .bind(company_id)
+    .bind(failure_class)
+    .bind(PRIOR_ATTEMPT_LIMIT)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .filter_map(
+            |(rule, patch_kind, status, reject_kind, reject_reason, effectiveness_score)| {
+                // A patch rejected for carrying no rule has nothing to teach a
+                // rule-level exclusion set, so it is dropped rather than stored
+                // as an empty refutation that would match nothing.
+                let rule = rule?.trim().to_string();
+                if rule.is_empty() {
+                    return None;
+                }
+                Some(PriorAttempt {
+                    rule,
+                    patch_kind,
+                    status,
+                    reject_kind,
+                    reject_reason,
+                    effectiveness_score,
+                })
+            },
+        )
+        .collect())
+}
+
+/// Render the prior attempts for the proposer prompt, bounded by
+/// [`PRIOR_ATTEMPT_PROMPT_BUDGET`].
+fn render_prior_attempts(prior_attempts: &[PriorAttempt]) -> String {
+    if prior_attempts.is_empty() {
+        return "prior_attempts: none\n".to_string();
+    }
+    let mut rendered = String::from(
+        "prior_attempts (already tried for this failure class and lost — do not repeat):\n",
+    );
+    let mut shown = 0usize;
+    for attempt in prior_attempts {
+        let line = format!(
+            "- [{}] rule: {}\n  outcome: {}\n",
+            attempt.patch_kind,
+            attempt.rule,
+            attempt.outcome_line()
+        );
+        if rendered.len() + line.len() > PRIOR_ATTEMPT_PROMPT_BUDGET {
+            break;
+        }
+        rendered.push_str(&line);
+        shown += 1;
+    }
+    if shown < prior_attempts.len() {
+        rendered.push_str(&format!(
+            "- (+{} older attempt(s) omitted)\n",
+            prior_attempts.len() - shown
+        ));
+    }
+    rendered
+}
+
 /// Synthesize an evidence-specific patch from the failure class + evidence using
 /// the configured model, when `HSM_SI_LLM_PROPOSALS` is enabled. Fail-soft:
 /// returns `None` on disabled / unconfigured provider / parse failure so the
@@ -397,7 +629,9 @@ async fn synthesize_patch(
     binding: Option<&HostModelBinding>,
     failure_class: &str,
     evidence: &Value,
-) -> Option<(String, String, Value)> {
+    prior_attempts: &[PriorAttempt],
+    refuted_rules: &BTreeSet<String>,
+) -> Option<SynthesizedPatch> {
     if !env_flag("HSM_SI_LLM_PROPOSALS", false) {
         return None;
     }
@@ -427,8 +661,11 @@ async fn synthesize_patch(
         .chars()
         .take(2000)
         .collect();
-    let sys = "You harden an AI agent's scaffolding (prompts, tool descriptions, skills) to prevent a recurring failure. You do NOT train model weights. Make the rule no more specific than the evidence requires, but do not equate shorter text with greater generality. Reply with ONLY minified JSON: {\"target_surface\":\"prompt_instruction|tool_description|skill_markdown\",\"patch_kind\":\"short_slug\",\"rule\":\"one imperative sentence the agent must follow to avoid this failure\"}.";
-    let user = format!("failure_class: {failure_class}\nevidence: {evidence_str}");
+    let sys = "You harden an AI agent's scaffolding (prompts, tool descriptions, skills) to prevent a recurring failure. You do NOT train model weights. Make the rule no more specific than the evidence requires, but do not equate shorter text with greater generality. Any rule listed under prior_attempts has already been tried for this failure class and lost: do not propose it again, and do not restate it with only cosmetic rewording. If the evidence supports no genuinely different rule, reply with ONLY {\"action\":\"no_action\"}. Otherwise reply with ONLY minified JSON: {\"target_surface\":\"prompt_instruction|tool_description|skill_markdown\",\"patch_kind\":\"short_slug\",\"rule\":\"one imperative sentence the agent must follow to avoid this failure\"}.";
+    let user = format!(
+        "failure_class: {failure_class}\nevidence: {evidence_str}\n{}",
+        render_prior_attempts(prior_attempts)
+    );
     let req = crate::llm::LlmRequest {
         model,
         messages: vec![
@@ -452,12 +689,29 @@ async fn synthesize_patch(
         return None;
     }
     let parsed: Value = serde_json::from_str(&text[start..=end]).ok()?;
+    // The proposer may decline: every rule the evidence supports is already
+    // spent. That is a real answer, and falling through to the template ladder
+    // would discard it.
+    if parsed.get("action").and_then(|v| v.as_str()) == Some("no_action") {
+        return Some(SynthesizedPatch::NoAction);
+    }
     let rule = parsed
         .get("rule")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())?
         .to_string();
+    // Enforce the instruction rather than trusting it. A model that re-proposes
+    // a refuted rule would otherwise reopen exactly the loop this exists to
+    // close, and at temperature 0 it would do so identically every cycle.
+    if refuted_rules.contains(&rule) {
+        tracing::info!(
+            target: "hsm.self_improvement",
+            failure_class = %failure_class,
+            "optimizer re-proposed an already-refuted rule; discarding"
+        );
+        return None;
+    }
     // NOT `unwrap_or("prompt_instruction")`, which clippy suggests: the arm
     // matches an allowlist, so an unrecognised surface falls back to the safe
     // default. `unwrap_or` only defaults on `None` and would pass any arbitrary
@@ -477,13 +731,15 @@ async fn synthesize_patch(
         .chars()
         .take(60)
         .collect();
-    Some((
+    Some(SynthesizedPatch::Proposal(
         surface,
         kind,
         json!({
             "rule": rule,
             "source": "llm",
             "failure_class": failure_class,
+            "prior_attempts_considered": prior_attempts.len(),
+            "refuted_rules_excluded": refuted_rules.len(),
             "hypothesis_selection": super::weakness_selection::unscored_free_text_receipt(),
         }),
     ))
@@ -894,7 +1150,12 @@ async fn replay_proposal_core_tx(
             "system_policy" | "global_system_prompt"
         );
 
+    // `reject_kind` is the machine-readable twin of `reject_reason`: it is what
+    // decides whether this rejection retires the rule for future proposals, so
+    // the two must always be set together.
+    let mut reject_kind: Option<&'static str> = None;
     let mut reject_reason: Option<String> = if hard_blocked {
+        reject_kind = Some(REJECT_KIND_HARD_BLOCKED);
         Some(format!(
             "hard-blocked: class='{}' surface='{}'",
             row.failure_class, row.target_surface
@@ -912,6 +1173,7 @@ async fn replay_proposal_core_tx(
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false);
         if !rule_valid {
+            reject_kind = Some(REJECT_KIND_MALFORMED_PATCH);
             reject_reason = Some("proposed_patch missing non-empty 'rule' field".to_string());
         }
     }
@@ -945,6 +1207,9 @@ async fn replay_proposal_core_tx(
         .await?;
 
         if bc == 0 {
+            // Deliberately NOT a refutation: this says the class had not
+            // recurred enough to judge the patch, not that the rule is wrong.
+            reject_kind = Some(REJECT_KIND_NOT_YET_EVIDENCED);
             reject_reason = Some(format!(
                 "no prior occurrences of class '{}' in 7-day window before proposal creation",
                 row.failure_class
@@ -970,6 +1235,7 @@ async fn replay_proposal_core_tx(
         "after_count_since_proposal": after_count,
         "hard_blocked": hard_blocked,
         "reject_reason": reject_reason,
+        "reject_kind": reject_kind,
     })))
     .bind(stat_passed)
     .execute(&mut **tx)

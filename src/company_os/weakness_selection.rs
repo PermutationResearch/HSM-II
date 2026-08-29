@@ -12,6 +12,10 @@ use serde_json::{json, Value};
 
 const PAPER_ID: &str = "arXiv:2301.12987v4";
 const TEMPLATE_LANGUAGE_VERSION: &str = "hsm.si.guardrail-language.v1";
+/// The degenerate rung of every class ladder. Never a model of the observed
+/// task, so the selector never picks it; named here so the rule text has one
+/// definition shared by the ladder filter and the candidate receipt.
+const UNCONSTRAINED_RULE: &str = "Avoid the failure.";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Statement {
@@ -206,7 +210,28 @@ struct TemplateSpec {
 /// language. This is the only production path that claims a computed weakness
 /// value. Free-text optimizer proposals have no enumerable extension and must
 /// not be ranked by their length.
+///
+/// Production calls [`select_proposal_template_excluding`] directly, since it
+/// always has a refuted set to honour; this unfiltered form is retained for the
+/// tests that pin the no-refutation baseline.
+#[cfg(test)]
 pub(crate) fn select_proposal_template(failure_class: &str) -> SelectedProposalTemplate {
+    select_proposal_template_excluding(failure_class, &BTreeSet::new())
+        .expect("an empty refuted set always leaves the full candidate ladder")
+}
+
+/// `select_proposal_template`, minus every candidate whose rule text this
+/// failure class has already refuted.
+///
+/// The curated language admits exactly two valid models per class —
+/// `necessary_invariant`, then the narrower `observed_mode_only` — so this is a
+/// two-rung ladder. `None` means both rungs are spent: no built-in rule is left
+/// that the loop has not already tried and lost, and the caller must propose
+/// nothing rather than re-emit a rule already known to be dead.
+pub(crate) fn select_proposal_template_excluding(
+    failure_class: &str,
+    refuted_rules: &BTreeSet<String>,
+) -> Option<SelectedProposalTemplate> {
     let spec = match failure_class {
         "schema_mismatch" => TemplateSpec {
             target_surface: "tool_description",
@@ -246,29 +271,41 @@ pub(crate) fn select_proposal_template(failure_class: &str) -> SelectedProposalT
         },
     };
 
+    let rule_for = |hypothesis_id: &str| match hypothesis_id {
+        "necessary_invariant" => spec.necessary_invariant_rule,
+        "observed_mode_only" => spec.observed_mode_only_rule,
+        _ => UNCONSTRAINED_RULE,
+    };
+    // Order is the ladder: the receipt below records which rungs were dropped so
+    // a narrower selected rule is traceable to the refutations that forced it.
+    let (remaining_ids, excluded_ids): (Vec<&str>, Vec<&str>) =
+        ["unconstrained", "necessary_invariant", "observed_mode_only"]
+            .into_iter()
+            .partition(|id| !refuted_rules.contains(rule_for(id)));
+    if remaining_ids.is_empty() {
+        return None;
+    }
+
     let language = curated_template_language(failure_class);
     let task = InductionTask::new(
         &["observed_failure_situation"],
         &["correct_primary", "correct_alternative"],
     );
-    let selection = select_weakest_valid(
-        &language,
-        &task,
-        &["unconstrained", "necessary_invariant", "observed_mode_only"],
-    );
+    let selection = select_weakest_valid(&language, &task, &remaining_ids);
 
     let candidate_rules = json!({
-        "unconstrained": "Avoid the failure.",
+        "unconstrained": UNCONSTRAINED_RULE,
         "necessary_invariant": spec.necessary_invariant_rule,
         "observed_mode_only": spec.observed_mode_only_rule,
     });
     let (selected_rule, selection_receipt) = match selection {
+        // Every remaining rung was refuted out from under the selector: the
+        // built-in ladder is spent for this class. Emitting the historical
+        // `necessary_invariant` fallback here would hand back the very rule the
+        // exclusion set exists to suppress.
+        Err(SelectionError::NoValidHypothesis) if !excluded_ids.is_empty() => return None,
         Ok(selection) => {
-            let selected_rule = match selection.selected_hypothesis_id.as_str() {
-                "necessary_invariant" => spec.necessary_invariant_rule,
-                "observed_mode_only" => spec.observed_mode_only_rule,
-                _ => "Avoid the failure.",
-            };
+            let selected_rule = rule_for(selection.selected_hypothesis_id.as_str());
             (
                 selected_rule,
                 json!({
@@ -282,6 +319,7 @@ pub(crate) fn select_proposal_template(failure_class: &str) -> SelectedProposalT
                     "maximizing_hypothesis_ids": selection.maximizing_hypothesis_ids,
                     "candidates": selection.candidates,
                 "candidate_rules": candidate_rules,
+                "excluded_refuted_hypothesis_ids": excluded_ids,
                 "authority": "proposal_ranking_only",
                 "selection_scope": "curated_finite_language",
                 "generalization_claim": "none_without_validated_parent_task_prior",
@@ -289,22 +327,33 @@ pub(crate) fn select_proposal_template(failure_class: &str) -> SelectedProposalT
                 }),
             )
         }
-        Err(error) => (
-            spec.necessary_invariant_rule,
-            json!({
-                "status": "invalid_builtin_language",
-                "paper": PAPER_ID,
-                "language_version": TEMPLATE_LANGUAGE_VERSION,
-                "error": error.to_string(),
-                "candidate_rules": candidate_rules,
-                "authority": "none",
-                "selection_scope": "none",
-                "generalization_claim": "none",
-            }),
-        ),
+        Err(error) => {
+            // The language itself is broken, so weakness ranking is unavailable.
+            // Fall back down the ladder in preference order, still skipping
+            // refuted rungs; with no refutations this is the historical
+            // `necessary_invariant` fallback unchanged.
+            let fallback_rule = ["necessary_invariant", "observed_mode_only"]
+                .into_iter()
+                .map(rule_for)
+                .find(|rule| !refuted_rules.contains(*rule))?;
+            (
+                fallback_rule,
+                json!({
+                    "status": "invalid_builtin_language",
+                    "paper": PAPER_ID,
+                    "language_version": TEMPLATE_LANGUAGE_VERSION,
+                    "error": error.to_string(),
+                    "candidate_rules": candidate_rules,
+                    "excluded_refuted_hypothesis_ids": excluded_ids,
+                    "authority": "none",
+                    "selection_scope": "none",
+                    "generalization_claim": "none",
+                }),
+            )
+        }
     };
 
-    SelectedProposalTemplate {
+    Some(SelectedProposalTemplate {
         target_surface: spec.target_surface,
         patch_kind: spec.patch_kind,
         patch: json!({
@@ -313,7 +362,7 @@ pub(crate) fn select_proposal_template(failure_class: &str) -> SelectedProposalT
             "failure_class": failure_class,
             "hypothesis_selection": selection_receipt,
         }),
-    }
+    })
 }
 
 fn curated_template_language(failure_class: &str) -> Vec<Statement> {
@@ -457,6 +506,42 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("required by the current task"));
+    }
+
+    #[test]
+    fn a_refuted_rung_is_skipped_and_the_exclusion_is_receipted() {
+        let top_rule = select_proposal_template("tool_runtime").patch["rule"]
+            .as_str()
+            .expect("top rung rule")
+            .to_string();
+
+        let refuted = BTreeSet::from([top_rule.clone()]);
+        let next = select_proposal_template_excluding("tool_runtime", &refuted)
+            .expect("the narrower rung remains available");
+
+        assert_ne!(next.patch["rule"].as_str().unwrap(), top_rule);
+        let receipt = &next.patch["hypothesis_selection"];
+        assert_eq!(receipt["selected_hypothesis_id"], "observed_mode_only");
+        assert_eq!(
+            receipt["excluded_refuted_hypothesis_ids"],
+            json!(["necessary_invariant"]),
+            "a narrower selected rule must be traceable to the refutation that forced it"
+        );
+    }
+
+    #[test]
+    fn an_exhausted_ladder_yields_no_template() {
+        let mut refuted = BTreeSet::new();
+        let first = select_proposal_template("tool_runtime");
+        refuted.insert(first.patch["rule"].as_str().unwrap().to_string());
+        let second = select_proposal_template_excluding("tool_runtime", &refuted)
+            .expect("second rung must exist");
+        refuted.insert(second.patch["rule"].as_str().unwrap().to_string());
+
+        assert!(
+            select_proposal_template_excluding("tool_runtime", &refuted).is_none(),
+            "both rungs refuted must yield no template rather than a known-dead rule"
+        );
     }
 
     #[test]
