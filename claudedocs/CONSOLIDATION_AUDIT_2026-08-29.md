@@ -102,6 +102,33 @@ All 24 adversarial cases in `company-os-mutation-auth-inventory.test.mjs` failed
 at `assert.equal(runInventory(fixture).status, 0, 'unmutated fixture should pass')` — the gate could
 not establish a green baseline, so none of its adversaries proved anything.
 
+With the recovered fix the suite runs **23 pass / 1 fail**. The one failure is *not* damage from the
+repair — it is a stale adversary the repair made visible by restoring a green baseline.
+
+#### Adversary 7 is stale: "handler-owned registry pattern is too wide"
+
+The case registers `/api/company/companies/*/openapi/execute` as handler-owned and expects a
+classification error, on the stated premise that "OpenAPI execution is intentionally a guard-release
+route ... registering it as handler-owned would release admission before a handler that has not taken
+over the canonical lock contract."
+
+That premise is no longer true. `execute_openapi_tool` (`src/company_os/openapi_connector.rs:622`)
+opens its own transaction and calls, in its own body:
+
+```rust
+super::http_api::lock_mutation_authority_tx(&mut authority_tx, company_id, SCOPE_OPENAPI)
+super::http_api::revalidate_mutation_admission_tx(&mut authority_tx, &headers, &admission, SCOPE_OPENAPI)
+```
+
+Those are exactly the two properties the handler-owned validation loop checks. The route *has* taken
+over the canonical lock contract, so registering it is correct and the gate is right to raise
+nothing. The classification is unchanged by the repair — `execute_openapi_tool` is `specialized_auth`
+on `main` too.
+
+The test therefore no longer tests what its comment claims. It needs re-pointing at a route that is
+genuinely guard-release. That is a change to a security gate's adversary and a domain judgement about
+which route qualifies, so it is left as a flagged follow-up rather than made here.
+
 ### 2. Local-auth fixture `$ROOT` contract
 
 `.claude/worktrees/affectionate-cannon` held 41 uncommitted lines deriving the fixture's staged
@@ -118,6 +145,22 @@ reference stops surfacing later as an unrelated-looking "Cannot find module" fai
   (`company_customers`, `company_observed_si_cycles`) both use `CREATE TABLE IF NOT EXISTS`.
 - `shared-tree-doctor`: clean, no cross-session breakage.
 - Local `main` and `origin/main` are identical.
+
+## Verification of the consolidated tree
+
+- `cargo check --workspace --all-targets` — **finished in 15m50s with 0 errors and 0 warnings**,
+  including the recovered `http_ops.rs` change and all test targets.
+- `company-os-supervision.test.mjs` — 12/12
+- `company-os-five-loop-proof-contract.test.mjs` — 7/7
+- `company-os-local-auth.test.mjs` — 12/12
+- `npm run test:execution-profiles` — 10/10
+- `company-os-mutation-auth-inventory.test.mjs` — 23/24 (the one failure is the stale adversary 7
+  analysed above, not merge damage)
+- `shared-tree-doctor` — clean
+
+> Read exit codes from content, not from `$?`, when a command is piped. `node --test ... | tail`
+> reported `exit code 0` for a run that was actually 22 pass / 2 fail — `tail` succeeded, so the
+> pipeline succeeded. The same trap is recorded for this repo's compaction gate.
 
 ## Consolidated onto `integration/consolidate-2026-08-29`
 
