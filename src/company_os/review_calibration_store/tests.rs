@@ -37,6 +37,17 @@ async fn attest_human(pool: &PgPool, company_id: Uuid, actor: &str) -> Uuid {
     .fetch_one(pool)
     .await
     .unwrap();
+    // The insert guard is SECURITY DEFINER as hsm_review_ledger_owner, which
+    // is subject to the company_isolation RLS policy on
+    // company_principal_tokens (20260810177000). The signed tenant context is
+    // bound to the current transaction id, so it must be set in the same
+    // transaction as the attestation insert.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     sqlx::query(
         r#"INSERT INTO company_review_human_authorities
            (company_id,principal_token_id,company_agent_id,principal_name,principal_role,
@@ -54,9 +65,10 @@ async fn attest_human(pool: &PgPool, company_id: Uuid, actor: &str) -> Uuid {
     .bind(user_id)
     .bind(binding_id)
     .bind(role_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .unwrap();
+    tx.commit().await.unwrap();
     token_id
 }
 
@@ -184,7 +196,8 @@ async fn runtime_cannot_rewrite_review_authority_or_forge_policy_candidates(pool
     drop(candidate_tx);
 
     let attacker_bearer = "attacker-controlled-review-bearer";
-    const REWRITE_TOKEN: &str = "UPDATE company_principal_tokens SET principal='attacker',token_hash=encode(sha256(convert_to($2,'UTF8')),'hex') WHERE company_id=$1 AND id=$3";
+    const REWRITE_TOKEN: &str =
+        "UPDATE company_principal_tokens SET principal='attacker' WHERE company_id=$1 AND id=$2";
     const REWRITE_AGENT: &str = "UPDATE company_agents SET name='attacker',role='owner' WHERE company_id=$1 AND id=(SELECT company_agent_id FROM company_review_human_authorities WHERE company_id=$1 AND principal_token_id=$2)";
 
     // hsm-7pr8 slice 2 revoked the runtime's DML on company_principal_tokens,
@@ -198,7 +211,6 @@ async fn runtime_cannot_rewrite_review_authority_or_forge_policy_candidates(pool
         .unwrap();
     let refused = sqlx::query(REWRITE_TOKEN)
         .bind(artifact.company_id)
-        .bind(attacker_bearer)
         .bind(owner_token_id)
         .execute(&mut *denied_tx)
         .await
@@ -213,14 +225,43 @@ async fn runtime_cannot_rewrite_review_authority_or_forge_policy_candidates(pool
     );
     drop(denied_tx);
 
+    // The credential escrow itself is now frozen for everyone:
+    // company_principal_token_before_update (authority lifecycle hardening)
+    // refuses a token_hash rewrite even from the migration superuser. Assert
+    // that tightened posture before exercising the rewrite that remains
+    // possible.
+    let mut escrow_tx = pool.begin().await.unwrap();
+    let escrow_refused = sqlx::query(
+        "UPDATE company_principal_tokens SET token_hash=encode(sha256(convert_to($2,'UTF8')),'hex') WHERE company_id=$1 AND id=$3",
+    )
+    .bind(artifact.company_id)
+    .bind(attacker_bearer)
+    .bind(owner_token_id)
+    .execute(&mut *escrow_tx)
+    .await
+    .expect_err("no role may rewrite the stored credential escrow");
+    assert!(
+        escrow_refused
+            .to_string()
+            .contains("credential escrow are immutable"),
+        "expected escrow immutability, got {escrow_refused}"
+    );
+    drop(escrow_tx);
+
     // The revocation evidence remains the defense against anyone who CAN write
     // the identity tables — the migration owner, or the runtime again if a
     // future grant change re-opens it — so keep exercising it from a role that
-    // still has the privilege.
+    // still has the privilege. The live checks below run as the ledger owner,
+    // whose definer functions read RLS-guarded principal tokens, so bind the
+    // signed tenant context to this transaction first (while still superuser).
     let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(artifact.company_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     sqlx::query(REWRITE_TOKEN)
         .bind(artifact.company_id)
-        .bind(attacker_bearer)
         .bind(owner_token_id)
         .execute(&mut *tx)
         .await
@@ -285,6 +326,14 @@ async fn candidate_input_domains_and_derived_class_bounds_fail_deliberately(pool
     let owner_token_id = attest_human(&pool, artifact.company_id, "review-owner").await;
     let pattern = "9".repeat(64);
     let annotation_id = annotation(&pool, &artifact, 1).await;
+    // Direct outcome DML is reserved for hsm_review_ledger_owner
+    // (trg_review_00_finding_outcome_direct_dml), so seed the bulk fixture
+    // rows as that role rather than through 102 broker-routine round trips.
+    let mut seed_tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE hsm_review_ledger_owner")
+        .execute(&mut *seed_tx)
+        .await
+        .unwrap();
     let rows: Vec<(Uuid, String)> = sqlx::query_as(
         r#"INSERT INTO company_review_finding_outcomes
            (company_id,task_id,run_id,review_artifact_id,annotation_id,submission_key,
@@ -302,9 +351,10 @@ async fn candidate_input_domains_and_derived_class_bounds_fail_deliberately(pool
     .bind(annotation_id)
     .bind(&artifact.patch_digest)
     .bind(&pattern)
-    .fetch_all(&pool)
+    .fetch_all(&mut *seed_tx)
     .await
     .unwrap();
+    seed_tx.commit().await.unwrap();
     let support = rows
         .iter()
         .filter(|(_, outcome)| outcome == "false_positive")
@@ -337,6 +387,15 @@ async fn candidate_input_domains_and_derived_class_bounds_fail_deliberately(pool
         "baseline_accepted_yield": 12,
         "candidate_accepted_yield": 12
     });
+    // The candidate routine asserts the human bearer through RLS-guarded
+    // principal-token reads before validating inputs, so these direct probes
+    // need the transaction-bound signed tenant context set first.
+    let mut negative_tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(artifact.company_id)
+        .execute(&mut *negative_tx)
+        .await
+        .unwrap();
     let negative_error = sqlx::query_scalar::<_, Uuid>(
         "SELECT company_review_persist_policy_candidate($1,$2,$3,$4,$5,$6,$7,$8,3,$9,$10,true,'{}',$11,$12,'review-owner')",
     )
@@ -352,15 +411,22 @@ async fn candidate_input_domains_and_derived_class_bounds_fail_deliberately(pool
     .bind(&counterexamples)
     .bind(owner_token_id)
     .bind(&owner_token)
-    .fetch_one(&pool)
+    .fetch_one(&mut *negative_tx)
     .await
     .unwrap_err();
     assert!(negative_error
         .to_string()
         .contains("nonnegative integer metrics"));
+    drop(negative_tx);
 
+    let mut class_tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(artifact.company_id)
+        .execute(&mut *class_tx)
+        .await
+        .unwrap();
     let class_error = sqlx::query_scalar::<_, Uuid>(
-        "SELECT company_review_persist_policy_candidate($1,$2,$3,$4,$5,$6,$7,$8,3,$9,$10,false,$11,$12,$13,$14,'review-owner')",
+        "SELECT company_review_persist_policy_candidate($1,$2,$3,$4,$5,$6,$7,$8,3,$9,$10,false,$11,$12,$13,'review-owner')",
     )
     .bind(artifact.company_id)
     .bind(artifact.id)
@@ -375,12 +441,13 @@ async fn candidate_input_domains_and_derived_class_bounds_fail_deliberately(pool
     .bind(vec!["counterexample_conflict_too_high".to_string()])
     .bind(owner_token_id)
     .bind(&owner_token)
-    .fetch_one(&pool)
+    .fetch_one(&mut *class_tx)
     .await
     .unwrap_err();
     assert!(class_error
         .to_string()
         .contains("outcome class exceeds 100"));
+    drop(class_tx);
 }
 
 #[sqlx::test(migrations = "./migrations")]

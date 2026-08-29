@@ -283,6 +283,17 @@ async fn attest_human(pool: &PgPool, company_id: Uuid, actor: &str) -> Uuid {
     .fetch_one(pool)
     .await
     .unwrap();
+    // The insert guard is SECURITY DEFINER as hsm_review_ledger_owner, which
+    // is subject to the company_isolation RLS policy on
+    // company_principal_tokens (20260810177000). The signed tenant context is
+    // bound to the current transaction id, so it must be set in the same
+    // transaction as the attestation insert.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     sqlx::query(
         r#"INSERT INTO company_review_human_authorities
            (company_id,principal_token_id,company_agent_id,principal_name,principal_role,
@@ -300,9 +311,10 @@ async fn attest_human(pool: &PgPool, company_id: Uuid, actor: &str) -> Uuid {
     .bind(user_id)
     .bind(binding_id)
     .bind(role_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .unwrap();
+    tx.commit().await.unwrap();
     token_id
 }
 

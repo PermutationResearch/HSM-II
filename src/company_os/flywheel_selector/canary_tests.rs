@@ -336,6 +336,7 @@ async fn seed_canary_readiness(pool: &PgPool, company_id: Uuid) -> (Uuid, Uuid) 
             "baseline_accepted_yield":12,
             "candidate_accepted_yield":12
         })))
+        .bind("c".repeat(64))
         .fetch_one(&mut *review)
         .await
         .unwrap();
@@ -1542,6 +1543,17 @@ async fn database_rejects_forged_control_receipt_and_control_mutation(pool: PgPo
     let control_id = Uuid::parse_str(approval["control"]["id"].as_str().unwrap()).unwrap();
     let receipt_id = Uuid::parse_str(approval["control"]["receiptId"].as_str().unwrap()).unwrap();
 
+    // 20260810178000 removed bearer-hash visibility from every service role,
+    // so a stored hash can only be obtained out-of-band (e.g. a backup leak).
+    // Read it as the migration superuser to model that attacker.
+    let leaked_token_hash: String = sqlx::query_scalar(
+        "SELECT token_hash FROM company_principal_tokens WHERE company_id=$1 AND principal='owner'",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
     let mut runtime = pool.begin().await.unwrap();
     sqlx::query("SET LOCAL ROLE hsm_company_runtime")
         .execute(&mut *runtime)
@@ -1565,13 +1577,16 @@ async fn database_rejects_forged_control_receipt_and_control_mutation(pool: PgPo
     .await
     .unwrap();
     assert_eq!(privileges, (false, true, false));
-    let readable_token_hash: String = sqlx::query_scalar(
-        "SELECT token_hash FROM company_principal_tokens WHERE company_id=$1 AND principal='owner'",
+    let hash_visible: bool = sqlx::query_scalar(
+        "SELECT has_column_privilege(current_user,'company_principal_tokens','token_hash','SELECT')",
     )
-    .bind(company_id)
     .fetch_one(&mut *runtime)
     .await
     .unwrap();
+    assert!(
+        !hash_visible,
+        "service roles must not retain SELECT on company_principal_tokens.token_hash"
+    );
     sqlx::query("SAVEPOINT forged_hash_control")
         .execute(&mut *runtime)
         .await
@@ -1582,12 +1597,12 @@ async fn database_rejects_forged_control_receipt_and_control_mutation(pool: PgPo
            )"#,
     )
     .bind(company_id)
-    .bind(readable_token_hash)
+    .bind(leaked_token_hash)
     .execute(&mut *runtime)
     .await;
     assert!(
         forged_hash_control.is_err(),
-        "a database-readable token hash must not authorize canary control"
+        "a leaked stored token hash must not authorize canary control"
     );
     sqlx::query("ROLLBACK TO SAVEPOINT forged_hash_control")
         .execute(&mut *runtime)

@@ -248,6 +248,14 @@ async fn persist_calibration_candidate_tx(
     if outcome_ids.is_empty() || outcome_ids.len() > 200 {
         return Err("calibration candidate requires 1..=200 explicit outcome ids".into());
     }
+    // company_review_persist_policy_candidate asserts the human bearer through
+    // RLS-guarded principal-token reads; the signed tenant context is bound to
+    // this transaction, so set it before the definer routine runs.
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(artifact.company_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| error.to_string())?;
     let rows = sqlx::query_as::<_, OutcomeRow>(
         r#"SELECT id,annotation_id,review_artifact_id,patch_digest,pattern_fingerprint,
                   outcome,reason,evidence_refs

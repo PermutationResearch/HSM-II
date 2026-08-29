@@ -96,6 +96,15 @@ pub(crate) async fn require_human_owner_admin(
     actor: &str,
     action: &str,
 ) -> Result<(), String> {
+    // company_review_live_human_owner_admin is SECURITY DEFINER as
+    // hsm_review_ledger_owner, which is subject to the company_isolation RLS
+    // policy on company_principal_tokens (20260810177000). The signed tenant
+    // context is bound to the current transaction id, so it must be set here.
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| error.to_string())?;
     let allowed: bool =
         sqlx::query_scalar("SELECT company_review_live_human_owner_admin($1,$2,$3)")
             .bind(company_id)
