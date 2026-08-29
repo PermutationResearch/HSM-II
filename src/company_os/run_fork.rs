@@ -1066,6 +1066,8 @@ async fn settle_promotion_intent(
 /// through the VCS broker. The durable protocol is prepare -> broker apply ->
 /// settle; retries reconcile crashes at either boundary and refuse any replay
 /// whose fork, winner, workspace, backend, or fingerprints differ.
+/// Schema authority is `20260808130000__run_fork_workspace_promotions.sql`;
+/// earlier branch drafts used a different version for the same migration.
 pub async fn promote_selected_branch_workspace(
     vault: &VcsBrokerVault,
     pool: &PgPool,
