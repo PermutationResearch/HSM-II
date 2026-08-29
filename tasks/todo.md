@@ -20064,3 +20064,58 @@ LANDING: verified integration merge `e01cec90` was pushed without force to both
 `origin/feat/org-chart-authority-and-project-hierarchy` and `origin/main`; both remote refs resolved
 to that commit and the worktree was clean. This task-trail completion update is the only subsequent
 delta.
+
+## 2026-08-29 — Close every remaining Claude branch
+
+PREFLIGHT
+
+Goal: make every local `claude/*` branch reachable from `main`, integrating any missing
+current-compatible product delta while preventing stale or superseded implementations from replacing
+current Company OS authorities.
+Risk 1: an old branch reintroduces obsolete runtime, ledger, UI, or migration behavior -> if this
+happens: extract only the verified missing delta, then merge the old branch as ancestry-only.
+Risk 2: a branch is patch-equivalent despite not being an ancestor -> if this happens: prove the
+current equivalent by file/contract/test evidence and record an ancestry-only merge rather than a
+duplicate cherry-pick.
+Risk 3: shared worktree drift appears during closure -> if this happens: preserve unattributed work,
+stop staging, and re-run attribution before continuing.
+Abort if: a branch contains a genuinely competing product decision that cannot be resolved from
+current architecture, tests, and repository authority without a new user choice.
+
+Plan:
+
+- [x] Inventory the 15 Claude branches not reachable from `origin/main`.
+- [x] Audit the five non-preservation branches for current-compatible missing deltas.
+- [x] Integrate and verify every useful missing delta (audit found no missing delta to replay).
+- [ ] Merge superseded/preserved histories as ancestry-only with an explicit closure receipt.
+- [ ] Run final gates, push without force, and confirm every `claude/*` branch is reachable.
+
+AUDIT (2026-08-29): 32 local `claude/*` branches were inspected; 17 were already ancestors of
+`origin/main`, while 15 had one or two unique commits atop bases 395-713 commits behind current main.
+Ten of the 15 are explicit `wip(preserve)` safety anchors. Their scenario-economics, workspace,
+knowledge-pool, recognition/eval, agent-detail/review, gateway/tool, context-publication, agent-control,
+orchestration, and personal-memory implementations are superseded by current migrations and governed
+Company OS ledger, memory, workspace, review, observability, and runtime authorities.
+
+The five remaining histories were audited separately:
+
+- `claude/affectionate-cannon` is a structural split of the old coder-assistant tool monolith plus a
+  broad constants file and README rewrite. Current `tools.rs` has materially evolved tool-policy,
+  provider, audit, capability-Wasm, and refusal behavior; replaying the old split would replace that
+  behavior. No product contract is missing merely because the newer implementation remains monolithic.
+- `claude/clever-einstein-48945f` replaces the old static site. The current 5,010-line website is the
+  later published Company OS landing page, including subsequent site and AgentChat work.
+- `claude/distracted-austin-23c75d` adds credential vault/broker/verifier, harness verification,
+  skill-forge/build scanning, chat CRUD, company skills, and API catalog behavior. Current source has
+  the credential security modules and harness gate, while Company OS has modular chat persistence,
+  `company_skills`, tool/schema catalogs, API catalog routes, and newer canonical-user migrations.
+- `claude/objective-mccarthy` is an unsafe WIP snapshot containing `.claude/worktrees` gitlinks. Its
+  substantive autocontext, integrated-agent, Ladybug storage, scheduler gardening, scenario, and
+  prediction modules already exist in newer expanded forms; the obsolete binary and gitlinks are not
+  current product deltas.
+- `claude/youthful-edison-3c72a2` is a 126-file mechanical Clippy cleanup. Current CI already denies
+  Clippy warnings for library/binaries and checks workspace/native all targets. Replaying its stale lint
+  allowances and source-wide edits would weaken or conflict with the current tree.
+
+Decision: no stale source snapshot is replayed. Each of the 15 branch tips will be attached with an
+explicit ancestry-only merge receipt, preserving its history while retaining the verified current tree.
