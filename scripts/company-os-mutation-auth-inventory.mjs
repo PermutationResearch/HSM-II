@@ -77,6 +77,25 @@ function balancedSlice(source, start, open = '(', close = ')') {
       string = true
       continue
     }
+    // A Rust char literal can CONTAIN a double quote — `trim_matches('"')`. Read as ordinary
+    // text that quote opens a string which never closes, every brace after it is miscounted,
+    // and the function body comes back EMPTY. That is not a visible failure: an empty body
+    // satisfies no evidence check, so the gate reported `post_command` as taking neither the
+    // authority lock nor its revalidation while the source plainly does both. Skip whole char
+    // literals. A lone `'` is a lifetime (`&'a str`), so only the two unambiguous char-literal
+    // shapes are consumed and everything else falls through untouched.
+    if (char === "'") {
+      if (source[i + 1] === '\\') {
+        let end = i + 2
+        while (end < source.length && source[end] !== "'") end += 1
+        // `'\''`: the quote the scan stopped on is the ESCAPED one, not the terminator.
+        if (end === i + 2 && source[end] === "'") end += 1
+        i = end
+      } else if (source[i + 2] === "'") {
+        i += 2
+      }
+      continue
+    }
     if (char === open) depth += 1
     else if (char === close) {
       depth -= 1
@@ -179,7 +198,13 @@ const scopeConstants = new Map(
 )
 const mutationScopeRules = [
   ...admissionSource.matchAll(
-    /MutationScopeRule::(exact|prefix|contains)\(\s*(?:"([^"]+)"|company_os_api::http::([A-Z0-9_]+))\s*,\s*(SCOPE_[A-Z0-9_]+)\s*\)/g,
+    // The trailing `,?` is not cosmetic: rustfmt appends a trailing comma whenever the call
+    // wraps across lines, and without it those rules were invisible here. Two were — the
+    // inventory reported `delegation-expiry-warning-windows` as having NO scope rule while
+    // the runtime had one, and read `resilience/provider-observations` as SCOPE_VALIDATION
+    // through the `/intelligence/` fallback when the runtime scopes it SCOPE_TASKS. A rule
+    // this parser cannot see is a rule the gate silently models wrong.
+    /MutationScopeRule::(exact|prefix|contains)\(\s*(?:"([^"]+)"|company_os_api::http::([A-Z0-9_]+))\s*,\s*(SCOPE_[A-Z0-9_]+)\s*,?\s*\)/g,
   ),
 ].map((match) => ({
   kind: match[1],
@@ -968,6 +993,11 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   ['admitted_task_company_context', ['src/company_os/http_worker.rs']],
   ['apply_proposal_core', ['src/company_os/self_improvement.rs']],
   ['authorize_agent_lifecycle_tx', ['src/company_os/agents.rs']],
+  // The papercut family's shared guard: opens the tenant transaction, takes the
+  // SCOPE_TASKS lock and revalidates the admission on it, then HANDS THAT
+  // TRANSACTION BACK to the route, which runs its DML and commit on it. All
+  // three papercut mutation routes are registered handler-owned.
+  ['begin_papercut_mutation', ['src/company_os/papercuts.rs']],
   ['begin_write', [
     'src/company_os/workflow_definitions.rs',
     'src/company_os/workflow_frames.rs',
@@ -986,6 +1016,16 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   ['prepare_catalog_effect', ['src/company_os/governed_effect.rs']],
   ['record_execution_receipt', ['src/company_os/governed_analytics.rs']],
   ['record_override_inner', ['src/company_os/hitl_scheduler.rs']],
+  // The operator hold verbs' shared guard on the caller's transaction: canonical
+  // SCOPE_TASKS lock, admission revalidation, a hard principal-token requirement
+  // on top of it, then Idempotency-Key registration. `pause` and `resume` are
+  // both registered handler-owned.
+  ['require_operator_hold_authority_tx', ['src/company_os/wait_poller.rs']],
+  // The tool-execution resume route's own inner handler, not a shared guard: it
+  // is listed because it reaches the lock from a name the handler list cannot
+  // see (the outer `resume_execution` wraps it to receipt refusals). Its route
+  // is registered handler-owned.
+  ['resume_execution_inner', ['src/company_os/tool_catalog.rs']],
   ['runner_event', ['src/company_os/external_adapter.rs']],
   ['trace_rerun_admission_tx', ['src/company_os/trace_skill_promotion.rs']],
 ])
@@ -1008,25 +1048,66 @@ for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
 // and filesystem recovery happens only after that commit. Qualify the helper
 // by its body, not by its name, so deleting any part of that sequence takes the
 // route back out of the handler-owned proof.
+//
+// Each entry pins its OWN shape rather than sharing one loosened predicate, because the
+// three reviewed helpers differ in where the pool comes from and how the transaction is
+// opened. What they must share is the security sequence — open a transaction, take the
+// canonical lock on it, revalidate the admission on it — and that is what every entry below
+// requires. Widening `params` to accept `&ConsoleState` is not a weakening: the pool's
+// provenance was never the invariant, the three calls are, and each is still verified
+// against the helper's body.
 const POOL_OWNED_REVALIDATION_HELPERS = new Map([
-  ['prepare_operation', 'src/company_os/dialogue_continuation.rs'],
+  ['prepare_operation', {
+    site: 'src/company_os/dialogue_continuation.rs',
+    params: [/&PgPool/],
+    body: [
+      /begin_tenant_transaction\s*\(/,
+      /lock_mutation_authority_tx\s*\(/,
+      /revalidate_mutation_admission_tx\s*\(/,
+    ],
+  }],
+  // The canonical worker admission. Opens its own tenant transaction, locks
+  // SCOPE_TASKS, revalidates the admitted principal, re-reads the task
+  // `FOR UPDATE`, rebinds the company from the row, and commits the request
+  // receipt — before any route-level DML runs. The governed subagent spawn and
+  // execute routes reach it through their `_inner` delegate.
+  ['admitted_task_company_context', {
+    site: 'src/company_os/http_worker.rs',
+    params: [/&\s*ConsoleState/],
+    body: [
+      /begin_tenant_transaction\s*\(/,
+      /lock_mutation_authority_tx\s*\(/,
+      /revalidate_mutation_admission_tx\s*\(/,
+    ],
+  }],
+  // The tool-call admission. Same sequence on a pool-owned transaction, scoped
+  // SCOPE_TOOLS, committed before the catalog dispatch it guards.
+  ['admit_call_tool', {
+    site: 'src/company_os/tool_catalog.rs',
+    params: [/&\s*ConsoleState/],
+    body: [
+      /pool\s*\.\s*begin\s*\(/,
+      /lock_mutation_authority_tx\s*\(/,
+      /revalidate_mutation_admission_tx\s*\(/,
+    ],
+  }],
 ])
-for (const [name, expectedSite] of POOL_OWNED_REVALIDATION_HELPERS) {
+for (const [name, expected] of POOL_OWNED_REVALIDATION_HELPERS) {
   // A test-only helper in another file may share the same name; bind the
   // reviewed production helper to its complete source identity, not to global
   // name uniqueness.
   const entry = [...functionEntries.values()].find((candidate) =>
-    candidate.name === name && relative(root, candidate.file) === expectedSite)
-  const site = entry ? relative(root, entry.file) : null
-  const qualified = entry
-    && site === expectedSite
-    && /&PgPool/.test(entry.fn.params)
-    && /begin_tenant_transaction\s*\(/.test(entry.fn.body)
-    && /lock_mutation_authority_tx\s*\(/.test(entry.fn.body)
-    && /revalidate_mutation_admission_tx\s*\(/.test(entry.fn.body)
-  if (!qualified) {
+    candidate.name === name && relative(root, candidate.file) === expected.site)
+  const missing = entry
+    ? [
+      ...expected.params.filter((pattern) => !pattern.test(entry.fn.params)),
+      ...expected.body.filter((pattern) => !pattern.test(entry.fn.body)),
+    ].map(String)
+    : ['definition at the reviewed site']
+  if (missing.length > 0) {
     classificationErrors.push(
-      `pool-owned revalidation helper no longer owns tenant transaction, lock and revalidation: ${name}`,
+      'pool-owned revalidation helper no longer owns its transaction, lock and revalidation: '
+      + `${name} (missing ${missing.join(', ')})`,
     )
   } else {
     revalidationHelpers.add(name)
@@ -1173,12 +1254,29 @@ const bypassBody = bypassBlock.slice(0, bypassBlock.indexOf('\n}'))
 const guardBypassed = (path) =>
   !reachesCentralAdmission(path)
   || path === '/api/company/companies'
+  // A company with no usable owner/admin credential self-issues its first owner token here,
+  // so this lane predates any principal the guard could admit.
+  || path.endsWith('/work-packages/principal-tokens')
   || path === '/api/company/import'
   || path === '/api/company/onboarding/apply'
   || path === '/api/company/onboarding/draft'
   || path === '/api/company/passports'
-  || path.startsWith('/api/company/passports/')
+  // NOT `startsWith`. The runtime bypasses the Passport session itself, its evidence
+  // collection, and one evidence item — three exact shapes, counted by segment. A prefix
+  // here credited `/api/company/passports/*/import-review` as bypassed when the runtime
+  // does not bypass it, which is the "wrongly counted as safe" direction this mirror
+  // exists to prevent: those two routes DO open a guard transaction and DO hold it.
+  || (path.startsWith('/api/company/passports/')
+      && (() => {
+        const suffix = path.slice('/api/company/passports/'.length)
+        const segments = suffix.split('/').length
+        return segments === 1 || (segments === 2 && suffix.endsWith('/evidence')) || segments === 3
+      })())
   || path === '/api/company/task-handoffs/actions/verify'
+  // CLI refresh/status/logout authenticate an isolated `companyos-cli-*` principal inside
+  // their own handler transaction from a keychain-held rotating token, so they never open a
+  // guard transaction to hold.
+  || path.startsWith('/api/company/cli-auth/')
   || path.startsWith('/api/company/webhooks/triggers/')
   || (path.includes('/runtime/daemons/')
       && (path.endsWith('/heartbeat') || path.endsWith('/deregister')))
@@ -1188,9 +1286,11 @@ const guardBypassed = (path) =>
 // A mirror silently drifts when the runtime predicate gains a lane, and the drift shows up as a
 // route wrongly counted as still-guarded or wrongly counted as safe. Pin it to the literals.
 const EXPECTED_BYPASS_LITERALS = [
-  '/api/company/companies', '/api/company/import', '/api/company/onboarding/apply',
+  '/api/company/companies', '/work-packages/principal-tokens', '/api/company/import',
+  '/api/company/onboarding/apply',
   '/api/company/onboarding/draft', '/api/company/passports', '/api/company/passports/', '/evidence',
-  '/api/company/task-handoffs/actions/verify', '/api/company/webhooks/triggers/',
+  '/api/company/task-handoffs/actions/verify', '/api/company/cli-auth/',
+  '/api/company/webhooks/triggers/',
   '/runtime/daemons/', '/heartbeat', '/deregister', '/runtime/daemons/register',
   '/beads/outbox/', '/begin', '/observe', '/reconcile',
 ]
