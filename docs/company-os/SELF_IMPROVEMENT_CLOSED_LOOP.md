@@ -189,14 +189,59 @@ inside a small, explicitly enumerated guardrail language:
 The selected proposal persists a `hypothesis_selection` receipt containing the
 language version, candidate validity, extension cardinalities, maximizers, and
 authority boundary. The receipt explicitly limits the claim to the curated
-finite language. It makes no theorem-level generalization claim because real
-Company OS parent tasks are not known to be uniformly distributed—the
-theorem's key prior assumption.
+finite language. It makes no theorem-level generalization claim because Company
+OS has not established Bennett's uniform distribution over the full
+finite-vocabulary task space or the paper's child/parent setup. The receipt's
+`validated_parent_task_prior` and `uniform_parent_task_distribution_assumed`
+wording is conservative engineering shorthand, not the paper's terminology:
+the paper assumes uniformity over all tasks and then conditions on parenthood;
+it does not posit a separate uniform parent-task distribution. See the
+[primary-source audit](../research/2026-08-29-bennett-weakest-hypothesis-source-review.md).
 
 Free-text optimizer output has no server-enumerated language, so its extension
 cannot be computed honestly. Such proposals persist `status=not_computed` and
 make no weakness or generalization claim. They still pass through the normal
 replay, approval, effectiveness, and rollback controls.
+
+### Rule retirement after feedback
+
+Feedback changes the candidate set before the deterministic selector runs; it
+does not change Bennett's maximum-extension selection rule. For each failure
+class, `load_prior_attempts` reconstructs recent rejected or rolled-back rules,
+and `PriorAttempt::refutes_rule` decides which of them are excluded. A measured
+ineffectiveness rollback retires its rule. The implementation also retires
+rules rejected as `hard_blocked` or `malformed_patch`, while
+`not_yet_evidenced`, legacy unclassified rejections, and replay rejections do
+not retire one.
+
+This is an operational retirement policy, not a result derived from Bennett and
+not always an empirical falsification: a hard block can express a governance
+boundary rather than evidence that the rule is false. Candidate-elimination or
+version-space narrowing is therefore a useful analogy only when the retiring
+outcome genuinely bears on the rule.
+
+The curated language has two valid models per failure class. In the current
+eight-statement language, `necessary_invariant` has extension cardinality 5 and
+`observed_mode_only` has cardinality 3. With no retirement the selector chooses
+the former. Retiring it filters that candidate before selection, so the latter
+becomes the remaining maximum-extension model. Retiring both yields no
+deterministic template; the caller writes a
+`self_improvement_ladder_exhausted` governance event, keyed to the language
+version, and parks that failure event until the language changes. The receipt
+says a human must decide whether scaffolding can address the failure, but it is
+currently a queryable warning and parking mechanism rather than a notification
+or assigned human-review workflow.
+
+Two scope limits matter. Rule identity is exact normalized string equality, so
+semantic paraphrases are not server-deduplicated. Also, proposal generation
+loads only the eight most recent prior attempts for both prompt context and the
+exclusion set; after enough later attempts, an older retired rule can leave the
+active set and become selectable again. The optional optimizer's explicit
+`{"action":"no_action"}` branch also skips proposal creation without writing
+the deterministic ladder-exhaustion receipt, so that failure remains eligible
+on a later cycle. Until those paths gain durable terminal state, the code does
+not implement a monotone, exhaustive version space or a uniform human-escalation
+terminus.
 
 This selector ranks proposals; it does not grant instruction, application,
 admission, or promotion authority. A real candidate-effect gate still requires
