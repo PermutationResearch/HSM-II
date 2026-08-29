@@ -20032,7 +20032,7 @@ Plan:
 - [x] Record preservation commits for coherent changes in dirty worktrees.
 - [x] Merge candidate branches on a fresh integration branch from current `origin/main`.
 - [x] Resolve conflicts and run focused plus repository-wide verification.
-- [ ] Merge the verified result into `main`, push normally, and confirm intended work is clean and
+- [x] Merge the verified result into `main`, push normally, and confirm intended work is clean and
   reachable.
 
 STATUS (2026-08-29): The integration branch now contains the reviewed conversation slices for the
@@ -20059,3 +20059,8 @@ red on pre-existing committed formatting drift; scoped formatting and diff check
 passed. One initial Rust test invocation failed because `DATABASE_URL` was unset, and one sandboxed
 local-Postgres attempt was denied; the same focused tests passed after using the documented local URL
 with approved access.
+
+LANDING: verified integration merge `e01cec90` was pushed without force to both
+`origin/feat/org-chart-authority-and-project-hierarchy` and `origin/main`; both remote refs resolved
+to that commit and the worktree was clean. This task-trail completion update is the only subsequent
+delta.
