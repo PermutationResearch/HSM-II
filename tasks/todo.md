@@ -20087,8 +20087,8 @@ Plan:
 - [x] Inventory the 15 Claude branches not reachable from `origin/main`.
 - [x] Audit the five non-preservation branches for current-compatible missing deltas.
 - [x] Integrate and verify every useful missing delta (audit found no missing delta to replay).
-- [ ] Merge superseded/preserved histories as ancestry-only with an explicit closure receipt.
-- [ ] Run final gates, push without force, and confirm every `claude/*` branch is reachable.
+- [x] Merge superseded/preserved histories as ancestry-only with an explicit closure receipt.
+- [x] Run final gates, push without force, and confirm every `claude/*` branch is reachable.
 
 AUDIT (2026-08-29): 32 local `claude/*` branches were inspected; 17 were already ancestors of
 `origin/main`, while 15 had one or two unique commits atop bases 395-713 commits behind current main.
@@ -20119,3 +20119,8 @@ The five remaining histories were audited separately:
 
 Decision: no stale source snapshot is replayed. Each of the 15 branch tips will be attached with an
 explicit ancestry-only merge receipt, preserving its history while retaining the verified current tree.
+
+STATUS (2026-08-29): Complete. Merge receipts `892c9140` and `a4809344` make all 32 local
+`claude/*` branches reachable while retaining the current source tree exactly. Ancestry counts were
+32/32; both merge-tree comparisons, shared-tree doctor (0 fatal / 0 warning), red-squigglies, and diff
+checks passed. The final tip was pushed without force to both `origin/main` and the integration branch.
