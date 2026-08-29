@@ -20028,9 +20028,34 @@ product behaviors.
 
 Plan:
 
-- [ ] Inventory every worktree, branch, dirty path, divergence, and generated/accidental file.
-- [ ] Record preservation commits for coherent changes in dirty worktrees.
-- [ ] Merge candidate branches on a fresh integration branch from current `origin/main`.
-- [ ] Resolve conflicts and run focused plus repository-wide verification.
+- [x] Inventory every worktree, branch, dirty path, divergence, and generated/accidental file.
+- [x] Record preservation commits for coherent changes in dirty worktrees.
+- [x] Merge candidate branches on a fresh integration branch from current `origin/main`.
+- [x] Resolve conflicts and run focused plus repository-wide verification.
 - [ ] Merge the verified result into `main`, push normally, and confirm intended work is clean and
   reachable.
+
+STATUS (2026-08-29): The integration branch now contains the reviewed conversation slices for the
+Console CLI route, canonical GPUiX decision/gate, news-runtime launcher, WebAuthn contract, durable
+context documentation, task/Beads trail, refuted-rule self-improvement loop, review tenant fixtures,
+economics-report append-only protection, and queryable/versioned exhausted-ladder receipts. Ambiguous
+stale-worktree product changes were preserved on ten `wip(preserve)` commits rather than merged
+wholesale; their 400-500-commit-old implementations are superseded by current ledger, memory,
+workspace, review, and runtime authorities. The selected run-fork promotion and Linux reflink commits
+were also semantically present already: the canonical promotion migration is the byte-identical
+`20260808130000` version, and reflink lives in the newer extracted `fs_safety`/`linux_reflink` modules.
+An attempted promotion-migration cherry-pick was reverted after SQLx correctly rejected the duplicate
+table definition.
+
+Verification: Console CLI route tests passed 4/4; WebAuthn contract passed 4/4; Console TypeScript
+passed; GPUiX schema reported 16 capabilities; launcher shell/JSON validation passed. Rust
+`cargo check --lib` passed; focused SQLx/pure lanes passed 2 self-improvement ladder tests, 5 optimizer
+policy tests, 5 review-calibration tests, 1 review-delivery test, 1 forged-control canary, 1 economics
+append-only test, 1 exhausted-ladder test, 3 neighboring self-improvement regressions, 1 run-fork
+provision/promotion regression, and 2 extracted reflink tests. Shared-tree doctor passed with 0 fatal /
+0 warning; agent red-squigglies passed; Beads ranking consistency passed with only the informational
+stale `.beads/beads.base.jsonl` merge-anchor finding. Repository-wide `cargo fmt --all --check` remains
+red on pre-existing committed formatting drift; scoped formatting and diff checks for landed files
+passed. One initial Rust test invocation failed because `DATABASE_URL` was unset, and one sandboxed
+local-Postgres attempt was denied; the same focused tests passed after using the documented local URL
+with approved access.
