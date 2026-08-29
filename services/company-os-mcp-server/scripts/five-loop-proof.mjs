@@ -615,25 +615,28 @@ async function run() {
       status: applied.status,
     });
 
-    // Record the tenant's model authority before anything waits on dispatch, so
-    // the artifact carries it even when the run later fails. `forced` comes from
-    // the active-model record itself, not from what the harness believes it did.
+    return applied;
+  };
+
+  // Model authority is a property of the LANE, not of how far a run gets, so it
+  // is captured during preflight rather than at claim handoff. Capturing it late
+  // made every early failure also report model_authority_missing, which buries
+  // the real cause under a second, misleading failure code.
+  const recordModelAuthority = async () => {
     try {
       const active = await apiRequest("GET", `api/company/companies/${companyId}/models/active`);
       evidence.model_authority = modelAuthorityFromActiveResponse(active);
     } catch (error) {
-      // An unreadable active-model record must not pass as "adopted, not
-      // forced". `forced: false` here is not a claim that it wasn't forced — it
-      // is unknown. What actually prevents a clean read is model_id staying
-      // null, which the validator rejects as model_authority_model_id_missing,
-      // so no artifact can reach ok=true without a readable record.
+      // An unreadable record must not pass as "adopted, not forced". `forced:
+      // false` here is not a claim that it wasn't forced — it is unknown. What
+      // prevents a clean read is model_id staying null, which the validator
+      // rejects as model_authority_model_id_missing.
       evidence.model_authority = {
         model_id: null,
         forced: false,
         unreadable: safeFailureMessage(error),
       };
     }
-    return applied;
   };
 
   let failure = null;
@@ -645,18 +648,39 @@ async function run() {
     if (authenticatedCompany?.id !== companyId) {
       throw new Error("authenticated MCP company preflight returned the wrong tenant");
     }
+    await recordModelAuthority();
     const initialExecutor = initialHealth?.worker_supervision?.workers?.["beads-outbox-executor"]?.health;
     await delay(Math.max(2_500, Number(process.env.HSM_BEADS_OUTBOX_WORKER_INTERVAL_MS || 2_000) + 250));
     const stableHealth = await call("company_os_health");
     const stableExecutor = stableHealth?.worker_supervision?.workers?.["beads-outbox-executor"]?.health;
-    if (
-      initialHealth?.worker_supervision?.healthy !== true
-      || stableHealth?.worker_supervision?.healthy !== true
-      || !initialExecutor?.external_instance_id
+    // Two independent conditions used to share one message that named only the
+    // Beads executor. A stale unrelated worker flips the aggregate `healthy`
+    // flag, and the proof would then report "duplicate or unstable Beads
+    // executors" while the executor was perfectly stable — sending whoever runs
+    // this to debug the wrong subsystem. Report which one actually failed.
+    const executorUnstable = !initialExecutor?.external_instance_id
       || initialExecutor.external_instance_id !== stableExecutor?.external_instance_id
-      || initialExecutor.restart_count !== stableExecutor?.restart_count
-    ) {
-      throw new Error("Company OS supervisor preflight detected duplicate or unstable Beads executors");
+      || initialExecutor.restart_count !== stableExecutor?.restart_count;
+    if (executorUnstable) {
+      throw new Error(
+        "Company OS supervisor preflight detected duplicate or unstable Beads executors: "
+        + `instance ${initialExecutor?.external_instance_id ?? "absent"} -> ${stableExecutor?.external_instance_id ?? "absent"}, `
+        + `restart_count ${initialExecutor?.restart_count ?? "absent"} -> ${stableExecutor?.restart_count ?? "absent"}`,
+      );
+    }
+    const unhealthy = [initialHealth, stableHealth].find(
+      (sample) => sample?.worker_supervision?.healthy !== true,
+    );
+    if (unhealthy) {
+      const supervision = unhealthy.worker_supervision ?? {};
+      const failing = Array.isArray(supervision.failing_workers) ? supervision.failing_workers : [];
+      const reasons = Array.isArray(supervision.reasons)
+        ? supervision.reasons.map((reason) => `${reason?.worker_id ?? "unknown"}:${reason?.code ?? "unknown"}`)
+        : [];
+      throw new Error(
+        "Company OS worker supervision is not healthy, so the proof cannot attribute later failures: "
+        + `status=${supervision.status ?? "unknown"}, failing=[${failing.join(", ")}], reasons=[${reasons.join(", ")}]`,
+      );
     }
     evidence.fixture_setup.push({
       kind: "authenticated_runtime_preflight",
