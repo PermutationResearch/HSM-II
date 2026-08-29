@@ -149,16 +149,25 @@ test('gate fails closed when a handler-owned route stops taking the authority lo
 
 test('gate fails closed when the handler-owned registry pattern is too wide', () => {
   withFixture(({ fixture, patch }) => {
-    // OpenAPI execution is intentionally a guard-release route because its own execution
-    // ledger owns the claim/settlement boundary. Registering it as handler-owned would release
-    // admission before a handler that has not taken over the canonical lock contract.
+    // The RLM repl bridge is intentionally a guard-release route: it issues no SQL of its own
+    // and hands off to a governed tool that owns its admission, its leases and its receipts.
+    // Registering it as handler-owned would release admission before a handler that has not
+    // taken over the canonical lock contract.
+    //
+    // This adversary used to name `/openapi/execute` and assert on `execute_openapi_tool`. That
+    // route was legitimately PROMOTED to handler-owned since — 1cfd7fdb registered it and
+    // 1931dce8 gave `execute_openapi_tool` the canonical lock and revalidation — so the
+    // mutation stopped describing a weakening and the case silently accepted a green gate. An
+    // adversary has to name a route that still has the property it is asserting about.
     patch(ADMISSION_PATH, (source) =>
       source.replace(
         '    MutationRoutePattern::template("/api/company/companies/*/improvement-runs"),\n',
         '    MutationRoutePattern::template("/api/company/companies/*/improvement-runs"),\n'
-        + '    MutationRoutePattern::template("/api/company/companies/*/openapi/execute"),\n',
+        + '    MutationRoutePattern::template('
+        + '"/api/company/companies/*/tasks/*/rlm-tools/tools/call"),\n',
       ))
-    assertGateRejects(fixture, 'execute_openapi_tool')
+    assertGateRejects(fixture, 'does not take the canonical authority lock')
+    assertGateRejects(fixture, 'call_rlm_tool')
   })
 })
 
