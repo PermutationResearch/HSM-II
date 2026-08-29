@@ -3,9 +3,11 @@
 Question asked: is everything Codex and Claude produced for Company OS committed, merged, and
 working as one — with nothing lost or badly merged?
 
-Answer: **almost.** One substantive repair was stranded as uncommitted working-tree state in an
-agent worktree and would have been lost on the next prune. Everything else is either landed or
-deliberately superseded. Details and evidence below.
+Answer: **now yes, but it was not.** Two substantive repairs were stranded as uncommitted
+working-tree state in agent worktrees and would have been lost on the next prune — one of them the
+fix for a Company OS security gate that was failing closed on nothing at all. Both are recovered,
+merged, and verified. Every other branch is either landed or deliberately superseded. Details and
+evidence below.
 
 ## Method
 
@@ -102,8 +104,9 @@ All 24 adversarial cases in `company-os-mutation-auth-inventory.test.mjs` failed
 at `assert.equal(runInventory(fixture).status, 0, 'unmutated fixture should pass')` — the gate could
 not establish a green baseline, so none of its adversaries proved anything.
 
-With the recovered fix the suite runs **23 pass / 1 fail**. The one failure is *not* damage from the
-repair — it is a stale adversary the repair made visible by restoring a green baseline.
+With the recovered fix the suite ran **23 pass / 1 fail**, and after repairing that last case it is
+**24/24, exit 0**. The single failure was *not* damage from the repair — it was a stale adversary the
+repair made visible by restoring a green baseline.
 
 #### Adversary 7 is stale: "handler-owned registry pattern is too wide"
 
@@ -125,9 +128,21 @@ over the canonical lock contract, so registering it is correct and the gate is r
 nothing. The classification is unchanged by the repair — `execute_openapi_tool` is `specialized_auth`
 on `main` too.
 
-The test therefore no longer tests what its comment claims. It needs re-pointing at a route that is
-genuinely guard-release. That is a change to a security gate's adversary and a domain judgement about
-which route qualifies, so it is left as a flagged follow-up rather than made here.
+The test therefore no longer tested what its comment claimed — and it had been in that state since
+2026-08-24, invisible because the broken parser meant the suite never reached a green baseline where
+a false pass could be distinguished from the baseline failure.
+
+**Repaired.** The adversary now names the RLM repl bridge, which still has the property being
+asserted: it issues no SQL of its own, is registered in `NON_MUTATING_ADMISSION_ROUTES` (a different
+registry from `HANDLER_OWNED_ADMISSION_ROUTES`), and `call_rlm_tool` takes no canonical authority
+lock. Registering it as handler-owned is therefore a real weakening, and the gate refuses it with
+`handler-owned admission route does not take the canonical authority lock: ... call_rlm_tool`.
+
+Everything the repair asserts was checked against the tree before adoption: both cited commits exist
+and do what is claimed (`1cfd7fdb` registered the OpenAPI route, `1931dce8` gave the handler its lock
+and revalidation), `call_rlm_tool` has no `lock_mutation_authority_tx`, and the route's registry
+membership was confirmed by locating its line inside `NON_MUTATING_ADMISSION_ROUTES` rather than
+trusting its position in the file.
 
 ### 2. Local-auth fixture `$ROOT` contract
 
@@ -154,8 +169,8 @@ reference stops surfacing later as an unrelated-looking "Cannot find module" fai
 - `company-os-five-loop-proof-contract.test.mjs` — 7/7
 - `company-os-local-auth.test.mjs` — 12/12
 - `npm run test:execution-profiles` — 10/10
-- `company-os-mutation-auth-inventory.test.mjs` — 23/24 (the one failure is the stale adversary 7
-  analysed above, not merge damage)
+- `company-os-mutation-auth-inventory.test.mjs` — **24/24, exit 0** (23/24 before the stale
+  adversary analysed below was repaired)
 - `shared-tree-doctor` — clean
 
 > Read exit codes from content, not from `$?`, when a command is piped. `node --test ... | tail`
