@@ -20124,3 +20124,75 @@ STATUS (2026-08-29): Complete. Merge receipts `892c9140` and `a4809344` make all
 `claude/*` branches reachable while retaining the current source tree exactly. Ancestry counts were
 32/32; both merge-tree comparisons, shared-tree doctor (0 fatal / 0 warning), red-squigglies, and diff
 checks passed. The final tip was pushed without force to both `origin/main` and the integration branch.
+
+## 2026-08-29 — Verify weakest-valid selection and refutation-memory rationale
+
+PREFLIGHT
+
+Goal: verify the supplied paper/code claims against primary sources and the current implementation,
+produce evidence-backed review feedback, and add concise project documentation only where supported.
+Risk 1: the relevant change cannot be isolated from shared-tree history -> if this happens: review the
+current source and tests as a claim audit, and label any authorship/change-boundary conclusion unknown.
+Risk 2: the paper text or version is unavailable -> if this happens: cite only locally verifiable
+metadata and clearly separate background knowledge from paper-supported claims.
+Risk 3: documentation would duplicate an existing authoritative explanation -> if this happens: update
+the existing authority minimally instead of creating a competing document.
+Abort if: primary-source evidence materially contradicts the proposed rationale and the correct product
+interpretation requires a new design choice from the user.
+
+Plan:
+
+- [x] Locate the selector, refutation-memory path, tests, and any existing authoritative documentation.
+- [x] Validate the Bennett attribution and its stated assumptions against the cited paper.
+- [x] Compare the supplied explanation with implementation behavior and history; record review findings.
+- [x] Add or update concise documentation where supported, then run focused verification and drift guards.
+
+Outcome: the central split is verified. Commit `6e560178` filters the candidate IDs passed to
+`select_weakest_valid` without changing that function; the selector still computes
+`arg max |Z_h|` over models. In the curated language, `necessary_invariant` has extension 5 and
+`observed_mode_only` has extension 3, so retiring the former forces the latter. Bennett v4 supports
+the selector and description-length counterexample but contains no feedback memory, re-selection,
+exhaustion, or human-escalation policy. Its assumption is uniformity over the full finite-vocabulary
+task space followed by conditioning on the child/parent relation, not a separately defined uniform
+parent-task distribution.
+
+Review findings: the implementation is better described as operational rule retirement than uniformly
+empirical refutation because `hard_blocked` is governance evidence and `malformed_patch` is form evidence;
+only measured rollback directly shows ineffectiveness. The exclusion set is derived from only the eight
+most recent attempts, so it is not monotone and can forget an older retired rule. Optimizer rule identity
+is exact trimmed-string equality, so semantic paraphrases are prompt-discouraged but not server-excluded.
+Finally, deterministic exhaustion writes a durable parking receipt whose text calls for a human, but no
+notification/assignment consumer exists; optimizer `no_action` writes no equivalent terminal receipt and
+leaves the failure eligible for a later cycle.
+
+Documentation: updated `docs/company-os/SELF_IMPROVEMENT_CLOSED_LOOP.md` with the paper boundary,
+retirement mechanics, 5-to-3 tension, exhaustion behavior, and current limitations. Primary-source note:
+`docs/research/2026-08-29-bennett-weakest-hypothesis-source-review.md`.
+
+Verification: selector unit tests passed 7/7; optimizer policy tests passed 5/5; focused SQLx regressions
+passed 1/1 each for refuted-rule exclusion, non-refuting `not_yet_evidenced`, and durable ladder exhaustion.
+The first SQLx attempt failed inside the workspace sandbox with local-PostgreSQL `PermissionDenied`; the
+identical approved run passed, and the sandbox papercut was recorded. Final parent-side
+`git diff --check`, shared-tree doctor (0 fatal / 0 warning), and red-squigglies all passed.
+
+## 2026-08-29 — Prove the consolidated product end to end
+
+PREFLIGHT
+
+Goal: prove the canonical Company OS product operates end to end using the repository's market-readiness
+and runtime gates.
+Risk 1: another session's uncommitted changes affect results -> if this happens: attribute failures with
+the shared-tree doctor and avoid modifying their files.
+Risk 2: services, Docker, credentials, or local infrastructure are unavailable -> if this happens:
+separate environment failures from product failures and run every independent gate still possible.
+Risk 3: the full gate is long or exposes a real regression -> if this happens: preserve the exact failing
+output, diagnose the first actionable cause, and fix only in-scope product defects.
+Abort if: remediation would require destructive data changes or a product decision not supported by
+repository authority.
+
+Plan:
+
+- [ ] Run shared-tree attribution and the canonical market-readiness workflow.
+- [ ] Diagnose and fix any in-scope product failures.
+- [ ] Re-run failed and end-to-end gates to a definitive result.
+- [ ] Record the exact evidence and proven scope.

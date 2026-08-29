@@ -208,7 +208,13 @@ export async function transcribeAudioWithGroq(params: {
   chunks.push(params.audio);
   push(`\r\n--${boundary}--\r\n`);
 
-  const body = new Blob(chunks, { type: `multipart/form-data; boundary=${boundary}` });
+  const bodyBytes = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.byteLength, 0));
+  let bodyOffset = 0;
+  for (const chunk of chunks) {
+    bodyBytes.set(chunk, bodyOffset);
+    bodyOffset += chunk.byteLength;
+  }
+  const body = bodyBytes.buffer;
   const timeoutMs = Number(process.env.HSM_DICTATION_STT_TIMEOUT_MS ?? 20_000);
 
   const res = await fetch(`${groqBaseUrl()}/audio/transcriptions`, {

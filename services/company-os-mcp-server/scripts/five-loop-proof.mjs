@@ -44,9 +44,72 @@ function boundValue(envValue, bindingValue, name) {
   return required(envValue || bindingValue, name);
 }
 
+// Every check is classified so a failing preflight distinguishes the two gates
+// that block this proof for entirely different reasons: an `operator_authorization`
+// is a decision only a human may make, while an `environment` gap is provisioning
+// anyone may complete. Remediation text names variables, files, and commands only
+// — never a bound value, because this report is quoted into the ledger.
+const PREFLIGHT_GATES = {
+  isolated_runtime: {
+    gate: "operator_authorization",
+    remediation: "Operator sets HSM_FIVE_LOOP_ISOLATED_RUNTIME=1, asserting the proof is bound to a disposable database and company tenant.",
+  },
+  mutation_authorization: {
+    gate: "operator_authorization",
+    remediation: "Operator sets HSM_FIVE_LOOP_ALLOW_MUTATION=1 to authorize creating governed proof Beads and tasks.",
+  },
+  process_kill_authorization: {
+    gate: "operator_authorization",
+    remediation: "Operator sets HSM_FIVE_LOOP_ALLOW_PROCESS_KILL=1 to authorize the controlled hsm_console and outbox sidecar kills.",
+  },
+  scope_binding: {
+    gate: "environment",
+    remediation: "Export HSM_FIVE_LOOP_SCOPE_LABEL as a unique mcp-five-loop-proof-scope-<8-24 chars of [a-z0-9-]> label before starting the runtime, and do not disagree with HSM_BR_BV_PROJECTION_SCOPE_LABEL in the binding file.",
+  },
+  checkpoint_directory: {
+    gate: "environment",
+    remediation: "Create the directory named by HSM_HARNESS_CHECKPOINT_DIR and export that path.",
+  },
+  company_binding: {
+    gate: "environment",
+    remediation: "Bind HSM_COMPANY_ID to the proof tenant UUID via the environment or the HSM_BR_BV_BINDING_FILE, with no disagreement between them.",
+  },
+  principal_binding: {
+    gate: "environment",
+    remediation: "Bind HSM_PRINCIPAL_TOKEN for the proof tenant via the environment or the HSM_BR_BV_BINDING_FILE, with no disagreement between them.",
+  },
+  executor_binding: {
+    gate: "environment",
+    remediation: "Bind HSM_BEADS_OUTBOX_EXECUTOR_TOKEN for the proof tenant via the environment or the HSM_BR_BV_BINDING_FILE, with no disagreement between them.",
+  },
+  canonical_bearer: {
+    gate: "environment",
+    remediation: "Provide the canonical Company OS bearer as HSM_COMPANY_API_BEARER_TOKEN, or write it to the file named by HSM_COMPANY_API_BEARER_FILE (default company-os-api.bearer under the auth home).",
+  },
+  sidecar_pid_files: {
+    gate: "environment",
+    remediation: "Start the isolated stack with scripts/company-os-up.sh under the proof HSM_COMPANY_OS_AUTH_HOME so the Beads projection and outbox sidecars are live and their PID files current.",
+  },
+  loopback_api: {
+    gate: "environment",
+    remediation: "Point HSM_COMPANY_API_BASE at a loopback origin (127.0.0.1, localhost, or ::1); the proof refuses a non-loopback runtime.",
+  },
+};
+
 function preflightReport() {
   const checks = [];
-  const add = (name, ok) => checks.push({ name, ok: Boolean(ok) });
+  const add = (name, ok) => {
+    const classification = PREFLIGHT_GATES[name] ?? { gate: "environment", remediation: "" };
+    const passed = Boolean(ok);
+    checks.push({
+      name,
+      ok: passed,
+      gate: classification.gate,
+      // A satisfied check carries no instruction, so the report reads as a
+      // to-do list rather than a wall of text that hides what is left.
+      ...(passed ? {} : { remediation: classification.remediation }),
+    });
+  };
   const bindingPath = resolve(repoRoot, process.env.HSM_BR_BV_BINDING_FILE || ".env.br-bv.local");
   const binding = parseBinding(bindingPath);
   const bound = (name, bindingName = name) => {
@@ -107,9 +170,18 @@ function preflightReport() {
   }
   add("loopback_api", loopbackApi);
 
+  const blocking = checks.filter((check) => !check.ok);
   return {
     schema: "company_os.mcp_five_loop_preflight.v1",
     ready: checks.every((check) => check.ok),
+    // Named up front so a status report says which of the two gates is actually
+    // holding the proof, instead of repeating an undifferentiated count.
+    blocking_operator_authorizations: blocking
+      .filter((check) => check.gate === "operator_authorization")
+      .map((check) => check.name),
+    blocking_environment: blocking
+      .filter((check) => check.gate === "environment")
+      .map((check) => check.name),
     checks,
   };
 }

@@ -10,7 +10,7 @@
     "start": "bash scripts/run-next-with-path.sh start -p 3050",
     "test:provider": "node --test scripts/agent-chat-provider.test.mjs",
     "test:stream-shaping": "node --test scripts/agent-chat-stream-shaping.test.mjs",
-    "test:execution-profiles": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test scripts/execution-profiles.test.mjs",
+    "test:execution-profiles": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --test scripts/execution-profiles.test.mjs",
     "test:agent-chat": "node --test scripts/agent-chat-e2e.test.mjs",
     "test:workflow-economics": "node --test scripts/agent-chat-workflow-economics.test.mjs && node --disable-warning=ExperimentalWarning --experimental-strip-types --test scripts/scenario-economics-model.test.mjs && node --test scripts/scenario-economics-surface.test.mjs",
     "test:agent-chat-coordination": "node --test scripts/agent-chat-coordination-contract.test.mjs",

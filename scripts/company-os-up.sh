@@ -1029,9 +1029,14 @@ EXECUTOR_PID=""
 BEADS_SYNC_PID=""
 BEADS_SYNC_STARTED_AT=0
 BEADS_SYNC_ENABLED=0
+# `ENABLED` means "running right now"; `DESIRED` means "configuration says this
+# sidecar must run". Supervision keys off `DESIRED` so a start attempt that
+# fails cannot retire a sidecar the operator asked for.
+BEADS_SYNC_DESIRED=0
 BEADS_OUTBOX_PID=""
 BEADS_OUTBOX_STARTED_AT=0
 BEADS_OUTBOX_ENABLED=0
+BEADS_OUTBOX_DESIRED=0
 HSM_CONSOLE_FALLBACK_MODE="none"
 HSM_CONSOLE_START_MODE="default"
 HSM_CONSOLE_BUILD_COMPLETE=0
@@ -1195,13 +1200,18 @@ start_beads_projection_sync() {
   BEADS_SYNC_PID=""
   BEADS_SYNC_ENABLED=0
   if [[ "${HSM_BEADS_PROJECTION_SYNC:-1}" == "0" ]]; then
+    BEADS_SYNC_DESIRED=0
     return 0
   fi
   local binding_file="${HSM_BR_BV_BINDING_FILE:-$ROOT/.env.br-bv.local}"
   if [[ ! -f "$binding_file" ]]; then
+    BEADS_SYNC_DESIRED=0
     echo "   • Beads projection: off (no $binding_file control-plane binding)"
     return 0
   fi
+  # Past this point configuration wants the reconciler, so ownership is
+  # recorded before anything that can fail transiently.
+  BEADS_SYNC_DESIRED=1
   local interval_ms="${HSM_BEADS_PROJECTION_SYNC_INTERVAL_MS:-120000}"
   if [[ ! "$interval_ms" =~ ^[1-9][0-9]*$ ]]; then
     echo "error: HSM_BEADS_PROJECTION_SYNC_INTERVAL_MS must be a positive integer." >&2
@@ -1224,13 +1234,19 @@ start_beads_outbox_worker() {
   BEADS_OUTBOX_PID=""
   BEADS_OUTBOX_ENABLED=0
   if [[ "${HSM_BEADS_OUTBOX_WORKER:-1}" == "0" ]]; then
+    BEADS_OUTBOX_DESIRED=0
     return 0
   fi
   local binding_file="${HSM_BR_BV_BINDING_FILE:-$ROOT/.env.br-bv.local}"
   if [[ ! -f "$binding_file" ]]; then
+    BEADS_OUTBOX_DESIRED=0
     echo "   • Beads outbox: off (no $binding_file company/executor binding)"
     return 0
   fi
+  # Configuration wants the executor. Record that before the config probe: the
+  # probe reads a binding that can be momentarily unreadable during a restart,
+  # and a failed probe must leave the sidecar supervised, not retired.
+  BEADS_OUTBOX_DESIRED=1
   if ! node "$ROOT/scripts/company-os-beads-outbox-worker.mjs" --config-check >/dev/null; then
     echo "warning: Beads outbox worker is not configured; automatic Company OS → Beads settlement is off." >&2
     return 0
@@ -1270,6 +1286,8 @@ supervise_company_os_children() {
   local console_backoff=1
   local beads_backoff=1
   local beads_outbox_backoff=1
+  local beads_sync_start_failures=0
+  local beads_outbox_start_failures=0
   local next_backoff=1
   local restart_policy restart_delay
   while true; do
@@ -1309,7 +1327,7 @@ supervise_company_os_children() {
       fi
     fi
 
-    if [[ "$BEADS_SYNC_ENABLED" == "1" ]] \
+    if [[ "${BEADS_SYNC_DESIRED:-0}" == "1" ]] \
       && { [[ -z "${BEADS_SYNC_PID:-}" ]] || ! kill -0 "$BEADS_SYNC_PID" 2>/dev/null; }; then
       if [[ -n "${BEADS_SYNC_PID:-}" ]]; then wait "$BEADS_SYNC_PID" 2>/dev/null || true; fi
       restart_policy="$(supervisor_restart_policy "$beads_backoff" "${BEADS_SYNC_STARTED_AT:-0}")"
@@ -1318,8 +1336,17 @@ supervise_company_os_children() {
       echo "warning: Beads projection reconciler exited; restarting in ${restart_delay}s." >&2
       sleep "$restart_delay"
       start_beads_projection_sync
+      if [[ "$BEADS_SYNC_ENABLED" == "1" ]]; then
+        beads_sync_start_failures=0
+      else
+        beads_sync_start_failures=$((beads_sync_start_failures + 1))
+        # A start attempt that produced no child did not earn the stable-uptime
+        # reset, so backoff keeps growing and the failure keeps being reported.
+        BEADS_SYNC_STARTED_AT=0
+        echo "warning: Beads projection reconciler did not restart (consecutive failures: ${beads_sync_start_failures}); still supervised, retrying." >&2
+      fi
     fi
-    if [[ "$BEADS_OUTBOX_ENABLED" == "1" ]] \
+    if [[ "${BEADS_OUTBOX_DESIRED:-0}" == "1" ]] \
       && { [[ -z "${BEADS_OUTBOX_PID:-}" ]] || ! kill -0 "$BEADS_OUTBOX_PID" 2>/dev/null; }; then
       if [[ -n "${BEADS_OUTBOX_PID:-}" ]]; then wait "$BEADS_OUTBOX_PID" 2>/dev/null || true; fi
       restart_policy="$(supervisor_restart_policy "$beads_outbox_backoff" "${BEADS_OUTBOX_STARTED_AT:-0}")"
@@ -1328,6 +1355,13 @@ supervise_company_os_children() {
       echo "warning: Beads outbox executor exited; restarting in ${restart_delay}s." >&2
       sleep "$restart_delay"
       start_beads_outbox_worker
+      if [[ "$BEADS_OUTBOX_ENABLED" == "1" ]]; then
+        beads_outbox_start_failures=0
+      else
+        beads_outbox_start_failures=$((beads_outbox_start_failures + 1))
+        BEADS_OUTBOX_STARTED_AT=0
+        echo "warning: Beads outbox executor did not restart (consecutive failures: ${beads_outbox_start_failures}); still supervised, retrying." >&2
+      fi
     fi
     sleep 2
   done
