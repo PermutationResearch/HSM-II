@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -9,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, resolve } from "node:path";
+import { delimiter, dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
 const repoRoot = resolve(import.meta.dirname, "..");
@@ -18,6 +19,34 @@ const launcher = resolve(repoRoot, "scripts/company-os-up.sh");
 const mcpLauncher = resolve(repoRoot, "scripts/company-os-mcp-server.sh");
 const generatedBearer = "ab".repeat(32);
 const generatedCredentialsKey = `base64:${Buffer.alloc(32, 7).toString("base64")}`;
+
+// The probes below hand the helper a throwaway directory as "$ROOT", so every
+// repository file the helper resolves through "$ROOT" must exist inside the
+// fixture. Derive that list from the helper itself rather than maintaining it by
+// hand: a newly added "$ROOT" reference is then staged automatically instead of
+// surfacing later as an unrelated-looking "Cannot find module" failure.
+const helperSource = readFileSync(helper, "utf8");
+const stagedRootPaths = [
+  ...new Set(
+    Array.from(helperSource.matchAll(/\$\{?ROOT\}?\/([A-Za-z0-9._/-]+)/g), (match) => match[1]),
+  ),
+];
+assert.ok(
+  stagedRootPaths.length > 0,
+  "helper must resolve at least one repository path through $ROOT",
+);
+
+// A fixture doubles as "$ROOT" and as the private auth home, so defaulted key
+// paths stay inside the temp directory instead of leaking into ~/.hsmii.
+function createFixture(prefix) {
+  const fixture = mkdtempSync(resolve(tmpdir(), prefix));
+  for (const relativePath of stagedRootPaths) {
+    const staged = resolve(fixture, relativePath);
+    mkdirSync(dirname(staged), { recursive: true });
+    copyFileSync(resolve(repoRoot, relativePath), staged);
+  }
+  return fixture;
+}
 
 function runBootstrap(authRoot, extraEnv = {}) {
   const probe = [
@@ -33,6 +62,7 @@ function runBootstrap(authRoot, extraEnv = {}) {
     encoding: "utf8",
     env: {
       ...process.env,
+      HSM_COMPANY_OS_AUTH_HOME: authRoot,
       HSM_COMPANY_API_BEARER_FILE: resolve(authRoot, "company-api.bearer"),
       HSM_COMPANY_API_ALLOW_NO_AUTH: "1",
       HSM_COMPANY_API_BEARER_TOKEN: "",
@@ -45,7 +75,7 @@ function runBootstrap(authRoot, extraEnv = {}) {
 }
 
 test("normal local bootstrap persists a private bearer and reuses it on restart", () => {
-  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-local-auth-"));
+  const fixture = createFixture("hsm-local-auth-");
   const binDir = resolve(fixture, "bin");
   const argvLog = resolve(fixture, "generator.argv");
   mkdirSync(binDir);
@@ -81,7 +111,7 @@ test("normal local bootstrap persists a private bearer and reuses it on restart"
 });
 
 test("local bootstrap persists a private credential-encryption key and reuses it", () => {
-  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-local-credentials-"));
+  const fixture = createFixture("hsm-local-credentials-");
   const first = runBootstrap(fixture);
   assert.equal(first.status, 0, first.stderr || first.stdout);
   const keyFile = resolve(fixture, "company-credentials.key");
@@ -96,7 +126,7 @@ test("local bootstrap persists a private credential-encryption key and reuses it
 });
 
 test("local bootstrap creates a separate asymmetric run-capability keypair", () => {
-  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-run-capability-keys-"));
+  const fixture = createFixture("hsm-run-capability-keys-");
   const privateFile = resolve(fixture, "run-capability.key");
   const publicFile = resolve(fixture, "run-capability.pub");
   const first = runBootstrap(fixture, {
@@ -123,7 +153,7 @@ test("local bootstrap creates a separate asymmetric run-capability keypair", () 
 });
 
 test("explicit credential-encryption key is not copied into the local key file", () => {
-  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-explicit-credentials-"));
+  const fixture = createFixture("hsm-explicit-credentials-");
   const explicitKey = generatedCredentialsKey;
   const keyFile = resolve(fixture, "company-credentials.key");
   const result = runBootstrap(fixture, {
@@ -136,7 +166,7 @@ test("explicit credential-encryption key is not copied into the local key file",
 });
 
 test("no-auth remains available only through the explicit test opt-in", () => {
-  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-local-auth-test-opt-in-"));
+  const fixture = createFixture("hsm-local-auth-test-opt-in-");
   const probe = [
     "set -euo pipefail",
     'ROOT="$1"',
@@ -160,7 +190,7 @@ test("no-auth remains available only through the explicit test opt-in", () => {
 });
 
 test("platform authority is explicit, private, and separate from the tenant transport bearer", () => {
-  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-platform-auth-"));
+  const fixture = createFixture("hsm-platform-auth-");
   const platformFile = resolve(fixture, "platform.token");
   const platformToken = "cd".repeat(32);
   const probe = [
@@ -177,6 +207,7 @@ test("platform authority is explicit, private, and separate from the tenant tran
     encoding: "utf8",
     env: {
       ...process.env,
+      HSM_COMPANY_OS_AUTH_HOME: fixture,
       HSM_COMPANY_API_BEARER_FILE: resolve(fixture, "company-api.bearer"),
       HSM_COMPANY_API_BEARER_TOKEN: "transport-token",
       HSM_COMPANY_API_TOKEN: "",
@@ -195,7 +226,7 @@ test("platform authority is explicit, private, and separate from the tenant tran
 });
 
 test("platform token without a named platform principal fails closed", () => {
-  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-platform-auth-invalid-"));
+  const fixture = createFixture("hsm-platform-auth-invalid-");
   const result = runBootstrap(fixture, {
     HSM_COMPANY_OS_PLATFORM_PRINCIPAL: "",
     HSM_COMPANY_OS_PLATFORM_PRINCIPAL_TOKEN: "orphaned-platform-token",
@@ -206,7 +237,7 @@ test("platform token without a named platform principal fails closed", () => {
 });
 
 test("platform authority rejects a pre-existing token equal to the transport bearer", () => {
-  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-platform-auth-collision-"));
+  const fixture = createFixture("hsm-platform-auth-collision-");
   const sharedToken = "ef".repeat(32);
   const bearerFile = resolve(fixture, "company-api.bearer");
   const platformFile = resolve(fixture, "platform.token");
@@ -224,7 +255,7 @@ test("platform authority rejects a pre-existing token equal to the transport bea
 });
 
 test("platform authority rejects weak persisted token material", () => {
-  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-platform-auth-weak-"));
+  const fixture = createFixture("hsm-platform-auth-weak-");
   const platformFile = resolve(fixture, "platform.token");
   writeFileSync(platformFile, "too-short\n", { mode: 0o600 });
   const result = runBootstrap(fixture, {
