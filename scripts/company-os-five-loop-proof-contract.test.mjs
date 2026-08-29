@@ -120,6 +120,74 @@ test("five-loop preflight reports readiness without entering the proof", () => {
   }
 });
 
+test("preflight separates operator authorizations from environment provisioning", () => {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) =>
+      !key.startsWith("HSM_") && key !== "DATABASE_URL",
+    ),
+  );
+  const result = spawnSync(process.execPath, [harness, "--preflight"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env,
+  });
+  const report = JSON.parse(result.stdout);
+
+  // The three destructive gates are decisions only a human may make. If any of
+  // them is ever reclassified as environment provisioning, an automated lane
+  // could read it as self-serviceable and grant itself the right to kill
+  // processes and mutate a tenant.
+  assert.deepEqual(
+    report.blocking_operator_authorizations,
+    ["isolated_runtime", "mutation_authorization", "process_kill_authorization"],
+  );
+  for (const name of report.blocking_operator_authorizations) {
+    const check = report.checks.find((candidate) => candidate.name === name);
+    assert.equal(check.gate, "operator_authorization");
+    assert.match(check.remediation, /^Operator sets HSM_FIVE_LOOP_/);
+  }
+
+  // Every failing check has to say what would fix it; an unexplained `ok:false`
+  // is what let this preflight report the same six names for weeks.
+  for (const check of report.checks) {
+    if (check.ok) continue;
+    assert.ok(check.remediation && check.remediation.length > 0, `${check.name} has no remediation`);
+  }
+  assert.deepEqual(
+    [...report.blocking_operator_authorizations, ...report.blocking_environment].sort(),
+    report.checks.filter((check) => !check.ok).map((check) => check.name).sort(),
+  );
+});
+
+test("preflight remediation text never leaks a bound value", () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-five-loop-remediation-"));
+  try {
+    const bindingFile = resolve(fixture, "binding.env");
+    writeFileSync(
+      bindingFile,
+      [
+        "HSM_COMPANY_ID=6f1d4f26-0d2c-4a44-9a2a-0f2f6b3f4d11",
+        "HSM_PRINCIPAL_TOKEN=principal-fixture",
+        "HSM_BEADS_OUTBOX_EXECUTOR_TOKEN=executor-fixture",
+      ].join("\n"),
+      { mode: 0o600 },
+    );
+    const result = spawnSync(process.execPath, [harness, "--preflight"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: {
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(([key]) => !key.startsWith("HSM_")),
+        ),
+        HSM_BR_BV_BINDING_FILE: bindingFile,
+      },
+    });
+    assert.doesNotMatch(result.stdout, /principal-fixture|executor-fixture/);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
 test("five-loop scope labels remain valid Beads labels", () => {
   assert.match(source, /\^mcp-five-loop-proof-scope-\[a-z0-9-\]\{8,24\}\$/);
   assert.ok("mcp-five-loop-proof-scope-12345678".length <= 50);

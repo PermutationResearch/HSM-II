@@ -235,6 +235,117 @@ test("Beads outbox child exit is detected and restarted by the parent supervisor
   );
 });
 
+test("a transient start failure does not silently retire a sidecar from supervision", async () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-beads-outbox-transient-"));
+  const binDir = resolve(fixture, "bin");
+  const bindingFile = resolve(fixture, "binding.env");
+  const launchLog = resolve(fixture, "outbox-launch.log");
+  const configCount = resolve(fixture, "config-check.count");
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(bindingFile, "HSM_COMPANY_ID=test\n", { mode: 0o600 });
+  // The second config probe fails the way a restart attempt does while the
+  // console it reads its binding through is still down. That window must not
+  // retire the executor: it is exactly when the five-loop proof kills the
+  // console and then waits for the outbox sidecar to rotate its PID.
+  writeExecutable(
+    resolve(binDir, "node"),
+    'if [[ "$*" == *"--config-check"* ]]; then\n'
+      + '  count="$(cat "$HSM_TEST_CONFIG_COUNT" 2>/dev/null || printf 0)"\n'
+      + "  count=$((count + 1))\n"
+      + '  printf "%s\\n" "$count" > "$HSM_TEST_CONFIG_COUNT"\n'
+      + "  if (( count == 2 )); then exit 1; fi\n"
+      + "  exit 0\n"
+      + "fi\n"
+      + 'printf "launch\\n" >> "$HSM_TEST_NODE_LOG"\nexit 7\n',
+  );
+
+  const supervisor = spawn(
+    "bash",
+    [
+      "-c",
+      `${projectionSupervisionFunctions()}\nROOT="$1"\nHSM_BR_BV_BINDING_FILE="$2"\nHSM_COMPANY_OS_AUTH_HOME="$3"\nHSM_BEADS_PROJECTION_SYNC=0\nHSM_COMPANY_OS_SKIP_CONSOLE=1\nBEADS_SYNC_PID=""\nBEADS_SYNC_STARTED_AT=0\nBEADS_SYNC_ENABLED=0\nBEADS_OUTBOX_PID=""\nBEADS_OUTBOX_STARTED_AT=0\nBEADS_OUTBOX_ENABLED=0\nsleep() { :; }\nstart_beads_outbox_worker\nsupervise_company_os_children`,
+      "probe",
+      repoRoot,
+      bindingFile,
+      fixture,
+    ],
+    {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        HSM_TEST_NODE_LOG: launchLog,
+        HSM_TEST_CONFIG_COUNT: configCount,
+      },
+      stdio: ["ignore", "ignore", "ignore"],
+    },
+  );
+
+  const deadline = Date.now() + 5_000;
+  while (
+    Date.now() < deadline
+    && (!existsSync(launchLog) || readFileSync(launchLog, "utf8").trim().split("\n").length < 2)
+  ) {
+    await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+  }
+  supervisor.kill("SIGTERM");
+  await once(supervisor, "exit");
+  assert.equal(existsSync(launchLog), true, "Beads outbox child was never launched");
+  assert.ok(
+    readFileSync(launchLog, "utf8").trim().split("\n").length >= 2,
+    "a single failed config probe permanently retired the Beads outbox executor from supervision",
+  );
+});
+
+test("a sidecar turned off by configuration is never launched by the supervisor", async () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-beads-outbox-disabled-"));
+  const binDir = resolve(fixture, "bin");
+  const bindingFile = resolve(fixture, "binding.env");
+  const launchLog = resolve(fixture, "outbox-launch.log");
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(bindingFile, "HSM_COMPANY_ID=test\n", { mode: 0o600 });
+  writeExecutable(
+    resolve(binDir, "node"),
+    'printf "launch\\n" >> "$HSM_TEST_NODE_LOG"\nexit 7\n',
+  );
+
+  // The inverse of the transient-failure guarantee. Widening supervision from
+  // "currently running" to "configuration wants it" must not widen it as far as
+  // a sidecar switched off on purpose: off is a stable decision, not a start
+  // that failed. This pins the launch boundary only — the early return means an
+  // extra supervision pass is unobservable here, so it proves the disabled
+  // sidecar is never started, not that it is never reconsidered.
+  const supervisor = spawn(
+    "bash",
+    [
+      "-c",
+      `${projectionSupervisionFunctions()}\nROOT="$1"\nHSM_BR_BV_BINDING_FILE="$2"\nHSM_COMPANY_OS_AUTH_HOME="$3"\nHSM_BEADS_PROJECTION_SYNC=0\nHSM_BEADS_OUTBOX_WORKER=0\nHSM_COMPANY_OS_SKIP_CONSOLE=1\nBEADS_SYNC_PID=""\nBEADS_SYNC_STARTED_AT=0\nBEADS_SYNC_ENABLED=0\nBEADS_OUTBOX_PID=""\nBEADS_OUTBOX_STARTED_AT=0\nBEADS_OUTBOX_ENABLED=0\nsleep() { :; }\nstart_beads_projection_sync\nstart_beads_outbox_worker\nsupervise_company_os_children`,
+      "probe",
+      repoRoot,
+      bindingFile,
+      fixture,
+    ],
+    {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        HSM_TEST_NODE_LOG: launchLog,
+      },
+      stdio: ["ignore", "ignore", "ignore"],
+    },
+  );
+
+  await new Promise((resolveWait) => setTimeout(resolveWait, 1_000));
+  supervisor.kill("SIGTERM");
+  await once(supervisor, "exit");
+  assert.equal(
+    existsSync(launchLog),
+    false,
+    "a sidecar disabled by configuration was launched by the supervisor",
+  );
+});
+
 test("console supervision builds once and relaunches the exact verified binary without Cargo", () => {
   const fixture = mkdtempSync(resolve(tmpdir(), "hsm-company-os-build-once-"));
   const binDir = resolve(fixture, "bin");
