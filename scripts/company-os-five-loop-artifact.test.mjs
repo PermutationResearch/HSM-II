@@ -17,6 +17,13 @@ function completeArtifact() {
       retrieval_playbook_enabled: false,
       supervisor_playbook_enabled: false,
     },
+    // A complete artifact records how the lane got its model. This fixture is
+    // the clean case: adopted through the swap-parity gate, not forced.
+    model_authority: {
+      model_id: "qwen2.5:1.5b",
+      forced: false,
+      parity_verdict_id: "22222222-2222-2222-2222-222222222222",
+    },
     automatic_claim_and_completion: {
       task_id: "task-1",
       run_id: "run-1",
@@ -69,11 +76,49 @@ function completeArtifact() {
   };
 }
 
+test("an artifact that does not record its model authority cannot be accepted", () => {
+  const artifact = completeArtifact();
+  delete artifact.model_authority;
+  const verdict = validateFiveLoopArtifact(artifact);
+  assert.equal(verdict.ok, false);
+  assert.ok(verdict.failures.includes("model_authority_missing"));
+  assert.equal(verdict.model_authority, null);
+});
+
+test("a force-adopted lane still passes but can never read as clean", () => {
+  // Forcing does not compromise what this harness measures — crash recovery,
+  // lease rotation, sidecar restart and projection convergence do not depend on
+  // model quality — so it must not block acceptance. It must, however, be
+  // impossible to read the verdict without seeing it.
+  const artifact = completeArtifact();
+  artifact.model_authority = { model_id: "openrouter/free", forced: true, parity_verdict_id: null };
+  const verdict = validateFiveLoopArtifact(artifact);
+  assert.equal(verdict.ok, true);
+  assert.deepEqual(verdict.model_authority, { model_id: "openrouter/free", forced: true });
+});
+
+test("an unreadable active-model record cannot pass as adopted", () => {
+  const artifact = completeArtifact();
+  artifact.model_authority = { model_id: null, forced: false, unreadable: "connection refused" };
+  const verdict = validateFiveLoopArtifact(artifact);
+  assert.equal(verdict.ok, false);
+  assert.ok(verdict.failures.includes("model_authority_model_id_missing"));
+});
+
+test("a missing forced flag is not treated as unforced", () => {
+  const artifact = completeArtifact();
+  artifact.model_authority = { model_id: "openrouter/free" };
+  const verdict = validateFiveLoopArtifact(artifact);
+  assert.equal(verdict.ok, false);
+  assert.ok(verdict.failures.includes("model_authority_forced_flag_missing"));
+});
+
 test("a complete five-loop artifact is independently acceptable", () => {
   const result = validateFiveLoopArtifact(completeArtifact());
   assert.deepEqual(result, {
     schema: "company_os.mcp_five_loop_acceptance.v1",
     ok: true,
+    model_authority: { model_id: "qwen2.5:1.5b", forced: false },
     failures: [],
   });
 });

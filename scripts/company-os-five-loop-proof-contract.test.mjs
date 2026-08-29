@@ -68,6 +68,13 @@ test("five-loop proof is MCP-driven, isolated, crash-capable, and evidence-compl
   assert.match(source, /external_instance_id !== stableExecutor\.external_instance_id/);
   assert.match(source, /restart_count > stableExecutor\.restart_count/);
   assert.match(source, /evidence\.sidecar_restart/);
+  // The producer must read model authority from the tenant's own active-model
+  // record, not infer it. Without this the validator's model_authority checks
+  // are unreachable and every artifact fails, which would tempt someone to
+  // weaken the validator instead of recording the fact.
+  assert.match(source, /evidence\.model_authority/);
+  assert.match(source, /models\/active/);
+  assert.match(source, /forced: record\?\.forced === true/);
 });
 
 test("five-loop preflight reports readiness without entering the proof", () => {

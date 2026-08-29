@@ -35,6 +35,20 @@ export function validateFiveLoopArtifact(artifact) {
   if (!nonEmptyString(artifact.completed_at)) failures.push("completed_at_missing");
   if (!presentObject(artifact.runtime_profile)) failures.push("runtime_profile_missing");
 
+  // Unattended native dispatch refuses a company with no adopted model, and a
+  // clean proof tenant cannot earn eval evidence, so the only way this harness
+  // reaches dispatch today is a force=true adoption (hsm-ojr2). A forced lane may
+  // still prove what this harness measures — crash recovery, lease rotation,
+  // sidecar restart, projection convergence do not depend on model quality — but
+  // it must never READ as clean. Absence of the record is a failure; a truthful
+  // `forced: true` is not.
+  if (!presentObject(artifact.model_authority)) {
+    failures.push("model_authority_missing");
+  } else {
+    if (!nonEmptyString(artifact.model_authority.model_id)) failures.push("model_authority_model_id_missing");
+    if (typeof artifact.model_authority.forced !== "boolean") failures.push("model_authority_forced_flag_missing");
+  }
+
   const automatic = phase(failures, artifact.automatic_claim_and_completion, "automatic_claim_and_completion");
   if (automatic) {
     if (!nonEmptyString(artifact.automatic_claim_and_completion.task_id)) failures.push("automatic_task_id_missing");
@@ -117,6 +131,15 @@ export function validateFiveLoopArtifact(artifact) {
   return {
     schema: "company_os.mcp_five_loop_acceptance.v1",
     ok: failures.length === 0,
+    // Surfaced beside `ok` so a reader cannot see a green acceptance without
+    // also seeing whether the lane's model was force-adopted. Anything citing
+    // this acceptance must carry the same fact.
+    model_authority: presentObject(artifact.model_authority)
+      ? {
+        model_id: artifact.model_authority.model_id ?? null,
+        forced: artifact.model_authority.forced === true,
+      }
+      : null,
     failures,
   };
 }

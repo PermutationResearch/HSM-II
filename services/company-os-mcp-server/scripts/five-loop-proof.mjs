@@ -359,6 +359,13 @@ async function run() {
       retrieval_playbook_enabled: process.env.HSM_COMPANY_WORKER_RETRIEVAL_PLAYBOOK !== "0",
       supervisor_playbook_enabled: process.env.HSM_COMPANY_WORKER_SUPERVISOR_PLAYBOOK !== "0",
     },
+    // Populated from the tenant's own active-model record before dispatch is
+    // awaited. Unattended native execution refuses a company with no adopted
+    // model, and a clean proof tenant cannot earn the eval evidence adoption
+    // wants (hsm-ojr2) — so a lane that reaches dispatch was very likely
+    // force-adopted, and the artifact has to say so rather than let a reader
+    // assume otherwise.
+    model_authority: null,
     automatic_claim_and_completion: null,
     crash_and_resume: null,
     approved_recovery: null,
@@ -607,6 +614,31 @@ async function run() {
       operation_id: operationId,
       status: applied.status,
     });
+
+    // Record the tenant's model authority before anything waits on dispatch, so
+    // the artifact carries it even when the run later fails. `forced` comes from
+    // the active-model record itself, not from what the harness believes it did.
+    try {
+      const active = await apiRequest("GET", `api/company/companies/${companyId}/models/active`);
+      const record = active?.active_model ?? null;
+      evidence.model_authority = {
+        model_id: record?.model_id ?? null,
+        forced: record?.forced === true,
+        adopted_at: record?.adopted_at ?? null,
+        parity_verdict_id: record?.parity_verdict_id ?? null,
+      };
+    } catch (error) {
+      // An unreadable active-model record must not pass as "adopted, not
+      // forced". `forced: false` here is not a claim that it wasn't forced — it
+      // is unknown. What actually prevents a clean read is model_id staying
+      // null, which the validator rejects as model_authority_model_id_missing,
+      // so no artifact can reach ok=true without a readable record.
+      evidence.model_authority = {
+        model_id: null,
+        forced: false,
+        unreadable: safeFailureMessage(error),
+      };
+    }
     return applied;
   };
 
