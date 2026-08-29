@@ -8,11 +8,19 @@ const sourceExtensions = [".ts", ".tsx", ".mjs", ".js"];
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (!specifier.startsWith("@/")) {
+    const isAlias = specifier.startsWith("@/");
+    const isRelative = specifier.startsWith("./") || specifier.startsWith("../");
+    if (!isAlias && !isRelative) {
       return nextResolve(specifier, context);
     }
 
-    const target = new URL(specifier.slice(2), consoleRoot);
+    if (isRelative && !context.parentURL) {
+      return nextResolve(specifier, context);
+    }
+
+    const target = isAlias
+      ? new URL(specifier.slice(2), consoleRoot)
+      : new URL(specifier, context.parentURL);
     const candidates = extname(target.pathname)
       ? [target]
       : sourceExtensions.map((extension) => new URL(`${target.href}${extension}`));
