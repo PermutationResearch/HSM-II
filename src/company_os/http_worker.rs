@@ -4258,6 +4258,19 @@ async fn execute_worker_inner_for_surface_timed(
             dispatch_identity,
         );
         let lease_lost = lease_heartbeat.lost_flag();
+        // Everything this future logs — including `LLM request succeeded` from
+        // hyper_stigmergy::llm::client — inherits these fields. Without them a
+        // worker's model calls are indistinguishable from the self-improvement
+        // auto-cycle's, which is why hsm-6j5k could not be diagnosed from logs:
+        // there was no way to tell whether the worker's ReAct loop ever called
+        // the model at all.
+        use tracing::Instrument as _;
+        let worker_span = tracing::info_span!(
+            "native_worker_execution",
+            task_id = %task_id,
+            run_id = %run_id,
+            dispatch_generation = %dispatch_identity.dispatch_generation,
+        );
         let work = async move {
             let _llm_permit_worker = match st_bg.llm_gateway_run_sem.clone().acquire_owned().await {
                 Ok(p) => p,
@@ -5836,7 +5849,8 @@ async fn execute_worker_inner_for_surface_timed(
                 }
             });
             self::model_gateway::with_company_llm_scope(gateway, company_scoped_work).await;
-        };
+        }
+        .instrument(worker_span);
         tokio::pin!(work);
         tokio::select! {
             _ = lease_heartbeat.cancelled() => {
