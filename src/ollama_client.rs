@@ -976,7 +976,14 @@ impl OllamaClient {
         };
         let value = serde_json::to_value(response)
             .map_err(|error| format!("Ollama response could not be inspected: {error}"))?;
-        Self::validate_ollama_observed_model(&binding, value.get("model").and_then(Value::as_str))
+        // Fully qualified: this fn is behind `ollama-provider`, and a bare
+        // `Value` resolves to nothing in scope here. Importing it at module
+        // level would be an unused import in the default build, where this
+        // whole function is compiled out.
+        Self::validate_ollama_observed_model(
+            &binding,
+            value.get("model").and_then(serde_json::Value::as_str),
+        )
     }
 
     /// Validate a provider-owned Ollama model observation against the immutable
