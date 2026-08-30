@@ -175,10 +175,27 @@ HSM_FIVE_LOOP_ALLOW_MUTATION=1 \
 HSM_FIVE_LOOP_ALLOW_PROCESS_KILL=1 \
 HSM_FIVE_LOOP_SCOPE_LABEL=mcp-five-loop-proof-scope-<unique> \
 HSM_HARNESS_CHECKPOINT_DIR=/private/tmp/<unique>/checkpoints \
+HSM_HARNESS_TOOL_CHECKPOINT_DIR=/private/tmp/<unique>/tool-checkpoints \
 HSM_COMPANY_OS_AUTH_HOME=/private/tmp/<unique>/auth \
 HSM_BR_BV_BINDING_FILE=/private/tmp/<unique>/binding.env \
 npm run proof:five-loop
 ```
+
+`HSM_HARNESS_TOOL_CHECKPOINT_DIR` is a **different directory** from
+`HSM_HARNESS_CHECKPOINT_DIR`, and both must exist. Without the tool one, every
+mutating worker tool — `bash`, `company_tool_call`, `company_create_task` — is
+refused with `required mutation evidence store HSM_HARNESS_TOOL_CHECKPOINT_DIR
+is unset or blank`, while read-only tools keep succeeding. The worker then looks
+alive (heartbeats, tool cycles, `finalize_response`) while accomplishing nothing,
+and the proof fails as an unexplained `timed out waiting for automatic task
+completion`. Preflight checks both.
+
+Isolation requires overriding **all five** `HSM_COMPANY_OS_*DATABASE_URL`
+variables, not just `HSM_COMPANY_OS_DATABASE_URL`. The repo `.env` defines every
+lane against the shared database, so overriding one leaves the migration lane
+pointed at production — which is how an unpublished migration reached a shared
+database on 2026-08-30. The lane principals must also be the `NOINHERIT`
+`company_*_login` roles: startup refuses a superuser LOGIN.
 
 The launcher writes `hsm-console.pid`, `beads-projection-sync.pid`, and
 `beads-outbox-worker.pid` beneath the private auth home (or to their explicit
