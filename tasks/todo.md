@@ -20314,3 +20314,36 @@ commit directly on the already-current integration branch; do not switch branche
 empty merge.
 Abort if: the staged diff contains any change outside the state-first runtime, its narrow module/router
 registration, RuntimePolicy promotion gate, migration, tests, or this task-trail entry.
+
+## 2026-08-30 — Production-wire bounded state-first engineering verification
+
+PREFLIGHT
+
+Goal: execute the state-first SQLx suite successfully and make the live worker dispatch boundary route
+only RuntimePolicy-admitted `engineering_verification` turns through durable state-first
+`prepare_turn`/`settle_turn`, with current execution remaining the default and transcript fallback
+remaining reason-coded and budgeted.
+Risk 1: the canonical worker has multiple dispatch/recovery entry points -> if this happens: identify
+the single existing authority-bearing choke point and test the public dispatch behavior before wiring.
+Risk 2: state-first action settlement could accidentally become a second tool authority -> if this
+happens: keep existing admission/effect execution authoritative and use state-first only for context,
+proposal validation, and recorded fallback.
+Risk 3: the root SQLx binary remains impractical to link or shared migrations fail first -> if this
+happens: use a narrower test target or disposable database proof, preserve exact output, and do not
+claim production readiness without executed SQL evidence.
+Abort if: wiring requires weakening RuntimePolicy promotion, tenant/run authority, approval/effect
+admission, refusal receipts, or the existing current-mode default.
+
+Plan:
+
+- [x] RED: add a worker-boundary contract proving only admitted `engineering_verification` selects
+  state-first and every other workflow/default policy stays current.
+- [x] GREEN: connect the canonical authority-bearing worker choke point to the durable state-first seam.
+- [x] Execute focused pure, worker-boundary, and SQLx state-first tests against disposable state.
+- [x] Run full type-check, drift/shared-tree gates, review the scoped diff, and commit the production slice.
+
+Evidence: `bash scripts/cargo-reliable.sh check --lib --tests` passed in 12m44s;
+focused worker-boundary tests passed 3/3; SQLx state-first tests passed 4/4 against
+PostgreSQL 16.14. State-first is fail-closed to required immutable
+`engineering-verification` workflow refs and `hsm_native_worker`; current execution remains
+the default and transcript fallback is persisted only with an allowlisted reason and run budget.

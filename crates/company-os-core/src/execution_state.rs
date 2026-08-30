@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 pub const EXECUTION_STATE_SCHEMA_V1: &str = "hsm.company_os.execution-state.v1";
+pub const ENGINEERING_VERIFICATION_WORKFLOW_CLASS: &str = "engineering_verification";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -114,6 +115,32 @@ impl ExecutionContextPolicy {
             .iter()
             .any(|allowed| allowed == workflow_class)
     }
+}
+
+/// Select the worker execution context from the frozen RuntimePolicy and the
+/// task's required immutable workflow-definition bindings.
+///
+/// State-first is deliberately a two-key gate: the active policy must admit
+/// the bounded workflow class and the task must carry that exact immutable
+/// binding. Every other valid configuration preserves current execution.
+pub fn select_worker_execution_context(
+    runtime_policy: Option<&Value>,
+    required_workflow_classes: &[String],
+) -> Result<ExecutionContextPolicy, String> {
+    let Some(runtime_policy) = runtime_policy else {
+        return Ok(ExecutionContextPolicy::default());
+    };
+    let policy = ExecutionContextPolicy::from_runtime_policy(runtime_policy)?;
+    let immutable_binding_present = required_workflow_classes
+        .iter()
+        .any(|workflow_class| workflow_class == ENGINEERING_VERIFICATION_WORKFLOW_CLASS);
+    if policy.mode == ExecutionContextMode::StateFirst
+        && policy.admits_workflow_class(ENGINEERING_VERIFICATION_WORKFLOW_CLASS)
+        && immutable_binding_present
+    {
+        return Ok(policy);
+    }
+    Ok(ExecutionContextPolicy::default())
 }
 
 fn validate_machine_codes(field: &str, values: &[String], limit: usize) -> Result<(), String> {
@@ -868,5 +895,38 @@ mod tests {
             first.next_digest,
             "sha256:165689dd6ef6e79369879f2c33d561ca4f097e3a628614253ca570dacfef0fa4"
         );
+    }
+
+    #[test]
+    fn worker_state_first_requires_policy_and_immutable_engineering_workflow_binding() {
+        let policy = json!({
+            "execution_context": {
+                "mode": "state_first",
+                "schema_ref": "engineering-verification.v1",
+                "workflow_classes": ["engineering_verification"]
+            }
+        });
+
+        let selected = select_worker_execution_context(
+            Some(&policy),
+            &["engineering_verification".to_string()],
+        )
+        .expect("valid bounded worker policy");
+        assert_eq!(selected.mode, ExecutionContextMode::StateFirst);
+
+        let unbound = select_worker_execution_context(Some(&policy), &[])
+            .expect("an unbound task remains on current execution");
+        assert_eq!(unbound.mode, ExecutionContextMode::Current);
+
+        let different = select_worker_execution_context(
+            Some(&policy),
+            &["external_financial_transfer".to_string()],
+        )
+        .expect("a different workflow remains on current execution");
+        assert_eq!(different.mode, ExecutionContextMode::Current);
+
+        let default = select_worker_execution_context(None, &["engineering_verification".into()])
+            .expect("missing RuntimePolicy preserves the current default");
+        assert_eq!(default.mode, ExecutionContextMode::Current);
     }
 }
