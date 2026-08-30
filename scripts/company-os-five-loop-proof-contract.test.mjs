@@ -110,6 +110,7 @@ test("five-loop preflight reports readiness without entering the proof", () => {
     HSM_FIVE_LOOP_ALLOW_MUTATION: "1",
     HSM_FIVE_LOOP_ALLOW_PROCESS_KILL: "1",
     HSM_HARNESS_CHECKPOINT_DIR: checkpointDir,
+    HSM_HARNESS_TOOL_CHECKPOINT_DIR: checkpointDir,
     HSM_COMPANY_API_BEARER_TOKEN: "transport-fixture",
     HSM_COMPANY_API_BASE: "http://127.0.0.1:3847",
   });
@@ -193,6 +194,54 @@ test("preflight remediation text never leaks a bound value", () => {
       },
     });
     assert.doesNotMatch(result.stdout, /principal-fixture|executor-fixture/);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+test("preflight fails closed when the mutation evidence store is unset", () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-five-loop-toolcp-"));
+  try {
+    // Setting only HSM_HARNESS_CHECKPOINT_DIR is the exact mistake that let six
+    // proof runs reach ready=true on a lane where every mutating worker tool —
+    // bash included — was refused with "required mutation evidence store
+    // HSM_HARNESS_TOOL_CHECKPOINT_DIR is unset or blank".
+    const withoutToolDir = spawnSync(process.execPath, [harness, "--preflight"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: {
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(([key]) => !key.startsWith("HSM_")),
+        ),
+        HSM_HARNESS_CHECKPOINT_DIR: fixture,
+      },
+    });
+    const report = JSON.parse(withoutToolDir.stdout);
+    const check = report.checks.find((entry) => entry.name === "tool_checkpoint_directory");
+    assert.ok(check, "preflight must report a tool_checkpoint_directory check");
+    assert.equal(check.ok, false);
+    assert.equal(check.gate, "environment");
+    assert.match(check.remediation, /HSM_HARNESS_TOOL_CHECKPOINT_DIR/);
+    assert.match(check.remediation, /DIFFERENT variable/);
+    assert.ok(report.blocking_environment.includes("tool_checkpoint_directory"));
+
+    // And it passes once the directory actually exists.
+    const withToolDir = spawnSync(process.execPath, [harness, "--preflight"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: {
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(([key]) => !key.startsWith("HSM_")),
+        ),
+        HSM_HARNESS_CHECKPOINT_DIR: fixture,
+        HSM_HARNESS_TOOL_CHECKPOINT_DIR: fixture,
+      },
+    });
+    const passing = JSON.parse(withToolDir.stdout);
+    assert.equal(
+      passing.checks.find((entry) => entry.name === "tool_checkpoint_directory").ok,
+      true,
+    );
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }

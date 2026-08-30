@@ -70,6 +70,10 @@ const PREFLIGHT_GATES = {
     gate: "environment",
     remediation: "Create the directory named by HSM_HARNESS_CHECKPOINT_DIR and export that path.",
   },
+  tool_checkpoint_directory: {
+    gate: "environment",
+    remediation: "Create the directory named by HSM_HARNESS_TOOL_CHECKPOINT_DIR and export that path. This is a DIFFERENT variable from HSM_HARNESS_CHECKPOINT_DIR: without it every mutating worker tool is refused with 'required mutation evidence store HSM_HARNESS_TOOL_CHECKPOINT_DIR is unset or blank', so the proof task can never complete.",
+  },
   company_binding: {
     gate: "environment",
     remediation: "Bind HSM_COMPANY_ID to the proof tenant UUID via the environment or the HSM_BR_BV_BINDING_FILE, with no disagreement between them.",
@@ -133,6 +137,17 @@ function preflightReport() {
 
   const checkpointDir = process.env.HSM_HARNESS_CHECKPOINT_DIR?.trim() || "";
   add("checkpoint_directory", checkpointDir.length > 0 && existsSync(checkpointDir));
+
+  // The mutation evidence store is a separate directory from the harness
+  // checkpoint dir above, and checking only the latter is how a lane reaches
+  // ready=true while every mutating worker tool — bash included — is refused.
+  // A proof whose task body is "run the shell command sleep 90" then cannot
+  // possibly complete, and the failure surfaces as an unexplained timeout.
+  const toolCheckpointDir = process.env.HSM_HARNESS_TOOL_CHECKPOINT_DIR?.trim() || "";
+  add(
+    "tool_checkpoint_directory",
+    toolCheckpointDir.length > 0 && existsSync(toolCheckpointDir),
+  );
 
   const company = bound("HSM_COMPANY_ID");
   add("company_binding", company.matches && UUID_RE.test(company.value));
