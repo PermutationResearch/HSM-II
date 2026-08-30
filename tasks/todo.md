@@ -20196,3 +20196,121 @@ Plan:
 - [ ] Diagnose and fix any in-scope product failures.
 - [ ] Re-run failed and end-to-end gates to a definitive result.
 - [ ] Record the exact evidence and proven scope.
+
+## 2026-08-30 — Analyze arXiv 2608.26263 against Beads and Company OS
+
+PREFLIGHT
+
+Goal: produce an evidence-backed comparison of arXiv:2608.26263 with Beads and the current Company OS,
+including a concrete adoption path that distinguishes existing, partial, and missing capabilities.
+Risk 1: the future-dated paper version or PDF is unavailable -> if this happens: use arXiv metadata and
+clearly label every conclusion not supported by full-text evidence.
+Risk 2: repository documentation overstates runtime wiring -> if this happens: inspect source, migrations,
+tests, and scripts and classify claims by implemented versus documented status.
+Risk 3: the shared tree contains unrelated work -> if this happens: keep analysis read-only apart from this
+task-trail entry and avoid attributing unrelated changes to the evaluated architecture.
+Abort if: the paper cannot be retrieved or parsed well enough to identify its actual method and claims.
+
+Plan:
+
+- [x] Retrieve and extract the paper's method, architecture, evidence, and limitations.
+- [x] Map Beads' actual data model, governance, dependency, gate, and ranking capabilities.
+- [x] Map Company OS runtime, memory, orchestration, observability, and improvement-loop capabilities.
+- [x] Produce a capability matrix, gap analysis, and prioritized integration design.
+
+Outcome: SKILL.state replaces conversational replay with a validated transition over immutable skill
+specification, bounded current state, and the latest observation. Beads already supplies a strong
+state-centric macro-work ledger (dependency DAG, readiness, claims, gates, ranking, coordination, and
+history), while Company OS supplies the richer execution substrate (event-sourced projections,
+workflow frames, memory, task/run receipts, Beads correlation/outbox, evals, and governed promotion).
+Neither currently implements the paper's strict turn-level contract end to end: canonical worker and
+chat paths still retain, clip, or summarize transcript history, and no universal schema-owned JSON
+state-patch plus action envelope advances every agent turn.
+
+Recommendation: keep Beads as engineering work authority and Company OS append-only events as audit
+authority, then add a bounded, versioned per-run execution-state projection as the LLM's sufficient
+statistic. Each turn should receive exact skill/runtime policy + current state + latest observation and
+return a validated patch/action/precondition envelope. Reuse Company OS optimistic versions, leases,
+outbox reconciliation, refusal receipts, workflow frames, and eval/promotion gates. Roll out through a
+three-way eval (current transcript, current compaction, state-first), then shadow patch generation,
+then a guarded state-first lane. Important paper caveats: its O(1) claim requires bounded state values,
+the Stateful baseline still retains the transcript, multi-agent merge semantics are untested, and the
+paper's own small-model failures are dominated by accidental overwrite/deletion.
+
+## 2026-08-30 — Implement state-first execution vertical slice
+
+PREFLIGHT
+
+Goal: implement a tested, bounded state-first execution module with append-only Postgres transitions,
+an exact current-state projection, shadow-mode preparation/settlement, and RuntimePolicy-controlled
+admission without changing the default production execution path.
+Risk 1: shared-tree edits overlap runtime integration files -> if this happens: isolate the slice in new
+module files and a new migration, and defer any overlapping adapter edit rather than overwrite it.
+Risk 2: a new migration collides with another session -> if this happens: re-check the migration tail
+immediately before creation and rename the migration before any database run.
+Risk 3: state patches create a second source of operational truth -> if this happens: restrict model
+patches to bounded `working` state and derive task, Beads, approvals, effects, and workflow authority
+from existing projections.
+Abort if: the slice would require weakening existing authority, settlement, RLS, append-only, or
+human-approval guarantees.
+
+Plan:
+
+- [x] Define the state-first module interface and write pure behavior tests.
+- [x] Implement bounded patch validation, deterministic digest/replay, and RuntimePolicy parsing.
+- [x] Add SQLx interface tests for version fencing, append-only transitions, settlement, fallback
+  recovery, refusal receipts, and concurrent fallback-budget enforcement.
+- [x] Add the migration and Postgres adapter, then connect shadow/state-first runtime HTTP surfaces.
+- [x] Add paired 25/50/100-step three-lane eval fixtures and fail-closed RuntimePolicy promotion
+  evidence checks.
+- [ ] Execute the SQLx runtime tests after the root test binary can be linked in a practical test
+  environment. The 2026-08-30 attempt was interrupted after 15 minutes of active root-crate codegen;
+  no SQLx test had started, so migration/runtime behavior is not claimed as executed.
+
+Outcome:
+
+- Added a governed `prepare_turn` / `settle_turn` seam with `current` as the unchanged default,
+  durable shadow patches, exact replay, optimistic state-head fencing, bounded model-owned
+  `/working/...` mutations, action-drift measurement, and reason-coded refusal settlements.
+- State-first admission is limited to explicit workflow classes. Transcript fallback is restricted
+  to allowlisted reason codes and a per-run budget serialized on the run state head.
+- Beads/task/workflow/approval/effect authority remains outside model-owned state and is projected
+  server-side for every prepared HTTP turn.
+- RuntimePolicy activation for a state-first candidate now requires paired current-transcript,
+  current-compaction, and state-first evidence at 25/50/100 steps, an empirical gate pass, and a
+  quality-ratchet state of `clears`.
+- State/schema/authority/observation/action/patch/evidence/summary inputs are byte- or count-bounded;
+  the implementation therefore does not rely on unbounded JSON values for its constant-context
+  claim.
+
+Verification recorded on 2026-08-30:
+
+- PASS — `bash scripts/cargo-reliable.sh test -p company-os-core execution_state --lib`
+  (`14 passed; 0 failed`).
+- PASS — `bash scripts/cargo-reliable.sh check --lib --tests` (finished in 8m51s; includes SQLx test
+  compilation and central router/promotion wiring).
+- NOT EXECUTED — `bash scripts/cargo-reliable.sh test --lib
+  company_os::state_first_runtime::tests -- --nocapture`; interrupted after 15 minutes while the
+  root test binary was still in active code generation, before any test output.
+- PASS — `git diff --check`.
+- PASS — `node scripts/shared-tree-doctor.mjs --attribute` (`0 fatal`; seven expected warnings for
+  untracked shared-tree migrations, including this slice's unapplied state-first migration).
+- PASS — `bash scripts/agent-red-squigglies.sh`.
+
+## 2026-08-30 — Commit state-first execution slice
+
+PREFLIGHT
+
+Goal: stage exactly the state-first execution implementation and evidence, commit it on the current
+`integration/consolidate-2026-08-29` branch, and prove the resulting commit contains no unrelated
+shared-tree work.
+Risk 1: central registration files contain unrelated unstaged formatting or concurrent edits -> if
+this happens: build the index surgically from owned hunks and review `git diff --cached` before
+committing.
+Risk 2: another session has staged work in the shared index -> if this happens: stop before changing
+the index and attribute the staged paths.
+Risk 3: creating a temporary branch or checkout disturbs the shared dirty tree -> if this happens:
+commit directly on the already-current integration branch; do not switch branches or manufacture an
+empty merge.
+Abort if: the staged diff contains any change outside the state-first runtime, its narrow module/router
+registration, RuntimePolicy promotion gate, migration, tests, or this task-trail entry.

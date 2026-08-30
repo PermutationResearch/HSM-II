@@ -369,6 +369,7 @@ async fn require_runtime_policy_eval_tx(
     evaluation_kind: &'static str,
     candidate_digest: &str,
     baseline_digest: &str,
+    state_first_candidate: bool,
 ) -> Result<Uuid, (StatusCode, Json<Value>)> {
     let run_id = run_id.ok_or_else(|| {
         super::promotion_gates::gate_error(
@@ -432,7 +433,38 @@ async fn require_runtime_policy_eval_tx(
                 .get("traffic_bps")
                 .and_then(Value::as_u64)
                 .is_some_and(|value| (1..=1000).contains(&value)));
-    if !common_binding_valid || !canary_binding_valid {
+    let state_first_binding_valid = !state_first_candidate
+        || (summary
+            .pointer("/execution_context_eval/schema")
+            .and_then(Value::as_str)
+            == Some("hsm.company_os.execution-state.eval-report.v1")
+            && summary.pointer("/execution_context_eval/required_workflow_lengths")
+                == Some(&json!([25, 50, 100]))
+            && summary
+                .pointer("/execution_context_eval/empirical_promotion_gate_passed")
+                .and_then(Value::as_bool)
+                == Some(true)
+            && summary
+                .pointer("/execution_context_eval/gate_reasons")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+            && ["current_transcript", "current_compaction", "state_first"]
+                .into_iter()
+                .all(|required_lane| {
+                    summary
+                        .pointer("/execution_context_eval/summaries")
+                        .and_then(Value::as_array)
+                        .is_some_and(|summaries| {
+                            summaries.iter().any(|lane| {
+                                lane.get("lane").and_then(Value::as_str) == Some(required_lane)
+                            })
+                        })
+                })
+            && summary
+                .pointer("/quality_ratchet/state")
+                .and_then(Value::as_str)
+                == Some("clears"));
+    if !common_binding_valid || !canary_binding_valid || !state_first_binding_valid {
         return Err(super::promotion_gates::gate_error(
             "runtime_policy_eval_run_not_eligible",
             "The exact candidate must have current, passed, digest-bound evaluation evidence",
@@ -444,6 +476,8 @@ async fn require_runtime_policy_eval_tx(
                 "passed":run.passed,
                 "n_tasks":run.n_tasks,
                 "dataset_current":run.dataset_content_hash.as_deref() == Some(current_dataset_hash.as_str()),
+                "state_first_evidence_required":state_first_candidate,
+                "state_first_evidence_valid":state_first_binding_valid,
             }),
         ));
     }
@@ -714,6 +748,12 @@ async fn activate_runtime_policy_delta(
             ));
         }
     }
+    let state_first_candidate = delta
+        .policy
+        .0
+        .pointer("/execution_context/mode")
+        .and_then(Value::as_str)
+        == Some("state_first");
     let evaluation_receipt_id = require_runtime_policy_eval_tx(
         &mut tx,
         company_id,
@@ -721,6 +761,7 @@ async fn activate_runtime_policy_delta(
         "held_out",
         &candidate_digest,
         &baseline_digest,
+        state_first_candidate,
     )
     .await?;
     let canary_receipt_id = require_runtime_policy_eval_tx(
@@ -730,6 +771,7 @@ async fn activate_runtime_policy_delta(
         "bounded_canary",
         &candidate_digest,
         &baseline_digest,
+        state_first_candidate,
     )
     .await?;
     if body.evaluation_run_id == body.canary_run_id {
@@ -765,6 +807,7 @@ async fn activate_runtime_policy_delta(
         "review_receipt_id":review_receipt_id,
         "evaluation_run_id":evaluation_receipt_id,
         "canary_run_id":canary_receipt_id,
+        "state_first_evidence_required":state_first_candidate,
         "rollback":{
             "target_version_id":baseline.as_ref().map(|row| row.id),
             "target_version":baseline.as_ref().map(|row| row.version.as_str()),

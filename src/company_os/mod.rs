@@ -236,6 +236,7 @@ pub mod signing_broker;
 mod snapshot_service;
 mod spend;
 pub(crate) mod spend_identity;
+pub mod state_first_runtime;
 pub mod step_events;
 mod store_promotion;
 mod structured_runtime;

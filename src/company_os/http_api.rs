@@ -93,6 +93,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(review_readiness_store::router())
         .merge(reading_store::router())
         .merge(snapshot_service::router())
+        .merge(state_first_runtime::router())
         .merge(eval_packs::router())
         .merge(gepa_service::router())
         .merge(intelligence_signals::router())

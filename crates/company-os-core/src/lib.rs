@@ -9,6 +9,8 @@
 pub mod acp_session;
 pub mod database;
 pub mod deployment_profile;
+pub mod execution_state;
+pub mod execution_state_eval;
 pub mod governed_analytics;
 pub mod governed_intelligence;
 pub mod guardrail_contract;
