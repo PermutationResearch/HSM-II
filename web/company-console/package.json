@@ -25,6 +25,7 @@
     "test:coordination:browser": "node --test scripts/coordination-surface-browser.test.mjs",
     "test:company-search": "node --test scripts/company-unified-search-contract.test.mjs",
     "test:existing-business-onboarding": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test scripts/existing-business-onboarding.test.mjs",
+    "test:company-wedge": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test scripts/company-wedge-recommendation.test.mjs scripts/company-wedge-finder-surface.test.mjs",
     "test:quality-context": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test scripts/company-os-quality-context.test.mjs",
     "test:security": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --test scripts/security-regressions.test.mjs scripts/runtime-boundary-regressions.test.mjs",
     "pretest": "node --disable-warning=ExperimentalWarning --experimental-strip-types --import ./scripts/register-tsconfig-paths.mjs --test scripts/webauthn-client.test.mjs && node --test scripts/webauthn-decision-contract.test.mjs",

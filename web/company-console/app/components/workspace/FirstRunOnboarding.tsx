@@ -15,6 +15,7 @@ import {
   FileText,
   GitBranch,
   KeyRound,
+  ListChecks,
   Loader2,
   Maximize2,
   Minimize2,
@@ -23,6 +24,7 @@ import {
   Share2,
   ShieldCheck,
   Sparkles,
+  Target,
   Workflow,
 } from "lucide-react";
 import { Button } from "@/app/components/ui/button";
@@ -35,6 +37,12 @@ import type { HsmSetupReadinessStatus } from "@/app/lib/hsm-api-types";
 import { projectWorkTrace } from "@/app/lib/live-work-trace";
 import { cn } from "@/app/lib/utils";
 import { isRecordValue, isStringValue, type JsonObject } from "@/app/lib/json-value";
+import {
+  COMPANY_WEDGE_COMPANY_TYPES,
+  COMPANY_WEDGE_WORKFLOW_STARTERS,
+  recommendCompanyWedge,
+  type CompanyWedge,
+} from "@/app/lib/company-wedge-recommendation";
 
 type RuntimeSnapshot = JsonObject & {
   label?: string;
@@ -248,6 +256,215 @@ function readinessTime(value: string | null): string {
   return Number.isNaN(parsed.valueOf()) ? value : parsed.toLocaleString();
 }
 
+type CompanyWedgeFinderProps = {
+  companyType: string;
+  customCompanyType: string;
+  recurringWorkflow: string;
+  desiredOutcome: string;
+  recommendation: CompanyWedge;
+  ready: boolean;
+  promptPrepared: boolean;
+  modelChoice: ModelChoice;
+  busy: "company" | "runtime" | "demo" | null;
+  onCompanyTypeChange: (value: string) => void;
+  onCustomCompanyTypeChange: (value: string) => void;
+  onRecurringWorkflowChange: (value: string) => void;
+  onDesiredOutcomeChange: (value: string) => void;
+  onUse: () => void;
+  onRun: () => void;
+};
+
+function CompanyWedgeFinder({
+  companyType,
+  customCompanyType,
+  recurringWorkflow,
+  desiredOutcome,
+  recommendation,
+  ready,
+  promptPrepared,
+  modelChoice,
+  busy,
+  onCompanyTypeChange,
+  onCustomCompanyTypeChange,
+  onRecurringWorkflowChange,
+  onDesiredOutcomeChange,
+  onUse,
+  onRun,
+}: CompanyWedgeFinderProps) {
+  return (
+    <div className="mx-auto w-full max-w-[920px] overflow-hidden rounded-xl border border-black/[0.06] bg-[#fffefa] shadow-[0_18px_50px_rgba(62,47,34,0.12)]" data-testid="company-wedge-finder">
+      <div className="border-b border-[color:var(--apple-separator)] px-6 py-6 sm:px-8">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <p className="text-[9px] font-semibold uppercase tracking-[0.1em] text-primary">First useful workflow</p>
+            <h2 className="mt-3 max-w-2xl text-[clamp(1.45rem,2.6vw,2.25rem)] font-semibold leading-[1.08] tracking-[-0.045em] text-[color:var(--apple-label)]">
+              Make Company OS concrete in one outcome.
+            </h2>
+          </div>
+          <span className="hidden shrink-0 rounded-full border border-primary/20 bg-primary/[0.06] px-2.5 py-1 text-[9px] font-semibold uppercase tracking-[0.08em] text-primary sm:block">
+            3 questions
+          </span>
+        </div>
+        <p className="mt-3 max-w-2xl text-[12.5px] leading-5.5 text-[color:var(--apple-secondary-label)]">
+          Company OS can do many things. Start with the recurring workflow that costs you the most, and we’ll recommend one bounded first win you can test.
+        </p>
+      </div>
+
+      <div className="grid gap-0 lg:grid-cols-[minmax(0,0.86fr)_minmax(0,1.14fr)]">
+        <div className="border-b border-[color:var(--apple-separator)] p-6 lg:border-b-0 lg:border-r sm:p-8">
+          <div className="space-y-5">
+            <div>
+              <label htmlFor="company-wedge-type" className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--apple-tertiary-label)]">
+                01 · Company type
+              </label>
+              <select
+                id="company-wedge-type"
+                value={companyType}
+                onChange={(event) => onCompanyTypeChange(event.target.value)}
+                className="mt-2 h-10 w-full rounded-md border border-[color:var(--apple-separator)] bg-white px-3 text-[12px] text-[color:var(--apple-label)] outline-none focus-visible:ring-2 focus-visible:ring-primary/15"
+                data-testid="company-wedge-company-type"
+              >
+                {COMPANY_WEDGE_COMPANY_TYPES.map((option) => <option key={option} value={option}>{option}</option>)}
+              </select>
+              {companyType === "Other" ? (
+                <Input
+                  value={customCompanyType}
+                  onChange={(event) => onCustomCompanyTypeChange(event.target.value)}
+                  className="mt-2 h-9 bg-white text-[12px]"
+                  placeholder="Describe the company"
+                  data-testid="company-wedge-custom-type"
+                />
+              ) : null}
+            </div>
+
+            <div>
+              <label htmlFor="company-wedge-workflow" className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--apple-tertiary-label)]">
+                02 · Costly recurring workflow
+              </label>
+              <Textarea
+                id="company-wedge-workflow"
+                value={recurringWorkflow}
+                onChange={(event) => onRecurringWorkflowChange(event.target.value)}
+                className="mt-2 min-h-[88px] resize-none bg-white text-[12px] leading-5"
+                placeholder="e.g. chasing overdue invoices, triaging support, or turning client requests into briefs"
+                data-testid="company-wedge-workflow"
+              />
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {COMPANY_WEDGE_WORKFLOW_STARTERS.map((starter) => (
+                  <button
+                    key={starter}
+                    type="button"
+                    onClick={() => onRecurringWorkflowChange(starter)}
+                    className="rounded-md border border-[color:var(--apple-separator)] bg-white px-2 py-1 text-left text-[10px] leading-4 text-[color:var(--apple-secondary-label)] transition-colors hover:border-primary/35 hover:bg-primary/[0.035] hover:text-primary"
+                  >
+                    {starter}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="company-wedge-outcome" className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[color:var(--apple-tertiary-label)]">
+                03 · Outcome that matters
+              </label>
+              <Input
+                id="company-wedge-outcome"
+                value={desiredOutcome}
+                onChange={(event) => onDesiredOutcomeChange(event.target.value)}
+                className="mt-2 h-10 bg-white text-[12px]"
+                placeholder="e.g. reply within 2 hours or cut weekly admin by 30%"
+                data-testid="company-wedge-outcome"
+              />
+              <p className="mt-2 text-[10px] leading-4 text-[color:var(--apple-tertiary-label)]">A number or time target makes the first proof easier to judge.</p>
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-[#f7f6f3] p-6 sm:p-8" aria-live="polite">
+          {ready ? (
+            <div data-testid="company-wedge-recommendation">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-[9px] font-semibold uppercase tracking-[0.1em] text-primary">Recommended wedge</p>
+                <span className="text-[9px] font-medium uppercase tracking-[0.08em] text-[color:var(--apple-tertiary-label)]">one to test first</span>
+              </div>
+              <h3 className="mt-3 text-[22px] font-semibold leading-tight tracking-[-0.035em] text-[color:var(--apple-label)]">{recommendation.title}</h3>
+              <p className="mt-2 text-[12px] leading-5 text-[color:var(--apple-secondary-label)]">{recommendation.tagline}</p>
+              <p className="mt-4 border-l-2 border-primary/35 pl-3 text-[11.5px] leading-5 text-[color:var(--apple-label)]">{recommendation.rationale}</p>
+
+              <div className="mt-6 grid gap-4 sm:grid-cols-2">
+                <div className="border-t border-[color:var(--apple-separator)] pt-3">
+                  <p className="text-[9px] font-semibold uppercase tracking-[0.08em] text-[color:var(--apple-tertiary-label)]">Before</p>
+                  <p className="mt-2 text-[11px] leading-5 text-[color:var(--apple-secondary-label)]">{recommendation.before}</p>
+                </div>
+                <div className="border-t border-[color:var(--apple-separator)] pt-3">
+                  <p className="text-[9px] font-semibold uppercase tracking-[0.08em] text-[color:var(--apple-tertiary-label)]">After</p>
+                  <p className="mt-2 text-[11px] leading-5 text-[color:var(--apple-secondary-label)]">{recommendation.after}</p>
+                </div>
+              </div>
+
+              <div className="mt-6 rounded-lg border border-[color:var(--apple-separator)] bg-white p-4">
+                <div className="flex items-start gap-2.5">
+                  <ListChecks className="mt-0.5 size-3.5 shrink-0 text-primary" strokeWidth={1.6} />
+                  <div>
+                    <p className="text-[11px] font-semibold text-[color:var(--apple-label)]">What Company OS would coordinate</p>
+                    <ul className="mt-2 space-y-1.5">
+                      {recommendation.capabilities.map((capability) => <li key={capability} className="text-[10.5px] leading-4.5 text-[color:var(--apple-secondary-label)]">{capability}</li>)}
+                    </ul>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-primary/15 bg-primary/[0.045] p-3.5">
+                <Target className="mt-0.5 size-3.5 shrink-0 text-primary" strokeWidth={1.6} />
+                <div>
+                  <p className="text-[11px] font-semibold text-[color:var(--apple-label)]">One-week proof</p>
+                  <p className="mt-1 text-[10.5px] leading-4.5 text-[color:var(--apple-secondary-label)]">{recommendation.successMetric}</p>
+                </div>
+              </div>
+
+              <details className="mt-4 rounded-lg border border-[color:var(--apple-separator)] bg-white px-3.5 py-3">
+                <summary className="cursor-pointer text-[10.5px] font-medium text-[color:var(--apple-secondary-label)]">See the request Company OS will receive</summary>
+                <p className="mt-3 whitespace-pre-wrap border-t border-[color:var(--apple-separator)] pt-3 text-[10px] leading-4.5 text-[color:var(--apple-tertiary-label)]" data-testid="company-wedge-generated-prompt">{recommendation.prompt}</p>
+              </details>
+
+              <div className="mt-5 flex flex-wrap items-center gap-2.5">
+                <Button type="button" size="sm" variant="outline" onClick={onUse} data-testid="company-wedge-use">
+                  {promptPrepared ? "Ready in composer" : "Use this workflow"}
+                  <ArrowRight className="ml-1.5 size-3.5" strokeWidth={1.6} />
+                </Button>
+                <Button type="button" size="sm" onClick={onRun} disabled={busy !== null || modelChoice === "ui-only"} data-testid="company-wedge-run">
+                  {busy === "demo" ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : null}
+                  Run first step
+                </Button>
+              </div>
+              {modelChoice === "ui-only" ? <p className="mt-2 text-[10px] text-[color:var(--apple-tertiary-label)]">Choose Cloud or Local in the chat controls to run it; Use this workflow only prepares the request.</p> : <p className="mt-2 text-[10px] text-[color:var(--apple-tertiary-label)]">Nothing runs until you choose Use this workflow or Run first step.</p>}
+            </div>
+          ) : (
+            <div className="flex min-h-[390px] flex-col justify-between" data-testid="company-wedge-recommendation-empty">
+              <div>
+                <p className="text-[9px] font-semibold uppercase tracking-[0.1em] text-[color:var(--apple-tertiary-label)]">Your first win will appear here</p>
+                <div className="mt-6 space-y-5">
+                  {[
+                    ["01", "Name the work", "Pick one recurring workflow that repeatedly consumes attention."],
+                    ["02", "Name the change", "Describe the observable result that would make it worth fixing."],
+                    ["03", "Test one wedge", "Use the recommendation as a concrete starting point, not a tour of every feature."],
+                  ].map(([number, title, detail]) => (
+                    <div key={number} className="flex gap-3">
+                      <span className="text-[10px] font-semibold text-primary">{number}</span>
+                      <div><p className="text-[12px] font-semibold text-[color:var(--apple-label)]">{title}</p><p className="mt-1 text-[11px] leading-5 text-[color:var(--apple-secondary-label)]">{detail}</p></div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <p className="border-t border-[color:var(--apple-separator)] pt-4 text-[10.5px] leading-4.5 text-[color:var(--apple-tertiary-label)]">Complete the workflow and outcome fields to get one recommendation. The system stays broad; your first proof does not.</p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function FirstRunOnboarding() {
   const queryClient = useQueryClient();
   const {
@@ -270,6 +487,11 @@ export function FirstRunOnboarding() {
   const [busy, setBusy] = useState<"company" | "runtime" | "demo" | null>(null);
   const [error, setError] = useState("");
   const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
+  const [wedgeCompanyType, setWedgeCompanyType] = useState("Professional services");
+  const [wedgeCustomCompanyType, setWedgeCustomCompanyType] = useState("");
+  const [wedgeWorkflow, setWedgeWorkflow] = useState("");
+  const [wedgeOutcome, setWedgeOutcome] = useState("");
+  const [wedgePromptPrepared, setWedgePromptPrepared] = useState(false);
 
   const activeCompany = useMemo(
     () => companies.find((company) => company.id === companyId) ?? null,
@@ -281,6 +503,16 @@ export function FirstRunOnboarding() {
     isLoading: setupReadinessLoading,
     error: setupReadinessError,
   } = useSetupReadiness(apiBase, companyId);
+  const effectiveWedgeCompanyType = wedgeCompanyType === "Other" ? wedgeCustomCompanyType : wedgeCompanyType;
+  const wedgeRecommendation = useMemo(
+    () => recommendCompanyWedge({
+      companyType: effectiveWedgeCompanyType,
+      recurringWorkflow: wedgeWorkflow,
+      desiredOutcome: wedgeOutcome,
+    }),
+    [effectiveWedgeCompanyType, wedgeOutcome, wedgeWorkflow],
+  );
+  const wedgeReady = Boolean(effectiveWedgeCompanyType.trim() && wedgeWorkflow.trim() && wedgeOutcome.trim());
   const employeeAgents = useMemo(
     () => companyAgents
       .filter((agent) => agent.status.toLowerCase() !== "terminated")
@@ -316,6 +548,31 @@ export function FirstRunOnboarding() {
     () => projectWorkTrace(events, { running: busy === "demo", error: authorizationRequired ? "" : error }),
     [authorizationRequired, busy, error, events],
   );
+
+  function updateWedgeCompanyType(value: string) {
+    setWedgeCompanyType(value);
+    setWedgePromptPrepared(false);
+  }
+
+  function updateWedgeCustomCompanyType(value: string) {
+    setWedgeCustomCompanyType(value);
+    setWedgePromptPrepared(false);
+  }
+
+  function updateWedgeWorkflow(value: string) {
+    setWedgeWorkflow(value);
+    setWedgePromptPrepared(false);
+  }
+
+  function updateWedgeOutcome(value: string) {
+    setWedgeOutcome(value);
+    setWedgePromptPrepared(false);
+  }
+
+  function useRecommendedWedge() {
+    setSamplePrompt(wedgeRecommendation.prompt);
+    setWedgePromptPrepared(true);
+  }
 
   function downloadArtifact() {
     const artifactBody = reply || [
@@ -420,8 +677,8 @@ export function FirstRunOnboarding() {
     }
   }
 
-  async function runProofDemo(companyOverride?: string) {
-    const prompt = samplePrompt.trim();
+  async function runProofDemo(companyOverride?: string, promptOverride?: string) {
+    const prompt = (promptOverride ?? samplePrompt).trim();
     if (!prompt) return;
     setSubmittedPrompt(prompt);
     setArtifactTab("result");
@@ -657,7 +914,7 @@ export function FirstRunOnboarding() {
                 </span>
                 <div className="max-w-2xl">
                   <p className="text-[13px] leading-5.5 text-[color:var(--apple-label)]">
-                    Tell me the outcome you need. I’ll manage the work here and keep the live result open beside our conversation.
+                    Tell me the outcome you need. If you are not sure where to start, answer the three questions in the result pane and I’ll turn them into one concrete workflow.
                   </p>
                   {!demoHasActivity ? (
                     <div className="mt-4 flex flex-wrap gap-2">
@@ -813,7 +1070,26 @@ export function FirstRunOnboarding() {
 
           <div id="company-work-artifact-panel" role="tabpanel" className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6" data-testid="latest-proof-output">
             {artifactTab === "result" ? (
-              <article className="mx-auto flex min-h-[570px] w-full max-w-[920px] flex-col overflow-hidden rounded-xl border border-black/[0.05] bg-[#fffefa] shadow-[0_18px_50px_rgba(62,47,34,0.12)]">
+              !submittedPrompt && !demoHasActivity ? (
+                <CompanyWedgeFinder
+                  companyType={wedgeCompanyType}
+                  customCompanyType={wedgeCustomCompanyType}
+                  recurringWorkflow={wedgeWorkflow}
+                  desiredOutcome={wedgeOutcome}
+                  recommendation={wedgeRecommendation}
+                  ready={wedgeReady}
+                  promptPrepared={wedgePromptPrepared}
+                  modelChoice={modelChoice}
+                  busy={busy}
+                  onCompanyTypeChange={updateWedgeCompanyType}
+                  onCustomCompanyTypeChange={updateWedgeCustomCompanyType}
+                  onRecurringWorkflowChange={updateWedgeWorkflow}
+                  onDesiredOutcomeChange={updateWedgeOutcome}
+                  onUse={useRecommendedWedge}
+                  onRun={() => void runProofDemo(undefined, wedgeRecommendation.prompt)}
+                />
+              ) : (
+                <article className="mx-auto flex min-h-[570px] w-full max-w-[920px] flex-col overflow-hidden rounded-xl border border-black/[0.05] bg-[#fffefa] shadow-[0_18px_50px_rgba(62,47,34,0.12)]">
                 <div className="flex-1 px-7 py-7 sm:px-10 sm:py-9">
                   <div className="flex items-center justify-between gap-4">
                     <p className="text-[9px] font-semibold uppercase tracking-[0.1em] text-primary">Company work</p>
@@ -861,7 +1137,8 @@ export function FirstRunOnboarding() {
                   </section>
                 </div>
                 <div className="h-1.5 bg-gradient-to-r from-primary via-[#f18b2b] to-[#f1bc45]" />
-              </article>
+                </article>
+              )
             ) : artifactTab === "evidence" ? (
               <div className="mx-auto w-full max-w-[920px] rounded-xl border border-[color:var(--apple-separator)] bg-white p-6">
                 <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-primary">Evidence</p>
