@@ -20,6 +20,31 @@ Track repeated mistakes and the guardrails that prevent them.
 - For bug reports, execute fix workflow autonomously with concrete runtime evidence.
 - For localhost AgentChat worker failures, verify the live provider/model first; if OpenRouter is unavailable and Ollama has an installed chat model, make local dev Ollama-first and prove with `agent-chat-endpoint-check.sh`.
 - Treat `integrations.sh` as the integration catalog; use `executor.sh` as the way to call or execute catalog entries. Company OS equivalents: `company_integration_discover` (catalog) and `company_integration_import` / `POST /api/integrations-discovery/import` (executor lane).
+- For company-capability questions, do not infer that a capability is unsupported from the Company OS MCP catalog alone. After resolving the canonical company, inspect the repo-local/domain-specific CLI, MCP server and resources, installed skills, dashboard/API surface, scheduler/launchd job, and deployment documentation before reporting absence; distinguish Company OS catalog tools from company-specific MailOps tools.
+
+## 2026-09-02 — Open-data tender feeds can retain dead notice links
+
+- **Trigger:** A CanadaBuys opportunity returned HTTP 404 even though the open-tenders CSV still listed it as open with a future deadline.
+- **Root cause:** The radar trusted the feed’s status and stored URL without checking the official notice page; the CSV may also omit the URL and require a constructed fallback link.
+- **Preventive rule:** On each successful CanadaBuys CSV scan, validate official notice URLs, including constructed fallbacks. Quarantine only confirmed HTTP 404/410 records as `unavailable`; preserve review decisions and leave transient network failures untouched.
+- **Applied in files/areas:** `velora_mailops/funding.py` and `tests/test_funding.py` in the MailOps checkout; installed runtime module updated at `~/Library/Application Support/GestionVeloraMailOps/velora_mailops/funding.py`.
+- **Verification:** Focused funding suite passed 25/25; live scan quarantined six dead links; installed-runtime `funding-ask` excluded the SCHL record; source and installed module SHA-256 hashes matched.
+
+## 2026-09-01 — Capability discovery must cross the Company OS/domain boundary
+
+- **Trigger (user correction or failure):** The assistant said that funding commands did not exist after checking only the exposed Company OS catalog, while Gestion Velora’s funding radar was already deployed through the separate `company-mailops-sales` MCP server, CLI, skill, dashboard, autopilot, and launchd job.
+- **Root cause:** Discovery stopped at the platform control-plane catalog and treated an empty catalog result as proof that the company-specific capability was absent. The local repository and deployed MailOps surface were not inspected first.
+- **Preventive rule:** For any named-company capability request, identify the canonical company, then search both the Company OS catalog and the domain-specific/local surfaces. For funding, check `funding-scan`, `funding-ask`, `funding-review`, `funding-profile`, `funding-sources`, the `company-mailops-sales` funding MCP tools/resource, `company-funding-radar`, the Funding dashboard, and the funding scheduler before concluding that funding support is unavailable.
+- **Applied in files/areas:** `tasks/lessons.md` and `tasks/todo.md`; future capability discovery and answer-generation workflow.
+- **Verification that rule worked:** The corrected discovery pass identified the separate MailOps funding interfaces and deployment state supplied by the user; no claim of unsupported funding capability will be made from an empty Company OS catalog result alone.
+
+## 2026-08-31 — Local operator onboarding must not expose implementation secrets
+
+- **Trigger:** The user reported that a nontechnical person cannot understand a page asking for a private “Operator key” just to open a locally running Company OS workspace.
+- **Root cause:** The browser correctly lacked the server-held operator cookie, but the UI exposed the internal credential model instead of offering a device-local onboarding action; a 401 was also rendered as an indefinite company-loading state.
+- **Preventive rule:** For local loopback development, provide a plain-language device sign-in that keeps the operator secret server-side, restrict it to loopback and non-production, retain an explicit advanced key fallback, and redirect unauthenticated workspace loads to the sign-in surface.
+- **Applied in files/areas:** `web/company-console/app/api/operator-session/route.ts`, `web/company-console/app/operator-login/page.tsx`, `web/company-console/app/context/WorkspaceContext.tsx`, and `web/company-console/app/lib/hsm-queries.ts`.
+- **Verification:** The live browser redirected from the stuck workspace to `/operator-login`; after the UX change it rendered “Continue on this device” and “Use an operator key instead”. Scoped Oxlint and `git diff --check` passed.
 
 ## Latest Entry
 
@@ -639,3 +664,14 @@ a held drag beyond the visible window edge against a long rendered response.
 - Verification rule: a handoff is resumable only when a later worker can reconstruct the completed
   state and next action from repository and Company OS references without replaying the prior
   worker's transcript.
+## 2026-08-31 — Installed Company OS runtime can lag route source
+
+- Evidence: the live `/workspace/radar` page returned `Outcome Radar unavailable (404)` while the repository `target/debug/hsm_console` contained the registered `outcome-radar` route and the installed `~/.company-os-desktop/runtime-target/debug/hsm_console` did not. Replacing the rebuildable managed runtime with the verified repository binary and restarting the owned API process made Radar return `1 proposals`; the company picker also switched between `Acme Launch Works` and `Gestion Velora Inc.` successfully.
+- Guardrail: when a new Company OS route is present in source but unavailable in the desktop UI, fingerprint the actually running managed binary before changing proxy or database code. Runtime publication is part of the route verification contract.
+- Verification: `node --test web/company-console/scripts/outcome-radar-surface.test.mjs`, `git diff --check`, and `bash scripts/agent-red-squigglies.sh` passed; the live browser check showed no Radar 404 and preserved the selected Gestion Velora company.
+
+## 2026-08-31 — Eventual canonical shell is not the current usable desktop
+
+- Evidence: the canonical-product ADR names GPUiX as the target customer renderer, but the checked-in GPUiX app still labels itself a feasibility build and exposes only Start, Outcome Radar, Runs, and Evidence. Launching it as “the Company OS desktop app” surprised the operator, who expected the substantially richer installed Zeron application. Its first screen also surfaced a raw API connection error while the Company OS stack was still starting.
+- Guardrail: distinguish target architecture from current product maturity. When asked to open the Company OS desktop during the GPUiX migration, open the installed `Company OS.app`/Zeron experience unless the user explicitly asks to preview or test GPUiX. Never describe a migration feasibility shell as the mature desktop solely because an ADR calls it canonical.
+- Verification rule: before presenting a desktop, identify the exact bundle/executable, confirm whether it is release-supported or a migration preview, wait for its required runtime health, and name that status truthfully to the operator.

@@ -829,6 +829,39 @@ test("governed task creation requires confirmation and preserves proof metadata"
   });
 });
 
+test("governed task execution forwards the caller-stable idempotency key", async () => {
+  const { fetchImpl, requests } = mockFetch({ started: true, run_id: "run-1" });
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({
+      apiBase: "http://company.test",
+      defaultCompanyId: "company-1",
+      principalToken: "principal-secret",
+      principalCompanyId: "company-1",
+      actor: "proof-operator",
+      fetchImpl,
+    }),
+  );
+
+  await tools.company_os_execute_task({
+    task_id: "task-proof",
+    prompt: "Inspect the governed workspace.",
+    idempotency_key: "execute:task-proof:attempt-1",
+    confirm: true,
+  });
+
+  assert.equal(
+    requests[0].url,
+    "http://company.test/api/company/tasks/task-proof/execute-worker",
+  );
+  assert.equal(requests[0].headers["idempotency-key"], "execute:task-proof:attempt-1");
+  assert.equal(requests[0].headers["x-hsm-principal-token"], "principal-secret");
+  assert.deepEqual(requests[0].body, {
+    actor: "proof-operator",
+    prompt: "Inspect the governed workspace.",
+    resume_if_stale: false,
+  });
+});
+
 test("task evidence recording requires confirmation and binds verification to the canonical company task", async () => {
   const { fetchImpl, requests } = mockFetch({ ok: true, context_notes: [] });
   const tools = createCompanyOsToolHandlers(

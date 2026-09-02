@@ -7,7 +7,10 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +24,8 @@ import {
 } from './kernel-sandbox.js';
 
 const NODE_BIN = realpathSync(process.execPath);
+const darwin = process.platform === 'darwin';
+const linux = process.platform === 'linux';
 
 function workspace(): { root: string; entry: string; outside: string } {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'hsm-kernel-ws-')));
@@ -68,20 +73,75 @@ test('resolveKernelSandbox wraps darwin workers in sandbox-exec with attestation
 
 test('linux workers use the explicit Landlock+seccomp launcher with attestation', () => {
   const launcher = fakeLauncher();
-  const decision = resolveKernelSandbox(request({
+  const ws = workspace();
+  const decision = resolveKernelSandbox({
+    nodeBin: NODE_BIN,
     platform: 'linux',
     workerArgs: ['x.js'],
+    workspaceRoot: ws.root,
+    entryFile: ws.entry,
+    profile: 'workspace',
     linuxLauncher: launcher,
-  }));
+  });
   assert.equal(decision.command, launcher);
   assert.equal(decision.args[0], '--workspace-root');
   assert.equal(decision.args[2], '--entry-file');
+  const valueAfter = (flag: string): string => {
+    const index = decision.args.indexOf(flag);
+    assert.notEqual(index, -1, `${flag} must be passed to the native launcher`);
+    return decision.args[index + 1] ?? '';
+  };
+  const workspaceIdentity = statSync(ws.root, { bigint: true });
+  const entryIdentity = statSync(ws.entry, { bigint: true });
+  assert.equal(valueAfter('--workspace-device'), workspaceIdentity.dev.toString());
+  assert.equal(valueAfter('--workspace-inode'), workspaceIdentity.ino.toString());
+  assert.equal(valueAfter('--entry-device'), entryIdentity.dev.toString());
+  assert.equal(valueAfter('--entry-inode'), entryIdentity.ino.toString());
   assert.deepEqual(decision.args.slice(-3), ['--', NODE_BIN, 'x.js']);
   assert.deepEqual(decision.attestation, {
     mechanism: 'landlock-seccomp',
     profile: 'workspace',
     enforced: true,
   });
+});
+
+test('Linux launcher rejects an entry inode swapped after host admission', { skip: !linux }, () => {
+  const ws = workspace();
+  const decision = resolveKernelSandbox({
+    nodeBin: NODE_BIN,
+    workerArgs: ['-e', 'process.exit(0)'],
+    workspaceRoot: ws.root,
+    entryFile: ws.entry,
+    profile: 'read-only',
+    platform: 'linux',
+    linuxLauncher: linuxLauncher(),
+  });
+  renameSync(ws.entry, `${ws.entry}.admitted`);
+  writeFileSync(ws.entry, '// attacker replacement\n');
+
+  const result = spawnSync(decision.command, decision.args, { encoding: 'utf8' });
+  assert.notEqual(result.status, 0, 'swapped entry inode must fail before worker execution');
+  assert.match(result.stderr ?? '', /entry identity changed after host admission/);
+});
+
+test('Linux launcher rejects a workspace inode swapped after host admission', { skip: !linux }, () => {
+  const ws = workspace();
+  const decision = resolveKernelSandbox({
+    nodeBin: NODE_BIN,
+    workerArgs: ['-e', 'process.exit(0)'],
+    workspaceRoot: ws.root,
+    entryFile: ws.entry,
+    profile: 'read-only',
+    platform: 'linux',
+    linuxLauncher: linuxLauncher(),
+  });
+  renameSync(ws.root, `${ws.root}.admitted`);
+  mkdirSync(ws.root);
+  writeFileSync(ws.entry, '// replacement workspace entry\n');
+
+  const result = spawnSync(decision.command, decision.args, { encoding: 'utf8' });
+  assert.notEqual(result.status, 0, 'swapped workspace inode must fail before policy setup');
+  assert.match(result.stderr ?? '', /workspace identity changed after host admission/);
 });
 
 test('Linux launcher resolution rejects relative and PATH-selected artifacts', () => {
@@ -130,9 +190,6 @@ test('unsupported platforms fail closed and Linux retains only the explicit dev 
 // The load-bearing tests: prove the KERNEL profile blocks escape even with NO
 // Node --permission flags (a deliberately weakened application layer). These
 // run only where Seatbelt exists.
-const darwin = process.platform === 'darwin';
-const linux = process.platform === 'linux';
-
 function linuxLauncher(): string {
   const configured = process.env.HSM_EXECUTOR_LINUX_SANDBOX_LAUNCHER;
   return realpathSync(configured ?? new URL('../dist/hsm-executor-linux-sandbox', import.meta.url));
@@ -370,6 +427,32 @@ test('Linux kernel profile blocks reading outside the workspace with no Node per
   assert.equal(result.error, undefined, `Linux sandbox launcher must be spawnable: ${result.error?.message}`);
   assert.notEqual(result.status, 0, 'reading outside the workspace must fail under Landlock');
   assert.doesNotMatch(result.stdout ?? '', /TOP SECRET/, 'secret content must never reach the worker');
+  assert.match(result.stderr ?? '', /not permitted|permission denied|EACCES|EPERM/i);
+});
+
+test('Linux Landlock blocks a workspace symlink that escapes to an external secret', { skip: !linux }, () => {
+  const ws = workspace();
+  const escape = join(ws.root, 'external-secret-link');
+  symlinkSync(ws.outside, escape);
+  const expression = `process.stdout.write(require('node:fs').readFileSync(${JSON.stringify(escape)}, 'utf8'))`;
+  const baseline = spawnSync(NODE_BIN, ['-e', expression], { encoding: 'utf8' });
+  assert.equal(baseline.status, 0, `symlink escape baseline must be readable: ${baseline.stderr}`);
+  assert.match(baseline.stdout ?? '', /TOP SECRET/);
+
+  const decision = resolveKernelSandbox({
+    nodeBin: NODE_BIN,
+    workerArgs: ['-e', expression],
+    workspaceRoot: ws.root,
+    entryFile: ws.entry,
+    profile: 'read-only',
+    platform: 'linux',
+    linuxLauncher: linuxLauncher(),
+  });
+  const result = spawnSync(decision.command, decision.args, { encoding: 'utf8' });
+
+  assert.equal(result.error, undefined, `Linux sandbox launcher must be spawnable: ${result.error?.message}`);
+  assert.notEqual(result.status, 0, 'workspace symlink must not escape the Landlock root');
+  assert.doesNotMatch(result.stdout ?? '', /TOP SECRET/, 'external secret crossed the sandbox boundary');
   assert.match(result.stderr ?? '', /not permitted|permission denied|EACCES|EPERM/i);
 });
 

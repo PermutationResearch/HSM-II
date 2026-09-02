@@ -186,20 +186,8 @@ fn ontology_contract(
 fn validate_definition_integrity(
     definition: &ApprovedQueryDefinition,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    super::schema_catalog::validate_readonly_sql(&definition.sql_text)
+    super::schema_catalog::validate_select_only_sql(&definition.sql_text)
         .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
-    let first = definition
-        .sql_text
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if !matches!(first.as_str(), "select" | "with") {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "approved analytics SQL must be SELECT or WITH … SELECT",
-        ));
-    }
     let actual_digest = digest_bytes(definition.sql_text.as_bytes());
     if actual_digest != definition.sql_digest {
         return Err(api_error(

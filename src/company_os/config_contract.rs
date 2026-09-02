@@ -97,7 +97,16 @@ pub const DECLARED: &[DeclaredVar] = &[
     DeclaredVar {
         name: "HSM_WEB_RUN_API_KEY",
         requirement: Requirement::RequiredFor("company_web_run"),
-        purpose: "bearer token for the web.run endpoint (your own service, not a vendor key)",
+        // `purpose` strings are embedded verbatim into the runtime composition
+        // document by `runtime_composition::configuration_projection`, and that
+        // document is scanned for credential markers -- one of which is the
+        // literal "bearer ". This text is static documentation, never a secret,
+        // but the scanner cannot tell prose from a leaked value, so it refused
+        // the whole canonical document. Say "authorization" instead: same
+        // meaning, and the scan stays strict rather than being taught to skip
+        // description fields.
+        purpose:
+            "authorization token for the web.run endpoint (your own service, not a vendor key)",
     },
     DeclaredVar {
         name: "HSM_CODE_MODE_COMPANIES",

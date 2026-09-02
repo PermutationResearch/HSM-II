@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { getApiBase, useCompanies, useCompanyHealth } from "@/app/lib/hsm-queries";
+import { getApiBase, useCompanyHealth } from "@/app/lib/hsm-queries";
 import type { HsmCompanyHealth, HsmCompanyRow } from "@/app/lib/hsm-api-types";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
@@ -40,6 +40,8 @@ type WorkspaceContextValue = {
   } | null;
   companySelectionPending: boolean;
   companySelectionError: string | null;
+  requestCompanyAccess: (companyLocator: string, note?: string) => Promise<boolean>;
+  acceptCompanyInvitation: (code: string) => Promise<boolean>;
   companies: HsmCompanyRow[];
   companiesLoading: boolean;
   companiesError: Error | null;
@@ -134,12 +136,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     isError: healthQueryError,
     error: healthQueryErr,
   } = useCompanyHealth(apiBase);
-  const {
-    data: companies = [],
-    isLoading: companiesLoading,
-    error: companiesError,
-  } = useCompanies(apiBase);
-
+  const [companies, setCompanies] = useState<HsmCompanyRow[]>([]);
+  const [companiesLoading, setCompaniesLoading] = useState(true);
+  const [companiesError, setCompaniesError] = useState<Error | null>(null);
   const [companyId, setCompanyId] = useState<string | null>(null);
   const [companySession, setCompanySession] = useState<WorkspaceContextValue["companySession"]>(null);
   const [companySelectionPending, setCompanySelectionPending] = useState(false);
@@ -148,13 +147,59 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [propertiesSelection, setPropertiesSelection] = useState<PropertiesSelection>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    setCompaniesLoading(true);
+    void fetch("/api/human-access/memberships", { cache: "no-store", credentials: "include" })
+      .then(async (response) => {
+        const raw = await response.json().catch(() => null);
+        const body = isRecordValue(raw) ? raw : {};
+        if (!response.ok) {
+          throw new Error(isStringValue(body.error) ? body.error : `memberships ${response.status}`);
+        }
+        const rows: unknown[] = Array.isArray(body.companies) ? body.companies : [];
+        return rows.flatMap((value): HsmCompanyRow[] => {
+          if (!isRecordValue(value) || !isStringValue(value.id) || !isStringValue(value.display_name)) return [];
+          return [{
+            id: value.id,
+            slug: isStringValue(value.slug) ? value.slug : value.id,
+            display_name: value.display_name,
+            created_at: isStringValue(value.created_at) ? value.created_at : "",
+          }];
+        });
+      })
+      .then((rows) => {
+        if (cancelled) return;
+        setCompanies(rows);
+        setCompaniesError(null);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setCompanies([]);
+        setCompaniesError(error instanceof Error ? error : new Error(String(error)));
+      })
+      .finally(() => {
+        if (!cancelled) setCompaniesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!companiesError) return;
+    if (!/unauthorized|operator token|\b401\b/i.test(companiesError.message)) return;
+    if (window.location.pathname === "/operator-login") return;
+    window.location.assign("/operator-login");
+  }, [companiesError]);
+
+  useEffect(() => {
     if (companies.length === 0) return;
 
     let cancelled = false;
     // The verified principal session is the only tenant-selection authority.
     // A catalog row or workspace path may suggest a company, but neither may
     // silently become the company used for governed runs.
-    void fetch("/api/governance-session", { cache: "no-store", credentials: "include" })
+    void fetch("/api/company-session", { cache: "no-store", credentials: "include" })
       .then(async (response) => {
         if (!response.ok) return null;
         const raw = await response.json().catch(() => null);
@@ -176,6 +221,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           return;
         }
         setCompanyId(authorisedCompanyId);
+        setCompanySelectionError(null);
         setCompanySession({
           companyId: authorisedCompanyId,
           principal: isStringValue(session?.principal) ? session.principal : "verified principal",
@@ -194,7 +240,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       selectionRequest.current = requestId;
       setCompanySelectionPending(true);
       setCompanySelectionError(null);
-      void fetch("/api/governance-session", {
+      void fetch("/api/company-session", {
         method: "DELETE",
         cache: "no-store",
         credentials: "include",
@@ -208,6 +254,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           if (selectionRequest.current !== requestId) return;
           setCompanyId(null);
           setCompanySession(null);
+          await qc.invalidateQueries({ queryKey: ["hsm"] });
         })
         .catch((error) => {
           if (selectionRequest.current !== requestId) return;
@@ -228,8 +275,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     selectionRequest.current = requestId;
     setCompanySelectionPending(true);
     setCompanySelectionError(null);
-    void fetch("/api/governance-session", {
-      method: "PATCH",
+    void fetch("/api/company-session", {
+      method: "POST",
       cache: "no-store",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
@@ -253,6 +300,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           principal,
           role: isStringValue(body.role) ? body.role : null,
         });
+        await qc.invalidateQueries({ queryKey: ["hsm"] });
       })
       .catch((error) => {
         if (selectionRequest.current !== requestId) return;
@@ -261,7 +309,52 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       .finally(() => {
         if (selectionRequest.current === requestId) setCompanySelectionPending(false);
       });
-  }, [companySession?.companyId]);
+  }, [companySession?.companyId, qc]);
+
+  const requestCompanyAccess = useCallback(async (companyLocator: string, note?: string) => {
+    setCompanySelectionPending(true);
+    setCompanySelectionError(null);
+    try {
+      const response = await fetch("/api/human-access/access-requests", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ companyLocator, note }),
+      });
+      const raw = await response.json().catch(() => null);
+      const body = isRecordValue(raw) ? raw : {};
+      if (!response.ok) throw new Error(isStringValue(body.error) ? body.error : "Access request could not be submitted");
+      return true;
+    } catch (error) {
+      setCompanySelectionError(error instanceof Error ? error.message : String(error));
+      return false;
+    } finally {
+      setCompanySelectionPending(false);
+    }
+  }, []);
+
+  const acceptCompanyInvitation = useCallback(async (code: string) => {
+    setCompanySelectionPending(true);
+    setCompanySelectionError(null);
+    try {
+      const response = await fetch("/api/human-access/invitations/accept", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      const raw = await response.json().catch(() => null);
+      const body = isRecordValue(raw) ? raw : {};
+      if (!response.ok) throw new Error(isStringValue(body.error) ? body.error : "This invitation cannot be used");
+      window.location.reload();
+      return true;
+    } catch (error) {
+      setCompanySelectionError(error instanceof Error ? error.message : String(error));
+      return false;
+    } finally {
+      setCompanySelectionPending(false);
+    }
+  }, []);
 
   const refreshWorkspace = useCallback(async () => {
     await qc.invalidateQueries({ queryKey: ["hsm"] });
@@ -289,6 +382,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       companySession,
       companySelectionPending,
       companySelectionError,
+      requestCompanyAccess,
+      acceptCompanyInvitation,
       companies,
       companiesLoading,
       companiesError: companiesError instanceof Error ? companiesError : companiesError ? new Error(String(companiesError)) : null,
@@ -310,6 +405,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       companySession,
       companySelectionPending,
       companySelectionError,
+      requestCompanyAccess,
+      acceptCompanyInvitation,
       companies,
       companiesLoading,
       companiesError,

@@ -375,10 +375,12 @@ pub(crate) async fn revalidate_mutation_admission_tx(
         .execute(&mut **tx)
         .await
         .map_err(|error| db_err("mutation tenant context", error))?;
-    // Opt-in HTTP command envelopes are installed after tenant binding and
-    // before either principal revalidation branch can perform handler-owned
-    // DML. Event triggers copy these transaction-local values into every
-    // immutable ledger touched by the mutation.
+    // Request identity is installed after tenant binding and before either
+    // principal revalidation branch can perform handler-owned DML. Identity is
+    // minted server-side when the client sent none, so no admitted mutation
+    // writes NULL causation/correlation. Event triggers copy these
+    // transaction-local values into every immutable ledger touched by the
+    // mutation.
     super::event_provenance::install_from_headers_tx(tx, headers).await?;
 
     if admission.platform_authority {
@@ -411,7 +413,13 @@ pub(crate) async fn revalidate_mutation_admission_tx(
             }),
         ));
     }
-    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
+    // Revalidation, not first authentication: `admit_company_mutation_guard`
+    // already authenticated this request and stamped the token's usage. Stamping
+    // again appends a second principal-token authority event carrying the same
+    // `Idempotency-Key`, which collides with the first on
+    // `company_authority_events_idempotency_uq` and fails any keyed request on a
+    // handler-owned-admission route. The delegation lock is still taken.
+    let (actor, governance) = super::tool_catalog::require_governed_principal_revalidation_tx(
         tx,
         admission.company_id,
         headers,
@@ -462,6 +470,13 @@ fn specialized_or_bootstrap_mutation(path: &str) -> bool {
         // They remain behind the transport bearer and cannot accept browser
         // cookies, root authority, or an arbitrary company principal.
         || path.starts_with("/api/company/cli-auth/")
+        // Human-access routes authenticate a server-held device key inside the
+        // handler; owner-only invitation/decision routes additionally verify a
+        // live company principal there. Principal exchange cannot present the
+        // credential it is asking Rust to mint, so the generic pre-handler
+        // principal gate would make the secure flow unreachable.
+        || path.starts_with("/api/company/human-access/")
+        || path.contains("/human-access/")
         || path.starts_with("/api/company/webhooks/triggers/")
         || (path.contains("/runtime/daemons/")
             && (path.ends_with("/heartbeat") || path.ends_with("/deregister")))
@@ -649,6 +664,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
         SCOPE_TASKS,
     ),
     MutationScopeRule::contains("/intelligence/resilience/records", SCOPE_POLICY),
+    MutationScopeRule::contains("/intelligence/outcome-radar/", SCOPE_TASKS),
     MutationScopeRule::contains("/intelligence/", SCOPE_VALIDATION),
     MutationScopeRule::contains("/gepa/", SCOPE_VALIDATION),
     MutationScopeRule::contains("/eval-reviews", SCOPE_VALIDATION),
@@ -722,6 +738,12 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/gateway/outbox", SCOPE_TOOLS),
     MutationScopeRule::contains("/native-action-approvals", SCOPE_TASKS),
     MutationScopeRule::contains("/cli-auth/", SCOPE_POLICY),
+    // Human-access routes are a specialised identity lane like `/cli-auth/`:
+    // the handler authenticates a server-held device key (and mints principal
+    // tokens) in its own transaction and never opens the central guard, so the
+    // rule states the lane the way the cli-auth bootstrap rule above does
+    // instead of letting the family fall through to the SCOPE_ANY wildcard.
+    MutationScopeRule::contains("/human-access/", SCOPE_POLICY),
     MutationScopeRule::contains("/operator/canary", SCOPE_POLICY),
     MutationScopeRule::company_root(SCOPE_ANY),
 ];
@@ -765,6 +787,11 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template(
         "/api/company/companies/*/intelligence/resilience/provider-observations",
     ),
+    // Accepting a Radar opportunity creates the canonical task and both
+    // receipts in one SCOPE_TASKS transaction owned by the handler.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/intelligence/outcome-radar/*/decision",
+    ),
     // Native capability actions revalidate the run principal and signed grant
     // under the canonical task lock before appending an immutable action
     // authorization or settlement receipt.
@@ -777,9 +804,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // The separate high-risk desktop surface prepares and durably claims an
     // exact frame/snapshot-bound effect, then re-takes the same task authority
     // lock immediately before input and holds it through settlement.
-    MutationRoutePattern::template(
-        "/api/company/companies/*/agent-runs/*/desktop-control/observe",
-    ),
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/desktop-control/observe"),
     MutationRoutePattern::template(
         "/api/company/companies/*/agent-runs/*/desktop-control/computer",
     ),
@@ -794,20 +819,14 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // Setup observations are immutable evidence from an already-authenticated
     // MCP/desktop round trip; the handler revalidates connector scope before
     // appending the receipt and never grants runtime authority.
-    MutationRoutePattern::template(
-        "/api/company/companies/*/setup-readiness/observations",
-    ),
+    MutationRoutePattern::template("/api/company/companies/*/setup-readiness/observations"),
     // Compact & Continue commits its intent/claim transitions in short
     // Company OS transactions, then performs the dialogue-sidecar recovery
     // decision under the canonical session locks.
-    MutationRoutePattern::template(
-        "/api/company/companies/*/dialogue/sessions/*/compact-continue",
-    ),
+    MutationRoutePattern::template("/api/company/companies/*/dialogue/sessions/*/compact-continue"),
     MutationRoutePattern::template("/api/company/companies/*/extensions/admissions"),
     MutationRoutePattern::template("/api/company/companies/*/extensions/runtime/safe-mode"),
-    MutationRoutePattern::template(
-        "/api/company/companies/*/capability-home/safe-mode",
-    ),
+    MutationRoutePattern::template("/api/company/companies/*/capability-home/safe-mode"),
     MutationRoutePattern::template("/api/company/companies/*/extensions/*/mcp-declarations"),
     MutationRoutePattern::template("/api/company/companies/*/extensions/*/contributions"),
     MutationRoutePattern::template("/api/company/companies/*/extensions/*/dev-links"),
@@ -2957,13 +2976,42 @@ struct CanonicalAutomaticWorkerCandidate {
     actor: String,
 }
 
+/// An expired-lease running native run the reclaimer may re-enter. Distinct
+/// from [`CanonicalAutomaticWorkerCandidate`], which the fresh-dispatch scan
+/// shares and which has no run yet.
+#[derive(sqlx::FromRow)]
+struct ExpiredNativeWorkerCandidate {
+    task_id: Uuid,
+    company_id: Uuid,
+    actor: String,
+    run_id: Uuid,
+    /// The generation observed by the scan. Every write the reclaimer makes
+    /// on refusal is fenced on it, so a reclaim that succeeds between the
+    /// scan and the write (rotating the generation) is never counted against.
+    lease_generation: Uuid,
+    reclaim_refusals: i32,
+}
+
+/// Consecutive refused reclaims before a run is dead-lettered. Overridable
+/// with `HSM_NATIVE_WORKER_RECLAIM_MAX_REFUSALS`; clamped to a sane band.
+fn native_worker_reclaim_max_refusals() -> i32 {
+    std::env::var("HSM_NATIVE_WORKER_RECLAIM_MAX_REFUSALS")
+        .ok()
+        .and_then(|value| value.trim().parse::<i32>().ok())
+        .map(|value| value.clamp(1, 100))
+        .unwrap_or(5)
+}
+
 async fn expired_native_worker_candidates(
     pool: &PgPool,
     limit: i64,
-) -> Result<Vec<CanonicalAutomaticWorkerCandidate>, sqlx::Error> {
-    sqlx::query_as::<_, CanonicalAutomaticWorkerCandidate>(
+) -> Result<Vec<ExpiredNativeWorkerCandidate>, sqlx::Error> {
+    sqlx::query_as::<_, ExpiredNativeWorkerCandidate>(
         r#"SELECT task.id AS task_id,
                   task.company_id,
+                  run.id AS run_id,
+                  run.worker_lease_generation AS lease_generation,
+                  run.reclaim_refusals,
                   COALESCE(
                     NULLIF(btrim(start_event.actor), ''),
                     NULLIF(btrim(task.checked_out_by), ''),
@@ -3031,15 +3079,42 @@ async fn reclaim_expired_native_worker_runs(
                 // A heartbeat or another reconciler won the race. The canonical
                 // lease transaction decides; the advisory scan does not retry.
             }
-            Err((status, Json(error))) => tracing::warn!(
-                target: "hsm_company_automation",
-                task_id = %candidate.task_id,
-                company_id = %candidate.company_id,
-                actor = %candidate.actor,
-                http_status = %status,
-                error = %error,
-                "expired native-worker reclaim was refused"
-            ),
+            Err((status, Json(error))) => {
+                tracing::warn!(
+                    target: "hsm_company_automation",
+                    task_id = %candidate.task_id,
+                    company_id = %candidate.company_id,
+                    run_id = %candidate.run_id,
+                    actor = %candidate.actor,
+                    prior_refusals = candidate.reclaim_refusals,
+                    http_status = %status,
+                    error = %error,
+                    "expired native-worker reclaim was refused"
+                );
+                let reason = format!("HTTP {status}: {error}");
+                match note_native_worker_reclaim_refusal(pool, &candidate, &reason).await {
+                    Ok(ReclaimRefusalOutcome::Counted(refusals)) => tracing::info!(
+                        target: "hsm_company_automation",
+                        run_id = %candidate.run_id,
+                        refusals,
+                        max_refusals = native_worker_reclaim_max_refusals(),
+                        "native-worker reclaim refusal counted"
+                    ),
+                    Ok(ReclaimRefusalOutcome::DeadLettered) => tracing::warn!(
+                        target: "hsm_company_automation",
+                        task_id = %candidate.task_id,
+                        run_id = %candidate.run_id,
+                        "native-worker run dead-lettered after repeated reclaim refusals"
+                    ),
+                    Ok(ReclaimRefusalOutcome::Fenced) => {}
+                    Err(error) => tracing::error!(
+                        target: "hsm_company_automation",
+                        run_id = %candidate.run_id,
+                        %error,
+                        "failed to record native-worker reclaim refusal"
+                    ),
+                }
+            }
         }
     }
     if recovered > 0 {
@@ -3050,6 +3125,177 @@ async fn reclaim_expired_native_worker_runs(
         );
     }
     Ok(recovered)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ReclaimRefusalOutcome {
+    /// Refusal recorded; the run stays eligible for the next tick.
+    Counted(i32),
+    /// The bound was reached: run settled as `error`, dead-letter row written,
+    /// task handed to a human.
+    DeadLettered,
+    /// Another writer (a successful reclaim, a terminal write) changed the
+    /// run under us; nothing recorded.
+    Fenced,
+}
+
+/// Count one refused reclaim against the run and dead-letter it at the bound.
+///
+/// Before this the reclaimer retried a refused run every 15 seconds forever
+/// and left no record, so a poisoned run was indistinguishable from a slow
+/// one. Every write here is fenced on the generation the scan observed and on
+/// the lease still being expired, so a reclaim that won in between (rotating
+/// the generation and zeroing the counter) is never overwritten.
+async fn note_native_worker_reclaim_refusal(
+    pool: &PgPool,
+    candidate: &ExpiredNativeWorkerCandidate,
+    reason: &str,
+) -> Result<ReclaimRefusalOutcome, sqlx::Error> {
+    let mut tx =
+        company_os_core::database::begin_tenant_transaction(pool, candidate.company_id).await?;
+    // Task before run: the lock order every task-bound writer follows.
+    super::execution_log::lock_dispatch_task_before_run_tx(
+        &mut tx,
+        candidate.task_id,
+        candidate.company_id,
+    )
+    .await?;
+    let refusals: Option<i32> = sqlx::query_scalar(
+        r#"UPDATE agent_runs
+           SET reclaim_refusals=reclaim_refusals + 1
+           WHERE id=$1
+             AND company_id=$2
+             AND external_system='hsm'
+             AND status='running'
+             AND worker_lease_generation=$3
+             AND worker_lease_expires_at <= NOW()
+           RETURNING reclaim_refusals"#,
+    )
+    .bind(candidate.run_id)
+    .bind(candidate.company_id)
+    .bind(candidate.lease_generation)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(refusals) = refusals else {
+        tx.rollback().await?;
+        return Ok(ReclaimRefusalOutcome::Fenced);
+    };
+    if refusals < native_worker_reclaim_max_refusals() {
+        tx.commit().await?;
+        return Ok(ReclaimRefusalOutcome::Counted(refusals));
+    }
+
+    let terminal = super::run_status::RunStatus::Error;
+    let summary = format!(
+        "dead_letter: native-worker reclaim refused {refusals} time(s); last refusal: {reason}"
+    );
+    let dead_letter = json!({
+        "kind": "native_worker_reclaim",
+        "run_id": candidate.run_id,
+        "task_id": candidate.task_id,
+        "dispatch_generation": candidate.lease_generation,
+        "refusals": refusals,
+        "last_refusal": reason,
+        "dead_lettered_at": chrono::Utc::now().to_rfc3339(),
+    });
+    let settled: Option<Uuid> = sqlx::query_scalar(
+        r#"UPDATE agent_runs
+           SET status=$4,
+               summary=$5,
+               finished_at=CASE WHEN $6::boolean THEN NOW() ELSE finished_at END,
+               meta=jsonb_set(meta, '{dead_letter}', $7::jsonb, true)
+           WHERE id=$1
+             AND company_id=$2
+             AND external_system='hsm'
+             AND status='running'
+             AND worker_lease_generation=$3
+             AND worker_lease_expires_at <= NOW()
+           RETURNING id"#,
+    )
+    .bind(candidate.run_id)
+    .bind(candidate.company_id)
+    .bind(candidate.lease_generation)
+    .bind(terminal.as_str())
+    .bind(&summary)
+    .bind(terminal.is_finished())
+    .bind(SqlxJson(dead_letter.clone()))
+    .fetch_optional(&mut *tx)
+    .await?;
+    if settled != Some(candidate.run_id) {
+        tx.rollback().await?;
+        return Ok(ReclaimRefusalOutcome::Fenced);
+    }
+    sqlx::query(
+        r#"UPDATE task_run_snapshots
+           SET run_status=$4,
+               finished_at=CASE WHEN $5::boolean THEN NOW() ELSE finished_at END,
+               updated_at=NOW()
+           WHERE task_id=$1 AND company_id=$2 AND run_id=$3"#,
+    )
+    .bind(candidate.task_id)
+    .bind(candidate.company_id)
+    .bind(candidate.run_id)
+    .bind(terminal.as_str())
+    .bind(terminal.is_finished())
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO automation_dead_letters
+           (company_id, job_id, kind, payload, error, attempts)
+           VALUES ($1, $2, 'native_worker_reclaim', $3, $4, $5)"#,
+    )
+    .bind(candidate.company_id)
+    .bind(candidate.run_id)
+    .bind(SqlxJson(dead_letter.clone()))
+    .bind(&summary)
+    .bind(refusals)
+    .execute(&mut *tx)
+    .await?;
+    // The task goes to a human. The transition authority refuses anything the
+    // table forbids; a task that already left `in_progress` (a concurrent
+    // operator move) simply keeps its state and the refusal is logged.
+    match super::task_state::transition_tx(
+        &mut tx,
+        candidate.task_id,
+        candidate.company_id,
+        Some(super::task_state::TaskState::InProgress),
+        super::task_state::TaskState::WaitingAdmin,
+        "native-worker-reclaimer",
+        &summary,
+    )
+    .await
+    {
+        Ok(_) => {}
+        Err(super::task_state::TransitionError::Refused(refusal)) => tracing::warn!(
+            target: "hsm_company_automation",
+            task_id = %candidate.task_id,
+            run_id = %candidate.run_id,
+            %refusal,
+            "dead-lettered run's task was not moved to waiting_admin"
+        ),
+        Err(super::task_state::TransitionError::Database(error)) => return Err(error),
+    }
+    super::execution_log::append_tx(
+        &mut tx,
+        candidate.task_id,
+        candidate.company_id,
+        "execution_dead_letter",
+        "native-worker-reclaimer",
+        dead_letter.clone(),
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id, actor, action, subject_type, subject_id, payload, severity)
+           VALUES ($1, 'native-worker-reclaimer', 'native_worker_dead_letter', 'agent_run', $2, $3, 'warning')"#,
+    )
+    .bind(candidate.company_id)
+    .bind(candidate.run_id.to_string())
+    .bind(SqlxJson(dead_letter))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(ReclaimRefusalOutcome::DeadLettered)
 }
 
 /// Dispatch newly eligible unattended work through the canonical native
@@ -3847,6 +4093,17 @@ async fn run_sla_escalation_job(
     if rows != 1 {
         return Err("SLA task not found".to_string());
     }
+    // The SLA path raises the shared escalation envelope instead of the
+    // scheduler-private `{"source":"scheduler"}` payload nothing consumed.
+    let payload = company_os_core::escalation::EscalationEnvelope::new(
+        company_os_core::escalation::EscalationSource::TaskSla,
+        company_os_core::escalation::EscalationReason::SlaDeadlineElapsed,
+        None,
+        &format!("task:{task_id}"),
+        company_os_core::escalation::RequestedAuthority::AdminIntervention,
+    )
+    .map_err(|rejection| rejection.to_string())?
+    .to_json();
     sqlx::query(
         r#"INSERT INTO governance_events
            (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
@@ -3854,7 +4111,7 @@ async fn run_sla_escalation_job(
     )
     .bind(company_id)
     .bind(task_id.to_string())
-    .bind(SqlxJson(json!({"source":"scheduler"})))
+    .bind(SqlxJson(payload))
     .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
@@ -4040,9 +4297,15 @@ pub(super) async fn get_company_dashboard(
     .await
     .unwrap_or(0);
 
+    let risk_posture = super::risk_posture::company_posture(pool, company_id)
+        .await
+        .map(super::risk_posture::RiskPosture::slug)
+        .unwrap_or("unknown");
+
     Ok(Json(json!({
         "service": "company-os",
         "company_id": company_id,
+        "risk_posture": risk_posture,
         "running_tasks": running,
         "stuck_tasks": stuck,
         "overdue_tasks": overdue,
@@ -7050,6 +7313,14 @@ mod centralized_mutation_admission_tests {
         ));
     }
 
+    #[test]
+    fn outcome_radar_decisions_use_handler_owned_task_admission() {
+        let path = "/api/company/companies/11111111-1111-1111-1111-111111111111/intelligence/outcome-radar/signal%3A22222222-2222-4222-8222-222222222222/decision";
+
+        assert_eq!(mutation_scope(path), SCOPE_TASKS);
+        assert!(handler_owns_admission("POST", path));
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn mutation_guard_serializes_same_company_until_handler_finishes(pool: PgPool) {
         let (company_id, owner_token, _) = seed_company(&pool, "central-admission-lease").await;
@@ -7588,7 +7859,25 @@ mod agent_chat_authorization_tests {
             std::path::PathBuf::from("/tmp/hsm-agent-chat-auth"),
             Some(pool.clone()),
         );
-        let response = router()
+        // `/agent-chat` is registered by `http_companies::router`, not by this
+        // module's. Against `http_ops::router()` the request 404s before it can
+        // reach any authorization code, so the 401 this test exists to prove
+        // was never actually exercised.
+        //
+        // The handler also takes `Extension<VerifiedMutationAdmission>`, which
+        // only `require_company_mutation_admission` supplies; without it axum
+        // answers 500 for a missing extension. Layer the real middleware rather
+        // than injecting an admission by hand: this test is specifically about
+        // an *unauthenticated* caller, and the middleware refusing before the
+        // handler runs is exactly the behaviour under test. It is viable here
+        // because this module already pins `HSM_COMPANY_API_BEARER_TOKEN`, so
+        // the transport check passes and the 401 comes from the principal
+        // check, not from the transport gate.
+        let response = super::super::http_companies::router()
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                require_company_mutation_admission,
+            ))
             .with_state(state.clone())
             .oneshot(
                 Request::builder()
@@ -7675,7 +7964,11 @@ mod agent_chat_authorization_tests {
             thread_id: Uuid,
             token: &str,
         ) -> StatusCode {
-            router()
+            super::super::http_companies::router()
+                .layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    require_company_mutation_admission,
+                ))
                 .with_state(state)
                 .oneshot(
                     Request::builder()

@@ -4204,23 +4204,23 @@ mod email_mutation_authorization_tests {
             std::path::PathBuf::from("/tmp/hsm-email-auth-routes"),
             Some(pool),
         );
-        let cases = [
-            (
-                format!("/api/company/companies/{company_id}/email/operator-queue"),
-                json!({
-                    "mailbox":"ops@example.com","from_address":"sender@example.com",
-                    "subject":"unauthorized","body_text":"body"
-                }),
-            ),
-            (
-                format!("/api/company/email/operator-queue/{item_id}/propose-reply"),
-                json!({"suggested_reply":"unauthorized","agent_name":"forged-agent"}),
-            ),
-            (
-                format!("/api/company/email/operator-queue/{item_id}/decision"),
-                json!({"decision":"reject","actor":"forged-owner"}),
-            ),
-        ];
+        // Only the route whose handler owns its own authentication belongs in
+        // this loop. `propose-reply` and `decision` take
+        // `Extension<VerifiedMutationAdmission>`, so in production an
+        // unauthenticated request is refused by the
+        // `require_company_mutation_admission` middleware before the handler is
+        // entered — a property of the composed console router, not of this
+        // module's. Driving them here with no extension would only assert
+        // axum's missing-extension 500, a wiring signal rather than a security
+        // one. Their authorization is covered below, where an injected
+        // admission lets the real scope check run and refuse.
+        let cases = [(
+            format!("/api/company/companies/{company_id}/email/operator-queue"),
+            json!({
+                "mailbox":"ops@example.com","from_address":"sender@example.com",
+                "subject":"unauthorized","body_text":"body"
+            }),
+        )];
         for (uri, body) in cases {
             let response = router()
                 .with_state(state.clone())
@@ -4279,8 +4279,22 @@ mod email_mutation_authorization_tests {
         .await
         .unwrap();
 
-        async fn post(state: ConsoleState, uri: String, token: &str, body: Value) -> StatusCode {
+        async fn post(
+            state: ConsoleState,
+            company_id: Uuid,
+            actor: &str,
+            uri: String,
+            token: &str,
+            body: Value,
+        ) -> StatusCode {
             router()
+                .layer(axum::Extension(
+                    super::super::http_api::VerifiedMutationAdmission {
+                        company_id,
+                        actor: actor.to_string(),
+                        platform_authority: false,
+                    },
+                ))
                 .with_state(state)
                 .oneshot(
                     Request::builder()
@@ -4303,6 +4317,8 @@ mod email_mutation_authorization_tests {
         assert_eq!(
             post(
                 state.clone(),
+                company_id,
+                "email-worker",
                 propose_uri.clone(),
                 token,
                 json!({"suggested_reply":"wrong scope","agent_name":"forged-agent"}),
@@ -4319,6 +4335,8 @@ mod email_mutation_authorization_tests {
         assert_eq!(
             post(
                 state.clone(),
+                company_id,
+                "email-worker",
                 propose_uri,
                 token,
                 json!({"suggested_reply":"scoped reply","agent_name":"forged-agent"}),
@@ -4337,6 +4355,8 @@ mod email_mutation_authorization_tests {
         assert_eq!(
             post(
                 state.clone(),
+                company_id,
+                "email-worker",
                 format!("/api/company/email/operator-queue/{item_id}/decision"),
                 token,
                 json!({"decision":"reject","actor":"forged-owner"}),
@@ -4371,12 +4391,20 @@ mod email_mutation_authorization_tests {
         assert_eq!(
             post(
                 state,
+                company_id,
+                "email-worker",
                 format!("/api/company/email/operator-queue/{foreign_item_id}/propose-reply"),
                 token,
                 json!({"suggested_reply":"cross tenant"}),
             )
             .await,
-            StatusCode::UNAUTHORIZED
+            // 403, not 401: the caller *is* authenticated, and reaching another
+            // tenant's queue item is an authorization failure.
+            // `VerifiedMutationAdmission::require_company` refuses it with
+            // "mutation target belongs to a different company". The old 401
+            // predates admission-carried tenancy, when this handler resolved
+            // identity inline and treated a cross-tenant target as unauthenticated.
+            StatusCode::FORBIDDEN
         );
     }
 }

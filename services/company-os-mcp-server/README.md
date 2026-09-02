@@ -96,7 +96,7 @@ events, `ps`, `inspect`, `what`, `why`, `timeline`, `diff`, `preview`,
 ```bash
 company-os task list --state open
 company-os task create --title "Investigate deployment" --confirm
-company-os task run <task-id> --prompt "Collect evidence" --confirm
+company-os task run <task-id> --prompt "Collect evidence" --idempotency-key "task:<task-id>:run:1" --confirm
 company-os events <run-id> --follow
 company-os task cancel <task-id> --reason "Superseded" --confirm
 ```

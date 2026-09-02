@@ -1,7 +1,9 @@
 //! Single-writer execution controller — routes task runs to registered backends.
 //!
-//! Supported backends: HSM native worker (default), RLM REPL, and remote
-//! daemon (checkout + poll; no direct RPC yet). The historical Claude/Ax HTTP
+//! Supported backends: HSM native worker (default) and RLM REPL. The former
+//! remote-daemon poll/checkout lane is advertised as retired because it spawned
+//! host processes outside ToolRegistry and the canonical worker receipt path.
+//! The historical Claude/Ax HTTP
 //! harness protocol remains below for standalone compatibility tests and
 //! reconciliation of already-running records, but cannot admit new Company
 //! task execution because it owns a separate inferred terminal grammar.
@@ -1014,12 +1016,12 @@ pub fn list_backends() -> Vec<ExecutionBackendInfo> {
         },
         ExecutionBackendInfo {
             id: "remote_daemon".to_string(),
-            label: "Remote hsm-daemon".to_string(),
-            kind: "poll_checkout".to_string(),
-            available: true,
+            label: "Remote hsm-daemon (retired)".to_string(),
+            kind: "retired".to_string(),
+            available: false,
             endpoint: None,
             notes: Some(
-                "Assign task owner_persona to daemon agent_ref; daemon polls Company OS"
+                "Remote host execution is unavailable until it enters the canonical governed worker/external-adapter protocol"
                     .to_string(),
             ),
         },
@@ -1028,7 +1030,7 @@ pub fn list_backends() -> Vec<ExecutionBackendInfo> {
 
 #[derive(Debug, Deserialize)]
 pub struct ControlledExecuteBody {
-    /// `hsm_native_worker` | `rlm_repl` | `remote_daemon` (native_hermes is a legacy alias)
+    /// `hsm_native_worker` | `rlm_repl` (native_hermes is a legacy alias)
     #[serde(default)]
     pub backend: Option<String>,
     #[serde(default)]
@@ -1214,9 +1216,12 @@ async fn get_execution_registry(
                     kind: d
                         .execution_backend
                         .unwrap_or_else(|| "remote_daemon".to_string()),
-                    available: true,
+                    available: false,
                     endpoint: d.execution_endpoint,
-                    notes: Some(format!("status={}", d.status)),
+                    notes: Some(format!(
+                        "status={}; presence-only registration; remote execution retired",
+                        d.status
+                    )),
                 });
             }
         }
@@ -1365,50 +1370,34 @@ async fn post_controlled_execute(
             Json(json!({
                 "error": "legacy harness execution is isolated from Company task settlement",
                 "backend": backend,
-                "supported": [HSM_NATIVE_WORKER_ID, "rlm_repl", "remote_daemon"],
+                "supported": [HSM_NATIVE_WORKER_ID, "rlm_repl"],
             })),
         )),
         "remote_daemon" => {
-            let Some(ref pool) = st.company_db else {
-                return Err(no_db());
-            };
-            let company_id: Option<Uuid> = sqlx::query_scalar(
-                "SELECT company_id FROM tasks WHERE id = $1 AND company_id = $2",
-            )
-            .bind(task_id)
-            .bind(admission.company_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": e.to_string() })),
-                )
-            })?;
-            let Some(company_id) = company_id else {
-                return Err((
-                    StatusCode::NOT_FOUND,
-                    Json(json!({ "error": "task not found" })),
-                ));
-            };
-            admission.require_company(company_id)?;
-            let dispatch =
-                super::runtime_mesh::dispatch_task_to_executor(pool, company_id, task_id, &headers)
-                    .await?;
-            Ok(Json(json!({
+            let refusal = json!({
+                "code": "remote_daemon_execution_retired",
+                "error": "remote daemon execution is retired because it bypassed the governed worker runtime",
                 "backend": "remote_daemon",
-                "started": true,
-                "task_id": task_id,
-                "controller": "company_os",
-                "dispatch": dispatch,
-                "message": "Task assigned to mesh executor; hsm-daemon will poll and run CLI.",
-            })))
+                "supported": [HSM_NATIVE_WORKER_ID, "rlm_repl"],
+            });
+            super::http_worker::record_dispatch_refusal(
+                &st,
+                admission.company_id,
+                task_id,
+                Some(admitted_actor),
+                hsm_agent_runtime::RuntimeSurface::Console,
+                StatusCode::GONE,
+                &refusal,
+                None,
+            )
+            .await;
+            Err((StatusCode::GONE, Json(refusal)))
         }
         other => Err((
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "error": format!("unknown backend: {other}"),
-                "allowed": [HSM_NATIVE_WORKER_ID, "rlm_repl", "remote_daemon"],
+                "allowed": [HSM_NATIVE_WORKER_ID, "rlm_repl"],
             })),
         )),
     }
@@ -2534,16 +2523,127 @@ mod tests {
     }
 
     #[test]
-    fn supported_registry_excludes_legacy_harness_lifecycles() {
-        let ids: Vec<String> = list_backends()
-            .into_iter()
-            .map(|backend| backend.id)
-            .collect();
-        assert!(ids.contains(&HSM_NATIVE_WORKER_ID.to_string()));
-        assert!(ids.contains(&"rlm_repl".to_string()));
-        assert!(ids.contains(&"remote_daemon".to_string()));
-        assert!(!ids.contains(&"claude_harness".to_string()));
-        assert!(!ids.contains(&"ax_harness".to_string()));
+    fn supported_registry_excludes_ungoverned_execution_lifecycles() {
+        let backends = list_backends();
+        assert!(backends
+            .iter()
+            .any(|backend| backend.id == HSM_NATIVE_WORKER_ID && backend.available));
+        assert!(backends
+            .iter()
+            .any(|backend| backend.id == "rlm_repl" && backend.available));
+        assert!(backends
+            .iter()
+            .any(|backend| backend.id == "remote_daemon" && !backend.available));
+        assert!(!backends
+            .iter()
+            .any(|backend| backend.id == "claude_harness"));
+        assert!(!backends.iter().any(|backend| backend.id == "ax_harness"));
+    }
+
+    /// Seed a governed principal (agent + token + SCOPE_TASKS delegation) so
+    /// the controlled-execute admission revalidation is reachable in tests.
+    async fn governed_task_headers(pool: &PgPool, company_id: Uuid, name: &str) -> HeaderMap {
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active', role='owner' RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("seed delegation root");
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id",
+        )
+        .bind(company_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .expect("seed governed agent");
+        let token = format!("hsmp_exec_{}_{}", name, Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,$2,$3,'test','company_agent',$4)",
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(crate::company_os::work_package_governance::hash_principal_token(&token))
+        .bind(agent_id)
+        .execute(pool)
+        .await
+        .expect("seed principal token");
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'delegation-root',$2,$3,now()+interval '1 hour',
+                       'company_agent',$4,'company_agent',$5)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(company_id)
+        .bind(name)
+        .bind(crate::company_os::work_package_governance::SCOPE_TASKS)
+        .bind(grantor_id)
+        .bind(agent_id)
+        .execute(pool)
+        .await
+        .expect("seed task delegation");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().expect("principal token header"),
+        );
+        headers
+    }
+
+    /// Public-seam contract for the retired remote-daemon lane: dispatching
+    /// through the controlled-execute route must answer HTTP 410 AND leave a
+    /// durable reason-coded `dispatch_refused` receipt — not just hide the
+    /// backend from the registry.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn retired_remote_daemon_dispatch_returns_gone_with_a_durable_refusal_receipt(
+        pool: PgPool,
+    ) {
+        let (company_id, task_id) = seed_task(&pool, "remote-daemon-retired").await;
+        let headers = governed_task_headers(&pool, company_id, "operator").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-remote-daemon-retired"),
+            Some(pool.clone()),
+        );
+
+        let (status, body) = post_controlled_execute(
+            State(state),
+            axum::extract::Path(task_id),
+            headers,
+            axum::Extension(crate::company_os::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "operator".into(),
+                platform_authority: false,
+            }),
+            Json(ControlledExecuteBody {
+                backend: Some("remote_daemon".into()),
+                actor: None,
+                prompt: None,
+                skill_slug: None,
+                ralph_iterations: None,
+                risk_level: None,
+            }),
+        )
+        .await
+        .expect_err("retired remote-daemon dispatch must refuse");
+        assert_eq!(status, StatusCode::GONE, "refusal body: {}", body.0);
+        assert_eq!(body.0["code"], "remote_daemon_execution_retired");
+
+        let (event_type, actor, payload): (String, String, Value) = sqlx::query_as(
+            r#"SELECT event_type,actor,payload FROM task_events
+                WHERE task_id=$1 AND company_id=$2 AND event_type='dispatch_refused'"#,
+        )
+        .bind(task_id)
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("retired dispatch must leave a durable refusal receipt");
+        assert_eq!(event_type, "dispatch_refused");
+        assert_eq!(actor, "company-os-admission");
+        assert_eq!(payload["reason"], "remote_daemon_execution_retired");
+        assert_eq!(payload["http_status"], 410);
     }
 
     async fn install_receipt_failure(pool: &PgPool, event_type: &str) {

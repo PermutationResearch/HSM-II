@@ -203,6 +203,8 @@ test("CLI parser exposes the bounded task lifecycle and run-event surface", () =
       "native",
       "--worker-lane",
       "worker_lite",
+      "--idempotency-key",
+      "task-1:lifecycle-1",
       "--resume-if-stale",
       "--confirm",
     ]),
@@ -215,10 +217,15 @@ test("CLI parser exposes the bounded task lifecycle and run-event surface", () =
       riskLevel: "high",
       backend: "native",
       workerLane: "worker_lite",
+      idempotencyKey: "task-1:lifecycle-1",
       resumeIfStale: true,
       watch: false,
       confirm: true,
     },
+  );
+  assert.throws(
+    () => parseCliArgs(["task", "run", "task-1", "--confirm"]),
+    /--idempotency-key is required/,
   );
   assert.deepEqual(parseCliArgs(["task", "cancel", "task-1", "--reason", "superseded"]), {
     kind: "task_cancel",
@@ -276,7 +283,7 @@ test("CLI task assign uses the governed metadata boundary and requires confirmat
 });
 
 test("CLI task run --watch streams the start receipt and canonical events through terminal state", async () => {
-  const command = parseCliArgs(["task", "run", "task-1", "--watch", "--confirm"]);
+  const command = parseCliArgs(["task", "run", "task-1", "--idempotency-key", "task-1:watch-1", "--watch", "--confirm"]);
   assert.equal(command.kind, "task_run");
   if (command.kind !== "task_run") return;
   assert.equal(command.watch, true);
@@ -627,7 +634,7 @@ test("CLI task mutations are confirmed before canonical create, run, and cancel 
   });
   const unconfirmed = [
     parseCliArgs(["task", "create", "--title", "Investigate"]),
-    parseCliArgs(["task", "run", "task-1"]),
+    parseCliArgs(["task", "run", "task-1", "--idempotency-key", "task-1:unconfirmed-1"]),
     parseCliArgs(["task", "cancel", "task-1", "--reason", "obsolete"]),
   ];
   for (const command of unconfirmed) {
@@ -637,7 +644,7 @@ test("CLI task mutations are confirmed before canonical create, run, and cancel 
 
   await executeCli(parseCliArgs(["task", "create", "--title", "Investigate", "--priority", "2", "--confirm"]), client);
   await executeCli(
-    parseCliArgs(["task", "run", "task-1", "--prompt", "Collect evidence", "--skill", "diagnosing-bugs", "--confirm"]),
+    parseCliArgs(["task", "run", "task-1", "--prompt", "Collect evidence", "--skill", "diagnosing-bugs", "--idempotency-key", "task-1:run-1", "--confirm"]),
     client,
   );
   await executeCli(parseCliArgs(["task", "cancel", "task-1", "--reason", "obsolete", "--confirm"]), client);

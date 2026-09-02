@@ -1,51 +1,23 @@
-use std::{path::PathBuf, time::Duration};
+//! Authenticated-host handoff contract for ACP adapter binaries.
+//!
+//! The `HSM_ACP_VERIFIED_*` values are an authenticated-host handoff: an ACP
+//! adapter process must be launched by the Company OS host after it has
+//! verified the principal token. The adapter itself only receives the
+//! resulting identity and scopes; it never accepts a bearer token or treats
+//! client JSON as authority. This module is shared by every adapter binary so
+//! the standalone and embedded production entrypoints validate one contract.
 
-use anyhow::{anyhow, bail, Context};
-use clap::Parser;
-use hsm_agent_cli::{
-    acp::{AcpAuthorization, AcpScope},
-    run_acp_stdio, AcpServerConfig, HeadlessConfig, ProviderProtocol,
-};
+use anyhow::{anyhow, bail};
 
-/// Persistent ACP stdio adapter for editor hosts.
-///
-/// The HSM_ACP_VERIFIED_* values are an authenticated-host handoff contract:
-/// this process must be launched by the Company OS host after it has verified
-/// the principal token. The adapter itself only receives the resulting
-/// identity and scopes; it never accepts a bearer token or treats client JSON
-/// as authority.
-#[derive(Debug, Parser)]
-#[command(name = "hsm_acp", about = "HSM Agent Client Protocol stdio adapter")]
-struct Args {
-    #[arg(long)]
-    provider_base_url: String,
-    #[arg(long, value_enum, default_value_t = ProviderProtocol::OpenAiCompatible)]
-    provider_protocol: ProviderProtocol,
-    /// Optional consistency assertion. The authenticated host's
-    /// `HSM_ACP_VERIFIED_HOST_MODEL_BINDING` is the only model authority.
-    #[arg(long)]
-    model: Option<String>,
-    /// Environment variable containing the provider bearer token.
-    #[arg(long)]
-    api_key_env: Option<String>,
-    /// Append-only durable provider evidence journal.
-    #[arg(long)]
-    journal_path: Option<PathBuf>,
-    #[arg(long)]
-    system_prompt: Option<String>,
-    #[arg(long, default_value_t = 120)]
-    timeout_seconds: u64,
-    #[arg(long, default_value_t = 3)]
-    max_attempts: u32,
-}
+use crate::acp::{AcpAuthorization, AcpScope};
 
 #[derive(Debug, PartialEq, Eq)]
-struct ResolvedModelAffinity {
-    model: String,
-    source: &'static str,
+pub struct ResolvedModelAffinity {
+    pub model: String,
+    pub source: &'static str,
 }
 
-fn validate_model_id(model: &str) -> anyhow::Result<&str> {
+pub fn validate_model_id(model: &str) -> anyhow::Result<&str> {
     let model = model.trim();
     if model.is_empty() || model.eq_ignore_ascii_case("default") {
         bail!("model affinity must resolve to a concrete model identifier");
@@ -56,7 +28,7 @@ fn validate_model_id(model: &str) -> anyhow::Result<&str> {
     Ok(model)
 }
 
-fn parse_host_model_binding(raw: Option<&str>) -> anyhow::Result<Option<serde_json::Value>> {
+pub fn parse_host_model_binding(raw: Option<&str>) -> anyhow::Result<Option<serde_json::Value>> {
     let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
@@ -206,7 +178,7 @@ fn parse_host_model_binding(raw: Option<&str>) -> anyhow::Result<Option<serde_js
     Ok(Some(value))
 }
 
-fn resolve_bound_model_affinity(
+pub fn resolve_bound_model_affinity(
     explicit_model: Option<&str>,
     host_attested_model: Option<&str>,
     binding: &serde_json::Value,
@@ -233,7 +205,10 @@ fn resolve_bound_model_affinity(
     })
 }
 
-fn host_authorization() -> anyhow::Result<AcpAuthorization> {
+/// Read the authenticated host's `HSM_ACP_VERIFIED_*` handoff from the
+/// environment. All three values must arrive together; none at all denies
+/// every governed scope rather than inventing authority.
+pub fn host_authorization() -> anyhow::Result<AcpAuthorization> {
     const REQUIRED: [&str; 3] = [
         "HSM_ACP_VERIFIED_COMPANY_ID",
         "HSM_ACP_VERIFIED_PRINCIPAL",
@@ -271,54 +246,6 @@ fn host_authorization() -> anyhow::Result<AcpAuthorization> {
         });
     }
     AcpAuthorization::verified(company_id, principal, scopes).map_err(anyhow::Error::msg)
-}
-
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> anyhow::Result<()> {
-    let args = Args::parse();
-    let authorization = host_authorization()?;
-    let host_attested_model = std::env::var("HSM_ACP_VERIFIED_MODEL").ok();
-    let host_model_binding = parse_host_model_binding(
-        std::env::var("HSM_ACP_VERIFIED_HOST_MODEL_BINDING")
-            .ok()
-            .as_deref(),
-    )?
-    .ok_or_else(|| {
-        anyhow!(
-            "HSM_ACP_VERIFIED_HOST_MODEL_BINDING is required; raw --model or environment model names are not authority"
-        )
-    })?;
-    let model_affinity = resolve_bound_model_affinity(
-        args.model.as_deref(),
-        host_attested_model.as_deref(),
-        &host_model_binding,
-    )?;
-    let api_key = match args.api_key_env {
-        Some(name) => Some(
-            std::env::var(&name)
-                .with_context(|| format!("API key environment variable {name:?} is unset"))?,
-        ),
-        None => None,
-    };
-    let config = AcpServerConfig {
-        runtime: HeadlessConfig {
-            provider_protocol: args.provider_protocol,
-            provider_base_url: args.provider_base_url,
-            api_key,
-            model: model_affinity.model,
-            request_timeout: Duration::from_secs(args.timeout_seconds.max(1)),
-            max_attempts: args.max_attempts,
-            system_prompt: args.system_prompt,
-            journal_path: args.journal_path,
-            host_model_binding: Some(host_model_binding),
-        },
-        authorization,
-        agent_name: "hsm-agent".to_owned(),
-        agent_version: env!("CARGO_PKG_VERSION").to_owned(),
-    };
-    let reader = tokio::io::BufReader::new(tokio::io::stdin());
-    let writer = tokio::io::stdout();
-    run_acp_stdio(config, reader, writer).await
 }
 
 #[cfg(test)]

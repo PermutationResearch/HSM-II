@@ -15,6 +15,7 @@ import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { companyOsServerFetch, withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 import type { JsonValue } from "@/app/lib/json-value";
+import { resolveCompanyPrincipalSession } from "@/app/lib/human-session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -101,12 +102,13 @@ export async function POST(req: NextRequest) {
   }
 
   const requestedCompanyId = asString(parsed.companyId) ?? asString(parsed.company_id);
-  const principalBinding = selectImportPrincipalBinding({
-    cookieToken: req.cookies.get(PRINCIPAL_COOKIE)?.value,
-    cookieCompanyId: req.cookies.get(PRINCIPAL_COMPANY_COOKIE)?.value,
-    headerToken: req.headers.get("x-hsm-principal-token"),
-    requestedCompanyId,
-  });
+  const humanBinding = await resolveCompanyPrincipalSession(req);
+  const principalBinding = humanBinding ?? selectImportPrincipalBinding({
+      cookieToken: req.cookies.get(PRINCIPAL_COOKIE)?.value,
+      cookieCompanyId: req.cookies.get(PRINCIPAL_COMPANY_COOKIE)?.value,
+      headerToken: req.headers.get("x-hsm-principal-token"),
+      requestedCompanyId,
+    });
   const result = await withCompanyOsPrincipal(
     principalBinding?.token,
     () => executeIntegrationImport(

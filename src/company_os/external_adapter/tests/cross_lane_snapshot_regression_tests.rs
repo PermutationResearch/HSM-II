@@ -77,8 +77,20 @@ async fn external_admission_clears_stale_native_snapshot_before_linked_success(p
     // Simulate a pre-upgrade or unsupported writer recreating stale telemetry
     // after admission. An idempotent replay does not own the lifecycle, but
     // terminal settlement must clear this row under the task lock.
+    // `task_run_snapshots` is one row per task (PRIMARY KEY (task_id)) and
+    // admission has already written that row, so a bare INSERT collides with
+    // 23505 instead of simulating anything. An upsert does not help either: the
+    // table is event-sourced, its BEFORE INSERT trigger appends
+    // `company_task_run_snapshot_events` at aggregate_version 1, and that
+    // trigger still fires under ON CONFLICT before the conflict is detected --
+    // so the retry collides on `company_task_run_snapshot_events_version_uq`
+    // instead. Update the existing row, which is what "a stale telemetry row is
+    // present" actually means here.
     sqlx::query(
-        "INSERT INTO task_run_snapshots(task_id,company_id,run_status,log_tail) VALUES($1,$2,'running','pre-upgrade stale telemetry')",
+        "UPDATE task_run_snapshots
+            SET run_status = 'running',
+                log_tail   = 'pre-upgrade stale telemetry'
+          WHERE task_id = $1 AND company_id = $2",
     )
     .bind(task_id)
     .bind(company_id)

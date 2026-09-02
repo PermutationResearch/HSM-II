@@ -17,7 +17,8 @@ use hsm_agent_tools::{
 use hsm_agent_transport::MemorySpillStore;
 use hsm_agent_transport::{
     ChatResponse, ChatRole, DurableTurnCursor, EventDetail, ProviderAttempt, ProviderToolCall,
-    ProviderTurnExecutor, RecoveryCapability, ToolAdmission, ToolExecutionJournal, TransportError,
+    ProviderTurnExecutor, ReasoningItem, RecoveryCapability, ToolAdmission, ToolExecutionJournal,
+    TransportError,
 };
 use tower::Service;
 
@@ -79,6 +80,7 @@ fn ok(message: &str) -> Result<ChatResponse, TransportError> {
         message: message.to_owned(),
         tool_calls: Vec::new(),
         total_tokens: None,
+        reasoning: Vec::new(),
     })
 }
 
@@ -91,7 +93,84 @@ fn tool_call(id: &str, name: &str, arguments: &str) -> Result<ChatResponse, Tran
             arguments: arguments.to_owned(),
         }],
         total_tokens: None,
+        reasoning: Vec::new(),
     })
+}
+
+#[tokio::test]
+async fn reasoning_items_survive_a_tool_continuation_without_becoming_visible_text() {
+    let provider = ScriptedProvider::new(vec![
+        Ok(ChatResponse {
+            message: String::new(),
+            tool_calls: vec![ProviderToolCall {
+                id: "reason-call".into(),
+                name: "double".into(),
+                arguments: r#"{"value":21}"#.into(),
+            }],
+            total_tokens: None,
+            reasoning: vec![ReasoningItem {
+                provider: "anthropic".into(),
+                kind: "thinking".into(),
+                content: "private continuation".into(),
+                signature: Some("sig".into()),
+            }],
+        }),
+        ok("done"),
+    ]);
+    let tools = Tools::builder().tool(double).build().unwrap();
+    let journal = Arc::new(RecordingToolJournal::default());
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
+        .tools(tools)
+        .tool_journal(journal);
+    let (agent, _events) = spawn_agent(executor).unwrap();
+
+    let result = agent
+        .prompt("calculate")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+
+    assert_eq!(result.final_message, "done");
+    let seen = provider.seen();
+    let assistant = seen[1]
+        .2
+        .iter()
+        .find(|message| !message.reasoning.is_empty())
+        .expect("reasoning is attached to the assistant tool-call message");
+    assert_eq!(assistant.content, "");
+    assert_eq!(assistant.reasoning[0].content, "private continuation");
+}
+
+#[test]
+fn overhead_fixture_measures_the_exact_initial_prompt_and_deferred_schema() {
+    let empty = ProviderTurnExecutor::new(
+        ScriptedProvider::new(Vec::new()),
+        RecoveryCapability::ReconcileOnly,
+        DurableTurnCursor::fresh(),
+    )
+    .overhead_measurement();
+    assert_eq!(empty.system_prompt_bytes, 0);
+    assert_eq!(empty.tool_count, 0);
+    assert_eq!(empty.tool_schema_bytes, 0);
+
+    let tools = Tools::builder().tool(double).build().unwrap();
+    let deferred = ProviderTurnExecutor::new(
+        ScriptedProvider::new(Vec::new()),
+        RecoveryCapability::ReconcileOnly,
+        DurableTurnCursor::fresh(),
+    )
+    .system_prompt("four")
+    .tools(tools)
+    .overhead_measurement();
+    assert_eq!(deferred.system_prompt_bytes, 4);
+    assert_eq!(deferred.tool_count, 1);
+    assert_eq!(
+        deferred.tool_schema_bytes, 720,
+        "one native-source tool_search definition serialized as a JSON array"
+    );
+    assert_eq!(deferred.total_bytes, 724);
 }
 
 #[tool(description = "Doubles an integer.")]
@@ -100,6 +179,8 @@ async fn double(value: i64) -> Result<i64, String> {
 }
 
 struct VersionedRead;
+
+struct RegistryPolicyTool;
 
 #[async_trait::async_trait]
 impl Tool for VersionedRead {
@@ -128,6 +209,29 @@ impl Tool for VersionedRead {
     }
 }
 
+#[async_trait::async_trait]
+impl Tool for RegistryPolicyTool {
+    fn name(&self) -> &str {
+        "registry_policy"
+    }
+
+    fn definition(&self) -> hsm_agent_tools::ToolDefinition {
+        hsm_agent_tools::ToolDefinition::function(
+            self.name(),
+            "Returns policy evidence resolved by the host registry.",
+            serde_json::json!({"type": "object"}),
+        )
+    }
+
+    async fn execute(&self, _input: ToolInput, _context: ToolContext<'_>) -> ToolExecution {
+        ToolExecution::text("registry result").with_tool_policy(ToolPolicyDecision::allow(
+            "test.registry",
+            "registry_admitted",
+            "the registry admitted the exact call",
+        ))
+    }
+}
+
 fn executor(
     provider: ScriptedProvider,
     capability: RecoveryCapability,
@@ -151,6 +255,7 @@ impl ToolExecutionJournal for RecordingToolJournal {
         session_id: &str,
         turn: u64,
         call: &ProviderToolCall,
+        _trace: &hsm_agent_transport::TraceContext,
     ) -> Result<ToolAdmission, String> {
         self.admissions
             .lock()
@@ -170,6 +275,7 @@ impl ToolExecutionJournal for RecordingToolJournal {
         turn: u64,
         call: &ProviderToolCall,
         result: &ToolExecution,
+        _trace: &hsm_agent_transport::TraceContext,
     ) -> Result<(), String> {
         if self.fail_complete {
             return Err("durable result store unavailable".to_owned());
@@ -427,11 +533,13 @@ async fn executor_threads_history_and_reported_tokens_through_context_manager() 
             message: "first".to_owned(),
             tool_calls: Vec::new(),
             total_tokens: Some(1_234),
+            reasoning: Vec::new(),
         }),
         Ok(ChatResponse {
             message: "second".to_owned(),
             tool_calls: Vec::new(),
             total_tokens: None,
+            reasoning: Vec::new(),
         }),
     ]);
     let mut executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly);
@@ -701,6 +809,49 @@ async fn typed_prompt_decision_refuses_execution_before_durable_tool_admission()
     );
     assert!(journal.admissions.lock().unwrap().is_empty());
     assert!(journal.completions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn outer_and_registry_tool_policy_evidence_are_composed_before_journaling() {
+    let provider = ScriptedProvider::new(vec![
+        tool_call("policy-1", "registry_policy", r#"{}"#),
+        ok("done"),
+    ]);
+    let tools = Tools::builder().tool(RegistryPolicyTool).build().unwrap();
+    let journal = Arc::new(RecordingToolJournal::default());
+    let executor = executor(provider, RecoveryCapability::ReconcileOnly)
+        .tools(tools)
+        .tool_journal(journal.clone())
+        .tool_policy(|_name: &str, _arguments: &serde_json::Value| {
+            ToolPolicyDecision::allow(
+                "test.outer",
+                "outer_admitted",
+                "the run contract admitted the exact call",
+            )
+        });
+    let (agent, _events) = spawn_agent(executor).unwrap();
+
+    agent
+        .prompt("exercise policy composition")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+    let completions = journal.completions.lock().unwrap();
+    let decision = completions[0]
+        .3
+        .tool_policy
+        .as_ref()
+        .expect("composed policy is durable");
+    assert_eq!(
+        decision
+            .evidence
+            .iter()
+            .map(|evidence| evidence.source.as_str())
+            .collect::<Vec<_>>(),
+        vec!["test.outer", "test.registry"]
+    );
 }
 
 #[tokio::test]

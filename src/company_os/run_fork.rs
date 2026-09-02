@@ -12,8 +12,8 @@
 //!   same transaction;
 //! - a second selection attempt fails closed.
 //!
-//! Branch EXECUTION composes above this ledger: worktree/CoW provisioning
-//! (`cow_workspace`), spawning the child runs through the shared runtime
+//! Branch EXECUTION composes above this ledger: governed worktree/CoW
+//! provisioning (`vcs_broker`), spawning the child runs through the shared runtime
 //! API, and assembling the evidence packs the Gate consumes. Nothing here
 //! runs a branch; the ledger only makes forking auditable and settlement
 //! exact.
@@ -1640,7 +1640,12 @@ mod tests {
     async fn provision_branch_workspace_requires_an_executing_branch(pool: PgPool) {
         let company_id = company(&pool).await;
         let parent = run(&pool, company_id).await;
-        let fork = fork_run(&pool, company_id, parent, 1, "operator", &branches())
+        // Fork point 0, as every other test here does: the `run()` helper
+        // creates a parent with no execution events, so sequence 1 is not an
+        // exact contiguous prefix of the parent log and the fork is refused
+        // before this test's actual subject — that an archived branch can no
+        // longer provision — is reached.
+        let fork = fork_run(&pool, company_id, parent, 0, "operator", &branches())
             .await
             .expect("fork");
         // Settle the fork: branch[1] is archived and can no longer provision.

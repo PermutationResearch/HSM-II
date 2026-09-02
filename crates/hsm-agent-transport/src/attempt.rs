@@ -27,6 +27,7 @@
 
 use std::time::Duration;
 
+pub use hsm_agent_context::ReasoningItem;
 use hsm_agent_core::EventSink;
 use hsm_agent_tools::ToolDefinition;
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,10 @@ pub struct ChatMessage {
     pub tool_calls: Vec<ProviderToolCall>,
     /// Correlation id on a `tool` role result.
     pub tool_call_id: Option<String>,
+    /// Private provider continuation state. Adapters replay only items whose
+    /// provider tag they understand; this is never assistant-visible text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning: Vec<ReasoningItem>,
 }
 
 impl ChatMessage {
@@ -53,6 +58,7 @@ impl ChatMessage {
             content: content.into(),
             tool_calls: Vec::new(),
             tool_call_id: None,
+            reasoning: Vec::new(),
         }
     }
 
@@ -66,6 +72,22 @@ impl ChatMessage {
             content: content.into(),
             tool_calls,
             tool_call_id: None,
+            reasoning: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn assistant_response(
+        content: impl Into<String>,
+        tool_calls: Vec<ProviderToolCall>,
+        reasoning: Vec<ReasoningItem>,
+    ) -> Self {
+        Self {
+            role: ChatRole::Assistant,
+            content: content.into(),
+            tool_calls,
+            tool_call_id: None,
+            reasoning,
         }
     }
 
@@ -76,6 +98,7 @@ impl ChatMessage {
             content: content.into(),
             tool_calls: Vec::new(),
             tool_call_id: Some(call_id.into()),
+            reasoning: Vec::new(),
         }
     }
 }
@@ -111,6 +134,83 @@ pub struct ChatResponse {
     /// Feeds the context manager's accounting; `None` falls back to local
     /// estimates.
     pub total_tokens: Option<u64>,
+    /// Private reasoning continuation items returned by the provider.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning: Vec<ReasoningItem>,
+}
+
+/// Host-owned identity carried by construction through every provider call
+/// and tool admission, so a model call or tool effect can be joined back to
+/// the run that caused it without the host re-stitching it from session ids.
+///
+/// Every field is optional: an embedded or test harness has no run. The
+/// transport never interprets these values; it forwards them to the journal,
+/// the event stream, and (for the journal) lets the host cross-check them
+/// against the scope it already holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TraceContext {
+    pub company_id: Option<String>,
+    pub run_id: Option<String>,
+    pub task_id: Option<String>,
+    pub correlation_id: Option<String>,
+}
+
+impl TraceContext {
+    /// No identity: the embedded/test default.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            company_id: None,
+            run_id: None,
+            task_id: None,
+            correlation_id: None,
+        }
+    }
+
+    #[must_use]
+    pub fn for_run(company_id: impl Into<String>, run_id: impl Into<String>) -> Self {
+        Self {
+            company_id: Some(company_id.into()),
+            run_id: Some(run_id.into()),
+            task_id: None,
+            correlation_id: None,
+        }
+    }
+
+    #[must_use]
+    pub fn task(mut self, task_id: impl Into<String>) -> Self {
+        self.task_id = Some(task_id.into());
+        self
+    }
+
+    #[must_use]
+    pub fn correlation(mut self, correlation_id: impl Into<String>) -> Self {
+        self.correlation_id = Some(correlation_id.into());
+        self
+    }
+
+    /// Whether any identity is present.
+    #[must_use]
+    pub fn is_bound(&self) -> bool {
+        self.run_id.is_some() || self.task_id.is_some() || self.correlation_id.is_some()
+    }
+
+    /// Event/receipt projection; omitted fields are absent, not null.
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut object = serde_json::Map::new();
+        for (key, value) in [
+            ("company_id", &self.company_id),
+            ("run_id", &self.run_id),
+            ("task_id", &self.task_id),
+            ("correlation_id", &self.correlation_id),
+        ] {
+            if let Some(value) = value {
+                object.insert(key.to_owned(), serde_json::Value::String(value.clone()));
+            }
+        }
+        serde_json::Value::Object(object)
+    }
 }
 
 /// One dispatch attempt travelling through the Tower stack.
@@ -135,6 +235,8 @@ pub struct ProviderAttempt {
     pub max_attempts: u32,
     /// Sink for retry/attempt telemetry emitted mid-stack.
     pub events: EventSink,
+    /// Host identity for this call. Forwarded, never interpreted.
+    pub trace: TraceContext,
 }
 
 impl ProviderAttempt {

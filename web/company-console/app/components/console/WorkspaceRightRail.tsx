@@ -81,6 +81,7 @@ import {
 import { OPERATOR_CHAT_CLIENT_POLL_MAX_MS } from "@/app/lib/operator-chat-timeouts";
 import { AgentChatTurnHarness, type HarnessTurnItem } from "@/app/lib/agent-chat-harness";
 import { AgentChatRuntimeBadge } from "@/app/components/console/AgentChatRuntimeBadge";
+import { CommandActivityRow } from "@/app/components/console/CommandActivityRow";
 import { formatLiveAgentTranscriptText } from "@/app/lib/llm-text-content";
 import {
   isWorkerDispatchRoutingStubText,
@@ -102,30 +103,6 @@ import {
   type WorkspaceStigNote as StigNote,
 } from "@/app/components/console/WorkspaceAgentTranscript";
 import { parseRefinementTrigger } from "@/app/lib/agent-chat-refinement.mjs";
-
-/** Scrollable preview — avoids `line-clamp` cutting mid-word (e.g. "wo…"). */
-function ScrollablePreviewText({
-  text,
-  className,
-  maxHeightClass = "max-h-48",
-}: {
-  text: string;
-  className?: string;
-  maxHeightClass?: string;
-}) {
-  return (
-    <p
-      className={cn(
-        "overflow-y-auto whitespace-pre-wrap break-words",
-        maxHeightClass,
-        className,
-      )}
-      title={text.length > 400 ? text : undefined}
-    >
-      {text}
-    </p>
-  );
-}
 
 type RecoveryEvidenceSummary = {
   kind: "recovery_evidence";
@@ -444,83 +421,27 @@ function runFailureHint(summary: string | null | undefined): string | null {
 
 /** One tool row — shared by legacy transcript merge and Claude Code–style harness card. */
 function OperatorTranscriptToolRow({ event }: { event: RuntimeToolEvent }) {
-  const isErr =
-    event.success === false || /error|fail|blocked|denied/i.test(event.message ?? "");
-  const phase = formatRuntimeEventLabel(event).toUpperCase();
   const toolName = (event.tool_name ?? "").trim().toLowerCase();
   const surfaceLink = surfaceForToolEvent(event.tool_name, event.message);
-  const memoryCitations =
-    toolName === "company_memory_search"
-      ? parseMemorySearchCitations(event.message)
-      : [];
-  const showInputPayload =
-    !isInternalHarnessToolName(event.tool_name) && toolName !== "bash" && toolName !== "shell";
-  const inputJson =
-    event.input !== undefined && showInputPayload
-      ? (() => {
-          try {
-            return JSON.stringify(event.input, null, 0);
-          } catch {
-            return null;
-          }
-        })()
-      : null;
+  const memoryCitations = toolName === "company_memory_search"
+    ? parseMemorySearchCitations(event.message)
+    : [];
   return (
-    <div className={cn("chat-tool-row", isErr && "chat-tool-row--error")}>
-      <span
-        className={cn(
-          "mt-1 size-1.5 shrink-0 rounded-full",
-          isErr ? "bg-[#8a3030]" : "bg-[#333333]",
-        )}
-        aria-hidden
-      />
-      <div className="min-w-0 flex-1">
-        <p className="font-mono text-[11px] leading-tight">
-          {event.tool_name ? (
-            <span className="text-[#999999]">{event.tool_name}</span>
-          ) : (
-            <span>{phase}</span>
-          )}
-          {surfaceLink ? (
-            <Link
-              href={surfaceLink.href}
-              className="ml-2 font-sans text-[10.5px] text-[#79b8ff] underline-offset-2 hover:underline"
-            >
-              {surfaceLink.label} →
-            </Link>
-          ) : null}
-        </p>
-        {event.message ? (
-          <ScrollablePreviewText
-            text={event.message}
-            maxHeightClass={
-              /worker reply:/i.test(event.message) || /typed-controller:/i.test(event.message)
-                ? "max-h-[min(70vh,28rem)]"
-                : "max-h-32"
-            }
-            className={cn(
-              "mt-0.5 font-sans text-[11px] leading-snug",
-              isErr ? "text-[#c45a5a]" : "text-[#666666]",
-            )}
-          />
-        ) : null}
-        {memoryCitations.length > 0 ? (
-          <MemorySourceCitations citations={memoryCitations} className="mt-2" />
-        ) : null}
-        {inputJson ? (
-          <details className="mt-1 group/payload">
-            <summary className="cursor-pointer list-none font-sans text-[10px] text-[#444444] hover:text-[#777777] [&::-webkit-details-marker]:hidden">
-              <span className="inline-flex items-center gap-0.5">
-                <ChevronRight className="size-2.5 shrink-0 transition-transform group-open/payload:rotate-90" />
-                input
-              </span>
-            </summary>
-            <pre className="mt-1 max-h-24 overflow-auto rounded-md bg-[#0a0a0c] px-2 py-1.5 font-mono text-[10px] leading-snug text-[#666666]">
-              {inputJson.length > 1200 ? `${inputJson.slice(0, 1200)}…` : inputJson}
-            </pre>
-          </details>
+    <div>
+      <div className="flex items-start gap-1">
+        <div className="min-w-0 flex-1"><CommandActivityRow event={event} /></div>
+        {surfaceLink ? (
+          <Link
+            href={surfaceLink.href}
+            className="mt-2 shrink-0 font-sans text-[10px] text-[#79b8ff] underline-offset-2 hover:underline"
+          >
+            {surfaceLink.label} →
+          </Link>
         ) : null}
       </div>
+      {memoryCitations.length > 0 ? (
+        <MemorySourceCitations citations={memoryCitations} className="ml-7 mt-1" />
+      ) : null}
     </div>
   );
 }
@@ -784,13 +705,6 @@ function isoToMs(value: string): number {
   return Number.isFinite(ms) ? ms : 0;
 }
 
-function formatRuntimeEventLabel(event: RuntimeToolEvent): string {
-  const isErr = event.success === false || /error|fail|blocked|denied/i.test(event.message ?? "");
-  if (event.event_type === "tool_start_delta") return "tool input delta";
-  if (event.event_type === "tool_start") return "tool start";
-  return isErr ? "tool error" : "tool result";
-}
-
 function toolEventDedupeKey(e: RuntimeToolEvent): string {
   return `${e.ts_ms ?? 0}:${e.call_id ?? ""}:${e.event_type ?? ""}:${(e.message ?? "").slice(0, 120)}`;
 }
@@ -813,12 +727,6 @@ function isBoilerplateToolMessage(m: string): boolean {
   if (/^worker dispatch started$/i.test(t)) return true;
   if (/^tool input preview complete$/i.test(t)) return true;
   return false;
-}
-
-function isInternalHarnessToolName(name: string | null | undefined): boolean {
-  const t = (name ?? "").trim().toLowerCase();
-  if (!t) return false;
-  return t === "worker_dispatch";
 }
 
 /** One transcript row per tool invocation — collapses noisy start/result spam for the same `call_id`. */

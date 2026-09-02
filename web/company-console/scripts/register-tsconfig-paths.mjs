@@ -8,6 +8,9 @@ const sourceExtensions = [".ts", ".tsx", ".mjs", ".js"];
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (specifier === "server-only") {
+      return { url: "data:text/javascript,export {};", shortCircuit: true };
+    }
     const isAlias = specifier.startsWith("@/");
     const isRelative = specifier.startsWith("./") || specifier.startsWith("../");
     if (!isAlias && !isRelative) {

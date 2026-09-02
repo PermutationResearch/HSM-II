@@ -160,7 +160,7 @@ async fn seed_service_fixture(pool: &PgPool) -> WorkflowServiceFixture {
     .await
     .unwrap();
     let reviewer_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'reviewer-a','worker','active') RETURNING id",
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'reviewer','worker','active') RETURNING id",
     )
     .bind(company_id)
     .fetch_one(pool)
@@ -175,7 +175,7 @@ version: 1
 ```hsm-workflow
 <Sequence id="delivery">
   <Task id="implement" profile="auto" capabilities="code,tests" />
-  <Review id="review" profile="reviewer-a" independent="true" capabilities="review" />
+  <Review id="review" profile="reviewer" independent="true" capabilities="review" />
   <Approval id="ship" authority="dri" />
   <Wait id="release" predicate="task_reaches_state:{gate_task_id}:done" />
 </Sequence>

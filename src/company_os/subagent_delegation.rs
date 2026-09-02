@@ -22,7 +22,7 @@
 //! binding and lane authority. Both create ordinary tasks and compose.
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -80,6 +80,13 @@ impl SubagentRole {
             Self::Worker => WorkerLane::Full,
             _ => WorkerLane::Lite,
         }
+    }
+
+    /// Whether this role's close block may declare mutating authority — the
+    /// same split as the worker lane, restated on the close contract so a
+    /// read-only child that *claims* mutation is a checkable violation.
+    pub const fn may_declare_mutation(self) -> bool {
+        matches!(self.worker_lane(), WorkerLane::Full)
     }
 
     /// The role charter prepended to the child task's specification.
@@ -245,6 +252,94 @@ pub struct SubagentRunBinding {
 pub struct SubagentSettlement {
     pub settled: bool,
     pub child_status: String,
+}
+
+/// What settlement concluded about the child's close block.
+///
+/// Absence is recorded, never fatal: children that predate the close
+/// contract still settle, but the ledger says the close was missing instead
+/// of silently omitting the fact. A close whose declared authority exceeds
+/// the role raises the shared escalation envelope.
+#[derive(Debug, Clone)]
+pub(crate) struct SubagentCloseReview {
+    close: Option<company_os_core::subagent_close::SubagentClose>,
+    missing: bool,
+    rejection: Option<String>,
+    violation: Option<&'static str>,
+    escalation: Option<Value>,
+}
+
+impl SubagentCloseReview {
+    fn ledger_fields(&self, payload: &mut Value) {
+        payload["close"] = self
+            .close
+            .as_ref()
+            .and_then(|close| serde_json::to_value(close).ok())
+            .unwrap_or(Value::Null);
+        payload["close_missing"] = json!(self.missing);
+        payload["close_rejection"] = json!(self.rejection);
+        payload["close_violation"] = json!(self.violation);
+        payload["escalation"] = self.escalation.clone().unwrap_or(Value::Null);
+    }
+}
+
+/// Reviews the child's declared close against the role's authority.
+///
+/// An unparseable role fails closed to no-mutation: a role the ledger cannot
+/// name has no business having exercised write authority.
+pub(crate) fn review_subagent_close(
+    spawn_id: Uuid,
+    role: &str,
+    payload: Option<&Value>,
+) -> SubagentCloseReview {
+    use company_os_core::escalation::{
+        EscalationEnvelope, EscalationReason, EscalationSource, RequestedAuthority,
+    };
+    use company_os_core::subagent_close::SubagentClose;
+
+    let Some(payload) = payload else {
+        return SubagentCloseReview {
+            close: None,
+            missing: true,
+            rejection: None,
+            violation: None,
+            escalation: None,
+        };
+    };
+    let close = match SubagentClose::parse(payload) {
+        Ok(close) => close,
+        Err(rejection) => {
+            return SubagentCloseReview {
+                close: None,
+                missing: false,
+                rejection: Some(rejection.to_string()),
+                violation: None,
+                escalation: None,
+            };
+        }
+    };
+    let role_may_mutate = SubagentRole::parse(role)
+        .map(SubagentRole::may_declare_mutation)
+        .unwrap_or(false);
+    let violation = close.violation(role_may_mutate);
+    let escalation = violation.and_then(|_| {
+        EscalationEnvelope::new(
+            EscalationSource::SubagentSettlement,
+            EscalationReason::CloseContractViolation,
+            None,
+            &format!("spawn:{spawn_id}"),
+            RequestedAuthority::OperatorReview,
+        )
+        .ok()
+        .map(|envelope| envelope.to_json())
+    });
+    SubagentCloseReview {
+        close: Some(close),
+        missing: false,
+        rejection: None,
+        violation: violation.map(|violation| violation.slug()),
+        escalation,
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1216,6 +1311,24 @@ pub async fn settle_subagent_spawn(
     }
     let snapshot =
         load_child_grant_settlement_snapshot_tx(&mut tx, company_id, &spawn, child_run_id).await?;
+    // The child's close block, if it declared one: the last `subagent_close`
+    // run event the child appended. The declaration is reviewed against the
+    // role's authority before it enters the terminal receipt.
+    let close_payload: Option<SqlxJson<Value>> = sqlx::query_scalar(
+        r#"SELECT payload FROM run_execution_events
+           WHERE run_id=$1 AND company_id=$2 AND event_type='subagent_close'
+           ORDER BY event_seq DESC LIMIT 1"#,
+    )
+    .bind(child_run_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| format!("subagent close lookup failed: {error}"))?;
+    let close_review = review_subagent_close(
+        spawn_id,
+        &spawn.role,
+        close_payload.as_ref().map(|payload| &payload.0),
+    );
     sqlx::query(
         "UPDATE company_os_subagent_spawns
             SET state = 'terminal', settled_at = clock_timestamp()
@@ -1226,29 +1339,31 @@ pub async fn settle_subagent_spawn(
     .execute(&mut *tx)
     .await
     .map_err(|error| format!("subagent settlement update failed: {error}"))?;
+    let mut terminal_payload = json!({
+        "schema": "company_os.subagent_spawn_terminal.v1",
+        "grant_receipt_id": snapshot.receipt_id,
+        "approval_event_id": spawn.approval_event_id,
+        "parent_run_id": snapshot.parent_run_id,
+        "root_run_id": snapshot.root_run_id,
+        "spawn_id": snapshot.spawn_id,
+        "child_task_id": snapshot.child_task_id,
+        "child_run_id": snapshot.child_run_id,
+        "role": snapshot.role,
+        "model": snapshot.model,
+        "budget": {"monthly_cents": snapshot.budget_monthly_cents},
+        "tools": snapshot.tools,
+        "settlement": {"state": "terminal", "status": status},
+        "status": status,
+        "child_status": status,
+    });
+    close_review.ledger_fields(&mut terminal_payload);
     append_spawn_event_tx(
         &mut tx,
         company_id,
         actor,
         "subagent_spawn_terminal",
         spawn_id,
-        json!({
-            "schema": "company_os.subagent_spawn_terminal.v1",
-            "grant_receipt_id": snapshot.receipt_id,
-            "approval_event_id": spawn.approval_event_id,
-            "parent_run_id": snapshot.parent_run_id,
-            "root_run_id": snapshot.root_run_id,
-            "spawn_id": snapshot.spawn_id,
-            "child_task_id": snapshot.child_task_id,
-            "child_run_id": snapshot.child_run_id,
-            "role": snapshot.role,
-            "model": snapshot.model,
-            "budget": {"monthly_cents": snapshot.budget_monthly_cents},
-            "tools": snapshot.tools,
-            "settlement": {"state": "terminal", "status": status},
-            "status": status,
-            "child_status": status,
-        }),
+        terminal_payload,
     )
     .await?;
     tx.commit()
@@ -1413,6 +1528,83 @@ pub(crate) async fn claim_subagent_execution_for_worker(
         dispatch_generation,
         actor,
     })
+}
+
+#[cfg(test)]
+mod close_review_tests {
+    use super::*;
+
+    fn close_declaring(authority: Value) -> Value {
+        json!({
+            "schema": company_os_core::subagent_close::SUBAGENT_CLOSE_SCHEMA,
+            "completed": "reviewed the diff",
+            "omitted": [],
+            "needs_confirmation": [],
+            "executable": false,
+            "declared_authority": authority,
+        })
+    }
+
+    #[test]
+    fn a_missing_close_is_recorded_not_fatal() {
+        let review = review_subagent_close(Uuid::nil(), "reviewer", None);
+        assert!(review.missing);
+        assert!(review.close.is_none());
+        assert!(review.violation.is_none());
+        assert!(review.escalation.is_none());
+    }
+
+    #[test]
+    fn a_malformed_close_records_the_rejection() {
+        let review =
+            review_subagent_close(Uuid::nil(), "reviewer", Some(&json!({"schema": "wrong"})));
+        assert!(!review.missing);
+        assert!(review.close.is_none());
+        assert!(review.rejection.is_some());
+    }
+
+    #[test]
+    fn a_reviewer_declaring_mutation_escalates() {
+        let close = close_declaring(json!({"mode": "mutating", "domains": ["workspace"]}));
+        let review = review_subagent_close(Uuid::nil(), "reviewer", Some(&close));
+        assert_eq!(review.violation, Some("mutation_not_permitted_for_role"));
+        let escalation = review
+            .escalation
+            .expect("violation raises the shared envelope");
+        assert_eq!(
+            escalation["schema"],
+            company_os_core::escalation::ESCALATION_SCHEMA
+        );
+        assert_eq!(escalation["source"], "subagent_settlement");
+        assert_eq!(escalation["reason"], "close_contract_violation");
+    }
+
+    #[test]
+    fn a_worker_declaring_mutation_is_within_contract() {
+        let close = close_declaring(json!({"mode": "mutating", "domains": ["workspace"]}));
+        let review = review_subagent_close(Uuid::nil(), "worker", Some(&close));
+        assert!(review.violation.is_none());
+        assert!(review.escalation.is_none());
+        assert!(review.close.is_some());
+    }
+
+    #[test]
+    fn an_unknown_role_fails_closed_to_no_mutation() {
+        let close = close_declaring(json!({"mode": "mutating", "domains": ["workspace"]}));
+        let review = review_subagent_close(Uuid::nil(), "invented_role", Some(&close));
+        assert_eq!(review.violation, Some("mutation_not_permitted_for_role"));
+    }
+
+    #[test]
+    fn ledger_fields_are_always_present() {
+        let review = review_subagent_close(Uuid::nil(), "reviewer", None);
+        let mut payload = json!({"schema": "company_os.subagent_spawn_terminal.v1"});
+        review.ledger_fields(&mut payload);
+        assert_eq!(payload["close"], Value::Null);
+        assert_eq!(payload["close_missing"], json!(true));
+        assert_eq!(payload["close_violation"], Value::Null);
+        assert_eq!(payload["escalation"], Value::Null);
+    }
 }
 
 #[cfg(test)]
@@ -1911,7 +2103,7 @@ mod tests {
             1,
             "settlement replay must not append"
         );
-        let payload = &terminal_events[0].1.0;
+        let payload = &terminal_events[0].1 .0;
         assert_eq!(payload["parent_run_id"], json!(prepared.parent_run_id));
         assert_eq!(payload["root_run_id"], json!(prepared.root_run_id));
         assert_eq!(payload["spawn_id"], json!(prepared.spawn_id));

@@ -251,9 +251,9 @@ async fn work_package_mutation_guard_tx(
 ) -> Result<(String, Value, Value, bool), (StatusCode, Json<Value>)> {
     // Install the request envelope before this lane writes routines, triggers,
     // tasks, or workflow state.  The event triggers copy the transaction-local
-    // settings into every immutable row touched by a work-package operation;
-    // requests without Idempotency-Key intentionally retain nullable legacy
-    // provenance.
+    // settings into every immutable row touched by a work-package operation.
+    // Identity is minted when the client did not send it; only the retry key
+    // stays optional.
     super::event_provenance::install_from_headers_tx(tx, headers).await?;
     super::http_api::lock_mutation_authority_tx(tx, company_id, scope).await?;
     // Thin wrapper over the shared guard; this lane's callers expect `Value::Null`
@@ -5418,9 +5418,18 @@ mod authority_hardening_tests {
         .fetch_one(&pool)
         .await
         .expect("seed company");
-        bootstrap_owner_principal(&pool, company_id, true)
+        let bootstrap = bootstrap_owner_principal(&pool, company_id, true)
             .await
             .expect("bootstrap owner");
+        // 20260810240000 bound authority writes to the credential that
+        // authenticated the caller: the raw `company_delegation_grant` is
+        // revoked from `hsm_company_runtime`, which may now only reach it via
+        // the `_authenticated` wrapper carrying this token's hash.
+        let owner_token = bootstrap["principal_token"]
+            .as_str()
+            .expect("bootstrap mints a show-once owner token")
+            .to_owned();
+        let owner_token_hash = hash_principal_token(&owner_token);
         let owner_id: Uuid = sqlx::query_scalar(
             "SELECT id FROM company_agents WHERE company_id=$1 AND name='owner'",
         )
@@ -5477,14 +5486,15 @@ mod authority_hardening_tests {
         }
 
         let granted_id: Uuid = sqlx::query_scalar(
-            "SELECT id FROM company_delegation_grant($1,'owner','plain-worker','work_packages:daemon',1,'{}'::jsonb,'company_agent',$2,'company_agent',$3)",
+            "SELECT id FROM company_delegation_grant_authenticated($1,'owner','plain-worker','work_packages:daemon',1,'{}'::jsonb,'company_agent',$2,'company_agent',$3,NULL,false,$4)",
         )
         .bind(company_id)
         .bind(owner_id)
         .bind(worker_id)
+        .bind(&owner_token_hash)
         .fetch_one(&mut *conn)
         .await
-        .expect("definer grant with owner grantor succeeds");
+        .expect("authenticated definer grant with owner grantor succeeds");
 
         let err = sqlx::query(
             "SELECT id FROM company_delegation_grant($1,'plain-worker','plain-worker','work_packages:halo',1,'{}'::jsonb,'company_agent',$2,'company_agent',$2)",
@@ -5504,12 +5514,17 @@ mod authority_hardening_tests {
         );
 
         let changed: i64 =
-            sqlx::query_scalar("SELECT company_delegation_revoke($1,$2,'owner',NULL)")
+            // Same authenticated-caller binding as the grant above: the raw
+            // `company_delegation_revoke` is revoked from `hsm_company_runtime`.
+            sqlx::query_scalar(
+                "SELECT company_delegation_revoke_authenticated($1,$2,'owner',NULL,$3)",
+            )
                 .bind(company_id)
                 .bind(granted_id)
+                .bind(&owner_token_hash)
                 .fetch_one(&mut *conn)
                 .await
-                .expect("definer revoke succeeds");
+                .expect("authenticated definer revoke succeeds");
         assert_eq!(changed, 1);
 
         sqlx::query("RESET ROLE")
@@ -5613,9 +5628,18 @@ mod authority_hardening_tests {
         .fetch_one(&pool)
         .await
         .expect("seed company");
-        bootstrap_owner_principal(&pool, company_id, true)
+        let bootstrap = bootstrap_owner_principal(&pool, company_id, true)
             .await
             .expect("bootstrap owner");
+        // 20260810240000 binds authority writes to the authenticating
+        // credential: the raw `company_principal_token_rotate` is revoked from
+        // `hsm_company_runtime`, which reaches it only via the `_authenticated`
+        // wrapper carrying this token's hash.
+        let owner_token_hash = hash_principal_token(
+            bootstrap["principal_token"]
+                .as_str()
+                .expect("bootstrap mints a show-once owner token"),
+        );
         let owner_id: Uuid = sqlx::query_scalar(
             "SELECT id FROM company_agents WHERE company_id=$1 AND name='owner'",
         )
@@ -5696,30 +5720,37 @@ mod authority_hardening_tests {
         // the new hash, so it cannot mint a token that authenticates as someone
         // else.
         let rotated: Uuid = sqlx::query_scalar(
-            "SELECT id FROM company_principal_token_rotate($1,$2,'feed0002','owner')",
+            "SELECT id FROM company_principal_token_rotate_authenticated($1,$2,'feed0002','owner',$3)",
         )
         .bind(company_id)
         .bind(issued)
+        .bind(&owner_token_hash)
         .fetch_one(&mut *conn)
         .await
-        .expect("rotate succeeds");
+        .expect("authenticated rotate succeeds");
+        // `hsm_company_runtime` holds no SELECT on `company_principal_tokens`
+        // (and the table is under a company-isolation RLS policy), so this
+        // read-back must not run on the role-scoped connection -- the row is
+        // invisible there, which surfaces as RowNotFound rather than a denial.
         let (rotated_principal, rotated_identity, rotated_from): (String, Option<Uuid>, Option<Uuid>) =
             sqlx::query_as("SELECT principal, principal_id, rotated_from FROM company_principal_tokens WHERE id=$1")
                 .bind(rotated)
-                .fetch_one(&mut *conn)
+                .fetch_one(&pool)
                 .await
                 .expect("read rotated token");
         assert_eq!(rotated_principal, "owner");
         assert_eq!(rotated_identity, Some(owner_id));
         assert_eq!(rotated_from, Some(issued));
 
-        let changed: i64 =
-            sqlx::query_scalar("SELECT company_principal_token_revoke($1,$2,'owner',NULL)")
-                .bind(company_id)
-                .bind(rotated)
-                .fetch_one(&mut *conn)
-                .await
-                .expect("revoke succeeds");
+        let changed: i64 = sqlx::query_scalar(
+            "SELECT company_principal_token_revoke_authenticated($1,$2,'owner',NULL,$3)",
+        )
+        .bind(company_id)
+        .bind(rotated)
+        .bind(&owner_token_hash)
+        .fetch_one(&mut *conn)
+        .await
+        .expect("authenticated revoke succeeds");
         assert_eq!(changed, 1);
 
         sqlx::query("RESET ROLE")
@@ -6064,18 +6095,36 @@ mod authority_hardening_tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        sqlx::query(
-            "INSERT INTO company_agents (company_id,name,role) VALUES ($1,'operator','worker')",
+        let operator_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents (company_id,name,role) VALUES ($1,'operator','worker') RETURNING id",
         )
         .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // The point of this test is *authority*, not authentication: a caller
+        // merely named "operator" must be refused 403 rather than 401. Without a
+        // credential the route now rejects at the authentication boundary and
+        // the sentinel-name check is never reached, so mint the operator a real
+        // token and present it.
+        let operator_token = "hsmp_operator_sentinel_probe_token";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id,expires_at)
+             VALUES($1,'operator',$2,'owner','company_agent',$3,now()+interval '1 hour')",
+        )
+        .bind(company_id)
+        .bind(hash_principal_token(operator_token))
+        .bind(operator_id)
         .execute(&pool)
         .await
         .unwrap();
+        let mut operator_headers = HeaderMap::new();
+        operator_headers.insert(PRINCIPAL_TOKEN_HEADER, operator_token.parse().unwrap());
         let state = ConsoleState::new("/tmp/hsm-operator-sentinel".into(), Some(pool));
         let denied = create_delegation(
             State(state),
             Path(company_id),
-            HeaderMap::new(),
+            operator_headers,
             admission(company_id, "operator"),
             Json(DelegationBody {
                 grantor: "operator".into(),

@@ -1663,6 +1663,28 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+        // Acknowledging a delivered annotation revalidates admission against
+        // `company_os:tasks`, so the recipient needs that scope too — the
+        // comment above only covers the publishing owner. Granted *by* the
+        // owner rather than as a self-delegation: `company_active_delegation`
+        // walks to the root of the chain and requires that root's grantor to be
+        // an active owner/admin, and the recipient is an `engineer`.
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,$2,$3,$4,now()+interval '1 hour',
+                       'company_agent',$5,'company_agent',$6)"#,
+        )
+        .bind(company_id)
+        .bind(principal)
+        .bind(recipient)
+        .bind(super::super::work_package_governance::SCOPE_TASKS)
+        .bind(principal_id)
+        .bind(recipient_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         let outsider = "review-outsider";
         let outsider_token = format!("hsmp_review_outsider_{company_id}");
         let outsider_id: Uuid = sqlx::query_scalar(
@@ -1747,7 +1769,22 @@ mod tests {
             "author_idempotency_key": "artifact-author-1",
             "submission_idempotency_key": "artifact-submit-1"
         });
+        // `create/deliver/acknowledge annotation` take
+        // `Extension<VerifiedMutationAdmission>`, which production supplies
+        // from the `require_company_mutation_admission` middleware layered over
+        // the *composed* console router. Driving the bare module router leaves
+        // that extension absent, and axum turns a missing extension into a 500
+        // — not the authorization outcome these assertions are about. Inject
+        // the same snapshot the middleware would, per caller, so each request
+        // still revalidates against the principal token in its own headers.
         let created = router()
+            .layer(axum::Extension(
+                super::super::http_api::VerifiedMutationAdmission {
+                    company_id,
+                    actor: principal.to_string(),
+                    platform_authority: false,
+                },
+            ))
             .with_state(state.clone())
             .oneshot(
                 Request::builder()
@@ -1763,7 +1800,16 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(created.status(), StatusCode::CREATED);
+        let created_status = created.status();
+        let created_body = to_bytes(created.into_body(), 1024 * 1024)
+            .await
+            .expect("annotation create body");
+        assert_eq!(
+            created_status,
+            StatusCode::CREATED,
+            "annotation create refused: {}",
+            String::from_utf8_lossy(&created_body)
+        );
         let stored: (Uuid, Uuid, String) = sqlx::query_as(
             "SELECT id,review_artifact_id,lifecycle_state
                FROM company_os_review_annotations
@@ -1778,6 +1824,13 @@ mod tests {
         let annotation_id = stored.0;
 
         let replay = router()
+            .layer(axum::Extension(
+                super::super::http_api::VerifiedMutationAdmission {
+                    company_id,
+                    actor: principal.to_string(),
+                    platform_authority: false,
+                },
+            ))
             .with_state(state.clone())
             .oneshot(
                 Request::builder()
@@ -1832,6 +1885,13 @@ mod tests {
             "delivery_idempotency_key": "artifact-delivery-1"
         });
         let delivered = router()
+            .layer(axum::Extension(
+                super::super::http_api::VerifiedMutationAdmission {
+                    company_id,
+                    actor: principal.to_string(),
+                    platform_authority: false,
+                },
+            ))
             .with_state(state.clone())
             .oneshot(
                 Request::builder()
@@ -1858,6 +1918,13 @@ mod tests {
             .unwrap();
 
         let delivery_replay = router()
+            .layer(axum::Extension(
+                super::super::http_api::VerifiedMutationAdmission {
+                    company_id,
+                    actor: principal.to_string(),
+                    platform_authority: false,
+                },
+            ))
             .with_state(state.clone())
             .oneshot(
                 Request::builder()
@@ -1913,6 +1980,13 @@ mod tests {
         let resolver_uri =
             format!("/api/company/companies/{company_id}/review-annotations/{annotation_id}");
         let resolved = router()
+            .layer(axum::Extension(
+                super::super::http_api::VerifiedMutationAdmission {
+                    company_id,
+                    actor: principal.to_string(),
+                    platform_authority: false,
+                },
+            ))
             .with_state(state.clone())
             .oneshot(
                 Request::builder()
@@ -1938,6 +2012,13 @@ mod tests {
         );
 
         let outsider_resolve = router()
+            .layer(axum::Extension(
+                super::super::http_api::VerifiedMutationAdmission {
+                    company_id,
+                    actor: outsider.to_string(),
+                    platform_authority: false,
+                },
+            ))
             .with_state(state.clone())
             .oneshot(
                 Request::builder()
@@ -1956,6 +2037,13 @@ mod tests {
 
         let ack_uri = format!("{resolver_uri}/ack");
         let outsider_ack = router()
+            .layer(axum::Extension(
+                super::super::http_api::VerifiedMutationAdmission {
+                    company_id,
+                    actor: outsider.to_string(),
+                    platform_authority: false,
+                },
+            ))
             .layer(Extension(
                 super::super::http_api::VerifiedMutationAdmission {
                     company_id,
@@ -2000,13 +2088,17 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(acknowledged.status(), StatusCode::OK);
-        let acknowledged_json: Value = serde_json::from_slice(
-            &to_bytes(acknowledged.into_body(), 1024 * 1024)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let acknowledged_status = acknowledged.status();
+        let acknowledged_bytes = to_bytes(acknowledged.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            acknowledged_status,
+            StatusCode::OK,
+            "acknowledge refused: {}",
+            String::from_utf8_lossy(&acknowledged_bytes)
+        );
+        let acknowledged_json: Value = serde_json::from_slice(&acknowledged_bytes).unwrap();
         assert_eq!(acknowledged_json["acknowledged"], true);
         assert_eq!(
             acknowledged_json["annotation"]["delivery"]["state"],

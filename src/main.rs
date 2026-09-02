@@ -532,8 +532,6 @@ struct App {
     web_code_broadcast: ChatBroadcast,
     web_optimize_broadcast: ChatBroadcast,
     web_visual_broadcast: ChatBroadcast,
-    // Pending web /query — fulfilled when QueryResult arrives
-    pending_web_query: Option<tokio::sync::oneshot::Sender<String>>,
     code_agent_sessions: HashMap<String, CodeAgentRuntimeSession>,
     // Integration 2: Optimized role prompts from previous failures
     optimized_role_prompts: Option<Vec<(String, String)>>,
@@ -718,7 +716,6 @@ impl App {
             web_code_broadcast,
             web_optimize_broadcast,
             web_visual_broadcast,
-            pending_web_query: None,
             code_agent_sessions: HashMap::new(),
             // Integration 2: Store optimized role prompts
             optimized_role_prompts: None,
@@ -1539,18 +1536,18 @@ impl App {
         self.do_export_viz();
     }
 
-    /// Export viz/hyper_graph.json and signal all connected browser clients to reload.
+    /// Export graph JSON for Company Console fallback and legacy diagnostic clients.
     fn do_export_viz(&mut self) {
         let viz_path = "viz/hyper_graph.json";
-        // Also keep root-level copy for backward compat with open-viz.command
+        // Also keep a root-level copy for legacy diagnostic consumers.
         let root_path = "hyper_graph.json";
         match self.world.export_json(viz_path) {
             Ok(_) => {
                 let _ = self.world.export_json(root_path);
-                // Bump the watch counter — the WS server will relay this to the browser
+                // Bump the watch counter for explicit legacy diagnostic clients.
                 let tick = self.world.tick_count;
                 let _ = self.viz_tx.send(tick);
-                self.log(&format!("Exported → {} (viz reloading)", viz_path));
+                self.log(&format!("Exported diagnostic graph → {}", viz_path));
             }
             Err(e) => self.log(&format!("Export failed: {}", e)),
         }
@@ -2414,35 +2411,6 @@ impl App {
         self.log(&format!("Beliefs decayed. {} remaining", remaining));
     }
 
-    /// Run a raw SQL query against RooDB and emit the result as a chat message.
-    fn do_query_roodb(&mut self, sql: String) {
-        if let Some(ref db) = self.roodb {
-            let db = db.clone();
-            let bg = self.bg_tx.clone();
-            let sql_clone = sql.clone();
-            tokio::spawn(async move {
-                match db.raw_query(&sql_clone).await {
-                    Ok((headers, rows)) => {
-                        let _ = bg.send(BgEvent::QueryResult {
-                            sql: sql_clone,
-                            rows,
-                            headers,
-                        });
-                    }
-                    Err(e) => {
-                        let _ = bg.send(BgEvent::Log(format!("Query error: {}", e)));
-                    }
-                }
-            });
-        } else {
-            self.chat_messages.push(ChatMsg {
-                role: "assistant".into(),
-                content: "Not connected to RooDB. Use /connect first.".into(),
-                model: "system".into(),
-            });
-        }
-    }
-
     /// Spawn export-to-duckdb.py as a background process and log output.
     fn do_export_duckdb(&mut self) {
         let bg = self.bg_tx.clone();
@@ -2507,7 +2475,7 @@ impl App {
             }
             "/export" | "/viz" | "/v" => {
                 self.do_export_viz();
-                "Exported viz/hyper_graph.json — browser reloading.".into()
+                "Exported viz/hyper_graph.json for diagnostics and Company Console graph fallback.".into()
             }
             "/tick" | "/t" => {
                 let n: usize = arg.parse().unwrap_or(1).clamp(1, 100);
@@ -2640,12 +2608,9 @@ impl App {
                 info
             }
             "/query" | "/q" => {
-                if arg.is_empty() {
-                    "Usage: /query <SQL>  e.g. /query SELECT COUNT(*) FROM agents".into()
-                } else {
-                    self.do_query_roodb(arg.clone());
-                    format!("Running query: {}…", &arg[..arg.len().min(60)])
-                }
+                legacy_database_query_retirement(&cmd)
+                    .expect("matched legacy query command")
+                    .into()
             }
             "/exportdb" | "/edb" => {
                 self.do_export_duckdb();
@@ -2680,7 +2645,7 @@ impl App {
                     "Usage: /council <question>  e.g. /council Why is coherence declining?".into()
                 } else {
                     self.do_council(arg.clone(), "auto");
-                    format!("Council started: \"{}\" — see Studio → Council tab", truncate_str(&arg, 50))
+                    format!("Council started: \"{}\" — see Company Console → Council", truncate_str(&arg, 50))
                 }
             }
             "/coder" => {
@@ -2973,14 +2938,14 @@ impl App {
                  /load           Load latest embedded graph snapshot\n\
                  /loaddb         Load latest RooDB snapshot\n\
                  /connect [url]  Connect to RooDB (default 127.0.0.1:3307)\n\
-                 ── Visualization ────────────────────────\n\
-                 /export         Export viz + trigger browser reload\n\
+                 ── Diagnostics ──────────────────────────\n\
+                 /export         Export graph JSON for Company Console/debug tooling\n\
                  /status         Show system state\n\
                  /email          Email agent status\n\\n                 /draw <desc>    Generate visual diagram (HTML)\n\
-                 Studio UI:      http://localhost:8787\n\
+                 Company Console: http://localhost:3050/workspace/dashboard\n\
                  ── LARS Semantic SQL ─────────────────────\n\
                  /exportdb       Export RooDB → DuckDB (for LARS)\n\
-                 /query <sql>    Run raw SQL against RooDB\n\
+                 Raw RooDB SQL was retired; use governed analytics or schema-catalog queries.\n\
                  /lars           Show LARS connection info & cascades\n\
                  ─────────────────────────────────────────\n\
                  Anything else → Ollama chat".into()
@@ -3021,7 +2986,7 @@ impl App {
                         data: None,
                         open_browser: false,
                     });
-                    format!("📊 Generating visualization: {}...\nWatch the Visual tab (📊) for results.", title)
+                    format!("📊 Generating visualization: {}...\nUse /visuals to list the generated files.", title)
                 }
             }
             "/visuals" | "/diagrams" => {
@@ -3050,7 +3015,7 @@ impl App {
                         .map(|(i, (_, title, viz_type))| format!("  {}. [{}] {}", i + 1, viz_type, title))
                         .collect::<Vec<_>>()
                         .join("\n");
-                    format!("📊 Generated Visualizations ({}):\n{}\n\nView them in the Visual tab (📊 icon).", files.len(), list)
+                    format!("📊 Generated visualizations ({}):\n{}", files.len(), list)
                 }
             }
             "/lcm" => {
@@ -6527,11 +6492,7 @@ impl App {
                         ));
                         s
                     };
-                    // Fulfill pending web query if one is waiting
-                    if let Some(tx) = self.pending_web_query.take() {
-                        let _ = tx.send(formatted.clone());
-                    }
-                    // Also push to TUI chat
+                    // Legacy producers may still surface a diagnostic result in local chat.
                     self.chat_messages.push(ChatMsg {
                         role: "assistant".into(),
                         content: formatted,
@@ -6614,30 +6575,21 @@ impl App {
                 }
                 BgEvent::WebCommand { cmd, resp_tx } => {
                     // A browser sent a slash command
-                    // /query is async — stash the resp_tx, fulfilled when QueryResult arrives
-                    let is_query = cmd.starts_with("/query") || cmd.starts_with("/q ");
                     self.chat_input = cmd.clone();
-                    if is_query {
-                        self.pending_web_query = Some(resp_tx);
-                        if cmd.starts_with('/') {
-                            self.handle_slash_command(&cmd).await;
+                    let result = if cmd.starts_with('/') {
+                        let handled = self.handle_slash_command(&cmd).await;
+                        if handled {
+                            self.chat_messages
+                                .last()
+                                .map(|m| m.content.clone())
+                                .unwrap_or_else(|| "OK".into())
+                        } else {
+                            "Unknown command".into()
                         }
                     } else {
-                        let result = if cmd.starts_with('/') {
-                            let handled = self.handle_slash_command(&cmd).await;
-                            if handled {
-                                self.chat_messages
-                                    .last()
-                                    .map(|m| m.content.clone())
-                                    .unwrap_or_else(|| "OK".into())
-                            } else {
-                                "Unknown command".into()
-                            }
-                        } else {
-                            "Commands must start with /".into()
-                        };
-                        let _ = resp_tx.send(result);
-                    }
+                        "Commands must start with /".into()
+                    };
+                    let _ = resp_tx.send(result);
                 }
                 BgEvent::InjectMessage {
                     sender,
@@ -10709,6 +10661,21 @@ async fn viz_ws_server(viz_rx: watch::Receiver<u64>) {
 
 // ── Shared types & helpers for web API + REPL ────────────────────────────
 
+fn is_legacy_database_query_command(command: &str) -> bool {
+    command
+        .trim_start()
+        .split_ascii_whitespace()
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("/query") || name.eq_ignore_ascii_case("/q"))
+}
+
+const LEGACY_DATABASE_QUERY_RETIREMENT_MESSAGE: &str =
+    "Raw RooDB SQL is retired. Use governed analytics or the schema catalog query endpoint.";
+
+fn legacy_database_query_retirement(command: &str) -> Option<&'static str> {
+    is_legacy_database_query_command(command).then_some(LEGACY_DATABASE_QUERY_RETIREMENT_MESSAGE)
+}
+
 #[derive(Clone)]
 struct ApiState {
     snapshot: Arc<RwLock<WorldSnapshot>>,
@@ -10946,8 +10913,10 @@ async fn ensure_roodb(s: &ApiState) -> Result<Arc<RooDb>, String> {
 
 // ── Web API server :8787 ────────────────────────────────────────────────
 //
-// Serves the full Studio UI and a JSON/WebSocket API:
-//   GET  /                    → viz/index.html
+// Serves the legacy simulator's internal JSON/WebSocket diagnostics API.
+// The former Studio UI at GET / is an inert retirement page; Company Console
+// is the only supported operator UI.
+//   GET  /                    → viz/index.html retirement page
 //   GET  /api/state           → WorldSnapshot as JSON
 //   GET  /api/context         → last grounded context block
 //   WS   /api/chat            → bidirectional: send text, receive streamed tokens
@@ -11043,6 +11012,19 @@ async fn web_api_server(state: WebApiState) {
             return (
                 StatusCode::BAD_REQUEST,
                 AxumJson(json!({"error":"missing cmd"})),
+            )
+                .into_response();
+        }
+
+        // This endpoint has no authentication middleware. Keep local/TUI
+        // SELECT inspection separate, and never forward database query
+        // commands from an unauthenticated HTTP caller.
+        if let Some(message) = legacy_database_query_retirement(&cmd) {
+            return (
+                StatusCode::FORBIDDEN,
+                AxumJson(json!({
+                    "error": message
+                })),
             )
                 .into_response();
         }
@@ -12501,7 +12483,13 @@ async fn web_api_server(state: WebApiState) {
         let method = req.method().clone();
         let path = req.uri().path().to_string();
         println!("[HTTP] {} {}", method, path);
-        let response = next.run(req).await;
+        let mut response = next.run(req).await;
+        response.headers_mut().insert(
+            axum::http::HeaderName::from_static("content-security-policy"),
+            axum::http::HeaderValue::from_static(
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' ws:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; manifest-src 'self'",
+            ),
+        );
         println!("[HTTP] {} {} -> {}", method, path, response.status());
         response
     }
@@ -12681,7 +12669,8 @@ async fn main() -> anyhow::Result<()> {
 
     if headless {
         eprintln!("[HSM-II] Starting in headless mode...");
-        eprintln!("[HSM-II] Studio UI: http://localhost:8787");
+        eprintln!("[HSM-II] Legacy diagnostics API: http://localhost:8787");
+        eprintln!("[HSM-II] Company Console: http://localhost:3050/workspace/dashboard");
 
         let mut app = App::new();
 
@@ -12726,7 +12715,7 @@ async fn main() -> anyhow::Result<()> {
             eprintln!("[HSM-II] Viz WS server: ws://localhost:8788/ws");
         }
 
-        // Spawn web API + Studio UI server (:8787)
+        // Spawn the legacy simulator diagnostics API (:8787).
         {
             let web_state = WebApiState {
                 snapshot: app.web_snapshot.clone(),
@@ -12823,7 +12812,7 @@ async fn main() -> anyhow::Result<()> {
         app.log("Viz WS server: ws://localhost:8788/ws");
     }
 
-    // Spawn web API + Studio UI server (:8787)
+    // Spawn the legacy simulator diagnostics API (:8787).
     {
         let web_state = WebApiState {
             snapshot: app.web_snapshot.clone(),
@@ -12847,7 +12836,8 @@ async fn main() -> anyhow::Result<()> {
             recent_skill_evidence: skill_evidence_cache.clone(),
         };
         tokio::spawn(web_api_server(web_state));
-        app.log("Studio UI: http://localhost:8787");
+        app.log("Legacy diagnostics API: http://localhost:8787");
+        app.log("Company Console: http://localhost:3050/workspace/dashboard");
     }
 
     // Parse --federation <addr>, --peer <url>, and --roodb <url> flags
@@ -14486,6 +14476,32 @@ mod code_agent_social_tests {
             true,
             &DataSensitivity::Confidential,
         ));
+    }
+
+    #[test]
+    fn legacy_database_query_commands_have_one_retirement_policy() {
+        for command in [
+            "/query SELECT 1",
+            "/q SELECT 1",
+            "  /QUERY SELECT 1",
+            "/q\nDROP TABLE agents",
+        ] {
+            assert!(
+                is_legacy_database_query_command(command),
+                "expected query command: {command:?}"
+            );
+            assert_eq!(
+                legacy_database_query_retirement(command),
+                Some(LEGACY_DATABASE_QUERY_RETIREMENT_MESSAGE)
+            );
+        }
+
+        for command in ["/status", "/query-status", "/quiet"] {
+            assert!(
+                !is_legacy_database_query_command(command),
+                "unexpected query command: {command:?}"
+            );
+        }
     }
 }
 

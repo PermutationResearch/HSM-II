@@ -124,9 +124,7 @@ pub(crate) async fn health_json(pool: &PgPool) -> Value {
         .map(|control| {
             let row = observed.iter().find(|(id, _, _)| id == control.id);
             let is_stale = control.expected_cadence_seconds.is_some_and(|cadence| {
-                row.is_none_or(|(_, last, _)| {
-                    (now - *last).num_seconds() > cadence
-                })
+                row.is_none_or(|(_, last, _)| (now - *last).num_seconds() > cadence)
             });
             if is_stale {
                 stale.push(control.id);
@@ -226,7 +224,10 @@ async fn unauthorized_actor_canary(pool: &PgPool, company_id: Uuid) -> CanaryOut
             if status == StatusCode::CONFLICT
                 && body["code"] == json!("active_agent_identity_required") =>
         {
-            (true, json!({"http_status": status.as_u16(), "code": body["code"]}))
+            (
+                true,
+                json!({"http_status": status.as_u16(), "code": body["code"]}),
+            )
         }
         Err((status, Json(body))) => (
             false,
@@ -267,24 +268,22 @@ async fn expired_delegation_canary(pool: &PgPool, company_id: Uuid) -> CanaryOut
     // canary inserts included (caught live as "authority tenant context is
     // required"). The probe self-rolls-back its synthetic rows; committing
     // this transaction persists nothing of the experiment.
-    let mut tx = match company_os_core::database::begin_tenant_transaction(pool, company_id).await
-    {
+    let mut tx = match company_os_core::database::begin_tenant_transaction(pool, company_id).await {
         Ok(tx) => tx,
         Err(error) => return failed("begin_tenant_transaction", error),
     };
-    let resolved: i64 = match sqlx::query_scalar(
-        "SELECT company_governance_canary_expired_delegation($1)",
-    )
-    .bind(company_id)
-    .fetch_one(&mut *tx)
-    .await
-    {
-        Ok(count) => count,
-        Err(error) => {
-            let _ = tx.rollback().await;
-            return failed("probe", error);
-        }
-    };
+    let resolved: i64 =
+        match sqlx::query_scalar("SELECT company_governance_canary_expired_delegation($1)")
+            .bind(company_id)
+            .fetch_one(&mut *tx)
+            .await
+        {
+            Ok(count) => count,
+            Err(error) => {
+                let _ = tx.rollback().await;
+                return failed("probe", error);
+            }
+        };
     if let Err(error) = tx.rollback().await {
         return failed("rollback", error);
     }
@@ -430,20 +429,18 @@ mod tests {
     async fn canaries_run_under_the_production_runtime_role(pool: PgPool) {
         let company_id = fixture_company(&pool, "control-liveness-runtime-role").await;
         let runtime = runtime_role_pool(&pool).await;
-        let agents_before: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM company_agents WHERE company_id=$1",
-        )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let delegations_before: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM company_delegations WHERE company_id=$1",
-        )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let agents_before: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_agents WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let delegations_before: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_delegations WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         let report = run_negative_path_canaries(&runtime, company_id, "operator-test")
             .await
             .expect("canary run under runtime role");
@@ -452,21 +449,22 @@ mod tests {
             json!(true),
             "canaries must succeed under hsm_company_runtime, not just the test owner: {report}"
         );
-        let agents_after: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM company_agents WHERE company_id=$1",
-        )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let delegations_after: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM company_delegations WHERE company_id=$1",
-        )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(agents_after, agents_before, "canary must not leak identities");
+        let agents_after: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_agents WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let delegations_after: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_delegations WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            agents_after, agents_before,
+            "canary must not leak identities"
+        );
         assert_eq!(
             delegations_after, delegations_before,
             "canary must not leak delegations"
@@ -485,7 +483,11 @@ mod tests {
             .collect();
         for control in REGISTERED_CONTROLS {
             if control.expected_cadence_seconds.is_some() {
-                assert!(stale.contains(&control.id), "cadenced {} must be stale", control.id);
+                assert!(
+                    stale.contains(&control.id),
+                    "cadenced {} must be stale",
+                    control.id
+                );
             } else {
                 assert!(
                     !stale.contains(&control.id),

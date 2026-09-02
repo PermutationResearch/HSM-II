@@ -367,7 +367,7 @@ pub async fn run_signature_traced(
     #[cfg(feature = "legacy-roodb")]
     if let (Some(ref db), Some(ref sql)) = (&roodb, &resolved.roodb_query) {
         if !ctx.grounded.trim().is_empty() {
-            match db.raw_query(sql).await {
+            match db.execute_trusted_dspy_query(sql).await {
                 Ok((headers, rows)) => {
                     roodb_context = format_rows(&headers, &rows, 8);
                 }

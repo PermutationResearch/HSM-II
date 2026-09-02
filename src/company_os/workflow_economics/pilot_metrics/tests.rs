@@ -325,13 +325,21 @@ async fn seed_trace(
     tool_calls: i16,
     latency_ms: i32,
     cost_usd: Option<f64>,
-    seq: i32,
+    _seq: i32,
 ) -> Uuid {
+    // `display_number` has two constraints the caller's loop index cannot
+    // satisfy: the task-context snapshot validator requires it to be strictly
+    // positive (the loop starts at 0), and `idx_tasks_company_display_number`
+    // makes it unique per company (each iteration seeds a treatment *and* a
+    // control trace with the same index). Allocate the next free number per
+    // company here so the fixture can neither start at zero nor collide with
+    // itself.
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'t',$2) RETURNING id",
+        "INSERT INTO tasks(company_id,title,display_number)
+         VALUES($1,'t',(SELECT COALESCE(MAX(display_number),0)+1 FROM tasks WHERE company_id=$1))
+         RETURNING id",
     )
     .bind(company_id)
-    .bind(seq)
     .fetch_one(pool)
     .await
     .unwrap();

@@ -461,7 +461,15 @@ tool(
     verification: z
       .record(z.unknown())
       .refine((value) => JSON.stringify(value).length <= 16_000, "verification evidence must be at most 16,000 JSON characters")
-      .describe("Bounded post-action readback evidence, such as resulting state, event sequence, or immutable receipt IDs."),
+      .describe(
+        "Bounded post-action readback evidence, such as resulting state, event sequence, or immutable receipt IDs. " +
+          "Optionally typed: set `class` to one of machine_checkable | repo_grounded | operational | human " +
+          "(untagged evidence is recorded as unclassified and counts for nothing at close gates). " +
+          "class=repo_grounded requires `citations`: an array (max 16) of {path?, git_ref?} objects validated against the " +
+          "company workspace at record time — paths must exist and be git-tracked when the workspace is a work tree, refs must " +
+          "resolve to commits; failures are refused with a reason code and receipted as an evidence_refused task event. " +
+          "class=human requires a non-empty `decision` string.",
+      ),
     actor: z.string().min(1).max(160).optional(),
     confirm,
   },
@@ -488,6 +496,24 @@ tool(
     confirm,
   },
   (input) => tools.company_os_create_task(input as Parameters<typeof tools.company_os_create_task>[0]),
+);
+
+tool(
+  "company_os_execute_task",
+  "Execute one governed Company OS task through the canonical worker admission path. A caller-stable idempotency key is required so retries bind to the same normalized execution intent. Requires confirm=true in strict approval mode.",
+  {
+    company_id: companyId,
+    task_id: z.string().uuid(),
+    prompt: z.string().max(32_000).optional(),
+    skill_slug: z.string().min(1).max(240).optional(),
+    risk_level: z.string().min(1).max(120).optional(),
+    backend: z.string().min(1).max(160).optional(),
+    worker_lane: z.string().min(1).max(160).optional(),
+    resume_if_stale: z.boolean().optional(),
+    idempotency_key: z.string().min(1).max(256),
+    confirm,
+  },
+  (input) => tools.company_os_execute_task(input),
 );
 
 tool(

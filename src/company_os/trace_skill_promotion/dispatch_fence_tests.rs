@@ -74,6 +74,46 @@ async fn seed_company_trace_task(
     .fetch_one(pool)
     .await
     .unwrap();
+    // Activation joins the promotion to an immutable authenticated proposer
+    // receipt: a `trace_skill_proposed` governance event whose payload carries
+    // the proposer's principal token id, keyed on `actor = proposed_by`. These
+    // fixtures insert the promotion row directly, so without seeding that pair
+    // every activation is refused with
+    // `trace_skill_proposer_principal_id_required` before the dispatch-fence
+    // rule under test is reached.
+    let proposer_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'manual_test','owner','active') RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let proposer_token_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'manual_test',$2,'test','company_agent',$3) RETURNING id",
+    )
+    .bind(company_id)
+    .bind(crate::company_os::work_package_governance::hash_principal_token(
+        "hsm_dispatch_fence_proposer_token",
+    ))
+    .bind(proposer_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES($1,'manual_test','trace_skill_proposed','trace_skill_promotion',$2,
+                  jsonb_build_object('governance',
+                      jsonb_build_object('principal_token_id',$3::text)),
+                  'medium','system')"#,
+    )
+    .bind(company_id)
+    .bind(promotion_id.to_string())
+    .bind(proposer_token_id)
+    .execute(pool)
+    .await
+    .unwrap();
+
     (company_id, task_id, trace_id, promotion_id)
 }
 

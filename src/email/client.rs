@@ -80,6 +80,28 @@ impl EmailClient {
         mailbox: &str,
         limit: usize,
     ) -> anyhow::Result<Vec<ImapFetchedMessage>> {
+        self.fetch_mailbox_with_raw_mode(mailbox, limit, false)
+            .await
+    }
+
+    /// Fetch only unread messages. Unlike [`Self::fetch_mailbox_with_raw`],
+    /// this does not fall back to older messages when the inbox is empty. It
+    /// is the safe mode for durable ingress workers: a message is marked read
+    /// only after its Company OS task has been accepted.
+    pub async fn fetch_unseen_mailbox_with_raw(
+        &self,
+        mailbox: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<ImapFetchedMessage>> {
+        self.fetch_mailbox_with_raw_mode(mailbox, limit, true).await
+    }
+
+    async fn fetch_mailbox_with_raw_mode(
+        &self,
+        mailbox: &str,
+        limit: usize,
+        unseen_only: bool,
+    ) -> anyhow::Result<Vec<ImapFetchedMessage>> {
         if self.imap.server.trim().is_empty() {
             return Ok(mock_fetch(limit)
                 .into_iter()
@@ -98,7 +120,7 @@ impl EmailClient {
         }
         let imap = self.imap.clone();
         let mailbox = mailbox.to_string();
-        tokio::task::spawn_blocking(move || fetch_imap_pairs(&imap, &mailbox, limit))
+        tokio::task::spawn_blocking(move || fetch_imap_pairs(&imap, &mailbox, limit, unseen_only))
             .await
             .map_err(|e| anyhow::anyhow!("IMAP task failed: {e}"))?
     }
@@ -109,15 +131,24 @@ impl EmailClient {
         Ok(())
     }
 
-    /// Mark email as read
+    /// Mark an email in `INBOX` as read.
+    ///
+    /// Call [`Self::mark_read_in_mailbox`] when the message was fetched from
+    /// another mailbox so the same UID cannot be applied to the wrong folder.
     pub async fn mark_read(&self, email_id: &str) -> anyhow::Result<()> {
+        self.mark_read_in_mailbox("INBOX", email_id).await
+    }
+
+    /// Mark an email in the mailbox it was fetched from as read.
+    pub async fn mark_read_in_mailbox(&self, mailbox: &str, email_id: &str) -> anyhow::Result<()> {
         if self.imap.server.trim().is_empty() {
-            tracing::debug!(email_id, "mark_read (noop mock)");
+            tracing::debug!(mailbox, email_id, "mark_read_in_mailbox (noop mock)");
             return Ok(());
         }
         let imap = self.imap.clone();
+        let mailbox = mailbox.to_string();
         let id = email_id.to_string();
-        tokio::task::spawn_blocking(move || imap_store_flags(&imap, &id, r"\Seen"))
+        tokio::task::spawn_blocking(move || imap_store_flags(&imap, &mailbox, &id, r"\Seen"))
             .await
             .map_err(|e| anyhow::anyhow!("IMAP task failed: {e}"))?
     }
@@ -163,6 +194,7 @@ fn fetch_imap_pairs(
     imap: &ImapConfig,
     mailbox: &str,
     limit: usize,
+    unseen_only: bool,
 ) -> anyhow::Result<Vec<ImapFetchedMessage>> {
     let host = imap.server.trim();
     let client = imap::ClientBuilder::new(host, imap.port)
@@ -184,7 +216,7 @@ fn fetch_imap_pairs(
     if uids.len() > limit {
         uids = uids[uids.len().saturating_sub(limit)..].to_vec();
     }
-    if uids.is_empty() {
+    if uids.is_empty() && !unseen_only {
         let mut all: Vec<u32> = session.uid_search("ALL")?.into_iter().collect();
         all.sort_unstable();
         if all.len() > limit {
@@ -196,7 +228,10 @@ fn fetch_imap_pairs(
 
     let mut out = Vec::new();
     for uid in uids {
-        let fetch = session.uid_fetch(format!("{uid}"), "RFC822")?;
+        // BODY.PEEK keeps the message unread until the caller has durably
+        // accepted it elsewhere (the Company OS gateway does that before
+        // calling EmailClient::mark_read).
+        let fetch = session.uid_fetch(format!("{uid}"), "BODY.PEEK[]")?;
         for msg in fetch.iter() {
             if let Some(body) = msg.body() {
                 let raw = body.to_vec();
@@ -210,7 +245,12 @@ fn fetch_imap_pairs(
     Ok(out)
 }
 
-fn imap_store_flags(imap: &ImapConfig, uid: &str, flags: &str) -> anyhow::Result<()> {
+fn imap_store_flags(
+    imap: &ImapConfig,
+    mailbox: &str,
+    uid: &str,
+    flags: &str,
+) -> anyhow::Result<()> {
     let host = imap.server.trim();
     let client = imap::ClientBuilder::new(host, imap.port)
         .tls_kind(imap::TlsKind::Native)
@@ -218,7 +258,7 @@ fn imap_store_flags(imap: &ImapConfig, uid: &str, flags: &str) -> anyhow::Result
     let mut session = client
         .login(&imap.username, &imap.password)
         .map_err(|(e, _)| anyhow::anyhow!("IMAP login failed: {e}"))?;
-    session.select("INBOX")?;
+    session.select(mailbox)?;
     session.uid_store(uid, format!("+FLAGS ({flags})"))?;
     let _ = session.logout();
     Ok(())

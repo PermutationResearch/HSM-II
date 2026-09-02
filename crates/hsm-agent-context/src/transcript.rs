@@ -1,9 +1,9 @@
 //! Provider-agnostic transcript model for context management.
 //!
 //! Deliberately smaller than upstream's `ResponseItem`: only the item kinds
-//! the Company OS agent stack actually produces today. Reasoning items,
-//! web-search calls, and server-side compaction do not exist here yet and
-//! are added when something emits them — not speculatively.
+//! the Company OS agent stack actually produces today. Provider reasoning is
+//! retained as private continuation state (never projected as assistant text)
+//! because dropping signed/encrypted reasoning items breaks later tool turns.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,20 @@ pub enum OutputPart {
     Encrypted { payload: String },
 }
 
+/// Provider-owned reasoning continuation state.
+///
+/// `content` is not a user-visible assistant message. `signature` carries an
+/// opaque provider proof (for example Anthropic's signed thinking block) and
+/// must be replayed byte-for-byte only to a compatible provider adapter.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReasoningItem {
+    pub provider: String,
+    pub kind: String,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+}
+
 /// One model-visible transcript item.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "item", rename_all = "snake_case")]
@@ -31,6 +45,8 @@ pub enum TranscriptItem {
     Message {
         role: MessageRole,
         content: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        reasoning: Vec<ReasoningItem>,
     },
     ToolCall {
         call_id: String,
@@ -42,9 +58,7 @@ pub enum TranscriptItem {
         parts: Vec<OutputPart>,
     },
     /// An installed, gate-admitted compaction summary.
-    Compaction {
-        summary: String,
-    },
+    Compaction { summary: String },
 }
 
 impl TranscriptItem {
@@ -52,6 +66,7 @@ impl TranscriptItem {
         Self::Message {
             role: MessageRole::User,
             content: content.into(),
+            reasoning: Vec::new(),
         }
     }
 
@@ -59,6 +74,18 @@ impl TranscriptItem {
         Self::Message {
             role: MessageRole::Assistant,
             content: content.into(),
+            reasoning: Vec::new(),
+        }
+    }
+
+    pub fn assistant_with_reasoning(
+        content: impl Into<String>,
+        reasoning: Vec<ReasoningItem>,
+    ) -> Self {
+        Self::Message {
+            role: MessageRole::Assistant,
+            content: content.into(),
+            reasoning,
         }
     }
 

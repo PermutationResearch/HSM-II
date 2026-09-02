@@ -54,6 +54,7 @@ hsm-api-contract = { path = "crates/hsm-api-contract" }
 # dispatch-intent journal binding in company_os::agent_transport_adapter.
 hsm-agent-context = { path = "crates/hsm-agent-context" }
 hsm-agent-core = { path = "crates/hsm-agent-core" }
+hsm-agent-cli = { path = "crates/hsm-agent-cli" }
 hsm-agent-runtime = { path = "crates/hsm-agent-runtime" }
 hsm-agent-tools = { path = "crates/hsm-agent-tools", features = ["full"] }
 hsm-agent-transport = { path = "crates/hsm-agent-transport" }
@@ -88,6 +89,7 @@ sqlx = { version = "0.8.6", features = [
     "json",
     "bigdecimal",
 ] }
+sqlparser = { version = "0.62.0", features = ["visitor"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "0.8"
@@ -303,6 +305,12 @@ test = false
 required-features = ["email-imap"]
 
 [[bin]]
+name = "hsm_inbox_ingest"
+path = "src/bin/hsm_inbox_ingest.rs"
+test = true
+required-features = ["email-imap"]
+
+[[bin]]
 name = "hsm_console"
 path = "src/bin/hsm_console.rs"
 test = false
@@ -347,7 +355,7 @@ test = false
 [[bin]]
 name = "hsm_daemon"
 path = "src/bin/hsm_daemon.rs"
-test = false
+test = true
 
 [[bin]]
 name = "hsm-transcript-indexer"

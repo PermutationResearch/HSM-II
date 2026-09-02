@@ -96,6 +96,34 @@ test('does not return a terminal record for error or waiting sandbox outcomes', 
   }
 });
 
+test('retains completed effect evidence when the worker fails before terminal settlement', async () => {
+  const store = new ExecutionEvidenceStore();
+  const result = await runExecutionWithEvidence(
+    { code: '', executionId: 'exec-partial-effect' },
+    async (request, token) => {
+      store.recordToolResult(
+        request.executionId!,
+        token,
+        'company_update_task',
+        'company_os',
+        true,
+      );
+      return {
+        status: 'error',
+        executionId: request.executionId!,
+        error: 'worker failed after the governed effect',
+      };
+    },
+    store,
+  );
+
+  assert.deepEqual(result.toolResults, [
+    { tool: 'company_update_task', source: 'company_os', success: true },
+  ]);
+  assert.equal(result.terminal, undefined);
+  assert.deepEqual(store.get('exec-partial-effect')?.toolResults, result.toolResults);
+});
+
 test('discards evidence fields forged by a sandbox backend', async () => {
   const store = new ExecutionEvidenceStore();
   const result = await runExecutionWithEvidence(

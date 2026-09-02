@@ -114,6 +114,9 @@ pub struct ShouldPauseBody {
 pub struct ShouldPauseResponse {
     pub should_pause: bool,
     pub reason: String,
+    /// Company risk posture in force when this decision was made
+    /// ("normal" | "elevated" | "lockdown").
+    pub posture: String,
     pub mode: String,
     pub risk_threshold: f64,
     pub risk_score: f64,
@@ -331,10 +334,24 @@ async fn should_pause(
     .await?;
 
     let (should_pause, reason) = decide(&pref, risk_score);
+    // Company risk posture floors the per-tuple decision — it only ever
+    // tightens (bead hsm-doctrine-risk-posture-dial-qava).
+    let posture = super::risk_posture::company_posture(pool, body.company_id)
+        .await
+        .map_err(db_err)?;
+    let (should_pause, reason) = super::risk_posture::floor_hitl_decision(
+        posture,
+        should_pause,
+        reason,
+        &pref.mode,
+        risk_score,
+        pref.risk_threshold,
+    );
 
     Ok(Json(json!(ShouldPauseResponse {
         should_pause,
         reason,
+        posture: posture.slug().to_string(),
         mode: pref.mode,
         risk_threshold: pref.risk_threshold,
         risk_score,
@@ -1850,5 +1867,276 @@ mod override_signature_tests {
             post_override(&pool, &fx, body, "/tmp/hsm-hitl-sig-half").await,
             Code::BAD_REQUEST
         );
+    }
+}
+
+#[cfg(test)]
+mod posture_floor_tests {
+    //! Risk-posture floors over HITL (bead hsm-doctrine-risk-posture-dial-qava).
+
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::{Method, Request};
+    use tower::ServiceExt;
+
+    async fn seed_company(pool: &PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id")
+            .bind(slug)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn set_posture_sql(pool: &PgPool, company_id: Uuid, level: &str) {
+        sqlx::query(
+            r#"UPDATE companies
+               SET metadata = jsonb_set(COALESCE(metadata,'{}'::jsonb), '{risk_posture}',
+                   jsonb_build_object('level',$2::text), true)
+               WHERE id=$1"#,
+        )
+        .bind(company_id)
+        .bind(level)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    fn admission_for(company_id: Uuid) -> super::super::http_api::VerifiedMutationAdmission {
+        super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "operator".into(),
+            platform_authority: false,
+        }
+    }
+
+    /// The acceptance arc: the same action proceeds under `normal`, pauses
+    /// under `elevated` (auto floored to ask), pauses under `lockdown`.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn same_action_tightens_as_posture_rises(pool: PgPool) {
+        let company_id = seed_company(&pool, "posture-floor-arc").await;
+        let context = json!({
+            "resource": "vendor:alpha",
+            "scope": "invoice:approve",
+            "value_band": "high",
+            "policy_version": "ap-policy-v3"
+        });
+        let shape = decision_shape("external_api_call", 0.75, &context);
+        for _ in 0..CONSECUTIVE_FLIP_THRESHOLD {
+            let mut tx = pool.begin().await.unwrap();
+            let preference = get_or_default_preference_tx(
+                &mut tx,
+                company_id,
+                "operator",
+                "external_api_call",
+                &shape,
+            )
+            .await
+            .unwrap();
+            apply_learning_tx(&mut tx, &preference, &shape, "toward_auto", company_id)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-posture-floor-arc"),
+            Some(pool.clone()),
+        );
+        let call = |st: ConsoleState| {
+            let context = context.clone();
+            async move {
+                let Json(decision) = should_pause(
+                    State(st),
+                    Extension(admission_for(company_id)),
+                    Json(ShouldPauseBody {
+                        company_id,
+                        user_ref: "operator".into(),
+                        action_kind: "external_api_call".into(),
+                        risk_score: 0.75,
+                        context,
+                    }),
+                )
+                .await
+                .unwrap();
+                decision
+            }
+        };
+
+        let normal = call(state.clone()).await;
+        assert_eq!(
+            normal["should_pause"],
+            json!(false),
+            "auto proceeds under normal"
+        );
+        assert_eq!(normal["posture"], json!("normal"));
+
+        set_posture_sql(&pool, company_id, "elevated").await;
+        let elevated = call(state.clone()).await;
+        assert_eq!(
+            elevated["should_pause"],
+            json!(true),
+            "elevated floors auto to ask"
+        );
+        assert_eq!(elevated["posture"], json!("elevated"));
+
+        set_posture_sql(&pool, company_id, "lockdown").await;
+        let lockdown = call(state).await;
+        assert_eq!(lockdown["should_pause"], json!(true));
+        assert_eq!(lockdown["posture"], json!("lockdown"));
+    }
+
+    /// Seed a governed principal with a policy-scope delegation, returning
+    /// the bearer token — the same recipe the route-scope test above uses.
+    async fn seed_policy_principal(pool: &PgPool, company_id: Uuid) -> &'static str {
+        let owner_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'posture-owner','owner','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let worker_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'posture-operator','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let token = "hsmp_posture_dial_test_token";
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,'posture-operator',$2,'posture-owner','company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(token))
+        .bind(worker_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,'posture-owner','posture-operator',$4,now()+interval '1 hour',
+                      'company_agent',$2,'company_agent',$3)"#,
+        )
+        .bind(company_id)
+        .bind(owner_id)
+        .bind(worker_id)
+        .bind(super::super::work_package_governance::SCOPE_POLICY)
+        .execute(pool)
+        .await
+        .unwrap();
+        token
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn posture_changes_are_receipted_and_readable(pool: PgPool) {
+        let company_id = seed_company(&pool, "posture-endpoint-receipts").await;
+        let token = seed_policy_principal(&pool, company_id).await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-posture-endpoint"),
+            Some(pool.clone()),
+        );
+        let send = |method: Method, body: Option<Value>| {
+            let state = state.clone();
+            async move {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(format!("/api/company/companies/{company_id}/risk-posture"))
+                    .header("content-type", "application/json")
+                    .header(
+                        super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                        token,
+                    );
+                let request = match body {
+                    Some(value) => request.body(Body::from(value.to_string())).unwrap(),
+                    None => request.body(Body::empty()).unwrap(),
+                };
+                let response = super::super::risk_posture::router()
+                    .with_state(state)
+                    .oneshot(request)
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+                let value: Value = serde_json::from_slice(&bytes).unwrap();
+                (status, value)
+            }
+        };
+
+        let (status, raised) = send(
+            Method::PUT,
+            Some(json!({"level": "elevated", "reason": "incident drill"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(raised["level"], "elevated");
+        assert_eq!(raised["previous_level"], "normal");
+
+        let (status, read) = send(Method::GET, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(read["level"], "elevated");
+
+        // Lowering goes through the same governed path and is receipted too.
+        let (status, lowered) = send(Method::PUT, Some(json!({"level": "normal"}))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(lowered["previous_level"], "elevated");
+
+        let receipts: Vec<sqlx::types::Json<Value>> = sqlx::query_scalar(
+            r#"SELECT payload FROM governance_events
+               WHERE company_id=$1 AND action='risk_posture_changed'
+               ORDER BY created_at"#,
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipts.len(), 2, "every posture change is receipted");
+        assert_eq!(receipts[0].0["to"], "elevated");
+        assert_eq!(receipts[1].0["from"], "elevated");
+        assert_eq!(receipts[1].0["to"], "normal");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn posture_change_refuses_unverified_principals(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO companies (slug,display_name,metadata)
+               VALUES ('posture-auth-gate','posture-auth-gate',
+                 jsonb_build_object('work_package_policy',jsonb_build_object(
+                   'require_principal_token',true,'enforce_delegation',true)))
+               RETURNING id"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        set_posture_sql(&pool, company_id, "lockdown").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-posture-auth-gate"),
+            Some(pool.clone()),
+        );
+
+        // An ungoverned attempt to LOWER the posture must fail at the gate.
+        let response = super::super::risk_posture::router()
+            .with_state(state)
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri(format!("/api/company/companies/{company_id}/risk-posture"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({"level": "normal"}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let level: Option<String> = sqlx::query_scalar(
+            "SELECT metadata->'risk_posture'->>'level' FROM companies WHERE id=$1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(level.as_deref(), Some("lockdown"), "posture must not lower");
     }
 }

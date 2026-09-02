@@ -27,8 +27,8 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use company_os_core::wait_condition::{
-    decide, evaluation_failed, OperatorReleaseArgs, PredicateArgs, PredicateVerdict,
-    WaitCondition, WaitDecision, WaitPredicateKind, WaitSchedule, DEFERRED_RUN_STATUS,
+    decide, evaluation_failed, OperatorReleaseArgs, PredicateArgs, PredicateVerdict, WaitCondition,
+    WaitDecision, WaitPredicateKind, WaitSchedule, DEFERRED_RUN_STATUS,
 };
 use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
@@ -1162,7 +1162,9 @@ async fn post_pause_run(
     // anything, exactly like park: a malformed hold must not get as far as a
     // status transition.
     let now_ms = Utc::now().timestamp_millis();
-    let deadline_ms = body.deadline_ms.unwrap_or(now_ms.saturating_add(DEFAULT_HOLD_MS));
+    let deadline_ms = body
+        .deadline_ms
+        .unwrap_or(now_ms.saturating_add(DEFAULT_HOLD_MS));
     let args = match &body.reason {
         Some(reason) => json!({"reason": reason}),
         None => json!({}),
@@ -1229,9 +1231,9 @@ async fn post_pause_run(
         axum::Json(json!({
             "error": "pause_pending_worker_yield",
             "detail": "this run's worker cannot yield mid-flight yet; the cooperative \
-yield is the next slice of docs/plans/2026-08-27-run-pause-resume.md. Use steer to \
-redirect the run, task cancel to stop it, or have the agent park itself on the \
-operator_release predicate at its own yield point.",
+        yield is the next slice of docs/plans/2026-08-27-run-pause-resume.md. Use steer to \
+        redirect the run, task cancel to stop it, or have the agent park itself on the \
+        operator_release predicate at its own yield point.",
             "worker_live": super::run_steer::is_live(run_id),
         })),
     ))

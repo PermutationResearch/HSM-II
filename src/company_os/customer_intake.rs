@@ -717,23 +717,58 @@ mod tests {
             .await,
             StatusCode::UNAUTHORIZED
         );
-        sqlx::query("UPDATE company_principal_tokens SET expires_at=now()+interval '1 hour',status='revoked' WHERE id=$1")
-            .bind(token_id).execute(pool).await.unwrap();
+        // Un-expire the primary token now that the expiry rejection is proven.
+        // Everything below re-uses `token` to exercise *authorization* (scope
+        // and impersonation) outcomes, and an expired token fails
+        // authentication first: without this restore the later FORBIDDEN and
+        // OK expectations both collapse to 401, and the UNAUTHORIZED
+        // assertions in between pass for the wrong reason. This UPDATE is
+        // legal because `company_principal_tokens_before_update` freezes
+        // `expires_at` only once a token has left 'active' — expiry is a clock
+        // fact, revocation is the terminal state.
+        sqlx::query(
+            "UPDATE company_principal_tokens SET expires_at=now()+interval '1 hour' WHERE id=$1",
+        )
+        .bind(token_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        // Revocation is final since 20260810179000: once a token leaves
+        // 'active' no projection field may be rewritten, so the old
+        // revoke-then-reactivate shape can no longer work. Prove the
+        // revoked-token rejection on a disposable second token — via the legal
+        // active -> revoked transition — and leave the primary token usable for
+        // the scope assertions below.
+        let revoked_token = "hsmp_customer_route_scope_revoked_token";
+        let revoked_token_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id,expires_at)
+               VALUES($1,'customer-worker',$2,'owner','company_agent',$3,now()+interval '1 hour')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            revoked_token,
+        ))
+        .bind(worker_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE company_principal_tokens SET status='revoked' WHERE id=$1")
+            .bind(revoked_token_id)
+            .execute(pool)
+            .await
+            .unwrap();
         assert_eq!(
             post(
                 state.clone(),
                 customer_uri.clone(),
-                token,
+                revoked_token,
                 json!({"name":"revoked"})
             )
             .await,
             StatusCode::UNAUTHORIZED
         );
-        sqlx::query("UPDATE company_principal_tokens SET status='active' WHERE id=$1")
-            .bind(token_id)
-            .execute(pool)
-            .await
-            .unwrap();
         let foreign_company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES('customer-auth-foreign','foreign') RETURNING id",
         )

@@ -11,11 +11,12 @@ import {
   beadsMutationReceipt,
   failingGateNames,
   forbiddenIdentityKey,
-  resolveBeadsPrincipal,
+  resolveBeadsPrincipalSession,
   type PrincipalSessionRef,
   type SessionValidation,
 } from "@/app/lib/beads-governance";
 import { companyOsServerFetch, withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
+import { resolveCompanyPrincipalSession } from "@/app/lib/human-session";
 import { readKnownValue } from "@/app/lib/known-value";
 import { normalizeCompanyId } from "@/app/lib/proxy-safety";
 import {
@@ -1781,7 +1782,8 @@ export async function POST(request: Request) {
     );
   }
 
-  const resolved = await resolveBeadsPrincipal(request.headers.get("cookie"), validatePrincipalSession);
+  const principalSession = await resolveCompanyPrincipalSession(request);
+  const resolved = await resolveBeadsPrincipalSession(principalSession, validatePrincipalSession);
   if (!resolved.ok) {
     return NextResponse.json({ error: resolved.error }, { status: resolved.status, headers: { "Cache-Control": "no-store" } });
   }

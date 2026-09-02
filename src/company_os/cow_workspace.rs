@@ -1,39 +1,27 @@
-//! Copy-on-Write workspace provisioning primitive (bead
-//! `hsm-cow-workspace-isolation-y5x`, first slice).
+//! Deprecated compatibility workspace-copy primitive from the first
+//! `hsm-cow-workspace-isolation-y5x` slice.
 //!
-//! Gives a subagent an isolated writable snapshot of a source tree in
-//! O(metadata) time where the filesystem supports it, so parallel subagents
-//! cannot collide on files even outside lease-covered paths. This module is
-//! the **probe-and-degrade provisioning core** only: it selects a clone
-//! strategy by capability (never by assumption), provisions the clone with
-//! strict path containment, and reports which strategy actually ran so the
-//! caller can receipt it.
+//! New code must use [`super::vcs_broker`]. The broker owns the supported
+//! native-CoW -> verified-copy fallback -> recorded-backend policy, validated
+//! traversal, private staging, capacity admission, atomic publication, and
+//! explicit reconciliation. This module deliberately offers only its contained
+//! recursive-copy fallback; its former whole-directory macOS `clonefile(2)`
+//! path was removed because it could not satisfy those broker invariants.
 //!
 //! It deliberately does NOT own the workspace ledger, receipts, or broker
 //! reconciliation — those compose above this primitive in a later slice. CoW
 //! addresses write collision, not merge: reconciling a divergent clone goes
 //! back through the broker.
 //!
-//! ## Strategy order (documented, forced-fallback testable)
-//!
-//! 1. `AppleClonefile` — APFS `clonefile(2)`, a whole-tree metadata clone
-//!    (macOS). Fails cross-device with `EXDEV`, which degrades explicitly.
-//! 2. `LinuxReflink` — `FICLONE` reflink per file (ext4/XFS/BTRFS). *Not
-//!    implemented in this slice*; the enum variant and probe seam exist so the
-//!    Linux path lands without reshaping callers.
-//! 3. `RecursiveCopy` — the universal fallback: a plain recursive byte copy.
-//!    Always available.
-//!
-//! The strategy is chosen by an attempted clone, not by sniffing the
-//! filesystem type: an `EXDEV`/`ENOTSUP`/`EOPNOTSUPP` from the CoW syscall
-//! degrades to the next strategy and is reported, never silently assumed.
+//! The strategy enum and labels remain for compatibility with old receipts,
+//! but `provision_clone` now selects `RecursiveCopy` in both force modes.
 
 use std::path::{Path, PathBuf};
 
 /// Which provisioning strategy produced a clone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CowStrategy {
-    /// APFS `clonefile(2)` whole-tree clone.
+    /// Historical APFS whole-tree clone receipt. Never selected by this module.
     AppleClonefile,
     /// Linux `FICLONE` reflink (not yet implemented in this slice).
     LinuxReflink,
@@ -97,7 +85,8 @@ pub struct CowProvisionOutcome {
 /// must pin the fallback (e.g. audited environments that forbid CoW).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CowForce {
-    /// Probe from the top of the strategy order (normal operation).
+    /// Compatibility auto mode. Now selects the recursive-copy fallback;
+    /// native probing belongs to the governed VCS broker.
     #[default]
     Auto,
     /// Skip all CoW strategies and use the recursive-copy fallback. The
@@ -265,22 +254,10 @@ enum StrategyOutcome {
     Fatal(CowError),
 }
 
-// Not `vec![..]`, which clippy suggests: the first element is
-// `#[cfg(target_os = "macos")]`, and a cfg attribute cannot gate one element of
-// a `vec!` literal. The pushes have to stay statements. The allow sits on the
-// function because the lint spans the whole statement sequence, not the `let`.
-#[allow(clippy::vec_init_then_push)]
 fn strategy_order(force: CowForce) -> Vec<CowStrategy> {
     match force {
         CowForce::RecursiveCopyOnly => vec![CowStrategy::RecursiveCopy],
-        CowForce::Auto => {
-            let mut order = Vec::new();
-            #[cfg(target_os = "macos")]
-            order.push(CowStrategy::AppleClonefile);
-            // LinuxReflink lands in a later slice; RecursiveCopy is universal.
-            order.push(CowStrategy::RecursiveCopy);
-            order
-        }
+        CowForce::Auto => vec![CowStrategy::RecursiveCopy],
     }
 }
 
@@ -290,7 +267,9 @@ fn attempt_strategy(
     destination: &Path,
 ) -> Result<(), StrategyOutcome> {
     match strategy {
-        CowStrategy::AppleClonefile => apple_clonefile(source, destination),
+        CowStrategy::AppleClonefile => Err(StrategyOutcome::Degrade(CowDegradation::Unsupported {
+            strategy: CowStrategy::AppleClonefile,
+        })),
         CowStrategy::LinuxReflink => Err(StrategyOutcome::Degrade(CowDegradation::Unsupported {
             strategy: CowStrategy::LinuxReflink,
         })),
@@ -298,58 +277,6 @@ fn attempt_strategy(
             recursive_copy(source, destination).map_err(StrategyOutcome::Fatal)
         }
     }
-}
-
-#[cfg(target_os = "macos")]
-fn apple_clonefile(source: &Path, destination: &Path) -> Result<(), StrategyOutcome> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-
-    let src = CString::new(source.as_os_str().as_bytes()).map_err(|_| {
-        StrategyOutcome::Fatal(CowError::Io {
-            path: source.to_owned(),
-            source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "source path has a NUL"),
-        })
-    })?;
-    let dst = CString::new(destination.as_os_str().as_bytes()).map_err(|_| {
-        StrategyOutcome::Fatal(CowError::Io {
-            path: destination.to_owned(),
-            source: std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "destination path has a NUL",
-            ),
-        })
-    })?;
-    // SAFETY: both pointers are valid NUL-terminated C strings for the call;
-    // clonefile does not retain them.
-    let rc = unsafe { libc::clonefile(src.as_ptr(), dst.as_ptr(), 0) };
-    if rc == 0 {
-        return Ok(());
-    }
-    let errno = std::io::Error::last_os_error();
-    match errno.raw_os_error() {
-        // Cross-device or unsupported filesystem: degrade explicitly.
-        Some(libc::EXDEV) => Err(StrategyOutcome::Degrade(CowDegradation::CrossDevice {
-            strategy: CowStrategy::AppleClonefile,
-        })),
-        Some(libc::ENOTSUP) | Some(libc::EOPNOTSUPP) => {
-            Err(StrategyOutcome::Degrade(CowDegradation::Unsupported {
-                strategy: CowStrategy::AppleClonefile,
-            }))
-        }
-        _ => Err(StrategyOutcome::Fatal(CowError::Io {
-            path: destination.to_owned(),
-            source: errno,
-        })),
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-#[allow(clippy::unnecessary_wraps)]
-fn apple_clonefile(_source: &Path, _destination: &Path) -> Result<(), StrategyOutcome> {
-    Err(StrategyOutcome::Degrade(CowDegradation::Unsupported {
-        strategy: CowStrategy::AppleClonefile,
-    }))
 }
 
 /// Recursive byte copy that refuses to follow a symlink out of the tree: a
@@ -441,15 +368,10 @@ mod tests {
         fs::write(outcome.destination.join("a.txt"), b"changed").unwrap();
         assert_eq!(fs::read(source.join("a.txt")).unwrap(), b"alpha");
 
-        // On macOS the first strategy is the real CoW clone; elsewhere the
-        // universal fallback. Either way the strategy is reported, never
-        // assumed.
-        if cfg!(target_os = "macos") {
-            assert_eq!(outcome.strategy, CowStrategy::AppleClonefile);
-            assert!(outcome.strategy.is_copy_on_write());
-        } else {
-            assert_eq!(outcome.strategy, CowStrategy::RecursiveCopy);
-        }
+        // Native CoW lives exclusively in the governed VCS broker; this
+        // compatibility API reports its honest recursive-copy backend.
+        assert_eq!(outcome.strategy, CowStrategy::RecursiveCopy);
+        assert!(!outcome.strategy.is_copy_on_write());
     }
 
     #[test]

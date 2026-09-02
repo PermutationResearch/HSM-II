@@ -25,6 +25,8 @@
 #   HSM_COMPANY_OS_ALLOW_DEGRADED=1 — allow the UI/API to start without the selected provider credential
 #   HSM_COMPANY_OS_IGNORE_ENV_FILES=1 — ignore repo .env and Console .env.local (CI/diagnostic isolation)
 #   HSM_COMPANY_OS_SKIP_BUILD=1    — launch an existing hsm_console binary without invoking Cargo
+#   HSM_CONSOLE_STARTUP_RETRIES   — retry initial hsm_console startup (default 5)
+#   HSM_CONSOLE_STARTUP_RETRY_DELAY_SECS — first retry delay, doubled up to 30s (default 2)
 #   HSM_COMPANY_API_BEARER_FILE    — private stable local API bearer material (default: <HSMII_HOME>/company-os-api.bearer)
 #   HSM_COMPANY_OS_PLATFORM_PRINCIPAL — optional named identity for global control-plane mutations; tenant owners never qualify
 #   HSM_COMPANY_OS_PLATFORM_PRINCIPAL_FILE — private platform token material (default: <HSMII_HOME>/company-os-platform-principal.token)
@@ -320,6 +322,16 @@ fi
 
 HSM_CONSOLE_PORT="${HSM_CONSOLE_PORT:-3847}"
 HSM_COMPANY_CONSOLE_PORT="${HSM_COMPANY_CONSOLE_PORT:-3050}"
+HSM_CONSOLE_STARTUP_RETRIES="${HSM_CONSOLE_STARTUP_RETRIES:-5}"
+HSM_CONSOLE_STARTUP_RETRY_DELAY_SECS="${HSM_CONSOLE_STARTUP_RETRY_DELAY_SECS:-2}"
+if [[ ! "$HSM_CONSOLE_STARTUP_RETRIES" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: HSM_CONSOLE_STARTUP_RETRIES must be a positive integer." >&2
+  exit 2
+fi
+if [[ ! "$HSM_CONSOLE_STARTUP_RETRY_DELAY_SECS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: HSM_CONSOLE_STARTUP_RETRY_DELAY_SECS must be a positive integer." >&2
+  exit 2
+fi
 COMPOSE="$ROOT/compose/company-os-postgres.yml"
 DOCKER_DB_URL="postgres://hsm:hsm@127.0.0.1:55432/hsm_company_os"
 CONSOLE_ORIGIN="http://127.0.0.1:${HSM_CONSOLE_PORT}"
@@ -964,9 +976,14 @@ export HSM_CONSOLE_URL="${HSM_CONSOLE_URL:-$CONSOLE_ORIGIN}"
 # Empty = same-origin Next proxy (recommended). Set to $CONSOLE_ORIGIN only for direct Rust + CORS.
 export NEXT_PUBLIC_API_BASE="${NEXT_PUBLIC_API_BASE:-}"
 export NEXT_PUBLIC_HSM_COMPANY_CONSOLE_PORT="${HSM_COMPANY_CONSOLE_PORT}"
-export NEXT_PUBLIC_COMPANY_CONSOLE_ORIGIN="http://127.0.0.1:${HSM_COMPANY_CONSOLE_PORT}"
-export HSM_WEBAUTHN_RP_ID="${HSM_WEBAUTHN_RP_ID:-127.0.0.1}"
-export HSM_WEBAUTHN_ORIGIN="${HSM_WEBAUTHN_ORIGIN:-${NEXT_PUBLIC_COMPANY_CONSOLE_ORIGIN}}"
+export NEXT_PUBLIC_COMPANY_CONSOLE_ORIGIN="http://localhost:${HSM_COMPANY_CONSOLE_PORT}"
+# WebAuthn RP ids must be effective domains: an IP literal like 127.0.0.1 is not
+# a registrable domain suffix, so `WebauthnBuilder::new` rejects it outright and
+# every human-approval ceremony fails to initialise. `localhost` is the loopback
+# case the spec does allow over plain http, and the RP id must be a suffix of the
+# ceremony origin's host -- so both default to localhost together.
+export HSM_WEBAUTHN_RP_ID="${HSM_WEBAUTHN_RP_ID:-localhost}"
+export HSM_WEBAUTHN_ORIGIN="${HSM_WEBAUTHN_ORIGIN:-http://localhost:${HSM_COMPANY_CONSOLE_PORT}}"
 ensure_srt_runtime
 apply_qwen3_ollama_stack
 ensure_ollama_chat_backend
@@ -1165,16 +1182,29 @@ start_hsm_console() {
   (umask 077; mkdir -p "$(dirname "$console_pid_file")"; printf '%s\n' "$HSM_PID" > "$console_pid_file")
 }
 
+report_hsm_console_startup_exit() {
+  local console_exit_status=0
+  if wait "$HSM_PID" 2>/dev/null; then
+    console_exit_status=0
+  else
+    console_exit_status=$?
+  fi
+  echo "error: hsm_console exited during startup with status ${console_exit_status} (port ${HSM_CONSOLE_PORT} likely already in use, migration failed, or sandbox/network policy blocked startup)." >&2
+  echo "  See the hsm_console output above and:  lsof -nP -iTCP:${HSM_CONSOLE_PORT} -sTCP:LISTEN" >&2
+}
+
 wait_console_health() {
   sleep 0.6
   if [[ -n "$HSM_PID" ]] && ! kill -0 "$HSM_PID" 2>/dev/null; then
-    wait "$HSM_PID" 2>/dev/null || true
-    echo "error: hsm_console exited immediately (port ${HSM_CONSOLE_PORT} likely already in use, or sandbox/network policy blocked startup)." >&2
-    echo "  See:  lsof -nP -iTCP:${HSM_CONSOLE_PORT} -sTCP:LISTEN" >&2
+    report_hsm_console_startup_exit
     return 1
   fi
   echo "Waiting for hsm_console health…"
   for _ in $(seq 1 120); do
+    if [[ -n "$HSM_PID" ]] && ! kill -0 "$HSM_PID" 2>/dev/null; then
+      report_hsm_console_startup_exit
+      return 1
+    fi
     if command -v curl &>/dev/null; then
       if company_api_curl -sfS -m 2 "$HEALTH_URL" &>/dev/null; then
         break
@@ -1190,10 +1220,59 @@ wait_console_health() {
     sleep 0.5
   done
 
+  if [[ -n "$HSM_PID" ]] && ! kill -0 "$HSM_PID" 2>/dev/null; then
+    report_hsm_console_startup_exit
+    return 1
+  fi
   if command -v curl &>/dev/null && ! company_api_curl -sfS -m 2 "$HEALTH_URL" &>/dev/null; then
     return 1
   fi
   return 0
+}
+
+stop_failed_hsm_console_start() {
+  local console_pid_file="${HSM_CONSOLE_PID_FILE:-${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}/hsm-console.pid}"
+  if [[ -n "${HSM_PID:-}" ]] && kill -0 "$HSM_PID" 2>/dev/null; then
+    kill "$HSM_PID" 2>/dev/null || true
+    wait "$HSM_PID" 2>/dev/null || true
+  fi
+  if [[ -f "$console_pid_file" ]] && [[ "$(tr -d '[:space:]' < "$console_pid_file")" == "${HSM_PID:-}" ]]; then
+    rm -f "$console_pid_file"
+  fi
+  HSM_PID=""
+  HSM_STARTED_AT=0
+}
+
+start_hsm_console_until_ready() {
+  local attempt delay mode
+  delay="$HSM_CONSOLE_STARTUP_RETRY_DELAY_SECS"
+  mode="default"
+  for ((attempt = 1; attempt <= HSM_CONSOLE_STARTUP_RETRIES; attempt++)); do
+    if start_hsm_console "$mode" && wait_console_health; then
+      HSM_CONSOLE_START_MODE="$mode"
+      if [[ "$mode" == "fallback_nosrt" ]]; then
+        HSM_CONSOLE_FALLBACK_MODE="fallback-nested-sandbox"
+      fi
+      return 0
+    fi
+
+    stop_failed_hsm_console_start
+    if [[ "$mode" == "default" ]] \
+      && srt_sandbox_wanted \
+      && [[ "${HSM_COMPANY_OS_DISABLE_SANDBOX_RETRY:-0}" != "1" ]]; then
+      mode="fallback_nosrt"
+      echo "warning: hsm_console failed under sandboxed settings; retrying with fallback-nested-sandbox mode (HSM_SRT=0)." >&2
+    elif (( attempt < HSM_CONSOLE_STARTUP_RETRIES )); then
+      echo "warning: hsm_console was not ready; retrying startup in ${delay}s (attempt $((attempt + 1))/${HSM_CONSOLE_STARTUP_RETRIES})." >&2
+    fi
+
+    if (( attempt < HSM_CONSOLE_STARTUP_RETRIES )); then
+      sleep "$delay"
+      delay=$((delay * 2))
+      (( delay > 30 )) && delay=30
+    fi
+  done
+  return 1
 }
 
 start_beads_projection_sync() {
@@ -1373,29 +1452,9 @@ if [[ "${HSM_COMPANY_OS_SKIP_CONSOLE:-0}" != "1" ]]; then
   else
     echo "Building hsm_console (debug; first compile may take a while)…"
   fi
-  start_hsm_console "default"
-  if ! wait_console_health; then
-    retry_with_fallback=0
-    if srt_sandbox_wanted && [[ "${HSM_COMPANY_OS_DISABLE_SANDBOX_RETRY:-0}" != "1" ]]; then
-      retry_with_fallback=1
-    fi
-    if [[ "$retry_with_fallback" == "1" ]]; then
-      echo "warning: hsm_console failed under sandboxed settings; retrying once with fallback-nested-sandbox mode (HSM_SRT=0)." >&2
-      if [[ -n "${HSM_PID:-}" ]] && kill -0 "$HSM_PID" 2>/dev/null; then
-        kill "$HSM_PID" 2>/dev/null || true
-        wait "$HSM_PID" 2>/dev/null || true
-      fi
-      start_hsm_console "fallback_nosrt"
-      if ! wait_console_health; then
-        echo "error: hsm_console did not respond at $HEALTH_URL (see logs above)." >&2
-        exit 1
-      fi
-      HSM_CONSOLE_FALLBACK_MODE="fallback-nested-sandbox"
-      HSM_CONSOLE_START_MODE="fallback_nosrt"
-    else
-      echo "error: hsm_console did not respond at $HEALTH_URL (see logs above)." >&2
-      exit 1
-    fi
+  if ! start_hsm_console_until_ready; then
+    echo "error: hsm_console did not respond at $HEALTH_URL after ${HSM_CONSOLE_STARTUP_RETRIES} startup attempts (see logs above)." >&2
+    exit 1
   fi
 fi
 
@@ -1427,7 +1486,7 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo " Company OS is up"
 echo "   • API / graph:     ${CONSOLE_ORIGIN}/api/company/*"
 echo "   • Health:          ${HEALTH_URL}"
-echo "   • UI (Next dev):   http://127.0.0.1:${HSM_COMPANY_CONSOLE_PORT}"
+echo "   • UI (Next dev):   http://localhost:${HSM_COMPANY_CONSOLE_PORT}"
 echo "   • Power Mode:      on by default on localhost; top-right control exposes safe advanced surfaces"
 echo "   • Chat backend:    ${HSM_AGENT_CHAT_PROVIDER}"
 echo "   • Exec backend:    ${HSM_EXECUTION_BACKEND}"
@@ -1487,7 +1546,7 @@ start_next_console() {
   NEXT_STARTED_AT="$(date +%s)"
 }
 if command -v nc &>/dev/null && nc -z 127.0.0.1 "$HSM_COMPANY_CONSOLE_PORT" 2>/dev/null; then
-  echo "company-console already listening on http://127.0.0.1:${HSM_COMPANY_CONSOLE_PORT}; reusing existing UI."
+  echo "company-console already listening on http://localhost:${HSM_COMPANY_CONSOLE_PORT}; reusing existing UI."
   trap 'stop_console; exit 130' INT
   trap 'stop_console; exit 143' TERM
   supervise_company_os_children

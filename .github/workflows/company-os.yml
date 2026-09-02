@@ -45,6 +45,22 @@ on:
       - "src/tools/**"
       - "web/company-console/**"
       - "web/company-console-desktop/**"
+      - "web_interface/**"
+      - "**/Makefile"
+      - "**/Makefile.*"
+      - "**/*.mk"
+      - "**/CMakeLists.txt"
+      - "**/*.cmake"
+      - "**/*.tf"
+      - "**/.terraform.lock.hcl"
+      - "**/*.graphql"
+      - "**/*.graphqls"
+      - "**/*.gql"
+      - "**/*.yaml"
+      - "**/*.yml"
+      - "config/sensitive-dsl-validation.json"
+      - "scripts/install-sensitive-dsl-validators.sh"
+      - "scripts/validate-sensitive-dsls.mjs"
       - "scripts/check-committed-tree-compiles.sh"
       - "scripts/company-os-ci-coverage-contract.test.mjs"
   pull_request:
@@ -89,6 +105,22 @@ on:
       - "src/tools/**"
       - "web/company-console/**"
       - "web/company-console-desktop/**"
+      - "web_interface/**"
+      - "**/Makefile"
+      - "**/Makefile.*"
+      - "**/*.mk"
+      - "**/CMakeLists.txt"
+      - "**/*.cmake"
+      - "**/*.tf"
+      - "**/.terraform.lock.hcl"
+      - "**/*.graphql"
+      - "**/*.graphqls"
+      - "**/*.gql"
+      - "**/*.yaml"
+      - "**/*.yml"
+      - "config/sensitive-dsl-validation.json"
+      - "scripts/install-sensitive-dsl-validators.sh"
+      - "scripts/validate-sensitive-dsls.mjs"
       - "scripts/check-committed-tree-compiles.sh"
       - "scripts/company-os-ci-coverage-contract.test.mjs"
   workflow_dispatch:
@@ -117,10 +149,16 @@ jobs:
           cache-dependency-path: |
             web/company-console/package-lock.json
             web/company-console-desktop/package-lock.json
+      - name: Install pinned sensitive-DSL validators
+        run: bash scripts/install-sensitive-dsl-validators.sh
+      - name: Validate Make, CMake, Terraform, Kubernetes, and GraphQL DSLs
+        run: node scripts/validate-sensitive-dsls.mjs --all
       - name: Vendored upstream integrity
         run: bash scripts/check-vendored-nanocodex.sh
       - name: Run-status terminality authority
         run: bash scripts/check-run-status-authority.sh
+      - name: Task-state transition authority ratchet
+        run: bash scripts/check-task-state-authority.sh
       - name: sqlx bind arity
         run: node scripts/check-sqlx-bind-arity.mjs
       - name: sqlx bind arity self-tests

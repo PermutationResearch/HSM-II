@@ -8,6 +8,110 @@ mod settlement_projection_regression_tests;
 mod snapshot_tenant_regression_tests;
 mod task_authority_trigger_tests;
 
+#[test]
+fn canonical_worker_actor_is_bound_to_the_attested_principal() {
+    let mut body = ExecuteTaskWorkerBody {
+        actor: Some("caller-claimed-actor".into()),
+        ..Default::default()
+    };
+    let context = VerifiedTurnContext {
+        principal: crate::harness::PrincipalRef::verified(
+            "verified-principal",
+            Some("token-ref"),
+            ["company_os:tasks"],
+            None::<String>,
+        ),
+        enforce_scopes: true,
+        governance: json!({}),
+    };
+
+    bind_attested_worker_actor(&mut body, &context);
+
+    assert_eq!(body.actor.as_deref(), Some("verified-principal"));
+}
+
+#[test]
+fn execution_intent_payload_excludes_actor_and_recovery_controls() {
+    let body = ExecuteTaskWorkerBody {
+        actor: Some("caller-claim".into()),
+        prompt: Some("inspect".into()),
+        resume_if_stale: true,
+        ..Default::default()
+    };
+
+    let payload = execute_worker_intent_payload(&body);
+
+    assert_eq!(payload["prompt"], "inspect");
+    assert!(payload.get("actor").is_none());
+    assert!(payload.get("resume_if_stale").is_none());
+}
+
+fn test_worker_execution_intent(
+    company_id: Uuid,
+    task_id: Uuid,
+    idempotency_key: &str,
+    prompt: &str,
+    principal: &str,
+    token_ref: &str,
+    scopes: &[&str],
+) -> super::super::execution_intent::NormalizedExecutionIntent {
+    let payload = execute_worker_intent_payload(&ExecuteTaskWorkerBody {
+        prompt: Some(prompt.to_string()),
+        ..Default::default()
+    });
+    super::super::execution_intent::ExecutionIntents
+        .normalize(
+            super::super::execution_intent::AttestedEntry::http(
+                company_id,
+                principal,
+                "company_agent:00000000-0000-4000-8000-000000000001",
+                Some(token_ref.to_string()),
+                scopes.iter().map(|scope| (*scope).to_string()).collect(),
+                None,
+                None,
+            ),
+            super::super::execution_intent::IntentProposal {
+                operation: &super::super::execution_intent::EXECUTE_WORKER_OPERATION,
+                target: super::super::execution_intent::IntentTarget::Work { work_id: task_id },
+                idempotency_key: Some(idempotency_key),
+                correlation: super::super::execution_intent::CorrelationHints {
+                    causation_id: Some(Uuid::new_v4()),
+                    correlation_id: Some(Uuid::new_v4()),
+                },
+                actor_claim: Some(principal),
+                budget: super::super::execution_intent::BudgetRequest::GovernedDefault,
+                payload: &payload,
+            },
+        )
+        .expect("normalize test worker execution intent")
+}
+
+fn test_worker_envelope_with_intent(
+    intent: &super::super::execution_intent::NormalizedExecutionIntent,
+    actor: &str,
+) -> NativeWorkerExecutionEnvelope {
+    let mut envelope = test_native_worker_execution_envelope(
+        actor,
+        "hsm_native_worker",
+        super::super::worker_lane::WorkerLane::Full,
+    );
+    envelope.execution_intent = Some(intent.stable_projection());
+    envelope
+}
+
+fn test_worker_turn_context(principal: &str, token_ref: &str) -> VerifiedTurnContext {
+    VerifiedTurnContext {
+        principal: crate::harness::PrincipalRef::verified(
+            principal,
+            Some(token_ref),
+            ["company_os:tasks"],
+            None::<String>,
+        ),
+        enforce_scopes: true,
+        governance: json!({}),
+    }
+}
+
 #[tokio::test]
 async fn native_lease_loss_signal_preempts_and_drops_the_active_worker_future() {
     struct DropProbe(Arc<AtomicBool>);
@@ -19,10 +123,12 @@ async fn native_lease_loss_signal_preempts_and_drops_the_active_worker_future() 
 
     let lost = Arc::new(AtomicBool::new(false));
     let (lost_tx, lost_rx) = tokio::sync::watch::channel(false);
+    let (_cancel_requested_tx, cancel_requested_rx) = tokio::sync::watch::channel(false);
     let heartbeat = NativeWorkerLeaseHeartbeat {
         lost,
         lost_tx,
         lost_rx,
+        cancel_requested_rx,
         handle: tokio::spawn(std::future::pending()),
     };
     let dropped = Arc::new(AtomicBool::new(false));
@@ -1936,6 +2042,523 @@ async fn native_expired_lease_reclaim_preserves_run_and_session_rotates_generati
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn keyed_stale_reclaim_uses_a_fresh_dispatch_event_key(pool: PgPool) {
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "keyed-dispatch-event-key-reclaim").await;
+    let intent = test_worker_execution_intent(
+        company_id,
+        task_id,
+        "worker-request:reclaim-1",
+        "inspect the stale worker",
+        "worker-test",
+        "principal-token:v1",
+        &["company_os:tasks"],
+    );
+    let envelope = test_worker_envelope_with_intent(&intent, "worker-test");
+    let first_identity = NativeWorkerDispatchIdentity::new();
+    let first = begin_native_worker_dispatch_with_resume_and_envelope(
+        &pool,
+        task_id,
+        company_id,
+        first_identity,
+        "worker-test",
+        "hsm_native_worker",
+        super::super::worker_lane::WorkerLane::Full,
+        false,
+        &envelope,
+        Some(&intent),
+    )
+    .await
+    .expect("start keyed dispatch");
+    assert!(first.started());
+
+    sqlx::query(
+        "UPDATE agent_runs SET worker_lease_expires_at=NOW()-interval '1 second' WHERE id=$1",
+    )
+    .bind(first.identity().run_id)
+    .execute(&pool)
+    .await
+    .expect("expire keyed dispatch lease");
+
+    let reclaim_identity = NativeWorkerDispatchIdentity::new();
+    let reclaimed = begin_native_worker_dispatch_with_resume_and_envelope(
+        &pool,
+        task_id,
+        company_id,
+        reclaim_identity,
+        "worker-test",
+        "hsm_native_worker",
+        super::super::worker_lane::WorkerLane::Full,
+        true,
+        &envelope,
+        Some(&intent),
+    )
+    .await
+    .expect("reclaim keyed dispatch without reusing the first event command key");
+    assert!(reclaimed.reclaimed());
+    assert_eq!(reclaimed.identity().run_id, first.identity().run_id);
+
+    let first_event_key = format!(
+        "{}:dispatch:{}",
+        intent.intent_id(),
+        first_identity.dispatch_generation
+    );
+    let reclaim_event_key = format!(
+        "{}:dispatch:{}",
+        intent.intent_id(),
+        reclaim_identity.dispatch_generation
+    );
+    let mut event_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT idempotency_key FROM company_event_command_envelopes
+          WHERE company_id=$1 AND idempotency_key IN ($2,$3)",
+    )
+    .bind(company_id)
+    .bind(&first_event_key)
+    .bind(&reclaim_event_key)
+    .fetch_all(&pool)
+    .await
+    .expect("load per-dispatch event command keys");
+    event_keys.sort();
+    let mut expected = vec![first_event_key, reclaim_event_key];
+    expected.sort();
+    assert_eq!(event_keys, expected);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_company_operation_key_cannot_start_two_task_targets_concurrently(pool: PgPool) {
+    let (company_id, first_task_id) =
+        seed_native_receipt_task(&pool, "company-wide-intent-reservation").await;
+    let second_task_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Second target',2) RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed second execution target");
+    let first_intent = test_worker_execution_intent(
+        company_id,
+        first_task_id,
+        "worker-request:company-wide-key-1",
+        "execute the selected target",
+        "worker-test",
+        "principal-token:v1",
+        &["company_os:tasks"],
+    );
+    let second_intent = test_worker_execution_intent(
+        company_id,
+        second_task_id,
+        "worker-request:company-wide-key-1",
+        "execute the selected target",
+        "worker-test",
+        "principal-token:v1",
+        &["company_os:tasks"],
+    );
+    assert_eq!(first_intent.intent_id(), second_intent.intent_id());
+    assert_ne!(
+        first_intent.request_fingerprint(),
+        second_intent.request_fingerprint()
+    );
+    let first_envelope = test_worker_envelope_with_intent(&first_intent, "worker-test");
+    let second_envelope = test_worker_envelope_with_intent(&second_intent, "worker-test");
+    let first_pool = pool.clone();
+    let second_pool = pool.clone();
+    let first = async move {
+        begin_native_worker_dispatch_with_resume_and_envelope(
+            &first_pool,
+            first_task_id,
+            company_id,
+            NativeWorkerDispatchIdentity::new(),
+            "worker-test",
+            "hsm_native_worker",
+            super::super::worker_lane::WorkerLane::Full,
+            false,
+            &first_envelope,
+            Some(&first_intent),
+        )
+        .await
+    };
+    let second = async move {
+        begin_native_worker_dispatch_with_resume_and_envelope(
+            &second_pool,
+            second_task_id,
+            company_id,
+            NativeWorkerDispatchIdentity::new(),
+            "worker-test",
+            "hsm_native_worker",
+            super::super::worker_lane::WorkerLane::Full,
+            false,
+            &second_envelope,
+            Some(&second_intent),
+        )
+        .await
+    };
+    let (first, second) = tokio::join!(first, second);
+    let outcomes = [first, second];
+    assert_eq!(
+        outcomes.iter().filter(|result| result.is_ok()).count(),
+        1,
+        "exactly one task may reserve the company-wide operation key: {outcomes:?}"
+    );
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|result| matches!(
+                result,
+                Err(sqlx::Error::Protocol(message))
+                    if message.as_str() == EXECUTION_INTENT_REPLAY_CONFLICT_PROTOCOL
+            ))
+            .count(),
+        1,
+        "the losing target must receive the typed intent conflict: {outcomes:?}"
+    );
+    let runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_runs_stored WHERE company_id=$1 AND external_system='hsm'",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count company-wide intent runs");
+    assert_eq!(runs, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn keyed_replay_with_changed_semantic_request_returns_conflict(pool: PgPool) {
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "keyed-semantic-replay-conflict").await;
+    let original = test_worker_execution_intent(
+        company_id,
+        task_id,
+        "worker-request:semantic-conflict-1",
+        "inspect the original request",
+        "worker-test",
+        "principal-token:v1",
+        &["company_os:tasks"],
+    );
+    let envelope = test_worker_envelope_with_intent(&original, "worker-test");
+    begin_native_worker_dispatch_with_resume_and_envelope(
+        &pool,
+        task_id,
+        company_id,
+        NativeWorkerDispatchIdentity::new(),
+        "worker-test",
+        "hsm_native_worker",
+        super::super::worker_lane::WorkerLane::Full,
+        false,
+        &envelope,
+        Some(&original),
+    )
+    .await
+    .expect("start original keyed request");
+
+    let changed = test_worker_execution_intent(
+        company_id,
+        task_id,
+        "worker-request:semantic-conflict-1",
+        "perform a different semantic request",
+        "worker-test",
+        "principal-token:v1",
+        &["company_os:tasks"],
+    );
+    let authority = run_authority::RunAuthority::console(
+        company_id,
+        task_id,
+        ExecuteTaskWorkerBody {
+            actor: Some("worker-test".to_string()),
+            prompt: Some("perform a different semantic request".to_string()),
+            ..Default::default()
+        },
+        test_worker_turn_context("worker-test", "principal-token:v1"),
+        Some(changed),
+    );
+    let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+    let (status, body) = execute_worker_with_authority(&state, authority)
+        .await
+        .expect_err("same key with changed semantics must be refused");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body.0["code"], "execution_intent_replay_conflict");
+
+    let runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND external_system='hsm'",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count semantic replay runs");
+    assert_eq!(runs, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn exact_terminal_intent_retry_returns_the_original_run(pool: PgPool) {
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "keyed-exact-terminal-intent-retry").await;
+    let intent = test_worker_execution_intent(
+        company_id,
+        task_id,
+        "worker-request:terminal-retry-1",
+        "complete the keyed request",
+        "worker-test",
+        "principal-token:v1",
+        &["company_os:tasks"],
+    );
+    let envelope = test_worker_envelope_with_intent(&intent, "worker-test");
+    let identity = NativeWorkerDispatchIdentity::new();
+    begin_native_worker_dispatch_with_resume_and_envelope(
+        &pool,
+        task_id,
+        company_id,
+        identity,
+        "worker-test",
+        "hsm_native_worker",
+        super::super::worker_lane::WorkerLane::Full,
+        false,
+        &envelope,
+        Some(&intent),
+    )
+    .await
+    .expect("start terminal retry fixture");
+    settle_native_worker_run(
+        &pool,
+        task_id,
+        company_id,
+        identity,
+        "worker-test",
+        NativeWorkerTerminal::success(
+            "hsm_native_worker",
+            Some("complete summary"),
+            Some("completion note"),
+            true,
+        ),
+    )
+    .await
+    .expect("settle terminal retry fixture");
+
+    sqlx::query(
+        "INSERT INTO company_retention_policies
+         (company_id,policy_key,subject_type,retention_days)
+         VALUES($1,'intent-replay-retention','runs',1)",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("enable short run presentation retention");
+    let mut rebuild_tx = pool.begin().await.expect("begin retained-run projection fixture");
+    sqlx::query("SET LOCAL hsm.projection_rebuild_kind = 'run'")
+        .execute(&mut *rebuild_tx)
+        .await
+        .expect("authorize retained-run projection fixture");
+    sqlx::query(
+        "UPDATE agent_runs_stored SET finished_at=NOW()-interval '2 days' WHERE id=$1",
+    )
+    .bind(identity.run_id)
+    .execute(&mut *rebuild_tx)
+    .await
+    .expect("age terminal run past presentation retention");
+    rebuild_tx
+        .commit()
+        .await
+        .expect("commit retained-run projection fixture");
+    let visible_runs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM agent_runs WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(identity.run_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read retention-filtered run view");
+    assert_eq!(visible_runs, 0, "fixture must hide the terminal run view row");
+
+    let authority = run_authority::RunAuthority::console(
+        company_id,
+        task_id,
+        ExecuteTaskWorkerBody {
+            actor: Some("worker-test".to_string()),
+            prompt: Some("complete the keyed request".to_string()),
+            ..Default::default()
+        },
+        test_worker_turn_context("worker-test", "principal-token:v1"),
+        Some(intent),
+    );
+    let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+    let replay = execute_worker_with_authority(&state, authority)
+        .await
+        .expect("exact terminal retry must reuse the original run");
+    assert_eq!(replay.0["started"], false);
+    assert_eq!(replay.0["reused"], true);
+    assert_eq!(replay.0["run_id"], identity.run_id.to_string());
+    assert_eq!(replay.0["terminal"], true);
+
+    let runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND external_system='hsm'",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count exact terminal replay runs");
+    assert_eq!(runs, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn credential_rotation_preserves_exact_terminal_replay(pool: PgPool) {
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "keyed-credential-rotation-replay").await;
+    let original = test_worker_execution_intent(
+        company_id,
+        task_id,
+        "worker-request:credential-rotation-1",
+        "complete across credential rotation",
+        "worker-test",
+        "principal-token:v1",
+        &["company_os:tasks"],
+    );
+    let envelope = test_worker_envelope_with_intent(&original, "worker-test");
+    let identity = NativeWorkerDispatchIdentity::new();
+    begin_native_worker_dispatch_with_resume_and_envelope(
+        &pool,
+        task_id,
+        company_id,
+        identity,
+        "worker-test",
+        "hsm_native_worker",
+        super::super::worker_lane::WorkerLane::Full,
+        false,
+        &envelope,
+        Some(&original),
+    )
+    .await
+    .expect("start credential rotation fixture");
+    settle_native_worker_run(
+        &pool,
+        task_id,
+        company_id,
+        identity,
+        "worker-test",
+        NativeWorkerTerminal::success(
+            "hsm_native_worker",
+            Some("credential rotation complete"),
+            None,
+            true,
+        ),
+    )
+    .await
+    .expect("settle credential rotation fixture");
+
+    let rotated = test_worker_execution_intent(
+        company_id,
+        task_id,
+        "worker-request:credential-rotation-1",
+        "complete across credential rotation",
+        "worker-test",
+        "principal-token:v2",
+        &["company_os:tasks", "company_os:memory"],
+    );
+    let authority = run_authority::RunAuthority::console(
+        company_id,
+        task_id,
+        ExecuteTaskWorkerBody {
+            actor: Some("worker-test".to_string()),
+            prompt: Some("complete across credential rotation".to_string()),
+            ..Default::default()
+        },
+        test_worker_turn_context("worker-test", "principal-token:v2"),
+        Some(rotated),
+    );
+    let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+    let replay = execute_worker_with_authority(&state, authority)
+        .await
+        .expect("rotated credential must remain an exact replay");
+    assert_eq!(replay.0["reused"], true);
+    assert_eq!(replay.0["run_id"], identity.run_id.to_string());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn terminal_intent_replay_rejects_execution_envelope_projection_drift(pool: PgPool) {
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "keyed-terminal-envelope-drift").await;
+    let intent = test_worker_execution_intent(
+        company_id,
+        task_id,
+        "worker-request:terminal-drift-1",
+        "verify terminal replay integrity",
+        "worker-test",
+        "principal-token:v1",
+        &["company_os:tasks"],
+    );
+    let envelope = test_worker_envelope_with_intent(&intent, "worker-test");
+    let identity = NativeWorkerDispatchIdentity::new();
+    begin_native_worker_dispatch_with_resume_and_envelope(
+        &pool,
+        task_id,
+        company_id,
+        identity,
+        "worker-test",
+        "hsm_native_worker",
+        super::super::worker_lane::WorkerLane::Full,
+        false,
+        &envelope,
+        Some(&intent),
+    )
+    .await
+    .expect("start terminal drift fixture");
+    settle_native_worker_run(
+        &pool,
+        task_id,
+        company_id,
+        identity,
+        "worker-test",
+        NativeWorkerTerminal::success(
+            "hsm_native_worker",
+            Some("terminal drift fixture complete"),
+            None,
+            true,
+        ),
+    )
+    .await
+    .expect("settle terminal drift fixture");
+    let mut rebuild_tx = pool.begin().await.expect("begin run projection drift fixture");
+    sqlx::query("SET LOCAL hsm.projection_rebuild_kind = 'run'")
+        .execute(&mut *rebuild_tx)
+        .await
+        .expect("authorize run projection drift fixture");
+    sqlx::query(
+        "UPDATE agent_runs_stored
+            SET meta=jsonb_set(meta,'{execution_envelope_digest}',to_jsonb($2::text),true)
+          WHERE company_id=$1 AND id=$3",
+    )
+    .bind(company_id)
+    .bind("sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
+    .bind(identity.run_id)
+    .execute(&mut *rebuild_tx)
+    .await
+    .expect("drift terminal execution envelope digest");
+    rebuild_tx
+        .commit()
+        .await
+        .expect("commit run projection drift fixture");
+
+    let authority = run_authority::RunAuthority::console(
+        company_id,
+        task_id,
+        ExecuteTaskWorkerBody {
+            actor: Some("worker-test".to_string()),
+            prompt: Some("verify terminal replay integrity".to_string()),
+            ..Default::default()
+        },
+        test_worker_turn_context("worker-test", "principal-token:v1"),
+        Some(intent),
+    );
+    let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+    let (status, body) = execute_worker_with_authority(&state, authority)
+        .await
+        .expect_err("terminal replay must reject a drifted execution envelope");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body.0["code"],
+        "execution_intent_replay_evidence_invalid"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corruption(
     pool: PgPool,
 ) {
@@ -1946,6 +2569,7 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
     let envelope = NativeWorkerExecutionEnvelope {
         schema: NativeWorkerExecutionEnvelope::SCHEMA.into(),
         runtime_surface: RuntimeSurface::Console,
+        execution_intent: None,
         actor: "envelope-worker".into(),
         base_task: "custom base task".into(),
         skill_slug: "custom-recovery-skill".into(),
@@ -2005,6 +2629,7 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
         super::super::worker_lane::WorkerLane::Full,
         false,
         &envelope,
+        None,
     )
     .await
     .expect("start custom-envelope dispatch");
@@ -2031,6 +2656,7 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
         super::super::worker_lane::WorkerLane::Full,
         true,
         &envelope,
+        None,
     )
     .await
     .expect("reclaim custom-envelope dispatch");
@@ -2098,6 +2724,7 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
         super::super::worker_lane::WorkerLane::Full,
         true,
         &envelope,
+        None,
     )
     .await;
     assert!(
@@ -2105,11 +2732,28 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
         "tampered persisted envelope must fail closed: {tampered:?}"
     );
 
+    // Dropping the envelope outright also drops
+    // `meta->'execution_envelope'->'host_model_binding'`, which
+    // `company_run_host_model_binding_immutable` refuses on any ordinary
+    // UPDATE — correctly, since that is exactly "change a run's model
+    // authority mid-run". The assertion below needs the key genuinely absent
+    // (it expects `RowNotFound`, not the integrity-validation failure proven
+    // above), so take the schema's own sanctioned route: a `run` projection
+    // rebuild, which the trigger honours for an `hsm_admin` session.
+    let mut rebuild_tx = pool.begin().await.expect("begin projection rebuild");
+    sqlx::query("SET LOCAL hsm.projection_rebuild_kind = 'run'")
+        .execute(&mut *rebuild_tx)
+        .await
+        .expect("authorize run projection rebuild");
     sqlx::query("UPDATE agent_runs SET meta=meta-'execution_envelope' WHERE id=$1")
         .bind(first_identity.run_id)
-        .execute(&pool)
+        .execute(&mut *rebuild_tx)
         .await
         .expect("remove persisted envelope");
+    rebuild_tx
+        .commit()
+        .await
+        .expect("commit run projection rebuild");
     let missing = begin_native_worker_dispatch_with_resume_and_envelope(
         &pool,
         task_id,
@@ -2120,6 +2764,7 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
         super::super::worker_lane::WorkerLane::Full,
         true,
         &envelope,
+        None,
     )
     .await;
     assert!(
@@ -2671,6 +3316,18 @@ async fn prepared_branch_worker_route_clones_settles_and_binds_successor_lineage
     .fetch_one(&pool)
     .await
     .expect("integration company");
+    // Fresh unattended native dispatch fail-closes when the company has no
+    // adopted model: `resolve_native_worker_host_model_binding` refuses with
+    // `host_model_authority_invalid` before the prepared-branch route under
+    // test is exercised. A plain insert is the sanctioned fixture shape — the
+    // AFTER INSERT trigger appends the baseline adoption event itself.
+    sqlx::query(
+        "INSERT INTO company_active_model(company_id,model_id,adopted_by) VALUES($1,'qwen2.5:1.5b','test')",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("adopt company model for unattended dispatch");
     let owner = super::super::work_package_api::bootstrap_owner_principal(&pool, company_id, true)
         .await
         .expect("owner bootstrap");
@@ -2691,11 +3348,13 @@ async fn prepared_branch_worker_route_clones_settles_and_binds_successor_lineage
     // role. A SQLx company is created after migrations, so enroll this
     // show-once owner token through the migration-authority fixture boundary
     // before exercising the authenticated Gate path.
+    // The sealed canary authority table is intentionally not runtime-writable,
+    // and in an `#[sqlx::test]` database it is owned by the connecting role.
+    // Switching to `hsm_company_migration_owner` here therefore *drops* the
+    // privilege this insert needs instead of gaining it, so the fixture enrolls
+    // while still connected as the owning migration authority — the same shape
+    // `flywheel_selector::canary_tests` uses.
     let mut gate_authority_tx = pool.begin().await.expect("Gate authority transaction");
-    sqlx::query("SET LOCAL ROLE hsm_company_migration_owner")
-        .execute(&mut *gate_authority_tx)
-        .await
-        .expect("Gate authority role");
     sqlx::query(
         r#"INSERT INTO company_flywheel_canary_admin_authorities(
                company_id,principal_token_id,principal_id,principal_name,
@@ -3170,14 +3829,54 @@ version: 1
             .expect("branch spend evidence summary");
     let spend_evidence = spend_evidence.0.as_array().expect("spend evidence array");
     assert_eq!(spend_evidence.len(), branch_ids.len());
-    for (index, evidence) in spend_evidence.iter().enumerate() {
-        assert_eq!(evidence["branchId"], json!(branch_ids[index]));
-        assert_eq!(evidence["runId"], json!(branch_run_ids[index]));
-        assert_eq!(evidence["known"], json!(true));
-        assert_eq!(evidence["eventCount"], json!(1));
-        assert!(evidence["totalAmount"].is_number());
+    // `company_flywheel_choice_run_fork_spend_evidence` orders by
+    // `(branch.created_at, branch.id)`. Both branches are created in one
+    // statement and therefore share `created_at`, so the tiebreak is a random
+    // UUID: the array order is stable for a given fork but bears no relation to
+    // the fork's declared branch order. Match each branch's evidence by id
+    // rather than by position.
+    for (index, branch_id) in branch_ids.iter().enumerate() {
+        let evidence = spend_evidence
+            .iter()
+            .find(|entry| entry["branchId"] == json!(branch_id))
+            .unwrap_or_else(|| {
+                panic!("no spend evidence for branch {branch_id}: {spend_evidence:?}")
+            });
+        assert_eq!(
+            evidence["runId"],
+            json!(branch_run_ids[index]),
+            "spend evidence runId for branch {branch_id}: {evidence}"
+        );
+        assert_eq!(evidence["known"], json!(true), "{evidence}");
+        assert_eq!(evidence["eventCount"], json!(1), "{evidence}");
+        assert!(evidence["totalAmount"].is_number(), "{evidence}");
     }
 
+    // The Gate demands each branch task be terminal *on the exact child run*
+    // (`tasks.terminal_run_id = branch.branch_run_id`). Report the real binding
+    // if it is not, so the refusal names the mismatch instead of arriving as a
+    // generic "gate selection refused".
+    for (index, branch_run_id) in branch_run_ids.iter().enumerate() {
+        let binding: (String, Option<Uuid>, Option<i64>) = sqlx::query_as(
+            "SELECT task.state, task.terminal_run_id, task.terminal_generation
+               FROM tasks task
+              WHERE task.company_id=$1 AND task.id=$2",
+        )
+        .bind(company_id)
+        .bind(branch_task_ids[index])
+        .fetch_one(&pool)
+        .await
+        .expect("branch task terminal binding");
+        assert!(
+            matches!(binding.0.as_str(), "done" | "closed") && binding.1 == Some(*branch_run_id),
+            "branch {index} task not terminal on its exact child run: \
+             state={:?} terminal_run_id={:?} terminal_generation={:?} expected_run={}",
+            binding.0,
+            binding.1,
+            binding.2,
+            branch_run_id
+        );
+    }
     let selection = super::super::run_fork::select_winner_authenticated(
         &pool,
         company_id,
@@ -3437,7 +4136,10 @@ fn dispatch_refusal_reason_reads_code_then_error_key() {
         dispatch_refusal_reason(&json!({"error":"human_approval_required"})),
         "human_approval_required"
     );
-    assert_eq!(dispatch_refusal_reason(&json!({"message":"no keys"})), "refused");
+    assert_eq!(
+        dispatch_refusal_reason(&json!({"message":"no keys"})),
+        "refused"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

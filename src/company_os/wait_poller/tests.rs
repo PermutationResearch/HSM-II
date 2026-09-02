@@ -1073,14 +1073,13 @@ async fn an_operator_hold_parks_until_released_then_resumes_through_the_poller(p
     assert_eq!(run_status(&pool, run_id).await, "running");
 
     // The resume event carries the release evidence.
-    let payload: serde_json::Value = sqlx::query_scalar(
-        "SELECT payload FROM run_execution_events WHERE run_id=$1 AND phase=$2",
-    )
-    .bind(run_id)
-    .bind(PHASE_RESUMED)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let payload: serde_json::Value =
+        sqlx::query_scalar("SELECT payload FROM run_execution_events WHERE run_id=$1 AND phase=$2")
+            .bind(run_id)
+            .bind(PHASE_RESUMED)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(payload["hold"]["released_by"], json!("operator@acme"));
     assert_eq!(payload["hold"]["reason"], json!("hold for review"));
 }

@@ -14,6 +14,12 @@ import {
   readBoundedUtf8Body,
 } from "@/app/lib/integration-import";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
+import {
+  companyCredential,
+  recordProxyRefusal,
+  type ProxyRefusalCode,
+} from "@/app/lib/company-access-broker";
+import { HUMAN_COMPANY_COOKIE, requireHumanDeviceSession } from "@/app/lib/human-session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -26,6 +32,20 @@ const UPSTREAM_TIMEOUT_MS = 30_000;
 const TASK_COMPANY_LOOKUP_TIMEOUT_MS = 10_000;
 const TASK_COMPANY_LOOKUP_MAX_BYTES = 16 * 1024;
 const CONTROL_V2_PATHS = new Set(["control/v2/query", "control/v2/command"]);
+const BROKER_ONLY_PATHS = new Set([
+  "human-access/devices/register",
+  "human-access/memberships",
+  "human-access/access-requests",
+  "human-access/invitations/accept",
+]);
+
+function isBrokerOnlyPath(pathSegments: string[]): boolean {
+  const joined = pathSegments.join("/");
+  return BROKER_ONLY_PATHS.has(joined)
+    || joined.endsWith("/human-access/principal-exchange")
+    || joined.endsWith("/human-access/adopt-owner-device")
+    || joined.endsWith("/human-access/proxy-refusals");
+}
 
 const HOP_BY_HOP = new Set([
   "connection",
@@ -54,6 +74,12 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
     return Response.json(
       { error: "Company OS upstream must not use the Console origin" },
       { status: 503 },
+    );
+  }
+  if (isBrokerOnlyPath(pathSegments)) {
+    return Response.json(
+      { error: "This identity operation is only available through the secure company broker" },
+      { status: 404 },
     );
   }
   let dest: string;
@@ -88,15 +114,63 @@ async function proxyToRust(req: NextRequest, pathSegments: string[]): Promise<Re
     }
     forwardedBody = body.bytes;
   }
-  const principalToken = req.cookies.get(PRINCIPAL_COOKIE)?.value?.trim();
-  const boundCompanyId = normalizeCompanyId(req.cookies.get(PRINCIPAL_COMPANY_COOKIE)?.value);
-  const pathCompanyId = principalToken && boundCompanyId
-    ? await resolveProxyPrincipalCompany(pathSegments, boundCompanyId, resolveTaskCompanyId)
+  // A proxy refusal is a governance outcome, not just an HTTP response:
+  // report it into the selected company's ledger so denials never read as
+  // silent zeros. Fire-and-forget — the receipt is evidence, never control
+  // flow, and must not delay or change the 403.
+  const ledgerProxyRefusal = (
+    companyId: string,
+    code: ProxyRefusalCode,
+    requestedCompanyId: string | null,
+  ) => {
+    void recordProxyRefusal({
+      companyId,
+      code,
+      requestedPath: `/${pathSegments.join("/")}`,
+      requestedCompanyId,
+    }).catch((error) => {
+      console.warn(
+        "console proxy refusal receipt failed:",
+        error instanceof Error ? error.message : String(error),
+      );
+    });
+  };
+  const humanCompanyId = normalizeCompanyId(req.cookies.get(HUMAN_COMPANY_COOKIE)?.value);
+  const humanPathCompanyId = humanCompanyId
+    ? await resolveProxyPrincipalCompany(pathSegments, humanCompanyId, resolveTaskCompanyId)
     : null;
-  const principalCompanyId = pathCompanyId
-    ?? controlV2RequestCompany(pathSegments, forwardedBody);
-  if (principalToken && boundCompanyId && principalCompanyId === boundCompanyId) {
-    safeHeaders.set("x-hsm-principal-token", principalToken);
+  const requestCompanyId = humanPathCompanyId ?? controlV2RequestCompany(pathSegments, forwardedBody);
+  if (humanCompanyId) {
+    if (requestCompanyId !== humanCompanyId) {
+      ledgerProxyRefusal(humanCompanyId, "cross_company_scope_refused", requestCompanyId);
+      return Response.json(
+        { error: "The requested Company OS scope does not match the selected company" },
+        { status: 403 },
+      );
+    }
+    try {
+      const identity = await requireHumanDeviceSession(req);
+      const authorization = await companyCredential(identity, humanCompanyId);
+      safeHeaders.set("x-hsm-principal-token", authorization.credential);
+    } catch (error) {
+      ledgerProxyRefusal(humanCompanyId, "company_credential_refused", requestCompanyId);
+      return Response.json(
+        { error: error instanceof Error ? error.message : "This device is not authorized for the selected company" },
+        { status: 403 },
+      );
+    }
+  } else {
+    // Explicit advanced-recovery sessions remain available for operators while
+    // ordinary workspace traffic uses the device-bound human session above.
+    const principalToken = req.cookies.get(PRINCIPAL_COOKIE)?.value?.trim();
+    const boundCompanyId = normalizeCompanyId(req.cookies.get(PRINCIPAL_COMPANY_COOKIE)?.value);
+    const legacyPathCompanyId = principalToken && boundCompanyId
+      ? await resolveProxyPrincipalCompany(pathSegments, boundCompanyId, resolveTaskCompanyId)
+      : null;
+    const legacyRequestCompanyId = legacyPathCompanyId ?? controlV2RequestCompany(pathSegments, forwardedBody);
+    if (principalToken && boundCompanyId && legacyRequestCompanyId === boundCompanyId) {
+      safeHeaders.set("x-hsm-principal-token", principalToken);
+    }
   }
   const init: RequestInit = {
     method: req.method,

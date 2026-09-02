@@ -843,15 +843,32 @@ mod tests {
         .await
         .expect("seed legacy run event");
 
+        // This test replays a *historical* migration against a fully migrated
+        // schema. On a real database `20260713220000` runs long before the run
+        // lifecycle trigger's own migration exists, so its counter backfill
+        // never meets that trigger; here it does, and the UPDATE is refused as
+        // "run projection drift". Authorize a `run` projection rebuild for the
+        // replay — the same `hsm.projection_rebuild_kind` route the
+        // event-sourcing migrations use for their own backfills. One pinned
+        // connection, because the setting has to outlive each statement.
         let migration = parent_sequence_migration();
+        let mut replay = pool
+            .acquire()
+            .await
+            .expect("acquire migration replay connection");
+        sqlx::query("SET hsm.projection_rebuild_kind = 'run'")
+            .execute(&mut *replay)
+            .await
+            .expect("authorize run projection rebuild");
         sqlx::raw_sql(&migration)
-            .execute(&pool)
+            .execute(&mut *replay)
             .await
             .expect("upgrade legacy parent counters");
         sqlx::raw_sql(&migration)
-            .execute(&pool)
+            .execute(&mut *replay)
             .await
             .expect("migration must be idempotent");
+        drop(replay);
 
         let task_counter: i64 = sqlx::query_scalar("SELECT next_event_seq FROM tasks WHERE id=$1")
             .bind(task_id)

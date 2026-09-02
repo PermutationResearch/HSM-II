@@ -1462,10 +1462,31 @@ mod tests {
             .iter()
             .filter(|entry| matches_query(entry, &query))
             .collect();
-        assert_eq!(matches.len(), 2);
+        // `dsh-toolkit` also carries `calculator` in its `native_refs`, so it
+        // matches the text needle — but it is `partial_equivalent`, and the
+        // status filter must exclude it. That exclusion is the whole point of
+        // this test, so pin both sides by identity rather than by a bare count:
+        // a count alone cannot tell "the filter worked" from "the catalog
+        // gained or lost an unrelated entry".
+        assert_eq!(
+            matches
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["dsh-tool-calculator"]
+        );
         assert!(matches
             .iter()
             .all(|entry| entry.status == "native_equivalent"));
+        assert!(
+            catalog
+                .entries
+                .iter()
+                .any(|entry| entry.name == "dsh-toolkit"
+                    && entry.native_refs.iter().any(|r| r == "calculator")
+                    && entry.status != "native_equivalent"),
+            "dsh-toolkit must stay a native_refs-matching, status-excluded candidate"
+        );
     }
 
     #[test]

@@ -36,3 +36,26 @@ test("the workspace header makes verified and rejected tenant state visible", ()
   assert.match(shell, />\s*Not authorized\s*</);
   assert.match(shell, /companySelectionPending/);
 });
+
+test("an unavailable company can be activated at the selector without becoming active early", () => {
+  const context = read("app/context/WorkspaceContext.tsx");
+  const shell = read("app/components/console/ConsoleAppShell.tsx");
+
+  assert.match(context, /companySelectionCandidateId/);
+  assert.match(context, /activateCompany/);
+  assert.match(context, /method:\s*["']POST["']/);
+  assert.match(context, /principalToken/);
+  assert.match(context, /setCompanyId\(verifiedCompanyId\)/);
+  assert.match(context, /invalidateQueries\(\{\s*queryKey:\s*\["hsm"\]/);
+
+  assert.match(shell, /companySelectionCandidateId/);
+  assert.match(shell, /type=["']password["']/);
+  assert.match(shell, /Activate and switch/);
+  assert.match(shell, /role=["']alert["']/);
+});
+
+test("tenant-backed Radar data is keyed and fetched by the confirmed company", () => {
+  const radar = read("app/workspace/radar/page.tsx");
+  assert.match(radar, /queryKey:\s*\["hsm",\s*"outcome-radar",\s*apiBase,\s*companyId\]/);
+  assert.match(radar, /companies\/\$\{companyId\}\/intelligence\/outcome-radar/);
+});

@@ -18,12 +18,10 @@ import { rateLimitFromRequest, strictSecurityEnabled } from "@/app/lib/strict-se
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
 import { withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
+import { resolveCompanyPrincipalSession } from "@/app/lib/human-session";
 
 /** Allow worker turns (telemetry wait up to 300s + model stream). */
 export const maxDuration = 360;
-
-const PRINCIPAL_COOKIE = "hsm_principal_token";
-const PRINCIPAL_COMPANY_COOKIE = "hsm_principal_company_id";
 
 function requestBodyTooLarge(req: NextRequest): boolean {
   const raw = req.headers.get("content-length");
@@ -68,6 +66,7 @@ export async function POST(req: NextRequest) {
     });
   }
   const body = parsed.request;
+  const principalSession = await resolveCompanyPrincipalSession(req);
 
   const encoder = new TextEncoder();
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
@@ -102,7 +101,7 @@ export async function POST(req: NextRequest) {
         persona: body.persona,
       });
       await withCompanyOsPrincipal(
-        req.cookies.get(PRINCIPAL_COOKIE)?.value,
+        principalSession?.token,
         () =>
           runAgentChatTurn(
             {
@@ -112,7 +111,7 @@ export async function POST(req: NextRequest) {
             },
             writeLine,
           ),
-        req.cookies.get(PRINCIPAL_COMPANY_COOKIE)?.value,
+        principalSession?.companyId,
       );
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);

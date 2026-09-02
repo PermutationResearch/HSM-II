@@ -223,9 +223,36 @@ fn sensitive_path_reasons(path: &str) -> Vec<String> {
     if lower.starts_with(".github/")
         || lower.starts_with(".gitlab/")
         || lower.starts_with("config/")
+        || components.iter().any(|component| {
+            [
+                "charts",
+                "helm",
+                "k8s",
+                "kubernetes",
+                "kustomize",
+                "terraform",
+            ]
+            .contains(component)
+        })
         || basename == "dockerfile"
         || basename == "build.rs"
         || basename == "makefile"
+        || basename.starts_with("makefile.")
+        || basename.ends_with(".mk")
+        || basename == "cmakelists.txt"
+        || basename == "chart.yaml"
+        || basename == "kustomization.yaml"
+        || basename == "kustomization.yml"
+        || basename == "kustomization"
+        || (basename.starts_with("values")
+            && (basename.ends_with(".yaml") || basename.ends_with(".yml")))
+        || basename.ends_with(".cmake")
+        || basename.ends_with(".tf")
+        || basename.ends_with(".tfvars")
+        || basename.ends_with(".hcl")
+        || basename.ends_with(".graphql")
+        || basename.ends_with(".graphqls")
+        || basename.ends_with(".gql")
     {
         reasons.insert("build_release_or_configuration".to_string());
     }

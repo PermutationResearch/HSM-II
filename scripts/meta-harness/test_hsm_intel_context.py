@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 # Allow import from scripts/lib
@@ -66,6 +67,82 @@ class TestHsmIntelContext(unittest.TestCase):
             self.assertIn("graphjin", prefix.lower())
         finally:
             Path(snap).unlink(missing_ok=True)
+
+    def test_graphjin_graphql_preserves_partial_response_errors(self) -> None:
+        response = {
+            "data": {"companies": [{"id": "co-1"}]},
+            "errors": [
+                {
+                    "message": "  permission   denied for secret field  ",
+                    "extensions": {"code": "FORBIDDEN"},
+                }
+            ],
+        }
+        env = {
+            "HSM_GRAPHJIN_ENABLED": "1",
+            "HSM_GRAPHJIN_GRAPHQL_URL": "https://graphjin.invalid/graphql",
+            "HSM_GRAPHJIN_GRAPHQL_QUERY": "query Company($companyId: ID!) { company(id: $companyId) { id } }",
+            "HSM_GRAPHJIN_CLI": "",
+        }
+        with mock.patch.dict(os.environ, env, clear=False), mock.patch(
+            "hsm_intel_context._http_post_json", return_value=response
+        ):
+            os.environ.pop("HSM_GRAPHJIN_URL", None)
+            os.environ.pop("HSM_GRAPHJIN_SNAPSHOT_PATH", None)
+            out = fetch_graphjin_context("co-1", "company")
+
+        self.assertIn("PARTIAL RESPONSE", out)
+        self.assertIn("Status: partial", out)
+        self.assertIn("[FORBIDDEN] permission denied for secret field", out)
+        self.assertIn('\"id\": \"co-1\"', out)
+
+    def test_graphjin_graphql_reports_complete_response(self) -> None:
+        response = {"data": {"company": {"id": "co-1"}}}
+        env = {
+            "HSM_GRAPHJIN_ENABLED": "1",
+            "HSM_GRAPHJIN_GRAPHQL_URL": "https://graphjin.invalid/graphql",
+            "HSM_GRAPHJIN_GRAPHQL_QUERY": "query Company { company { id } }",
+            "HSM_GRAPHJIN_CLI": "",
+        }
+        with mock.patch.dict(os.environ, env, clear=False), mock.patch(
+            "hsm_intel_context._http_post_json", return_value=response
+        ):
+            os.environ.pop("HSM_GRAPHJIN_URL", None)
+            os.environ.pop("HSM_GRAPHJIN_SNAPSHOT_PATH", None)
+            out = fetch_graphjin_context("co-1", "company")
+
+        self.assertIn("Status: complete", out)
+        self.assertNotIn("PARTIAL RESPONSE", out)
+
+    def test_graphjin_graphql_reports_errors_only_as_failed_and_bounds_details(self) -> None:
+        response = {
+            "errors": [
+                {
+                    "message": f"  failure {index}  " + ("x" * 400),
+                    "path": ["secret", "internal", index],
+                    "extensions": {"code": f"INTERNAL_{index}", "debug": "do-not-leak"},
+                }
+                for index in range(12)
+            ]
+        }
+        env = {
+            "HSM_GRAPHJIN_ENABLED": "1",
+            "HSM_GRAPHJIN_GRAPHQL_URL": "https://graphjin.invalid/graphql",
+            "HSM_GRAPHJIN_GRAPHQL_QUERY": "query Company { company { id } }",
+            "HSM_GRAPHJIN_CLI": "",
+        }
+        with mock.patch.dict(os.environ, env, clear=False), mock.patch(
+            "hsm_intel_context._http_post_json", return_value=response
+        ):
+            os.environ.pop("HSM_GRAPHJIN_URL", None)
+            os.environ.pop("HSM_GRAPHJIN_SNAPSHOT_PATH", None)
+            out = fetch_graphjin_context("co-1", "company")
+
+        self.assertIn("Status: failed", out)
+        self.assertIn("[INTERNAL_0] failure 0", out)
+        self.assertNotIn("INTERNAL_10", out)
+        self.assertNotIn("do-not-leak", out)
+        self.assertNotIn("secret", out)
 
 
 if __name__ == "__main__":

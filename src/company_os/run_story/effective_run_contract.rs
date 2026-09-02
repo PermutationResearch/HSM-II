@@ -328,10 +328,9 @@ mod tests {
         assert_eq!(value["terminal"]["code"], "completed");
         assert_eq!(value["terminal"]["terminal"], true);
         assert_eq!(value["terminal"]["detail_code"], Value::Null);
-        assert_eq!(
-            value["terminal"]["source"],
-            "agent_runs.status+durable_blocker"
-        );
+        // `blocker: None` above, so the projection falls through to the plain
+        // status source; `+durable_blocker` is what the *blocked* case yields.
+        assert_eq!(value["terminal"]["source"], "agent_runs.status");
         assert!(!value.to_string().contains("prompt_raw"));
     }
 
@@ -358,7 +357,10 @@ mod tests {
         });
         let value = serde_json::to_value(contract).unwrap();
         assert_eq!(value["terminal"]["code"], "approval_required");
-        assert_eq!(value["terminal"]["source"], "agent_runs.status");
+        assert_eq!(
+            value["terminal"]["source"],
+            "agent_runs.status+durable_blocker"
+        );
         assert_eq!(
             value["terminal"]["evidence_refs"].as_array().unwrap().len(),
             2

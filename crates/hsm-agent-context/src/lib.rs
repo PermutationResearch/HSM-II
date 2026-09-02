@@ -44,7 +44,7 @@ pub use manager::{
 pub use projection::{
     ConsumerReferences, ProjectionDecision, ProjectionFact, TranscriptProjection,
 };
-pub use transcript::{MessageRole, OutputPart, TranscriptItem};
+pub use transcript::{MessageRole, OutputPart, ReasoningItem, TranscriptItem};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ContextError {

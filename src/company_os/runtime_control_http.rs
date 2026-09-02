@@ -44,6 +44,65 @@ struct ControlRunRow {
     external_system: String,
     status: String,
     meta: SqlxJson<Value>,
+    cancel_requested_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Outcome of durably recording an operator's cancel intent on the run row.
+struct DurableCancel {
+    /// Whether this request was the first to ask.
+    first_request: bool,
+    /// `live` when a registered session on this host accepted the cancel too;
+    /// `durable` when only the row carries it and the executing host's lease
+    /// heartbeat will pick it up.
+    delivery: &'static str,
+}
+
+/// Record cancel intent on the run row, then try the process-local live
+/// session. The row is the authority: an Interrupt that lands on a host other
+/// than the executing one used to be refused as "no live session", and a run
+/// whose worker had died could not be cancelled at all. Now the executing
+/// host's lease heartbeat observes `cancel_requested_at` on its next tick.
+///
+/// Refuses (without writing) when the run is not `running`: there is nothing
+/// to stop, and stamping intent on a finished run would misreport history.
+async fn request_durable_cancel_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    run: &ControlRunRow,
+    actor: &str,
+) -> Result<Result<DurableCancel, &'static str>, (StatusCode, Json<Value>)> {
+    if run.status != super::run_status::RunStatus::Running.as_str() {
+        return Ok(Err("run_not_running"));
+    }
+    let first_request = run.cancel_requested_at.is_none();
+    if first_request {
+        let stamped: Option<Uuid> = sqlx::query_scalar(
+            r#"UPDATE agent_runs
+               SET cancel_requested_at=clock_timestamp(), cancel_requested_by=$3
+               WHERE id=$1 AND company_id=$2 AND status='running' AND cancel_requested_at IS NULL
+               RETURNING id"#,
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(actor)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| super::db_err("runtime control durable cancel", error))?;
+        if stamped != Some(run_id) {
+            // The row is locked FOR UPDATE above, so only a concurrent
+            // terminal write on another connection explains this.
+            return Ok(Err("run_not_running"));
+        }
+    }
+    let delivery = match super::run_steer::cancel(run_id) {
+        Ok(_) => "live",
+        Err(_) => "durable",
+    };
+    Ok(Ok(DurableCancel {
+        first_request,
+        delivery,
+    }))
 }
 
 fn api_error(
@@ -682,7 +741,7 @@ pub(crate) async fn post_runtime_control(
     }
 
     let Some(run) = sqlx::query_as::<_, ControlRunRow>(
-        "SELECT task_id,external_system,status,meta FROM agent_runs WHERE id=$1 AND company_id=$2 FOR UPDATE",
+        "SELECT task_id,external_system,status,meta,cancel_requested_at FROM agent_runs WHERE id=$1 AND company_id=$2 FOR UPDATE",
     )
     .bind(run_id)
     .bind(company_id)
@@ -808,8 +867,8 @@ pub(crate) async fn post_runtime_control(
             }
         }
         super::runtime_control_protocol::ControlOperation::Interrupt => {
-            match super::run_steer::cancel(run_id) {
-                Ok(first_request) => ControlResponse {
+            match request_durable_cancel_tx(&mut tx, company_id, run_id, &run, &actor).await? {
+                Ok(cancel) => ControlResponse {
                     schema: RUNTIME_CONTROL_SCHEMA_V1.into(),
                     request_id: request.request_id,
                     run_id,
@@ -820,45 +879,40 @@ pub(crate) async fn post_runtime_control(
                     receipt_event_id: None,
                     payload: json!({
                         "effect": "cancellation_requested",
-                        "first_request": first_request,
+                        "first_request": cancel.first_request,
+                        "delivery": cancel.delivery,
                         "worker_owns_terminal_settlement": true,
                     }),
                 },
-                Err(error) => request.typed_refusal(
-                    match error {
-                        super::run_steer::CancelError::NoLiveSession => "no_live_session",
-                        super::run_steer::CancelError::SessionClosed => "session_closed",
-                    },
-                    &error.to_string(),
-                ),
+                Err(code) => {
+                    request.typed_refusal(code, "run is not running; there is nothing to interrupt")
+                }
             }
         }
         super::runtime_control_protocol::ControlOperation::StopTask => {
-            let response = match super::run_steer::cancel(run_id) {
-                Ok(first_request) => ControlResponse {
-                    schema: RUNTIME_CONTROL_SCHEMA_V1.into(),
-                    request_id: request.request_id,
-                    run_id,
-                    accepted: true,
-                    status: "requested".into(),
-                    error_code: None,
-                    capability: request.operation.clone().capability().into(),
-                    receipt_event_id: None,
-                    payload: json!({
-                        "effect": "task_stop_requested",
-                        "first_request": first_request,
-                        "worker_owns_terminal_settlement": true,
-                        "task_stop_state": "requested",
-                    }),
-                },
-                Err(error) => request.typed_refusal(
-                    match error {
-                        super::run_steer::CancelError::NoLiveSession => "no_live_session",
-                        super::run_steer::CancelError::SessionClosed => "session_closed",
+            let response =
+                match request_durable_cancel_tx(&mut tx, company_id, run_id, &run, &actor).await? {
+                    Ok(cancel) => ControlResponse {
+                        schema: RUNTIME_CONTROL_SCHEMA_V1.into(),
+                        request_id: request.request_id,
+                        run_id,
+                        accepted: true,
+                        status: "requested".into(),
+                        error_code: None,
+                        capability: request.operation.clone().capability().into(),
+                        receipt_event_id: None,
+                        payload: json!({
+                            "effect": "task_stop_requested",
+                            "first_request": cancel.first_request,
+                            "delivery": cancel.delivery,
+                            "worker_owns_terminal_settlement": true,
+                            "task_stop_state": "requested",
+                        }),
                     },
-                    &error.to_string(),
-                ),
-            };
+                    Err(code) => {
+                        request.typed_refusal(code, "run is not running; there is nothing to stop")
+                    }
+                };
             if response.accepted {
                 // Keep the task-stop intent durable without prematurely
                 // marking the run/task terminal. The live worker still owns
@@ -1061,6 +1115,11 @@ mod tests {
         .await
         .expect("seed task");
         let meta = json!({
+            // The trigger added in 20260727010000 refuses a task-bound running
+            // row on an unregistered lane ('claude' here) unless it declares
+            // itself observational. This fixture only needs a run to hang HTTP
+            // control assertions on, so 'none' is the honest declaration.
+            "task_lifecycle_authority": "none",
             "execution_mode": "attended",
             "host_model_binding": {
                 "schema": "hsm.company_os.host_model_binding.v1",
@@ -1286,6 +1345,114 @@ mod tests {
         assert!(response.receipt_event_id.is_some());
     }
 
+    /// The bead this closes: an interrupt that reaches a host without the live
+    /// session used to be refused. Now it is recorded on the run row and
+    /// reported as `durable`, and a repeat is idempotent.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn interrupt_without_a_live_session_is_recorded_durably_it(pool: sqlx::PgPool) {
+        let fixture = seed_fixture(&pool, "runtime-control-durable-interrupt").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-runtime-control-durable-interrupt"),
+            Some(pool.clone()),
+        );
+        let response = post_runtime_control(
+            State(state.clone()),
+            Path((fixture.company_id, fixture.run_id)),
+            fixture.headers.clone(),
+            Extension(fixture.admission.clone()),
+            Json(request(
+                fixture.run_id,
+                ControlOperation::Interrupt,
+                "interrupt-durable-1",
+            )),
+        )
+        .await
+        .expect("durable interrupt request")
+        .0;
+        assert!(response.accepted, "{:?}", response.payload);
+        assert_eq!(response.payload["effect"], "cancellation_requested");
+        assert_eq!(response.payload["delivery"], "durable");
+        assert_eq!(response.payload["first_request"], true);
+
+        let (requested_at, requested_by): (Option<chrono::DateTime<chrono::Utc>>, Option<String>) =
+            sqlx::query_as(
+                "SELECT cancel_requested_at, cancel_requested_by FROM agent_runs WHERE id=$1",
+            )
+            .bind(fixture.run_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read cancel intent");
+        assert!(requested_at.is_some(), "cancel intent must be durable");
+        assert_eq!(
+            requested_by.as_deref(),
+            Some(fixture.admission.actor.as_str())
+        );
+
+        let repeat = post_runtime_control(
+            State(state),
+            Path((fixture.company_id, fixture.run_id)),
+            fixture.headers,
+            Extension(fixture.admission),
+            Json(request(
+                fixture.run_id,
+                ControlOperation::Interrupt,
+                "interrupt-durable-2",
+            )),
+        )
+        .await
+        .expect("repeat interrupt request")
+        .0;
+        assert!(repeat.accepted);
+        assert_eq!(repeat.payload["first_request"], false);
+        let (still_requested_at,): (Option<chrono::DateTime<chrono::Utc>>,) =
+            sqlx::query_as("SELECT cancel_requested_at FROM agent_runs WHERE id=$1")
+                .bind(fixture.run_id)
+                .fetch_one(&pool)
+                .await
+                .expect("re-read cancel intent");
+        assert_eq!(
+            still_requested_at, requested_at,
+            "a repeat must not restamp"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn interrupt_on_a_finished_run_is_refused_without_stamping_intent_it(pool: sqlx::PgPool) {
+        let fixture = seed_fixture(&pool, "runtime-control-finished-interrupt").await;
+        sqlx::query("UPDATE agent_runs SET status='success', finished_at=now() WHERE id=$1")
+            .bind(fixture.run_id)
+            .execute(&pool)
+            .await
+            .expect("finish run");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-runtime-control-finished-interrupt"),
+            Some(pool.clone()),
+        );
+        let response = post_runtime_control(
+            State(state),
+            Path((fixture.company_id, fixture.run_id)),
+            fixture.headers,
+            Extension(fixture.admission),
+            Json(request(
+                fixture.run_id,
+                ControlOperation::Interrupt,
+                "interrupt-finished",
+            )),
+        )
+        .await
+        .expect("refused interrupt still answers")
+        .0;
+        assert!(!response.accepted);
+        assert_eq!(response.error_code.as_deref(), Some("run_not_running"));
+        let (requested_at,): (Option<chrono::DateTime<chrono::Utc>>,) =
+            sqlx::query_as("SELECT cancel_requested_at FROM agent_runs WHERE id=$1")
+                .bind(fixture.run_id)
+                .fetch_one(&pool)
+                .await
+                .expect("read cancel intent");
+        assert!(requested_at.is_none());
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn inspect_context_returns_only_bounded_server_owned_context(pool: sqlx::PgPool) {
         let fixture = seed_fixture(&pool, "runtime-control-context").await;
@@ -1361,6 +1528,7 @@ mod tests {
             task_id: Some(Uuid::new_v4()),
             external_system: "claude".into(),
             status: "running".into(),
+            cancel_requested_at: None,
             meta: SqlxJson(json!({
                 "execution_envelope": {
                     "context_digest": "sha256:context",
@@ -1396,6 +1564,7 @@ mod tests {
             task_id: None,
             external_system: "claude".into(),
             status: "running".into(),
+            cancel_requested_at: None,
             meta: SqlxJson(json!({
                 "checkpoint_refs": ["checkpoint-secret"],
                 "vcs_rewind_points": [{"snapshot_id":"snap-1", "phase_boundary":"tool_complete", "content_digest":"sha256:content", "workspace_path":"must-not-leak"}]
@@ -1420,6 +1589,7 @@ mod tests {
             task_id: None,
             external_system: external_system.into(),
             status: "running".into(),
+            cancel_requested_at: None,
             meta: SqlxJson(meta),
         }
     }

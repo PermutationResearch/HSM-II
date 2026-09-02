@@ -7,6 +7,7 @@ import {
   buildScopedUpstreamUrl,
   sanitizeProxyRequestHeaders,
 } from "../app/lib/proxy-safety.ts";
+import { localDeviceLoginAvailable } from "../app/lib/operator-session-policy.ts";
 import { workspaceNavActive } from "../app/lib/workspace-nav.ts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -46,6 +47,19 @@ test("production operator authentication has a same-origin HttpOnly session flow
   assert.match(login, /type="password"/);
   assert.match(login, /credentials:\s*["']same-origin["']/);
   assert.doesNotMatch(login, /localStorage|sessionStorage/);
+});
+
+test("local-device sign-in never derives authority from request host headers", () => {
+  const session = read("app/api/operator-session/route.ts");
+
+  assert.equal(localDeviceLoginAvailable({ NODE_ENV: "development" }), true);
+  assert.equal(localDeviceLoginAvailable({ NODE_ENV: "development", OPERATOR_SECRET: "configured" }), false);
+  assert.equal(localDeviceLoginAvailable({ NODE_ENV: "development", OPERATOR_SECRET: "  configured  " }), false);
+  assert.equal(localDeviceLoginAvailable({ NODE_ENV: "production" }), false);
+  assert.equal(localDeviceLoginAvailable({ NODE_ENV: "development", HSM_OPERATOR_LOCAL_LOGIN: "0" }), false);
+  assert.doesNotMatch(session, /isLoopbackRequest/);
+  assert.doesNotMatch(session, /host === ["']localhost["']|host === ["']127\.0\.0\.1["']/);
+  assert.match(session, /localDeviceLoginAvailable/);
 });
 
 test("privileged company proxy keeps the destination inside its route prefix", () => {
@@ -101,6 +115,66 @@ test("principal sessions are company-bound at every server-only fetch boundary",
   assert.match(serverAuth, /targetCompanyId/);
   assert.match(serverAuth, /session\.companyId === companyId/);
   assert.match(serverAuth, /headers\.delete\(["']x-hsm-principal-token["']\)/);
+});
+
+test("a selected human company cannot fall back to another company's legacy principal", async () => {
+  const humanCompanyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const legacyCompanyId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const operatorSecret = "cross-company-regression-secret";
+  const previousOperatorSecret = process.env.OPERATOR_SECRET;
+  const previousFetch = globalThis.fetch;
+  const upstreamUrls = [];
+  process.env.OPERATOR_SECRET = operatorSecret;
+  globalThis.fetch = async (input) => {
+    upstreamUrls.push(String(input instanceof Request ? input.url : input));
+    return Response.json({ ok: true });
+  };
+
+  try {
+    const { POST } = await import("../app/api/company/[[...path]]/route.ts");
+    const url = `http://console.test/api/company/companies/${legacyCompanyId}/tasks`;
+    const request = new Request(url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: [
+            `op_token=${operatorSecret}`,
+            `hsm_human_company_id=${humanCompanyId}`,
+            "hsm_human_device_id=device-a",
+            "hsm_principal_token=legacy-company-b-token",
+            `hsm_principal_company_id=${legacyCompanyId}`,
+          ].join("; "),
+        },
+        body: JSON.stringify({ title: "must not cross tenants" }),
+    });
+    const cookieValues = new Map(
+      request.headers.get("cookie")?.split(";").map((pair) => {
+        const [name, ...value] = pair.trim().split("=");
+        return [name, value.join("=")];
+      }),
+    );
+    Object.defineProperties(request, {
+      nextUrl: { value: new URL(url) },
+      cookies: { value: { get: (name) => cookieValues.has(name) ? { value: cookieValues.get(name) } : undefined } },
+    });
+    const response = await POST(request, {
+      params: Promise.resolve({ path: ["companies", legacyCompanyId, "tasks"] }),
+    });
+
+    assert.equal(response.status, 403);
+    // Let the fire-and-forget refusal-receipt report settle: it is the one
+    // permitted outbound call (to the selected company's ledger), and the
+    // refused request itself must never be forwarded upstream.
+    await new Promise((resolveSettle) => setTimeout(resolveSettle, 100));
+    const forwarded = upstreamUrls.filter(
+      (url) => !url.includes("/human-access/proxy-refusals"),
+    );
+    assert.deepEqual(forwarded, [], "the mismatched request must be refused before proxying upstream");
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousOperatorSecret === undefined) delete process.env.OPERATOR_SECRET;
+    else process.env.OPERATOR_SECRET = previousOperatorSecret;
+  }
 });
 
 test("governance mount does not erase a valid shared principal session", () => {

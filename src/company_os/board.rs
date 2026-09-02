@@ -501,7 +501,11 @@ mod tests {
     use super::*;
 
     fn att(state: &str, run: Option<&str>, requires_human: bool) -> (&'static str, &'static str) {
-        let a = derive_attention(state, run.map(|r| RunStatus::parse(r).unwrap()), requires_human);
+        let a = derive_attention(
+            state,
+            run.map(|r| RunStatus::parse(r).unwrap()),
+            requires_human,
+        );
         (a.status, a.reason)
     }
 

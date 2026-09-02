@@ -26,6 +26,14 @@ function consoleLaunchFunctions() {
   return source.slice(start, end);
 }
 
+function consoleHealthFunctions() {
+  const start = source.indexOf("prepare_hsm_console_binary() {");
+  const end = source.indexOf("\n\nstart_beads_projection_sync() {", start);
+  assert.notEqual(start, -1, "console binary preparation function must exist");
+  assert.notEqual(end, -1, "console health functions must be independently extractable");
+  return source.slice(start, end);
+}
+
 function projectionSupervisionFunctions() {
   const start = source.indexOf("start_beads_projection_sync() {");
   const end = source.indexOf('\n\nif [[ "${HSM_COMPANY_OS_SKIP_CONSOLE:-0}" != "1" ]]', start);
@@ -404,6 +412,41 @@ test("skip-build requires an existing executable hsm_console binary", () => {
   );
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /requires an existing executable/);
+});
+
+test("early hsm_console exit reports the child status alongside migration output", () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-company-os-early-exit-"));
+  const binary = resolve(fixture, "hsm_console");
+  writeExecutable(
+    binary,
+    'printf "Error: migration 20260828080000 was previously applied but is missing in the resolved migrations\\n" >&2\nexit 42\n',
+  );
+
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      `${consoleHealthFunctions()}
+ROOT="$1"
+CONSOLE_ORIGIN="http://127.0.0.1:43849"
+HEALTH_URL="$CONSOLE_ORIGIN/api/company/health"
+HSM_CONSOLE_PORT=43849
+HSM_COMPANY_OS_AUTH_HOME="$2"
+HSM_CONSOLE_BUILD_COMPLETE=1
+HSM_CONSOLE_BINARY="$3"
+start_hsm_console default
+wait_console_health`,
+      "probe",
+      repoRoot,
+      fixture,
+      binary,
+    ],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /migration 20260828080000 was previously applied/);
+  assert.match(result.stderr, /hsm_console exited during startup with status 42/);
 });
 
 test("one launcher atomically owns the entire supervisor tree", async () => {

@@ -1,12 +1,14 @@
-//! SQL AST Parser — parses SQL into structured representation for deeper analysis.
+//! Bounded SQL lexical analyzer for harness diagnostics.
 //!
-//! Replaces heuristic string matching with proper SQL parsing for
-//! table understanding, lineage extraction, and pattern detection.
+//! This is deliberately not an AST parser and must not be used for
+//! authorization, statement validation, query rewriting, or lineage claims.
+//! It provides best-effort hints for isolated harness reports only.
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
-// ── AST Types ──────────────────────────────────────────────────────────
+// ── Lexical summary types ──────────────────────────────────────────────
 
-/// A parsed SQL statement.
+/// A best-effort lexical statement summary. It carries no security meaning.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SqlStatement {
     pub statement_type: StatementType,
@@ -82,9 +84,12 @@ pub enum LogicOperator {
     None,
 }
 
-// ── Parser ─────────────────────────────────────────────────────────────
+// ── Analyzer ───────────────────────────────────────────────────────────
 
-/// Parse a SQL SELECT statement into structured AST.
+/// Produce a bounded lexical summary of a SQL statement.
+///
+/// Kept under the historical name for compatibility with the harness tests;
+/// callers must not treat the result as a parsed AST.
 pub fn parse_select(sql: &str) -> SqlStatement {
     let upper = sql.to_uppercase();
     let mut stmt = SqlStatement {
@@ -111,6 +116,20 @@ pub fn parse_select(sql: &str) -> SqlStatement {
         stmt.statement_type = StatementType::CreateTable;
     }
 
+    // Extract the projection list. This is intentionally a shallow comma
+    // split; nested expressions can be summarized imprecisely, but a named
+    // projection must never be misreported as SELECT *.
+    if stmt.statement_type == StatementType::Select {
+        if let (Some(select_pos), Some(from_pos)) = (upper.find("SELECT"), upper.find("FROM")) {
+            if from_pos > select_pos + 6 {
+                stmt.columns = sql[select_pos + 6..from_pos]
+                    .split(',')
+                    .filter_map(parse_column_reference)
+                    .collect();
+            }
+        }
+    }
+
     // Extract tables from FROM clause
     if let Some(from_pos) = upper.find("FROM") {
         let after_from = sql[from_pos + 4..].trim_start();
@@ -128,13 +147,14 @@ pub fn parse_select(sql: &str) -> SqlStatement {
     let mut search_start = 0;
     while let Some(join_pos) = upper[search_start..].find("JOIN") {
         let actual_pos = search_start + join_pos;
-        let join_type = if actual_pos > 0 && upper[actual_pos - 1..actual_pos].contains("LEFT") {
+        let before_join = upper[..actual_pos].trim_end();
+        let join_type = if before_join.ends_with("LEFT") {
             JoinType::Left
-        } else if actual_pos > 0 && upper[actual_pos - 1..actual_pos].contains("RIGHT") {
+        } else if before_join.ends_with("RIGHT") {
             JoinType::Right
-        } else if actual_pos > 0 && upper[actual_pos - 1..actual_pos].contains("FULL") {
+        } else if before_join.ends_with("FULL") {
             JoinType::Full
-        } else if actual_pos > 0 && upper[actual_pos - 1..actual_pos].contains("CROSS") {
+        } else if before_join.ends_with("CROSS") {
             JoinType::Cross
         } else {
             JoinType::Inner
@@ -273,42 +293,87 @@ fn parse_table_reference(s: &str) -> Option<TableReference> {
     })
 }
 
+fn parse_column_reference(raw: &str) -> Option<ColumnReference> {
+    let expression = raw.trim();
+    if expression.is_empty() {
+        return None;
+    }
+    let upper = expression.to_ascii_uppercase();
+    let (value, alias) = if let Some(as_pos) = upper.rfind(" AS ") {
+        (
+            expression[..as_pos].trim(),
+            Some(expression[as_pos + 4..].trim().to_string()),
+        )
+    } else {
+        (expression, None)
+    };
+    let aggregate = value
+        .find('(')
+        .filter(|_| value.ends_with(')'))
+        .map(|open| value[..open].trim().to_ascii_uppercase())
+        .filter(|name| ["AVG", "COUNT", "MAX", "MIN", "SUM"].contains(&name.as_str()));
+    let column_value = if let Some(open) = value.find('(').filter(|_| aggregate.is_some()) {
+        value[open + 1..value.len() - 1].trim()
+    } else {
+        value
+    };
+    let (table, column) = column_value
+        .rsplit_once('.')
+        .map(|(table, column)| (Some(table.trim().to_string()), column.trim().to_string()))
+        .unwrap_or((None, column_value.to_string()));
+    Some(ColumnReference {
+        table,
+        column,
+        alias,
+        is_aggregate: aggregate.is_some(),
+        aggregate_fn: aggregate,
+    })
+}
+
 fn parse_where_clause(where_str: &str) -> Option<WhereClause> {
     if where_str.trim().is_empty() {
         return None;
     }
 
-    let conditions: Vec<WhereCondition> = where_str
-        .split(['A', 'O'])
-        .filter_map(|part| {
-            let trimmed = part.trim();
-            if trimmed.contains('=') {
-                let parts: Vec<&str> = trimmed.splitn(2, '=').collect();
-                if parts.len() == 2 {
-                    let logic = if trimmed.to_uppercase().starts_with("AND")
-                        || trimmed.to_uppercase().starts_with("OR")
-                    {
-                        LogicOperator::And
-                    } else {
-                        LogicOperator::None
-                    };
-                    return Some(WhereCondition {
-                        column: parts[0].trim().to_string(),
-                        operator: "=".into(),
-                        value: parts[1].trim().trim_end_matches(';').to_string(),
-                        logic,
-                    });
-                }
-            }
-            None
-        })
-        .collect();
+    let separator = Regex::new(r"(?i)\s+(AND|OR)\s+").expect("static WHERE separator regex");
+    let mut conditions = Vec::new();
+    let mut start = 0;
+    let mut logic = LogicOperator::None;
+    for capture in separator.captures_iter(where_str) {
+        let whole = capture.get(0).expect("whole separator capture");
+        if let Some(condition) = parse_where_condition(&where_str[start..whole.start()], logic) {
+            conditions.push(condition);
+        }
+        logic = if capture
+            .get(1)
+            .is_some_and(|operator| operator.as_str().eq_ignore_ascii_case("OR"))
+        {
+            LogicOperator::Or
+        } else {
+            LogicOperator::And
+        };
+        start = whole.end();
+    }
+    if let Some(condition) = parse_where_condition(&where_str[start..], logic) {
+        conditions.push(condition);
+    }
 
     if conditions.is_empty() {
         None
     } else {
         Some(WhereClause { conditions })
     }
+}
+
+fn parse_where_condition(part: &str, logic: LogicOperator) -> Option<WhereCondition> {
+    let trimmed = part.trim();
+    let (column, value) = trimmed.split_once('=')?;
+    Some(WhereCondition {
+        column: column.trim().to_string(),
+        operator: "=".into(),
+        value: value.trim().trim_end_matches(';').to_string(),
+        logic,
+    })
 }
 
 // ── Analysis ───────────────────────────────────────────────────────────
@@ -318,7 +383,9 @@ pub fn analyze_statement(stmt: &SqlStatement) -> SqlAnalysis {
     let mut insights = Vec::new();
 
     // Check for SELECT *
-    if stmt.columns.is_empty() && stmt.statement_type == StatementType::Select {
+    if stmt.statement_type == StatementType::Select
+        && stmt.columns.iter().any(|column| column.column == "*")
+    {
         insights.push("Uses SELECT * — consider specifying columns for efficiency".into());
     }
 
@@ -372,6 +439,9 @@ mod tests {
         assert_eq!(stmt.statement_type, StatementType::Select);
         assert_eq!(stmt.tables.len(), 1);
         assert_eq!(stmt.tables[0].name, "users");
+        assert_eq!(stmt.columns.len(), 2);
+        assert_eq!(stmt.columns[0].column, "id");
+        assert_eq!(stmt.columns[1].column, "name");
         assert!(stmt.where_clause.is_some());
     }
 
@@ -390,9 +460,7 @@ mod tests {
         let stmt =
             parse_select("SELECT * FROM users LEFT JOIN orders ON users.id = orders.user_id");
         assert_eq!(stmt.joins.len(), 1);
-        // Left join detection depends on keyword position — may detect as Inner
-        // The important thing is that the join is parsed
-        assert!(!stmt.joins.is_empty());
+        assert_eq!(stmt.joins[0].join_type, JoinType::Left);
     }
 
     #[test]
@@ -413,6 +481,28 @@ mod tests {
         let stmt = parse_select("SELECT * FROM users");
         let analysis = analyze_statement(&stmt);
         assert!(analysis.insights.iter().any(|i| i.contains("SELECT *")));
+    }
+
+    #[test]
+    fn analyze_does_not_report_named_columns_as_select_star() {
+        let stmt = parse_select("SELECT id, users.name AS display_name FROM users");
+        let analysis = analyze_statement(&stmt);
+        assert!(!analysis.insights.iter().any(|i| i.contains("SELECT *")));
+        assert_eq!(stmt.columns[1].table.as_deref(), Some("users"));
+        assert_eq!(stmt.columns[1].alias.as_deref(), Some("display_name"));
+    }
+
+    #[test]
+    fn where_logic_preserves_identifiers_and_or_semantics() {
+        let stmt = parse_select(
+            "SELECT id FROM orders WHERE status = 'open' OR owner = 'carol' AND active = 1",
+        );
+        let conditions = &stmt.where_clause.unwrap().conditions;
+        assert_eq!(conditions.len(), 3);
+        assert_eq!(conditions[0].column, "status");
+        assert_eq!(conditions[1].column, "owner");
+        assert_eq!(conditions[1].logic, LogicOperator::Or);
+        assert_eq!(conditions[2].logic, LogicOperator::And);
     }
 
     #[test]

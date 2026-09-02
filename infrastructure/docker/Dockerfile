@@ -12,7 +12,10 @@
 # ---------------------------------------------------------------------------
 # Console
 # ---------------------------------------------------------------------------
-FROM node:22-bookworm-slim AS console-builder
+FROM node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS console-builder
+
+ARG SOURCE_DATE_EPOCH=0
+ENV SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 
 WORKDIR /console
 
@@ -30,9 +33,19 @@ RUN npm run build
 # ---------------------------------------------------------------------------
 # API binary
 # ---------------------------------------------------------------------------
-FROM rust:1.93-slim-bookworm AS rust-builder
+FROM rust:1.93-slim-bookworm@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce184bcb067f0747d7d333ea AS rust-builder
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+ARG SOURCE_DATE_EPOCH=0
+ARG DEBIAN_SNAPSHOT=20250115T000000Z
+ENV SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
+
+RUN printf 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/%s bookworm main\n\
+deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/%s bookworm-updates main\n\
+deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' \
+      "$DEBIAN_SNAPSHOT" "$DEBIAN_SNAPSHOT" "$DEBIAN_SNAPSHOT" > /etc/apt/sources.list \
+    && rm -f /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o Acquire::Check-Valid-Until=false update \
+    && apt-get install -y --no-install-recommends \
       pkg-config \
       libssl-dev \
       ca-certificates \
@@ -63,7 +76,7 @@ COPY architecture ./architecture
 # Keep the release build within the memory envelope of the local/CI builder.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
-    CARGO_BUILD_JOBS=1 cargo build --release --bin hsm_console \
+    CARGO_BUILD_JOBS=1 cargo build --locked --release --bin hsm_console \
     && cp target/release/hsm_console /usr/local/bin/hsm_console
 
 # A published image has no Git checkout, so the runtime provenance guard cannot
@@ -79,9 +92,23 @@ RUN set -eu; \
 # ---------------------------------------------------------------------------
 # Runtime
 # ---------------------------------------------------------------------------
-FROM node:22-bookworm-slim AS runtime
+FROM node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS runtime
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+ARG SOURCE_DATE_EPOCH=0
+ARG DEBIAN_SNAPSHOT=20250115T000000Z
+ARG VCS_REF=unknown
+ARG VERSION=dev
+LABEL org.opencontainers.image.source="https://github.com/PermutationResearch/HSM-II" \
+      org.opencontainers.image.revision="$VCS_REF" \
+      org.opencontainers.image.version="$VERSION"
+
+RUN printf 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/%s bookworm main\n\
+deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/%s bookworm-updates main\n\
+deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' \
+      "$DEBIAN_SNAPSHOT" "$DEBIAN_SNAPSHOT" "$DEBIAN_SNAPSHOT" > /etc/apt/sources.list \
+    && rm -f /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o Acquire::Check-Valid-Until=false update \
+    && apt-get install -y --no-install-recommends \
       ca-certificates \
       curl \
       git \

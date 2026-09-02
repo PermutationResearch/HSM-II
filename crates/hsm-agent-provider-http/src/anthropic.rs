@@ -7,7 +7,8 @@ use std::{
 };
 
 use hsm_agent_transport::{
-    tower::Service, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall, TransportError,
+    tower::Service, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall, ReasoningItem,
+    TransportError,
 };
 use serde_json::{json, Value};
 
@@ -89,11 +90,27 @@ impl HttpCodec for AnthropicCodec {
             .filter(|message| message.role != ChatRole::System)
             .map(|message| match message.role {
                 ChatRole::User => json!({"role": "user", "content": message.content}),
-                ChatRole::Assistant if message.tool_calls.is_empty() => {
+                ChatRole::Assistant
+                    if message.tool_calls.is_empty() && message.reasoning.is_empty() =>
+                {
                     json!({"role": "assistant", "content": message.content})
                 }
                 ChatRole::Assistant => {
                     let mut content = Vec::new();
+                    for item in message
+                        .reasoning
+                        .iter()
+                        .filter(|item| item.provider == "anthropic" && item.kind == "thinking")
+                    {
+                        let mut block = json!({
+                            "type": "thinking",
+                            "thinking": item.content,
+                        });
+                        if let Some(signature) = &item.signature {
+                            block["signature"] = Value::String(signature.clone());
+                        }
+                        content.push(block);
+                    }
                     if !message.content.is_empty() {
                         content.push(json!({"type": "text", "text": message.content}));
                     }
@@ -142,6 +159,7 @@ impl HttpCodec for AnthropicCodec {
             .ok_or_else(|| "Anthropic response lacks content array".to_owned())?;
         let mut texts = Vec::new();
         let mut tool_calls = Vec::new();
+        let mut reasoning = Vec::new();
         for block in content {
             match block["type"].as_str() {
                 Some("text") => {
@@ -165,6 +183,17 @@ impl HttpCodec for AnthropicCodec {
                             .map_err(|error| error.to_string())?,
                     });
                 }
+                Some("thinking") => {
+                    let thinking = block["thinking"].as_str().unwrap_or_default();
+                    if !thinking.is_empty() || block["signature"].as_str().is_some() {
+                        reasoning.push(ReasoningItem {
+                            provider: "anthropic".into(),
+                            kind: "thinking".into(),
+                            content: thinking.to_owned(),
+                            signature: block["signature"].as_str().map(str::to_owned),
+                        });
+                    }
+                }
                 _ => {}
             }
         }
@@ -179,6 +208,7 @@ impl HttpCodec for AnthropicCodec {
             message: texts.join(""),
             tool_calls,
             total_tokens,
+            reasoning,
         })
     }
 
@@ -227,6 +257,18 @@ impl HttpCodec for AnthropicCodec {
                             }
                         },
                     }]),
+                    Some("thinking") => Ok(vec![ProviderStreamEvent::ReasoningDelta {
+                        index,
+                        provider: "anthropic".into(),
+                        kind: "thinking".into(),
+                        content: parsed["content_block"]["thinking"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                        signature: parsed["content_block"]["signature"]
+                            .as_str()
+                            .map(str::to_owned),
+                    }]),
                     _ => Ok(Vec::new()),
                 }
             }
@@ -250,6 +292,23 @@ impl HttpCodec for AnthropicCodec {
                             .as_str()
                             .unwrap_or_default()
                             .to_owned(),
+                    }]),
+                    Some("thinking_delta") => Ok(vec![ProviderStreamEvent::ReasoningDelta {
+                        index,
+                        provider: "anthropic".into(),
+                        kind: "thinking".into(),
+                        content: parsed["delta"]["thinking"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                        signature: None,
+                    }]),
+                    Some("signature_delta") => Ok(vec![ProviderStreamEvent::ReasoningDelta {
+                        index,
+                        provider: "anthropic".into(),
+                        kind: "thinking".into(),
+                        content: String::new(),
+                        signature: parsed["delta"]["signature"].as_str().map(str::to_owned),
                     }]),
                     _ => Ok(Vec::new()),
                 }

@@ -426,14 +426,10 @@ impl Tool for AgentChannelTool {
                             if tokio::time::Instant::now() >= deadline {
                                 break;
                             }
-                            tokio::time::sleep(std::time::Duration::from_millis(
-                                AWAIT_POLL_MILLIS,
-                            ))
-                            .await;
+                            tokio::time::sleep(std::time::Duration::from_millis(AWAIT_POLL_MILLIS))
+                                .await;
                         }
-                        Err(error) => {
-                            return ToolOutput::error(format!("await refused: {error}"))
-                        }
+                        Err(error) => return ToolOutput::error(format!("await refused: {error}")),
                     }
                 }
                 // Unanswered: the hard deadline already kept the asker from

@@ -32,6 +32,8 @@ pub struct ReplayChatResponse {
     pub tool_calls: Vec<crate::ProviderToolCall>,
     #[serde(default)]
     pub total_tokens: Option<u64>,
+    #[serde(default)]
+    pub reasoning: Vec<crate::ReasoningItem>,
 }
 
 impl From<ReplayChatResponse> for ChatResponse {
@@ -40,6 +42,7 @@ impl From<ReplayChatResponse> for ChatResponse {
             message: value.message,
             tool_calls: value.tool_calls,
             total_tokens: value.total_tokens,
+            reasoning: value.reasoning,
         }
     }
 }
@@ -424,6 +427,7 @@ mod tests {
                     message: "fixture answer".into(),
                     tool_calls: vec![],
                     total_tokens: None,
+                    reasoning: Vec::new(),
                 }),
                 fault: None,
             }],
@@ -531,6 +535,7 @@ mod tests {
             attempt: 1,
             max_attempts: 1,
             events,
+            trace: crate::TraceContext::none(),
         };
         let _ = service.ready().await.unwrap().call(attempt.clone()).await;
         let _ = service.ready().await.unwrap().call(attempt).await;

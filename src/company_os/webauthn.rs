@@ -295,7 +295,10 @@ mod tests {
 
     #[test]
     fn loopback_console_configuration_is_valid() {
-        build_webauthn("127.0.0.1", "http://127.0.0.1:3050")
+        // Must mirror the shipped default in scripts/company-os-up.sh. An IP
+        // literal is not a valid RP id, so this asserts the loopback lane the
+        // launcher actually configures rather than one that cannot work.
+        build_webauthn("localhost", "http://localhost:3050")
             .expect("loopback WebAuthn configuration");
     }
 

@@ -2714,8 +2714,9 @@ async fn execute_coding_worker_in_workspace(
     // is re-checked on a slow cadence. Only steer-capable workers drain —
     // a nudge to a worker that cannot take a mid-run turn stays pending for
     // a future attempt instead of being claimed and discarded.
-    let mut nudge_poll =
-        tokio::time::interval(std::time::Duration::from_secs(super::run_steer::NUDGE_POLL_SECS));
+    let mut nudge_poll = tokio::time::interval(std::time::Duration::from_secs(
+        super::run_steer::NUDGE_POLL_SECS,
+    ));
     nudge_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     if stream_failure.is_none() {
@@ -2834,7 +2835,9 @@ async fn execute_coding_worker_in_workspace(
             if is_new {
                 match &projected_frame {
                     WorkerFrame::TextDelta { text } => live_output.publish_text("assistant", text),
-                    WorkerFrame::ThinkingDelta { text } => live_output.publish_text("thinking", text),
+                    WorkerFrame::ThinkingDelta { text } => {
+                        live_output.publish_text("thinking", text)
+                    }
                     WorkerFrame::ToolRequest { tool_name, .. } => {
                         live_output.publish_line("tool", &format!("→ {tool_name}"));
                     }
@@ -3524,6 +3527,24 @@ int main(void) {
         .governs_tool_calls());
     }
 
+    /// The immutable host-model binding every hardened lane must carry.
+    ///
+    /// `run_hardened_worker` reconstructs and validates this snapshot before it
+    /// resolves or spawns the child, so a lane built with the bare
+    /// `LaneConfig::hardened()` is refused with "host model binding is missing"
+    /// before any worker behaviour under test can run.
+    fn test_host_model_binding() -> Value {
+        json!({
+            "schema": super::super::host_model_binding::HOST_MODEL_BINDING_SCHEMA_V1,
+            "provider": "codex",
+            "model": "codex-test-model",
+            "effective_model": "codex-test-model",
+            "source": super::super::host_model_binding::SOURCE_CODEX_HOST,
+            "attestation": {"authority":"codex","reference":"sha256:codex"},
+            "fallback_policy": "deny"
+        })
+    }
+
     #[test]
     fn hardened_worker_manifest_carries_the_immutable_host_model_binding() {
         let binding = json!({
@@ -3843,7 +3864,7 @@ int main(void) {
                 "wait until cancelled",
                 workspace_root,
                 WorkerLane::Lite,
-                LaneConfig::hardened(),
+                LaneConfig::hardened().with_host_model_binding(Some(test_host_model_binding())),
                 move |event| {
                     observed_for_runtime
                         .lock()
@@ -4286,7 +4307,7 @@ esac
             "fixture prompt",
             workspace_root.to_string_lossy().into_owned(),
             WorkerLane::Lite,
-            LaneConfig::hardened(),
+            LaneConfig::hardened().with_host_model_binding(Some(test_host_model_binding())),
             move |event| {
                 observed_for_runtime
                     .lock()
@@ -4337,7 +4358,7 @@ esac
                 "fixture prompt",
                 workspace_root.to_string_lossy().into_owned(),
                 WorkerLane::Lite,
-                LaneConfig::hardened(),
+                LaneConfig::hardened().with_host_model_binding(Some(test_host_model_binding())),
             )
             .await;
             assert_eq!(result.run_status, "error", "mode={mode}");
@@ -4450,7 +4471,7 @@ esac
             "send the governed channel fixture",
             workspace_root.to_string_lossy().into_owned(),
             WorkerLane::Full,
-            LaneConfig::hardened(),
+            LaneConfig::hardened().with_host_model_binding(Some(test_host_model_binding())),
             move |event| {
                 observed_for_runtime
                     .lock()

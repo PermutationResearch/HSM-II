@@ -17,6 +17,7 @@ use hsm_agent_core::{
 use serde::{Deserialize, Serialize};
 
 mod diagnostics;
+pub mod resume;
 
 pub use diagnostics::{
     fold_projection, runtime_invariants, InvariantReport, InvariantStatus, Projection,

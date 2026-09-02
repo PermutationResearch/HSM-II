@@ -29,13 +29,13 @@ use std::{
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
 use hsm_agent_transport::{
     tower::Service, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall, RecoveryCapability,
-    SpillStore, TransportError,
+    SpillStore, ToolAdmission, ToolExecutionJournal, TransportError,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -108,16 +108,21 @@ pub fn install_governed_spill_store(
     governance: Value,
     session_id: impl Into<String>,
 ) -> anyhow::Result<()> {
-    let preview_bytes = std::env::var("HSM_TOOL_SPILL_PREVIEW_BYTES")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(12 * 1024)
-        .clamp(256, 256 * 1024);
+    let preview_bytes = governed_spill_preview_bytes();
     let store = CompanyOsSpillStore::new(
         pool, company_id, run_id, task_id, trace_id, actor, governance,
     )?;
     registry.set_governed_spill_store(Arc::new(store), session_id, preview_bytes);
     Ok(())
+}
+
+#[must_use]
+pub fn governed_spill_preview_bytes() -> usize {
+    std::env::var("HSM_TOOL_SPILL_PREVIEW_BYTES")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(12 * 1024)
+        .clamp(256, 256 * 1024)
 }
 
 #[async_trait]
@@ -366,6 +371,221 @@ impl DispatchIntentJournal for RunScopeDispatchJournal {
     }
 }
 
+/// Durable registered-tool admission and result persistence for one Company OS
+/// provider-executor run.
+///
+/// This is the sole tool-effect journal on the canonical provider lane. The
+/// wrapped [`crate::tools::ToolRegistry`] retains policy and execution behavior,
+/// but its compatibility private-cycle journal is deliberately left disabled so
+/// one call cannot acquire two independent durable claims.
+pub struct RunScopeToolExecutionJournal {
+    run: ToolCycleJournalRunScope,
+    admitted_at: tokio::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+}
+
+impl RunScopeToolExecutionJournal {
+    pub fn new(run: ToolCycleJournalRunScope) -> Self {
+        Self {
+            run,
+            admitted_at: tokio::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    /// The executor's bound identity must name this journal's run. An
+    /// unbound trace (no run id) is tolerated for embedded callers; a
+    /// different run id is a wiring error and is refused before any effect.
+    fn require_trace_matches_run(
+        &self,
+        trace: &hsm_agent_transport::TraceContext,
+        stage: &str,
+    ) -> Result<(), String> {
+        if let Some(run_id) = trace.run_id.as_deref() {
+            if run_id != self.run.run_id().to_string() {
+                return Err(format!("{stage} trace run mismatch"));
+            }
+        }
+        Ok(())
+    }
+
+    fn call_key(session_id: &str, turn: u64, call_id: &str) -> String {
+        format!("{session_id}:{turn}:{call_id}")
+    }
+}
+
+fn provider_call_arguments(call: &ProviderToolCall) -> Result<Value, String> {
+    serde_json::from_str(&call.arguments)
+        .map_err(|error| format!("provider tool arguments are not valid JSON: {error}"))
+}
+
+fn tool_call_is_destructive(call: &ProviderToolCall) -> Result<bool, String> {
+    let arguments = provider_call_arguments(call)?;
+    let effect = crate::tools::ToolAnnotations::for_tool(&call.name, &arguments).effect;
+    Ok(!matches!(
+        effect.as_deref(),
+        Some("read_only" | "network_request")
+    ))
+}
+
+fn tool_admission_from_records(
+    key: &crate::company_os::tool_cycle_resume::CycleKey,
+    call: &ProviderToolCall,
+    records: &[CheckpointRecord],
+) -> Result<ToolAdmission, String> {
+    let arguments = provider_call_arguments(call)?;
+    for record in records {
+        if let CheckpointRecord::AssistantToolCall {
+            call_id,
+            tool_name,
+            arguments: recorded_arguments,
+            ..
+        } = record
+        {
+            if call_id == &call.id && (tool_name != &call.name || recorded_arguments != &arguments)
+            {
+                return Err(format!(
+                    "provider tool call id `{}` contradicts its durable name or arguments",
+                    call.id
+                ));
+            }
+        }
+    }
+
+    let plan = crate::company_os::tool_cycle_resume::plan_resume(key, records)
+        .map_err(|error| format!("private tool-cycle journal is corrupt: {error:?}"))?;
+    let decision = plan.calls.iter().find(|decision| match decision {
+        crate::company_os::tool_cycle_resume::CallDecision::ReuseCompletedResult { call_id }
+        | crate::company_os::tool_cycle_resume::CallDecision::ReExecuteSafe { call_id }
+        | crate::company_os::tool_cycle_resume::CallDecision::RequiresReconciliation { call_id }
+        | crate::company_os::tool_cycle_resume::CallDecision::ExecuteFresh { call_id } => {
+            call_id == &call.id
+        }
+    });
+    match decision {
+        Some(crate::company_os::tool_cycle_resume::CallDecision::ReuseCompletedResult {
+            ..
+        }) => {
+            let stored = records.iter().rev().find_map(|record| match record {
+                CheckpointRecord::ToolResult {
+                    call_id,
+                    tool_name,
+                    output,
+                    ..
+                } if call_id == &call.id && tool_name == &call.name => Some(output.clone()),
+                _ => None,
+            });
+            let stored = stored.ok_or_else(|| {
+                "completed tool resume decision has no exact stored result".to_owned()
+            })?;
+            let result = serde_json::from_value::<hsm_agent_tools::ToolExecution>(stored)
+                .map_err(|error| format!("stored tool execution is corrupt: {error}"))?;
+            Ok(ToolAdmission::Replay(result))
+        }
+        Some(crate::company_os::tool_cycle_resume::CallDecision::RequiresReconciliation {
+            ..
+        }) => Ok(ToolAdmission::ReconciliationRequired(format!(
+            "unfinished destructive tool call `{}` requires reconciliation",
+            call.id
+        ))),
+        Some(crate::company_os::tool_cycle_resume::CallDecision::ReExecuteSafe { .. })
+        | Some(crate::company_os::tool_cycle_resume::CallDecision::ExecuteFresh { .. })
+        | None => Ok(ToolAdmission::Execute),
+    }
+}
+
+#[async_trait]
+impl ToolExecutionJournal for RunScopeToolExecutionJournal {
+    async fn admit(
+        &self,
+        session_id: &str,
+        turn: u64,
+        call: &ProviderToolCall,
+        trace: &hsm_agent_transport::TraceContext,
+    ) -> Result<ToolAdmission, String> {
+        let scope = self.run.call(turn);
+        if scope.key().session_id != session_id {
+            return Err("tool admission session mismatch".to_owned());
+        }
+        self.require_trace_matches_run(trace, "tool admission")?;
+        let stored = scope
+            .load()
+            .await
+            .map_err(|error| format!("load private tool-cycle journal: {error:#}"))?;
+        let records = stored
+            .iter()
+            .map(|checkpoint| checkpoint.record.clone())
+            .collect::<Vec<_>>();
+        let admission = tool_admission_from_records(scope.key(), call, &records)?;
+        if admission != ToolAdmission::Execute {
+            return Ok(admission);
+        }
+
+        let arguments = provider_call_arguments(call)?;
+        let assistant_call = CheckpointRecord::AssistantToolCall {
+            key: scope.key().clone(),
+            call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            arguments,
+        };
+        let claim = CheckpointRecord::ToolClaim {
+            key: scope.key().clone(),
+            call_id: call.id.clone(),
+            destructive: tool_call_is_destructive(call)?,
+        };
+        scope
+            .append(&assistant_call)
+            .await
+            .map_err(|error| format!("persist assistant tool call before execution: {error:#}"))?;
+        scope
+            .append(&claim)
+            .await
+            .map_err(|error| format!("persist tool claim before execution: {error:#}"))?;
+        self.admitted_at.lock().await.insert(
+            Self::call_key(session_id, turn, &call.id),
+            std::time::Instant::now(),
+        );
+        Ok(ToolAdmission::Execute)
+    }
+
+    async fn complete(
+        &self,
+        session_id: &str,
+        turn: u64,
+        call: &ProviderToolCall,
+        result: &hsm_agent_tools::ToolExecution,
+        trace: &hsm_agent_transport::TraceContext,
+    ) -> Result<(), String> {
+        let scope = self.run.call(turn);
+        if scope.key().session_id != session_id {
+            return Err("tool completion session mismatch".to_owned());
+        }
+        self.require_trace_matches_run(trace, "tool completion")?;
+        let started = self
+            .admitted_at
+            .lock()
+            .await
+            .remove(&Self::call_key(session_id, turn, &call.id))
+            .ok_or_else(|| "tool completion has no matching admitted execution".to_owned())?;
+        let output = serde_json::to_value(result)
+            .map_err(|error| format!("serialize exact tool execution: {error}"))?;
+        scope
+            .append(&CheckpointRecord::ToolResult {
+                key: scope.key().clone(),
+                call_id: call.id.clone(),
+                tool_name: call.name.clone(),
+                status: if result.success {
+                    "succeeded".to_owned()
+                } else {
+                    "failed".to_owned()
+                },
+                duration_ms: started.elapsed().as_millis() as u64,
+                output,
+            })
+            .await
+            .map_err(|error| format!("persist exact tool result after execution: {error:#}"))?;
+        Ok(())
+    }
+}
+
 /// Configuration for one chat transport target.
 #[derive(Clone, Debug)]
 pub struct ChatTransportConfig {
@@ -373,6 +593,8 @@ pub struct ChatTransportConfig {
     /// `http://127.0.0.1:11434/v1`.
     pub base_url: String,
     pub api_key: Option<String>,
+    /// Actual network transport identity used for gateway capacity receipts.
+    pub provider: String,
     pub model: String,
     pub request_timeout: Duration,
 }
@@ -390,6 +612,7 @@ impl ChatTransportConfig {
             return Ok(Self {
                 base_url,
                 api_key: Some(api_key),
+                provider: "openrouter".to_owned(),
                 model,
                 request_timeout: Duration::from_secs(120),
             });
@@ -398,11 +621,52 @@ impl ChatTransportConfig {
             return Ok(Self {
                 base_url: format!("{}/v1", url.trim_end_matches('/')),
                 api_key: None,
+                provider: "ollama".to_owned(),
                 model,
                 request_timeout: Duration::from_secs(120),
             });
         }
         anyhow::bail!("no chat transport configured: set OPENROUTER_API_KEY or OLLAMA_URL")
+    }
+
+    /// Build from the exact Company gateway and host-model authority admitted
+    /// for this run. This path never re-reads a provider credential from the
+    /// ambient process environment.
+    pub fn from_company_gateway(
+        gateway: &super::model_gateway::ActiveLlmGateway,
+        binding: &super::host_model_binding::HostModelBinding,
+    ) -> anyhow::Result<Self> {
+        binding.validate_for_event().map_err(anyhow::Error::msg)?;
+        let provider = binding.provider.trim().to_ascii_lowercase();
+        let model = binding.effective_model.clone();
+        if matches!(provider.as_str(), "ollama" | "local") {
+            let base_url = gateway.ollama_base_url.clone().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "admitted local model requires an OLLAMA_URL captured by the Company gateway"
+                )
+            })?;
+            return Ok(Self {
+                base_url,
+                api_key: None,
+                provider: "ollama".to_owned(),
+                model,
+                request_timeout: Duration::from_secs(120),
+            });
+        }
+
+        let api_key = gateway
+            .openrouter_api_key
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!(
+                "admitted hosted model requires an OpenRouter credential owned by the Company gateway"
+            ))?;
+        Ok(Self {
+            base_url: gateway.openrouter_base_url.clone(),
+            api_key: Some(api_key),
+            provider: "openrouter".to_owned(),
+            model,
+            request_timeout: Duration::from_secs(120),
+        })
     }
 }
 
@@ -410,6 +674,7 @@ struct Inner {
     http: reqwest::Client,
     config: ChatTransportConfig,
     journal: Option<Arc<dyn DispatchIntentJournal>>,
+    company_gateway: Option<super::model_gateway::ActiveLlmGateway>,
 }
 
 /// Single-attempt OpenAI-compatible chat service. Cloneable (shared inner)
@@ -429,6 +694,7 @@ impl HttpChatService {
                 http: provider_http_client(),
                 config,
                 journal: None,
+                company_gateway: None,
             }),
         }
     }
@@ -442,6 +708,27 @@ impl HttpChatService {
                 http: provider_http_client(),
                 config,
                 journal: Some(journal),
+                company_gateway: None,
+            }),
+        }
+    }
+
+    /// Bind provider accounting to the immutable Company gateway admitted for
+    /// this run. The agent kernel owns a spawned driver task, and Tokio
+    /// task-locals do not cross that spawn boundary; carrying the gateway here
+    /// makes every provider attempt re-enter the exact Company budget, spend,
+    /// and capacity scope instead of silently becoming an ungoverned no-op.
+    pub fn with_company_gateway(
+        config: ChatTransportConfig,
+        journal: Arc<dyn DispatchIntentJournal>,
+        gateway: super::model_gateway::ActiveLlmGateway,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                http: provider_http_client(),
+                config,
+                journal: Some(journal),
+                company_gateway: Some(gateway),
             }),
         }
     }
@@ -511,10 +798,22 @@ async fn dispatch(
     }
     let cycle = split_cycle_key(&attempt.idempotency_key)?;
     let operation_id = format!("chat:{}:a{}", attempt.idempotency_key, attempt.attempt);
+    super::model_gateway::assert_tokens_per_run_before_llm_call()
+        .map_err(TransportError::not_dispatched)?;
+    let capacity = super::model_gateway::acquire_active_provider_capacity(
+        &inner.config.provider,
+        &inner.config.model,
+    )
+    .await
+    .map_err(|error| {
+        TransportError::not_dispatched(format!(
+            "provider capacity admission failed before dispatch: {error}"
+        ))
+    })?;
     if let Some(journal) = &inner.journal {
         let (session_id, turn) = cycle;
         let recovery_payload = String::from_utf8_lossy(&payload);
-        journal
+        if let Err(error) = journal
             .persist_intent(
                 session_id,
                 turn,
@@ -524,11 +823,16 @@ async fn dispatch(
                 attempt.recovery_capability,
             )
             .await
-            .map_err(|error| {
-                TransportError::not_dispatched(format!(
-                    "dispatch intent could not be journaled; refusing to cross the provider boundary: {error:#}"
-                ))
-            })?;
+        {
+            let release = match capacity.as_ref() {
+                Some(lease) => lease.release().await,
+                None => Ok(()),
+            };
+            return Err(TransportError::not_dispatched(format!(
+                "dispatch intent could not be journaled; refusing to cross the provider boundary: {error:#}; capacity release: {}",
+                release.err().unwrap_or_else(|| "ok".to_owned())
+            )));
+        }
     }
 
     // 2. Single network attempt.
@@ -546,44 +850,145 @@ async fn dispatch(
     if let Some(api_key) = &inner.config.api_key {
         request = request.bearer_auth(api_key);
     }
-    let response = request.send().await.map_err(|error| {
-        if error.is_connect() {
-            // The TCP/TLS connection never came up: provably not dispatched.
-            TransportError::not_dispatched(format!("connect failed: {error}"))
-        } else {
-            // Timeout, interrupted send, or anything else once bytes may
-            // have left: unknowable outcome, fail toward reconciliation.
-            TransportError::ambiguous(format!("request outcome unknown: {error}"))
+    let started = Instant::now();
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            let release = match capacity.as_ref() {
+                Some(lease) => lease.release().await,
+                None => Ok(()),
+            };
+            let release_detail = release
+                .err()
+                .map(|error| format!("; capacity release failed: {error}"))
+                .unwrap_or_default();
+            return Err(if error.is_connect() {
+                // The TCP/TLS connection never came up: provably not dispatched.
+                TransportError::not_dispatched(format!("connect failed: {error}{release_detail}"))
+            } else {
+                // Timeout, interrupted send, or anything else once bytes may
+                // have left: unknowable outcome, fail toward reconciliation.
+                TransportError::ambiguous(format!(
+                    "request outcome unknown: {error}{release_detail}"
+                ))
+            });
         }
-    })?;
+    };
 
     // 3. Classify the provider's answer.
     let status = response.status();
     if status.is_success() {
-        let bytes = read_response_limited(response, MAX_PROVIDER_RESPONSE_BODY_BYTES)
-            .await
-            .map_err(|error| {
-                // The provider ACCEPTED and answered; we just cannot read it.
-                // Retrying would re-run an operation that already succeeded.
-                TransportError::ambiguous(format!(
+        let bytes = match read_response_limited(response, MAX_PROVIDER_RESPONSE_BODY_BYTES).await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                if let Some(lease) = capacity.as_ref() {
+                    let _ = lease.release().await;
+                }
+                return Err(TransportError::ambiguous(format!(
                     "provider accepted the request but the response was unreadable: {error}"
-                ))
-            })?;
-        let parsed: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
-            TransportError::ambiguous(format!(
-                "provider accepted the request but the response was unreadable: {error}"
-            ))
-        })?;
+                )));
+            }
+        };
+        let parsed: serde_json::Value = match serde_json::from_slice(&bytes) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                if let Some(lease) = capacity.as_ref() {
+                    let _ = lease.release().await;
+                }
+                return Err(TransportError::ambiguous(format!(
+                    "provider accepted the request but the response was unreadable: {error}"
+                )));
+            }
+        };
+        let reported_model = parsed["model"].as_str().unwrap_or_default().trim();
+        let exact_model = reported_model == inner.config.model;
+        let openrouter_wrapper_equivalent = inner.config.provider == "openrouter"
+            && inner
+                .config
+                .model
+                .strip_prefix("openrouter/")
+                .is_some_and(|model| model == reported_model);
+        if reported_model.is_empty() || (!exact_model && !openrouter_wrapper_equivalent) {
+            if let Some(lease) = capacity.as_ref() {
+                let _ = lease.release().await;
+            }
+            return Err(TransportError::ambiguous(format!(
+                "provider response model identity contradicts the admitted binding (reported={reported_model:?}, effective={:?})",
+                inner.config.model
+            )));
+        }
         let message = parsed["choices"][0]["message"]["content"]
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        let tool_calls = parse_provider_tool_calls(&parsed)?;
+        let tool_calls = match parse_provider_tool_calls(&parsed) {
+            Ok(tool_calls) => tool_calls,
+            Err(error) => {
+                if let Some(lease) = capacity.as_ref() {
+                    let _ = lease.release().await;
+                }
+                return Err(error);
+            }
+        };
         if message.is_empty() && tool_calls.is_empty() {
+            if let Some(lease) = capacity.as_ref() {
+                let _ = lease.release().await;
+            }
             return Err(TransportError::ambiguous(
                 "provider accepted the request but returned neither message content nor tool calls",
             ));
         }
+        let usage = parsed.get("usage").cloned().unwrap_or_else(|| json!({}));
+        let prompt_tokens = usage
+            .get("prompt_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        let completion_tokens = usage
+            .get("completion_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        let reported_total_tokens = usage.get("total_tokens").and_then(Value::as_u64);
+        let total_tokens =
+            reported_total_tokens.unwrap_or(prompt_tokens.saturating_add(completion_tokens));
+        let cost = parsed
+            .get("cost")
+            .and_then(Value::as_f64)
+            .or_else(|| usage.get("cost").and_then(Value::as_f64))
+            .or_else(|| usage.get("total_cost").and_then(Value::as_f64));
+        if let Some(lease) = capacity.as_ref() {
+            let budget = super::model_gateway::charge_active_provider_response_budget(
+                &lease.response_budget_key(),
+                usize::try_from(total_tokens).unwrap_or(usize::MAX),
+                started.elapsed().as_millis() as u64,
+                cost,
+            )
+            .await;
+            let release = lease.release().await;
+            if let Err(error) = budget {
+                return Err(TransportError::ambiguous(format!(
+                    "provider response could not be charged to the admitted run budget: {error}"
+                )));
+            }
+            if let Err(error) = release {
+                return Err(TransportError::ambiguous(format!(
+                    "provider capacity release failed after response: {error}"
+                )));
+            }
+        }
+        super::model_gateway::note_completion_tokens_for_run(
+            usize::try_from(completion_tokens).unwrap_or(usize::MAX),
+        )
+        .map_err(|error| {
+            TransportError::ambiguous(format!(
+                "provider response exceeded the admitted run token cap: {error}"
+            ))
+        })?;
+        super::model_gateway::log_from_active_response(
+            &inner.config.model,
+            started.elapsed().as_millis() as u64,
+            &usage,
+            cost,
+        );
         if let Some(journal) = &inner.journal {
             let (session_id, turn) = cycle;
             let response_payload = String::from_utf8_lossy(&bytes);
@@ -607,8 +1012,17 @@ async fn dispatch(
         return Ok(ChatResponse {
             message,
             tool_calls,
-            total_tokens: parsed["usage"]["total_tokens"].as_u64(),
+            total_tokens: reported_total_tokens,
+            reasoning: Vec::new(),
         });
+    }
+
+    if let Some(lease) = capacity.as_ref() {
+        if let Err(error) = lease.release().await {
+            return Err(TransportError::ambiguous(format!(
+                "provider capacity release failed after HTTP {status}: {error}"
+            )));
+        }
     }
 
     let retry_after = response
@@ -748,7 +1162,14 @@ impl Service<ProviderAttempt> for HttpChatService {
     }
 
     fn call(&mut self, attempt: ProviderAttempt) -> Self::Future {
-        Box::pin(dispatch(Arc::clone(&self.inner), attempt))
+        let inner = Arc::clone(&self.inner);
+        match inner.company_gateway.clone() {
+            Some(gateway) => Box::pin(super::model_gateway::with_company_llm_scope(
+                gateway,
+                dispatch(inner, attempt),
+            )),
+            None => Box::pin(dispatch(inner, attempt)),
+        }
     }
 }
 
@@ -763,6 +1184,52 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+
+    #[test]
+    fn completed_company_tool_result_replays_without_reexecution() {
+        let key = crate::company_os::tool_cycle_resume::CycleKey {
+            session_id: "company-chat-session".to_owned(),
+            turn: 7,
+        };
+        let call = ProviderToolCall {
+            id: "call-7".to_owned(),
+            name: "company_list_tasks".to_owned(),
+            arguments: r#"{"company_id":"00000000-0000-0000-0000-000000000001"}"#.to_owned(),
+        };
+        let records = vec![
+            CheckpointRecord::AssistantToolCall {
+                key: key.clone(),
+                call_id: call.id.clone(),
+                tool_name: call.name.clone(),
+                arguments: serde_json::from_str(&call.arguments).unwrap(),
+            },
+            CheckpointRecord::ToolClaim {
+                key: key.clone(),
+                call_id: call.id.clone(),
+                destructive: false,
+            },
+            CheckpointRecord::ToolResult {
+                key: key.clone(),
+                call_id: call.id.clone(),
+                tool_name: call.name.clone(),
+                status: "succeeded".to_owned(),
+                duration_ms: 3,
+                output: json!({
+                    "output": "task-a",
+                    "success": true,
+                    "tool_policy": null,
+                    "projection_facts": []
+                }),
+            },
+        ];
+
+        assert_eq!(
+            tool_admission_from_records(&key, &call, &records).unwrap(),
+            hsm_agent_transport::ToolAdmission::Replay(hsm_agent_tools::ToolExecution::text(
+                "task-a"
+            ))
+        );
+    }
 
     /// Records journal/http ordering and can be told to fail.
     struct FakeJournal {
@@ -829,6 +1296,7 @@ mod tests {
             attempt: 1,
             max_attempts: 3,
             events,
+            trace: hsm_agent_transport::TraceContext::none(),
         }
     }
 
@@ -836,6 +1304,7 @@ mod tests {
         ChatTransportConfig {
             base_url,
             api_key: None,
+            provider: "test-provider".to_owned(),
             model: "test-model".to_owned(),
             request_timeout: Duration::from_millis(500),
         }
@@ -863,6 +1332,7 @@ mod tests {
 
     fn ok_completion() -> axum::Json<serde_json::Value> {
         axum::Json(json!({
+            "model": "test-model",
             "choices": [{ "message": { "role": "assistant", "content": "hi there" } }]
         }))
     }
@@ -893,6 +1363,34 @@ mod tests {
         assert_eq!(entries[1], "http");
         assert!(entries[2].starts_with("accepted session=sess turn=4 op=chat:sess:4:a1"));
         assert_eq!(entries[3], "finish session=sess turn=4");
+    }
+
+    #[tokio::test]
+    async fn contradictory_provider_model_is_never_accepted_or_finished() {
+        let (base_url, log) = serve(Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                axum::Json(json!({
+                    "model": "different-model",
+                    "choices": [{ "message": { "role": "assistant", "content": "wrong" } }]
+                }))
+            }),
+        ))
+        .await;
+        let journal = Arc::new(FakeJournal {
+            log: Arc::clone(&log),
+            fail: false,
+            fail_completion: false,
+        });
+        let service = HttpChatService::with_journal(config(base_url), journal);
+
+        let error = call(&service, "sess:5").await.unwrap_err();
+        assert_eq!(error.boundary, BoundaryOutcome::Ambiguous);
+        assert!(error.message.contains("model identity contradicts"));
+        let entries = log.lock().unwrap();
+        assert!(entries.iter().any(|entry| entry.starts_with("intent ")));
+        assert!(!entries.iter().any(|entry| entry.starts_with("accepted ")));
+        assert!(!entries.iter().any(|entry| entry.starts_with("finish ")));
     }
 
     #[tokio::test]

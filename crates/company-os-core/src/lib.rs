@@ -6,9 +6,11 @@
 //! concrete worker transports, and the root `hyper-stigmergy` composition
 //! crate.
 
+pub mod ack;
 pub mod acp_session;
 pub mod database;
 pub mod deployment_profile;
+pub mod escalation;
 pub mod execution_state;
 pub mod execution_state_eval;
 pub mod governed_analytics;
@@ -19,6 +21,7 @@ pub mod migration_provenance;
 pub mod run_advisor;
 pub mod runtime_policy;
 pub mod step_policy;
+pub mod subagent_close;
 pub mod task_admission;
 pub mod tenant;
 pub mod wait_condition;

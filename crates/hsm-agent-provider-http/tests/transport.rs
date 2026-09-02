@@ -91,6 +91,7 @@ fn attempt() -> ProviderAttempt {
         attempt: 1,
         max_attempts: 1,
         events,
+        trace: hsm_agent_transport::TraceContext::none(),
     }
 }
 
@@ -107,6 +108,7 @@ impl HttpCodec for BufferedCodec {
             message: String::from_utf8(response.to_vec()).map_err(|error| error.to_string())?,
             tool_calls: Vec::new(),
             total_tokens: None,
+            reasoning: Vec::new(),
         })
     }
 }

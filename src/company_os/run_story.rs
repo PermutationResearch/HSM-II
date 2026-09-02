@@ -34,6 +34,7 @@ const STORY_SCHEMA: &str = "hsm.company_os.run_story.v1";
 const EVENT_LIMIT: i64 = 500;
 const FRAME_LIMIT: i64 = 1_000;
 const RECEIPT_LIMIT: i64 = 200;
+const DECISION_LIMIT: i64 = 100;
 
 type ApiError = (StatusCode, Json<Value>);
 
@@ -67,6 +68,8 @@ struct StorySnapshotRow {
     frame_total: i64,
     events: SqlxJson<Value>,
     event_total: i64,
+    decisions: SqlxJson<Value>,
+    decision_total: i64,
     usage: SqlxJson<Value>,
     spend_events: SqlxJson<Value>,
     spend_total: i64,
@@ -187,6 +190,7 @@ struct RunStory {
     node_tree: Vec<Value>,
     frames: Vec<Value>,
     events: Vec<Value>,
+    decisions: Vec<Value>,
     effective_run_contract: effective_run_contract::EffectiveRunContract,
     economics: Value,
     receipts: Value,
@@ -329,6 +333,64 @@ event_page AS (
       JOIN target_run run ON run.company_id=event.company_id AND run.id=event.run_id
      ORDER BY event.event_seq
      LIMIT $4
+),
+decision_page AS (
+    SELECT decision.id, decision.created_at,
+           jsonb_build_object(
+               'schema','hsm.company_os.run_story.decision_card.v1',
+               'id',decision.id,
+               'family',COALESCE(
+                   decision.features->'decision_evidence'->>'decision_family',
+                   'trace_router.' || decision.head
+               ),
+               'decided_at',decision.created_at,
+               'status',CASE
+                   WHEN decision.features->>'schema'='hsm.company_os.trace_router_decision_projection.v1'
+                   THEN COALESCE(
+                       decision.features->'decision_evidence_status',
+                       jsonb_build_object('state','invalid','reason_code','projection_status_missing')
+                   )
+                   ELSE jsonb_build_object(
+                       'state','legacy_unavailable',
+                       'reason_code','legacy_decision_evidence_missing'
+                   )
+               END,
+               'chosen_action',COALESCE(
+                   decision.features->'decision_evidence'->>'chosen_action',
+                   decision.decision
+               ),
+               'effective_action',COALESCE(
+                   decision.features->'decision_evidence'->>'effective_action',
+                   CASE WHEN decision.escalate THEN 'frontier' ELSE decision.decision END
+               ),
+               'confidence',CASE
+                   WHEN decision.features->>'schema'='hsm.company_os.trace_router_decision_projection.v1'
+                    AND jsonb_typeof(decision.features->'confidence')='number'
+                   THEN (decision.features->>'confidence')::double precision
+                   ELSE decision.confidence::double precision
+               END,
+               'evidence',CASE
+                   WHEN decision.features->>'schema'='hsm.company_os.trace_router_decision_projection.v1'
+                   THEN decision.features->'decision_evidence'
+                   ELSE NULL
+               END,
+               'evidence_refs',COALESCE(
+                   decision.features->'decision_evidence'->'evidence_refs',
+                   jsonb_build_array(jsonb_build_object(
+                       'kind','trace_router_decision','id',decision.id
+                   ))
+               ),
+               'source',jsonb_build_object(
+                   'kind','trace_router_decision',
+                   'id',decision.id,
+                   'projection','authoritative_row'
+               )
+           ) AS value
+      FROM trace_router_decisions decision
+      JOIN target_run run
+        ON run.company_id=decision.company_id AND run.id=decision.run_id
+     ORDER BY decision.created_at DESC, decision.id DESC
+     LIMIT $6
 )
 SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
        run.status, run.started_at, run.finished_at, run.summary, run.next_event_seq,
@@ -375,6 +437,9 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
        COALESCE((SELECT jsonb_agg(value) FROM event_page),'[]'::jsonb) AS events,
        (SELECT count(*) FROM run_execution_events e
          WHERE e.company_id=$1 AND e.run_id=$2) AS event_total,
+       COALESCE((SELECT jsonb_agg(value ORDER BY created_at,id) FROM decision_page),'[]'::jsonb) AS decisions,
+       (SELECT count(*) FROM trace_router_decisions decision
+         WHERE decision.company_id=$1 AND decision.run_id=$2) AS decision_total,
        COALESCE((SELECT jsonb_build_object(
            'known',count(*)>0,'completion_count',count(*),
            'prompt_tokens',sum(prompt_tokens),'completion_tokens',sum(completion_tokens),
@@ -665,6 +730,7 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
     .bind(FRAME_LIMIT)
     .bind(EVENT_LIMIT)
     .bind(RECEIPT_LIMIT)
+    .bind(DECISION_LIMIT)
     .fetch_optional(&mut **tx)
     .await
     .map_err(internal)?
@@ -686,6 +752,7 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
     let settlement_pending = status == RunStatus::SettlementPending;
     let mut frames = json_array(row.frames.0);
     let mut events = json_array(row.events.0);
+    let decisions = json_array(row.decisions.0);
     let snapshots = json_array(row.snapshots.0);
     let rewind_points = json_array(row.rewind_points.0);
     let forks = json_array(row.forks.0);
@@ -773,6 +840,10 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
             window(spend_events.len(), RECEIPT_LIMIT, row.spend_total),
         ),
         (
+            "decisions",
+            window(decisions.len(), DECISION_LIMIT, row.decision_total),
+        ),
+        (
             "snapshots",
             window(snapshots.len(), RECEIPT_LIMIT, row.snapshot_total),
         ),
@@ -839,6 +910,7 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
         node_tree: build_node_tree(&frames),
         frames,
         events,
+        decisions,
         effective_run_contract,
         economics: json!({"usage":row.usage.0,"spend_events":spend_events}),
         receipts: json!({
@@ -1281,6 +1353,8 @@ mod tests {
             frame_total: 0,
             events: SqlxJson(events),
             event_total: 0,
+            decisions: SqlxJson(json!([])),
+            decision_total: 0,
             usage: SqlxJson(json!({"known":false})),
             spend_events: SqlxJson(json!([])),
             spend_total: 0,
@@ -1346,6 +1420,58 @@ mod tests {
             story.run.current_blocker.unwrap().code,
             "settlement_pending"
         );
+    }
+
+    #[test]
+    fn decision_cards_remain_visible_during_settlement_without_unmasking_results() {
+        let decision_id = Uuid::new_v4();
+        let mut row = snapshot(
+            "settlement_pending",
+            json!([{"id":Uuid::new_v4(),"node_id":"implement","node_order":0,"status":"settlement_pending","output_digest":"sha256:secret","output_refs":["secret"]}]),
+            json!([{"event_type":"execution_settlement_pending","payload":{"result_withheld_until_settlement":true}}]),
+        );
+        row.decisions = SqlxJson(json!([{
+            "schema":"hsm.company_os.run_story.decision_card.v1",
+            "id":decision_id,
+            "status":{"state":"available","reason_code":"validated_decision_evidence"},
+            "chosen_action":"thin_local",
+            "effective_action":"frontier",
+            "evidence":{"candidates":[{"action":"thin_local","probability":0.75}]},
+            "evidence_refs":[{"kind":"trace_router_decision","id":decision_id}],
+            "source":{"kind":"trace_router_decision","id":decision_id,"projection":"authoritative_row"}
+        }]));
+        row.decision_total = 1;
+
+        let story = build_story(Uuid::new_v4(), row).unwrap();
+        assert_eq!(story.decisions.len(), 1);
+        assert_eq!(story.decisions[0]["status"]["state"], "available");
+        assert_eq!(
+            story.decisions[0]["evidence"]["candidates"][0]["probability"],
+            0.75
+        );
+        assert!(story.frames[0]["output_digest"].is_null());
+        assert_eq!(story.frames[0]["output_refs"], json!([]));
+        assert_eq!(story.projection.windows["decisions"].authoritative_total, 1);
+    }
+
+    #[test]
+    fn decision_window_keeps_invalid_and_legacy_rows_visible() {
+        let mut row = snapshot("running", json!([]), json!([]));
+        row.decisions = SqlxJson(json!([
+            {"id":Uuid::new_v4(),"status":{"state":"invalid","reason_code":"probability_sum_mismatch"}},
+            {"id":Uuid::new_v4(),"status":{"state":"legacy_unavailable","reason_code":"legacy_decision_evidence_missing"}}
+        ]));
+        row.decision_total = 3;
+
+        let story = build_story(Uuid::new_v4(), row).unwrap();
+        assert_eq!(story.decisions.len(), 2);
+        assert_eq!(story.decisions[0]["status"]["state"], "invalid");
+        assert_eq!(story.decisions[1]["status"]["state"], "legacy_unavailable");
+        let window = &story.projection.windows["decisions"];
+        assert_eq!(window.observed_count, 2);
+        assert_eq!(window.authoritative_total, 3);
+        assert!(window.truncated);
+        assert!(!window.complete);
     }
 
     #[test]

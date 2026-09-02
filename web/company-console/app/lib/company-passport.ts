@@ -243,6 +243,9 @@ export const EMPTY_IDENTITY: PassportIdentity = {
   ownerEmail: "",
 };
 
+/** Version of the server-authored industry pack manifest this client understands. */
+export const INDUSTRY_PACK_VERSION = 2;
+
 export const SAFE_DEFAULT_DECISIONS: PassportDecisions = {
   externalMessages: "draft_only",
   paymentsAndRefunds: "human_approval",
@@ -263,7 +266,7 @@ export const EMPTY_PASSPORT_SESSION: PassportSession = {
   authorityConfirmed: false,
   changeSetConfirmed: false,
   sourceFreshness: [],
-  industryPackVersion: 1,
+  industryPackVersion: INDUSTRY_PACK_VERSION,
 };
 
 const MAX_EXISTING_BUSINESS_PREVIEW_FILES = 5_000;

@@ -842,14 +842,20 @@ mod tests {
         let mut baseline = current().document;
         baseline["providers"][0]["endpoint"] = json!("https://example.test/?token=secret");
         assert!(validate_redacted_composition(&baseline).is_err());
-        assert!(validate_redacted_composition(&current().document).is_ok());
+        // Report the rejection reason: a bare `is_ok()` tells you the canonical
+        // document failed validation but not which rule rejected it.
+        if let Err(error) = validate_redacted_composition(&current().document) {
+            panic!("canonical composition must validate, got: {error}");
+        }
     }
 
     #[test]
     fn layered_profile_validation_rejects_activation_or_secret_bearing_inputs() {
         let profile = layered_current();
         let value = serde_json::to_value(&profile).unwrap();
-        assert!(validate_redacted_profile(&value).is_ok());
+        if let Err(error) = validate_redacted_profile(&value) {
+            panic!("canonical layered profile must validate, got: {error}");
+        }
         let mut activated = value.clone();
         activated["governance"]["diagnostic_only"] = Value::Bool(false);
         assert!(validate_redacted_profile(&activated).is_err());

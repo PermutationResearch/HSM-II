@@ -19,12 +19,13 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 use crate::tools::security::validate_outbound_url;
 
+use super::adoption_packets::{ContextPacket, EvidencePacket, PacketPersistenceError};
 use super::agents;
 use super::flat_intake::{
     append_flat_bead_capability_refs, flat_intake_artifacts, TaskEnvelopeInput,
 };
 use super::http_api::{emit_task_event, enforce_runtime_budget_stop};
-use super::http_goals::compute_goal_ancestry;
+use super::http_goals::compute_goal_ancestry_tx;
 use super::http_governance::normalize_decision;
 use super::no_db;
 use super::reputation_v1::{query, record_event, ReputationSubject};
@@ -41,9 +42,15 @@ use terminal_break_glass::post_task_terminal_break_glass;
 use terminal_break_glass::TerminalBreakGlassBody;
 
 const TASK_MUTATION_SCOPE: &str = "company_os:tasks";
-type ApiError = (StatusCode, Json<Value>);
+pub(crate) type ApiError = (StatusCode, Json<Value>);
 
 fn task_db_err(error: sqlx::Error) -> ApiError {
+    // A replayed request-level `Idempotency-Key` collides on the authority
+    // ledger before any route reaches its own `request_idempotency` claim.
+    // Shared with every other governed path so the predicate cannot drift.
+    if let Some(conflict) = super::work_package_governance::duplicate_command_conflict(&error) {
+        return conflict;
+    }
     (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({"error": error.to_string()})),
@@ -96,8 +103,8 @@ async fn task_mutation_guard_tx(
 ) -> Result<(String, Value), ApiError> {
     // Install the request envelope before any task projection write.  The
     // immutable task ledgers copy these transaction-local settings in their
-    // BEFORE/AFTER triggers; requests without Idempotency-Key intentionally
-    // retain nullable legacy provenance.
+    // BEFORE/AFTER triggers. Identity is minted when the client did not send
+    // it; only the retry key stays optional.
     super::event_provenance::install_from_headers_tx(tx, headers).await?;
     // Take the canonical authority lock before resolving identity, matching the order the central
     // guard uses (company first). Every route reaching this helper is registered as handler-owned,
@@ -399,6 +406,190 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/tasks/:task_id/harness-overlay",
             post(post_task_harness_overlay),
         )
+        .route(
+            "/api/company/tasks/:task_id/context-packets",
+            get(get_latest_context_packet).post(post_context_packet),
+        )
+        .route(
+            "/api/company/tasks/:task_id/evidence-packets",
+            post(post_evidence_packet),
+        )
+}
+
+async fn post_context_packet(
+    State(st): State<ConsoleState>,
+    Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(packet): Json<ContextPacket>,
+) -> Result<Json<Value>, ApiError> {
+    if packet.task_id != task_id {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"packet task_id must match route"})),
+        ));
+    }
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let company_id = task_company_id_tx(&mut tx, task_id).await?;
+    if packet.company_id != company_id {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"packet company_id must match task tenant"})),
+        ));
+    }
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, "", "operator").await?;
+    let digest = packet.digest().map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"invalid context packet","detail":error.to_string()})),
+        )
+    })?;
+    let receipt_id = packet
+        .persist_tx(&mut tx, &actor, governance)
+        .await
+        .map_err(|error| match error {
+            PacketPersistenceError::Invalid(error) => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"invalid context packet","detail":error.to_string()})),
+            ),
+            PacketPersistenceError::Database(error) => task_db_err(error),
+        })?;
+    tx.commit().await.map_err(task_db_err)?;
+    Ok(Json(json!({
+        "schema":"hsm.company_os.context_packet.accepted.v1",
+        "packet":packet,
+        "packet_digest":digest,
+        "receipt_id":receipt_id,
+    })))
+}
+
+async fn get_latest_context_packet(
+    State(st): State<ConsoleState>,
+    Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let company_id = task_company_id_tx(&mut tx, task_id).await?;
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, "", "operator").await?;
+    let row = sqlx::query_as::<_, (Uuid, SqlxJson<Value>)>(
+        r#"SELECT id, payload FROM governance_events
+           WHERE company_id=$1 AND action='context_packet.created'
+             AND subject_type='task' AND subject_id=$2
+           ORDER BY created_at DESC, id DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(task_id.to_string())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(task_db_err)?;
+    let Some((receipt_id, SqlxJson(payload))) = row else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"context packet not found"})),
+        ));
+    };
+    let packet: ContextPacket =
+        serde_json::from_value(payload["packet"].clone()).map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(
+                    json!({"error":"stored context packet is invalid","detail":error.to_string()}),
+                ),
+            )
+        })?;
+    let markdown = packet.render_markdown().map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "stored context packet cannot render",
+                "detail": error.to_string()
+            })),
+        )
+    })?;
+    let read_receipt_id: Uuid = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO governance_events
+             (company_id, actor, action, subject_type, subject_id, payload, origin)
+           VALUES ($1, $2, 'context_packet.read', 'task', $3, $4, 'system')
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(actor)
+    .bind(task_id.to_string())
+    .bind(SqlxJson(json!({
+        "schema": "hsm.company_os.context_packet.read.v1",
+        "packet_digest": payload["packet_digest"],
+        "packet_receipt_id": receipt_id,
+        "governance": governance,
+    })))
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(task_db_err)?;
+    tx.commit().await.map_err(task_db_err)?;
+    Ok(Json(json!({
+        "schema":"hsm.company_os.context_packet.read.v1",
+        "packet":packet,
+        "packet_digest":payload["packet_digest"],
+        "markdown":markdown,
+        "packet_receipt_id":receipt_id,
+        "read_receipt_id":read_receipt_id,
+    })))
+}
+
+async fn post_evidence_packet(
+    State(st): State<ConsoleState>,
+    Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(packet): Json<EvidencePacket>,
+) -> Result<Json<Value>, ApiError> {
+    if packet.task_id != task_id {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"packet task_id must match route"})),
+        ));
+    }
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let company_id = task_company_id_tx(&mut tx, task_id).await?;
+    if packet.company_id != company_id {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"packet company_id must match task tenant"})),
+        ));
+    }
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, "", "operator").await?;
+    let digest = packet.digest().map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"invalid evidence packet","detail":error.to_string()})),
+        )
+    })?;
+    let receipt_id = packet
+        .persist_tx(&mut tx, &actor, governance)
+        .await
+        .map_err(|error| match error {
+            PacketPersistenceError::Invalid(error) => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"invalid evidence packet","detail":error.to_string()})),
+            ),
+            PacketPersistenceError::Database(error) => task_db_err(error),
+        })?;
+    tx.commit().await.map_err(task_db_err)?;
+    Ok(Json(json!({
+        "schema":"hsm.company_os.evidence_packet.accepted.v1",
+        "packet":packet,
+        "packet_digest":digest,
+        "receipt_id":receipt_id,
+    })))
 }
 
 fn company_advisory_lock_key(company_id: Uuid) -> i64 {
@@ -507,7 +698,7 @@ async fn finalize_run_snapshot_on_release(
 
 const MAX_STIGMERGIC_NOTES: usize = 100;
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct PostStigmergicNoteBody {
     text: String,
     #[serde(default)]
@@ -538,6 +729,51 @@ async fn post_task_stigmergic_note(
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "operator").await?;
 
+    // Typed evidence classes (hsm-doctrine-evidence-classes-0act): a note that
+    // declares `meta.verification` is validated and stamped before it can
+    // count as evidence; a refusal is receipted, never a silent accept.
+    let mut meta = body.meta;
+    if let Some(meta_val) = meta.as_mut() {
+        if super::task_evidence::meta_declares_verification(meta_val) {
+            let hsmii_home: Option<String> =
+                sqlx::query_scalar("SELECT hsmii_home FROM companies WHERE id = $1")
+                    .bind(company_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(task_db_err)?;
+            let workspace = hsmii_home
+                .as_deref()
+                .map(str::trim)
+                .filter(|home| !home.is_empty())
+                .map(std::path::Path::new);
+            if let Err(refusal) =
+                super::task_evidence::validate_evidence_meta(meta_val, workspace).await
+            {
+                // Receipt via the pool after the tx is gone: a rolled-back tx
+                // would swallow the refusal event (hsm-refusal-receipts-g3ki).
+                let _ = tx.rollback().await;
+                emit_task_event(
+                    pool,
+                    task_id,
+                    company_id,
+                    "evidence_refused",
+                    &actor,
+                    json!({
+                        "schema": "hsm.company_os.evidence_refusal.v1",
+                        "code": refusal.code,
+                        "detail": refusal.detail,
+                        "phase": "note_admission",
+                    }),
+                )
+                .await;
+                return Err((
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({ "error": refusal.detail, "code": refusal.code })),
+                ));
+            }
+        }
+    }
+
     let row =
         sqlx::query_as::<_, (SqlxJson<Value>,)>("SELECT context_notes FROM tasks WHERE id = $1")
             .bind(task_id)
@@ -564,7 +800,7 @@ async fn post_task_stigmergic_note(
     note_obj.insert("at".into(), json!(chrono::Utc::now().to_rfc3339()));
     note_obj.insert("actor".into(), json!(actor));
     note_obj.insert("text".into(), json!(text.clone()));
-    if let Some(m) = body.meta {
+    if let Some(m) = meta {
         note_obj.insert("meta".into(), redact_value(&m));
     }
     arr.push(Value::Object(note_obj));
@@ -625,7 +861,7 @@ fn note_is_harness_overlay(n: &Value) -> bool {
         == Some("harness_overlay")
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct ApplyHarnessOverlayBody {
     text: String,
     #[serde(default)]
@@ -1665,66 +1901,72 @@ async fn list_tasks(
 /// ## Design rule
 /// Keep tasks *narrow but rich*: one clear outcome, fully specified context.  A task that needs
 /// five sub-tasks spawned is healthy.  A task with a vague title and no specification is not.
-struct CreateTaskBody {
-    title: String,
+#[derive(Default)]
+pub(crate) struct CreateTaskBody {
+    pub(crate) title: String,
     #[serde(default)]
-    specification: Option<String>,
+    pub(crate) specification: Option<String>,
     /// Paths relative to company `hsmii_home` workspace (Paperclip-style pointers).
     #[serde(default)]
-    workspace_attachment_paths: Option<Vec<String>>,
+    pub(crate) workspace_attachment_paths: Option<Vec<String>>,
     /// Links to skills, SOPs, tools, packs, or agent templates: strings or `{ "kind", "ref" }`.
     #[serde(default)]
-    capability_refs: Option<Vec<Value>>,
+    pub(crate) capability_refs: Option<Vec<Value>>,
     /// Normalized flat-intake hints. All channels collapse to one TaskEnvelope before bead routing.
     #[serde(default)]
-    source: Option<String>,
+    pub(crate) source: Option<String>,
     #[serde(default)]
-    source_ref: Option<String>,
+    pub(crate) source_ref: Option<String>,
     #[serde(default)]
-    intent: Option<String>,
+    pub(crate) intent: Option<String>,
     #[serde(default)]
-    project_hint: Option<String>,
+    pub(crate) project_hint: Option<String>,
     #[serde(default)]
-    customer_hint: Option<String>,
+    pub(crate) customer_hint: Option<String>,
     #[serde(default)]
-    evidence_refs: Option<Vec<String>>,
+    pub(crate) evidence_refs: Option<Vec<String>>,
     #[serde(default)]
-    dedupe_keys: Option<Vec<String>>,
+    pub(crate) dedupe_keys: Option<Vec<String>>,
     #[serde(default)]
-    tags: Option<Vec<String>>,
+    pub(crate) tags: Option<Vec<String>>,
     #[serde(default)]
-    primary_goal_id: Option<Uuid>,
+    pub(crate) primary_goal_id: Option<Uuid>,
     #[serde(default)]
-    project_id: Option<Uuid>,
+    pub(crate) project_id: Option<Uuid>,
     #[serde(default)]
-    owner_persona: Option<String>,
+    pub(crate) owner_persona: Option<String>,
     /// Identity claim for governance attribution. When a principal token is
     /// presented this must equal the authenticated principal (or "operator").
     /// Distinct from `owner_persona`, which only *assigns* the task and may name
     /// any persona.
     #[serde(default)]
-    actor: Option<String>,
+    pub(crate) actor: Option<String>,
     /// Pre-assign to a specific agent persona slug. Validated against company_agents roster.
     #[serde(default)]
-    checked_out_by: Option<String>,
+    pub(crate) checked_out_by: Option<String>,
     #[serde(default)]
-    parent_task_id: Option<Uuid>,
+    pub(crate) parent_task_id: Option<Uuid>,
     /// Execution provenance injected by Company OS tools. Direct human/API
     /// task creation may omit it; a rule-spawned subagent may not use the
     /// generic create-task path to delegate around the depth fence.
     #[serde(default)]
-    execution_task_id: Option<Uuid>,
+    pub(crate) execution_task_id: Option<Uuid>,
     #[serde(default)]
-    spawned_by_rule_id: Option<Uuid>,
+    pub(crate) spawned_by_rule_id: Option<Uuid>,
     /// Declared dependency: this task cannot start until the referenced task completes.
     #[serde(default)]
-    blocked_by_task_id: Option<Uuid>,
+    pub(crate) blocked_by_task_id: Option<Uuid>,
     /// Optional deadline (ISO 8601). Surfaced in dashboard overdue alerts and SLA tracking.
     #[serde(default)]
-    due_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) due_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Task queue ordering (higher runs first in `ORDER BY priority DESC`). Omitted or reviewer-deferred uses 0.
     #[serde(default)]
-    priority: Option<i32>,
+    pub(crate) priority: Option<i32>,
+}
+
+pub(crate) struct CanonicalTaskCreation {
+    pub(crate) task: TaskRow,
+    pub(crate) flat_intake: Value,
 }
 
 pub(crate) fn workspace_attachment_paths_json(paths: Option<Vec<String>>) -> Value {
@@ -1834,10 +2076,55 @@ async fn create_task_inner(
     company_id: Uuid,
     headers: HeaderMap,
     body: CreateTaskBody,
-) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    // Preserve the public route's early validation and stable idempotency hash;
+    // the deep transactional seam repeats this check because it has non-HTTP callers.
+    let title = redact_text(body.title.trim());
+    if title.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "title required" })),
+        ));
+    }
+    let claimed_actor = body.actor.clone().unwrap_or_default();
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, &claimed_actor, "operator").await?;
+    register_task_idempotency_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        "task_create",
+        &json!({
+            "title": title,
+            "primary_goal_id": body.primary_goal_id,
+            "project_id": body.project_id,
+            "parent_task_id": body.parent_task_id,
+        }),
+    )
+    .await?;
+    let created = create_task_tx(&mut tx, company_id, &actor, &governance, body).await?;
+    tx.commit().await.map_err(task_db_err)?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "task": created.task,
+            "flat_intake": created.flat_intake,
+        })),
+    ))
+}
+
+pub(crate) async fn create_task_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    governance: &Value,
+    body: CreateTaskBody,
+) -> Result<CanonicalTaskCreation, ApiError> {
     let title = redact_text(body.title.trim());
     if title.is_empty() {
         return Err((
@@ -1852,28 +2139,18 @@ async fn create_task_inner(
         )
         .bind(gid)
         .bind(company_id)
-        .fetch_one(pool)
+        .fetch_one(&mut **tx)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
+        .map_err(task_db_err)?;
         if !ok {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "error": "primary_goal_id not in company" })),
             ));
         }
-        let chain = compute_goal_ancestry(pool, company_id, gid)
+        let chain = compute_goal_ancestry_tx(tx, company_id, gid)
             .await
-            .map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": e.to_string() })),
-                )
-            })?;
+            .map_err(task_db_err)?;
         ancestry_json = serde_json::to_value(&chain).unwrap_or(json!([]));
     }
 
@@ -1884,14 +2161,9 @@ async fn create_task_inner(
         )
         .bind(pid)
         .bind(company_id)
-        .fetch_one(pool)
+        .fetch_one(&mut **tx)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
+        .map_err(task_db_err)?;
         if !ok {
             return Err((
                 StatusCode::BAD_REQUEST,
@@ -1901,24 +2173,12 @@ async fn create_task_inner(
         project_uuid = Some(pid);
     }
 
-    let mut tx = pool.begin().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-    // Identity claim is a dedicated field, decoupled from `owner_persona` (a
-    // task assignment, not an identity assertion). This lets an authenticated
-    // principal create a task owned by a different persona.
-    let claimed_actor = body.actor.as_deref().unwrap_or("");
-    let (actor, governance) =
-        task_mutation_guard_tx(&mut tx, company_id, &headers, claimed_actor, "operator").await?;
     // "a task assignment, not an identity assertion" is exactly why this check belongs
     // here: being allowed to create a task says nothing about who may be put on it.
     enforce_assignment_within_subtree_tx(
-        &mut tx,
+        tx,
         company_id,
-        &actor,
+        actor,
         body.owner_persona.as_deref(),
         "owner_persona",
     )
@@ -1929,7 +2189,7 @@ async fn create_task_inner(
         )
         .bind(execution_task_id)
         .bind(company_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(task_db_err)?;
         let Some(spawned_by_rule_id) = spawned_by_rule_id else {
@@ -1948,14 +2208,6 @@ async fn create_task_inner(
             ));
         }
     }
-    register_task_idempotency_tx(
-        &mut tx,
-        company_id,
-        &headers,
-        "task_create",
-        &json!({"title":title,"primary_goal_id":body.primary_goal_id,"project_id":body.project_id,"parent_task_id":body.parent_task_id}),
-    )
-    .await?;
     for (field, reference) in [
         ("parent_task_id", body.parent_task_id),
         ("blocked_by_task_id", body.blocked_by_task_id),
@@ -1966,14 +2218,9 @@ async fn create_task_inner(
             )
             .bind(reference)
             .bind(company_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
-            .map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":e.to_string()})),
-                )
-            })?;
+            .map_err(task_db_err)?;
             if !valid {
                 return Err((
                     StatusCode::BAD_REQUEST,
@@ -1988,14 +2235,9 @@ async fn create_task_inner(
         )
         .bind(rule_id)
         .bind(company_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":e.to_string()})),
-            )
-        })?;
+        .map_err(task_db_err)?;
         if !valid {
             return Err((
                 StatusCode::BAD_REQUEST,
@@ -2003,14 +2245,9 @@ async fn create_task_inner(
             ));
         }
     }
-    let display_n = next_task_display_number_tx(&mut tx, company_id)
+    let display_n = next_task_display_number_tx(tx, company_id)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-        })?;
+        .map_err(task_db_err)?;
     let ws_json = workspace_attachment_paths_json(body.workspace_attachment_paths.clone());
     let flat_intake = flat_intake_artifacts(
         TaskEnvelopeInput {
@@ -2072,7 +2309,7 @@ async fn create_task_inner(
             )
             .bind(company_id)
             .bind(&slug)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .unwrap_or(false);
             if !exists {
@@ -2117,21 +2354,16 @@ async fn create_task_inner(
     .bind(body.due_at)
     .bind(display_n)
     .bind(priority_val)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    .map_err(task_db_err)?;
     // Part of the same transaction as the task insert: if the receipt fails we
     // must roll the task back too, not silently ship a 201 for a task that the
     // aborted transaction will discard at commit.
     task_mutation_receipt_tx(
-        &mut tx,
+        tx,
         company_id,
-        &actor,
+        actor,
         "task_created",
         "task",
         &row.id.to_string(),
@@ -2144,31 +2376,25 @@ async fn create_task_inner(
             "capability_refs": &row.capability_refs.0,
             "flat_intake": flat_intake.clone(),
         }),
-        &governance,
+        governance,
     )
     .await?;
 
-    tx.commit().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
-
-    emit_task_event(
-        pool,
+    super::execution_log::append_tx(
+        tx,
         row.id,
         company_id,
         "created",
-        &actor,
-        json!({ "title": row.title, "owner_persona": row.owner_persona }),
+        actor,
+        json!({ "title": &row.title, "owner_persona": &row.owner_persona }),
     )
-    .await;
+    .await
+    .map_err(task_db_err)?;
 
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({ "task": row, "flat_intake": flat_intake })),
-    ))
+    Ok(CanonicalTaskCreation {
+        task: row,
+        flat_intake,
+    })
 }
 
 #[derive(Deserialize, Default)]
@@ -3754,6 +3980,42 @@ async fn patch_task_state(
     }
     let mut state_changed = true;
     let terminal_transition = matches!(state.as_str(), "done" | "closed");
+    // Close-evidence gate (hsm-doctrine-evidence-classes-0act): a task whose
+    // `step_policy.close_evidence.require` lists evidence classes may not go
+    // terminal until each listed class has a validated note. No policy set
+    // means today's behaviour, unchanged. A malformed policy fails closed.
+    if terminal_transition && !matches!(current_state.as_str(), "done" | "closed") {
+        if let Some(missing) =
+            super::task_evidence::close_evidence_missing_classes(&mut tx, company_id, task_id)
+                .await
+                .map_err(task_db_err)?
+        {
+            let _ = tx.rollback().await;
+            emit_task_event(
+                pool,
+                task_id,
+                company_id,
+                "evidence_refused",
+                &actor,
+                json!({
+                    "schema": "hsm.company_os.evidence_refusal.v1",
+                    "code": "task_close_evidence_missing",
+                    "phase": "terminal_transition",
+                    "missing_classes": missing,
+                    "proposed_state": state,
+                }),
+            )
+            .await;
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "task close requires validated evidence notes for the listed classes",
+                    "code": "task_close_evidence_missing",
+                    "missing_classes": missing,
+                })),
+            ));
+        }
+    }
     // `execution_log::append_tx` allocates its per-task sequence by updating
     // `tasks.next_event_seq`. Once the constrained procedure has made the row
     // terminal, the runtime authority trigger correctly refuses any further

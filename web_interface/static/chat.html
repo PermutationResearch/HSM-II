@@ -4,17 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>HSM-II Chat</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Doto:wght@400;500;600&family=Space+Grotesk:wght@400;500;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
-    <script>
-      (function() {
-        const saved = localStorage.getItem('hsm_theme');
-        const systemPrefersLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
-        const theme = saved || (systemPrefersLight ? 'light' : 'dark');
-        document.documentElement.setAttribute('data-theme', theme);
-      })();
-    </script>
+    <script src="./theme-init.js"></script>
     <style>
         :root {
             --bg: #0f141a;
@@ -44,7 +34,7 @@
         body {
             background: var(--bg);
             color: var(--text);
-            font-family: 'Space Grotesk', system-ui, sans-serif;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
             font-size: 14px;
             height: 100vh;
             display: flex;
@@ -62,7 +52,7 @@
             font-size: 16px;
             color: var(--accent);
             font-weight: 600;
-            font-family: 'Doto', 'Space Grotesk', system-ui, sans-serif;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
         }
         #header .status {
             font-size: 12px;
@@ -225,7 +215,7 @@
             border-radius: 6px;
             padding: 6px 10px;
             font-size: 11px;
-            font-family: 'Space Mono', ui-monospace, monospace;
+            font-family: ui-monospace, 'SF Mono', Menlo, Monaco, Consolas, monospace;
             text-transform: uppercase;
             letter-spacing: 0.08em;
             cursor: pointer;
@@ -296,7 +286,7 @@
         <div class="modal-content">
             <h2>Enter API Key</h2>
             <input type="password" id="api-key-input" placeholder="hsk_...">
-            <button onclick="authenticate()">Connect</button>
+            <button id="authenticate-btn" type="button">Connect</button>
         </div>
     </div>
 
@@ -314,7 +304,7 @@
             <div id="conversations">
                 <div class="conversation active">New Conversation</div>
             </div>
-            <button id="new-chat-btn" onclick="newConversation()">+ New Chat</button>
+            <button id="new-chat-btn" type="button">+ New Chat</button>
         </div>
         
         <div id="chat-area">
@@ -323,84 +313,12 @@
             <div id="input-area">
                 <div id="input-container">
                     <textarea id="message-input" placeholder="Type a message..." rows="1"></textarea>
-                    <button id="send-btn" onclick="sendMessage()">Send</button>
+                    <button id="send-btn" type="button">Send</button>
                 </div>
             </div>
         </div>
     </div>
 
-    <script>
-        const API_BASE = window.location.origin;
-        let jwtToken = localStorage.getItem('hsm_jwt');
-        const THEME_KEY = 'hsm_theme';
-
-        function resolveTheme() {
-            const saved = localStorage.getItem(THEME_KEY);
-            if (saved === 'dark' || saved === 'light') return saved;
-            const systemPrefersLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
-            return systemPrefersLight ? 'light' : 'dark';
-        }
-
-        function applyTheme(theme) {
-            document.documentElement.setAttribute('data-theme', theme);
-            localStorage.setItem(THEME_KEY, theme);
-            const btn = document.getElementById('theme-toggle');
-            if (btn) btn.textContent = theme === 'light' ? '[ MODE: LIGHT ]' : '[ MODE: DARK ]';
-        }
-
-        applyTheme(resolveTheme());
-        const themeBtn = document.getElementById('theme-toggle');
-        if (themeBtn) {
-            themeBtn.addEventListener('click', function() {
-                const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
-                applyTheme(next);
-            });
-        }
-        
-        if (jwtToken) {
-            document.getElementById('api-key-modal').classList.add('hidden');
-            document.getElementById('connection-status').textContent = 'Connected';
-            document.getElementById('connection-status').className = 'status connected';
-        }
-
-        async function authenticate() {
-            const key = document.getElementById('api-key-input').value.trim();
-            if (!key) return;
-            
-            // In real implementation, this would call the auth endpoint
-            localStorage.setItem('hsm_jwt', 'demo_token');
-            location.reload();
-        }
-
-        async function sendMessage() {
-            const input = document.getElementById('message-input');
-            const text = input.value.trim();
-            if (!text) return;
-            
-            input.value = '';
-            addMessage('user', text);
-            
-            // Demo response - in real app, call API
-            setTimeout(() => {
-                addMessage('assistant', 'This is a demo response. Connect the backend to enable real AI responses.');
-            }, 500);
-        }
-
-        function addMessage(role, content) {
-            const messages = document.getElementById('messages');
-            const div = document.createElement('div');
-            div.className = `message ${role}`;
-            div.innerHTML = `
-                <div class="avatar">${role === 'user' ? 'You' : 'AI'}</div>
-                <div class="bubble">${content}</div>
-            `;
-            messages.appendChild(div);
-            messages.scrollTop = messages.scrollHeight;
-        }
-
-        function newConversation() {
-            document.getElementById('messages').innerHTML = '';
-        }
-    </script>
+    <script defer src="./chat.js"></script>
 </body>
 </html>

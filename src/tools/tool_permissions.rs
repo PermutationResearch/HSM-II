@@ -162,6 +162,10 @@ mod tests {
             denied.disposition,
             hsm_agent_tools::ToolPolicyDisposition::Deny
         );
-        assert_eq!(denied.evidence[0].reason_code, "blocked_prefix");
+        // `decision` composes [allowlist, prefix] in that fixed order, so with no
+        // allowlist configured the deny evidence is the second entry. Pin both
+        // so the ordering this test is named for is asserted, not assumed.
+        assert_eq!(denied.evidence[0].reason_code, "allowlist_not_configured");
+        assert_eq!(denied.evidence[1].reason_code, "blocked_prefix");
     }
 }

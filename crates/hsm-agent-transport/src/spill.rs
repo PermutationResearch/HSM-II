@@ -23,6 +23,13 @@ pub trait SpillStore: Send + Sync {
     ) -> Result<(), String>;
 }
 
+/// Optional read interface for stores that support addressable recall. A
+/// store may remain write-only when policy forbids model-visible retrieval.
+#[async_trait::async_trait]
+pub trait RecallStore: SpillStore {
+    async fn get(&self, locator: &str) -> Result<Option<String>, String>;
+}
+
 /// Deterministic in-memory store for focused contract tests.
 #[derive(Default)]
 pub struct MemorySpillStore {
@@ -64,6 +71,13 @@ impl SpillStore for MemorySpillStore {
             .map_err(|_| "spill memory store lock poisoned".to_owned())?;
         values.insert(locator.to_owned(), content.to_owned());
         Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl RecallStore for MemorySpillStore {
+    async fn get(&self, locator: &str) -> Result<Option<String>, String> {
+        Ok(MemorySpillStore::get(self, locator))
     }
 }
 
@@ -150,6 +164,51 @@ pub async fn spill_tool_result(
     })
 }
 
+/// Retrieves one previously spilled result only when the opaque locator is in
+/// the caller's session namespace and the complete content still matches the
+/// checkpointed digest.
+pub async fn recall_tool_result(
+    store: Arc<dyn RecallStore>,
+    session_id: &str,
+    locator: &str,
+    expected_digest: &str,
+) -> Result<String, RecallError> {
+    if session_id.trim().is_empty() || locator.trim().is_empty() {
+        return Err(RecallError::InvalidIdentity);
+    }
+    let expected_prefix = format!("hsm-spill://{}/", encode_segment(session_id));
+    if !locator.starts_with(&expected_prefix) {
+        return Err(RecallError::OutOfScope);
+    }
+    let content = store
+        .get(locator)
+        .await
+        .map_err(RecallError::Store)?
+        .ok_or(RecallError::NotFound)?;
+    let actual_digest = digest(&content);
+    if actual_digest != expected_digest {
+        return Err(RecallError::DigestMismatch {
+            expected: expected_digest.to_owned(),
+            actual: actual_digest,
+        });
+    }
+    Ok(content)
+}
+
+#[derive(Clone, Debug, thiserror::Error, Eq, PartialEq)]
+pub enum RecallError {
+    #[error("recall session and locator identity must be non-empty")]
+    InvalidIdentity,
+    #[error("spill locator is outside the active session scope")]
+    OutOfScope,
+    #[error("spilled result was not found")]
+    NotFound,
+    #[error("spilled result digest mismatch: expected {expected}, actual {actual}")]
+    DigestMismatch { expected: String, actual: String },
+    #[error("governed recall store refused the read: {0}")]
+    Store(String),
+}
+
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum SpillError {
     #[error("spill session and call identity must be non-empty")]
@@ -231,5 +290,39 @@ mod tests {
         assert!(std::str::from_utf8(result.preview.as_bytes()).is_ok());
         assert!(result.preview.starts_with('α'));
         assert!(result.preview.ends_with('θ'));
+    }
+
+    #[tokio::test]
+    async fn spilled_results_are_recalled_by_scoped_locator_and_verified_digest() {
+        let store = Arc::new(MemorySpillStore::default());
+        let spilled = spill_tool_result(
+            store.clone(),
+            "session-recall",
+            2,
+            "call-recall",
+            "complete private output",
+            4,
+        )
+        .await
+        .unwrap();
+        let recalled = recall_tool_result(
+            store.clone(),
+            "session-recall",
+            &spilled.locator,
+            &spilled.content_digest,
+        )
+        .await
+        .expect("recall succeeds");
+        assert_eq!(recalled, "complete private output");
+
+        let error = recall_tool_result(
+            store,
+            "different-session",
+            &spilled.locator,
+            &spilled.content_digest,
+        )
+        .await
+        .expect_err("cross-session recall is refused");
+        assert!(matches!(error, RecallError::OutOfScope));
     }
 }

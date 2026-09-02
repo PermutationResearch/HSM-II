@@ -179,6 +179,70 @@ Promotion flow:
 
 The safety invariant from `docs/EVAL_AND_META_HARNESS.md` still applies: eval-side winners do not change live runtime behavior until an explicit integration maps them into runtime prompt policy, skill dispatch, memory policy, or guarded Company OS configuration.
 
+## Fixed-budget runtime release matrix
+
+Runtime releases additionally use `schemas/eval_release_matrix.v1.json` and the
+deterministic validator `scripts/meta-harness/eval_release_gate.py`. This is a
+different aggregation level from a company eval pack: the pack defines tasks
+and outcome scoring, while the release matrix proves that one candidate was
+run under the same bounded contract in all 18 required cells:
+
+```text
+(empty | deferred | full tool surface)
+  x (hosted | local | mid_tier model)
+  x (1 | 5 compaction rounds)
+```
+
+Each cell requires at least five samples. Matrix samples contain only a sample
+identity and a relative, byte-SHA-256-bound result-artifact reference; inline
+success, usage, latency, or cost claims are rejected. Each result satisfies
+`schemas/eval_sample_result.v1.json`, binds itself to the matrix cell and matrix
+provenance, and records start/completion times plus provider-attempt, tool-call,
+usage, and ordered compaction events. Its cost evidence is a second
+sample-bound, byte-SHA-256-bound artifact satisfying
+`schemas/eval_cost_evidence.v1.json`.
+
+The gate reads every referenced artifact from inside its matrix bundle, refuses
+symlinks and digest mismatches, and independently derives success, provider and
+tool counts, token usage, latency, and USD cost. It also hashes the exact matrix
+file bytes when binding candidate to baseline and when reporting the candidate
+artifact digest. It fails on missing or duplicate cells, insufficient samples,
+context/provenance mismatches, budget drift or overruns, missing or tampered
+cost evidence, absolute threshold failures, and success/cost/p95-latency
+regressions against the exact digest-bound baseline.
+
+Run the pure validator with:
+
+```bash
+python3 scripts/meta-harness/eval_release_gate.py \
+  --candidate runs/eval-release/candidate/matrix.json \
+  --baseline runs/eval-release/baseline/matrix.json \
+  --json
+```
+
+Exit `0` means the artifact passes; exit `1` means it is a validly evaluated
+release refusal with reason-coded findings; exit `2` means the inputs could not
+be read. A passing local exit is evidence, not activation authority. For a
+governed release, invoke this command through the existing validator runner and
+publish its report using `validation_broker::ValidationRequestIdentity` with:
+
+- `validation_kind = "eval_release_matrix"`;
+- the exact argv, environment/toolchain/policy fingerprints, and validator
+  version;
+- `artifact_schema = "hsm.eval_release_matrix.v1"`;
+- `artifact_hash` equal to the candidate artifact SHA-256.
+
+That preserves Company OS claim ownership, proof reuse, receipts, separate
+verification, rollback, and promotion gates. The CLI deliberately does not
+write the ledger and never changes live runtime policy.
+
+The canonical `scripts/company-os-market-readiness.sh` command invokes this
+gate and fails closed when either artifact is absent. Set
+`HSM_EVAL_RELEASE_CANDIDATE` and `HSM_EVAL_RELEASE_BASELINE` to the two artifact
+paths. This is intentionally a shipping blocker: an unavailable hosted model,
+local model, cost source, or compaction cell is missing evidence, not a skipped
+pass.
+
 ## Failure taxonomy
 
 Every failed or weak turn should be tagged so the result is actionable:

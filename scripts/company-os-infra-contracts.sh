@@ -14,6 +14,7 @@ grep -q 'path = "/api/company/health"' deploy/company-os/fly.toml \
   || fail "Fly readiness must use the Postgres-aware Company OS health endpoint"
 
 compose_model="$({
+  COMPANY_OS_IMAGE=ghcr.io/permutationresearch/company-os@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
   COMPANY_OS_SUPERUSER_PASSWORD=contract-superuser \
   COMPANY_OS_MIGRATION_PASSWORD=contract-migration \
   COMPANY_OS_RUNTIME_PASSWORD=contract-runtime \
@@ -70,6 +71,7 @@ compose_errors="$({
   '
 })" || fail "canonical Compose health/dependency model is invalid: $compose_errors"
 
+COMPANY_OS_IMAGE=ghcr.io/permutationresearch/company-os@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
 COMPANY_OS_SUPERUSER_PASSWORD=contract-superuser \
 COMPANY_OS_MIGRATION_PASSWORD=contract-migration \
 COMPANY_OS_RUNTIME_PASSWORD=contract-runtime \
@@ -160,6 +162,12 @@ grep -Fq 'exec bash "$ROOT/scripts/company-os-agentchat.sh" "$@"' scripts/agentc
 
 grep -q '/api/company/health' scripts/company-os-agentchat.sh \
   || fail "friendly launcher must check Company OS API health"
+
+grep -q 'start_hsm_console_until_ready' scripts/company-os-up.sh \
+  || fail "Company OS startup must retry hsm_console until the API is ready"
+
+grep -q 'HSM_CONSOLE_STARTUP_RETRIES' scripts/company-os-up.sh \
+  || fail "Company OS startup retry count must be configurable"
 
 grep -q '/api/agent-chat-runtime' scripts/company-os-agentchat.sh \
   || fail "friendly launcher must check AgentChat runtime health"

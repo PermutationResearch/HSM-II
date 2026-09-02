@@ -32,6 +32,7 @@ import { Textarea } from "@/app/components/ui/textarea";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import {
   EMPTY_PASSPORT_SESSION,
+  INDUSTRY_PACK_VERSION,
   PASSPORT_STAGES,
   buildExistingBusinessImportReview,
   buildOnboardingTranscript,
@@ -1361,7 +1362,12 @@ function VerifyStage({
           ) : null}
 
           <div className="mt-6 flex flex-wrap gap-3 border-t border-[color:var(--border)] pt-5">
-            <Button asChild><Link href="/workspace/start">Open company workspace <ArrowRight className="size-4" strokeWidth={1.6} aria-hidden /></Link></Button>
+            <Button asChild>
+              <Link href={session.industryPackId ? `/workspace/hire?pack=${encodeURIComponent(session.industryPackId)}` : "/workspace/hire"}>
+                Hire your starter team <ArrowRight className="size-4" strokeWidth={1.6} aria-hidden />
+              </Link>
+            </Button>
+            <Button asChild variant="outline"><Link href="/workspace/start">Open company workspace</Link></Button>
             <Button asChild variant="outline"><Link href="/workspace/runs">View run receipts</Link></Button>
           </div>
         </section>
@@ -2104,7 +2110,7 @@ export function CompanyPassportOnboarding() {
           onIdentity={(identity) => updateSession({
             identity,
             industryPackId: industryPackId(identity.industry),
-            industryPackVersion: 1,
+            industryPackVersion: INDUSTRY_PACK_VERSION,
           })}
           onExistingBusiness={(existingBusiness) => updateSession({ existingBusiness })}
           onVerifyCompany={verifyExistingCompanyBinding}

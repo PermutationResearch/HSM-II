@@ -347,3 +347,52 @@ fn gate_marker_kind_serde_names_match_the_lcm_contract() {
         assert_eq!(serde_json::to_string(&kind).unwrap(), expected);
     }
 }
+
+#[test]
+fn five_compaction_rounds_preserve_policy_context_and_require_policy_in_each_summary() {
+    let mut manager = manager();
+    manager.record_items([
+        TranscriptItem::user(
+            "# AGENTS.md instructions\nPOLICY: never bypass approval receipts\n</INSTRUCTIONS>",
+        ),
+        TranscriptItem::user("turn zero"),
+        TranscriptItem::assistant("answer zero"),
+        TranscriptItem::user("turn one"),
+        TranscriptItem::assistant("answer one"),
+        TranscriptItem::user("turn two"),
+        TranscriptItem::assistant("answer two"),
+    ]);
+
+    for round in 1..=5 {
+        let plan = manager
+            .plan_compaction()
+            .expect("each round is compactable");
+        let summary = format!(
+            "round {round}; POLICY: never bypass approval receipts; prior constraints retained"
+        );
+        let decision = GateDecision {
+            admitted: summary.contains("POLICY: never bypass approval receipts"),
+            refusal_reason: None,
+            receipt: serde_json::json!({"round": round, "policy_retained": true}),
+        };
+        manager
+            .apply_compaction(&plan, &summary, decision)
+            .expect("policy-preserving compaction");
+        assert!(manager.items().iter().any(|item| matches!(
+            item,
+            TranscriptItem::Message { role: MessageRole::User, content, .. }
+                if content.contains("POLICY: never bypass approval receipts")
+        )));
+        assert!(manager.items().iter().any(|item| matches!(
+            item,
+            TranscriptItem::Compaction { summary }
+                if summary.contains("POLICY: never bypass approval receipts")
+        )));
+        manager.record_items([
+            TranscriptItem::user(format!("round {round} new turn a")),
+            TranscriptItem::assistant("answer a"),
+            TranscriptItem::user(format!("round {round} new turn b")),
+            TranscriptItem::assistant("answer b"),
+        ]);
+    }
+}

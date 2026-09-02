@@ -9,6 +9,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
+import { resolveCompanyPrincipalSession } from "@/app/lib/human-session";
 import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
 import { asObject } from "@/app/lib/runtime-contract";
 import { rateLimitFromRequest, strictSecurityEnabled } from "@/app/lib/strict-security";
@@ -17,9 +18,6 @@ import {
   AGENT_CHAT_MAX_REQUEST_BYTES,
   parseAgentChatTurnRequest,
 } from "@/app/lib/agent-chat-turn-request";
-
-const PRINCIPAL_COOKIE = "hsm_principal_token";
-const PRINCIPAL_COMPANY_COOKIE = "hsm_principal_company_id";
 
 /** Allow long worker turns (skill dispatch + execute-worker telemetry). */
 export const maxDuration = 360;
@@ -82,9 +80,10 @@ async function handlePost(req: NextRequest): Promise<NextResponse> {
 
 export async function POST(req: NextRequest): Promise<Response> {
   if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
+  const session = await resolveCompanyPrincipalSession(req);
   return withCompanyOsPrincipal(
-    req.cookies.get(PRINCIPAL_COOKIE)?.value,
+    session?.token,
     () => handlePost(req),
-    req.cookies.get(PRINCIPAL_COMPANY_COOKIE)?.value,
+    session?.companyId,
   );
 }

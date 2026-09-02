@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsmii.local/schemas/eval_release_matrix.v1.json",
+  "title": "HSM-II fixed-budget eval release matrix",
+  "description": "Attributable benchmark evidence for empty, deferred, and full tool surfaces across hosted, local, and mid-tier models after one and five compaction rounds.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "candidate_id",
+    "generated_at",
+    "provenance",
+    "matrix",
+    "fixed_budget",
+    "thresholds",
+    "baseline_artifact_sha256",
+    "cells"
+  ],
+  "properties": {
+    "schema_version": { "const": "hsm.eval_release_matrix.v1" },
+    "candidate_id": { "type": "string", "minLength": 1 },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "provenance": { "$ref": "#/$defs/provenance" },
+    "matrix": { "$ref": "#/$defs/matrix" },
+    "fixed_budget": { "$ref": "#/$defs/budget" },
+    "thresholds": { "$ref": "#/$defs/thresholds" },
+    "baseline_artifact_sha256": { "$ref": "#/$defs/sha256" },
+    "cells": {
+      "type": "array",
+      "minItems": 18,
+      "maxItems": 18,
+      "items": { "$ref": "#/$defs/cell" }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["git_commit", "harness_digest", "task_pack_digest", "runner_version"],
+      "properties": {
+        "git_commit": { "type": "string", "pattern": "^[a-f0-9]{40,64}$" },
+        "harness_digest": { "$ref": "#/$defs/sha256" },
+        "task_pack_digest": { "$ref": "#/$defs/sha256" },
+        "runner_version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "matrix": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["surfaces", "model_tiers", "compaction_rounds", "min_samples_per_cell"],
+      "properties": {
+        "surfaces": {
+          "type": "array",
+          "prefixItems": [
+            { "const": "empty" },
+            { "const": "deferred" },
+            { "const": "full" }
+          ],
+          "items": false
+        },
+        "model_tiers": {
+          "type": "array",
+          "prefixItems": [
+            { "const": "hosted" },
+            { "const": "local" },
+            { "const": "mid_tier" }
+          ],
+          "items": false
+        },
+        "compaction_rounds": {
+          "type": "array",
+          "prefixItems": [{ "const": 1 }, { "const": 5 }],
+          "items": false
+        },
+        "min_samples_per_cell": { "type": "integer", "minimum": 5 }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_provider_attempts",
+        "max_tool_calls",
+        "max_input_tokens",
+        "max_output_tokens",
+        "max_spend_usd",
+        "max_wall_time_ms"
+      ],
+      "properties": {
+        "max_provider_attempts": { "type": "integer", "minimum": 1 },
+        "max_tool_calls": { "type": "integer", "minimum": 1 },
+        "max_input_tokens": { "type": "integer", "minimum": 1 },
+        "max_output_tokens": { "type": "integer", "minimum": 1 },
+        "max_spend_usd": { "type": "number", "minimum": 0 },
+        "max_wall_time_ms": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "min_success_rate",
+        "max_p95_latency_ms",
+        "max_mean_cost_usd",
+        "max_success_rate_drop",
+        "max_p95_latency_regression_ratio",
+        "max_mean_cost_regression_ratio"
+      ],
+      "properties": {
+        "min_success_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "max_p95_latency_ms": { "type": "number", "exclusiveMinimum": 0 },
+        "max_mean_cost_usd": { "type": "number", "exclusiveMinimum": 0 },
+        "max_success_rate_drop": { "type": "number", "minimum": 0, "maximum": 1 },
+        "max_p95_latency_regression_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "max_mean_cost_regression_ratio": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "artifact_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "sample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sample_id", "result_artifact"],
+      "properties": {
+        "sample_id": { "type": "string", "minLength": 1 },
+        "result_artifact": { "$ref": "#/$defs/artifact_ref" }
+      }
+    },
+    "cell": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "surface",
+        "model_tier",
+        "compaction_rounds",
+        "provider",
+        "model",
+        "model_config_digest",
+        "samples"
+      ],
+      "properties": {
+        "surface": { "enum": ["empty", "deferred", "full"] },
+        "model_tier": { "enum": ["hosted", "local", "mid_tier"] },
+        "compaction_rounds": { "enum": [1, 5] },
+        "provider": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "model_config_digest": { "$ref": "#/$defs/sha256" },
+        "samples": { "type": "array", "minItems": 5, "items": { "$ref": "#/$defs/sample" } }
+      }
+    }
+  }
+}

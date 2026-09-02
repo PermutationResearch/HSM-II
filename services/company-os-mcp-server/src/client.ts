@@ -938,10 +938,13 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
           backend?: string;
           worker_lane?: string;
           resume_if_stale?: boolean;
+          idempotency_key: string;
         },
     ) => {
       requireConfirmation(client, "executing a governed Company OS task", params);
       const companyId = client.requireCompanyId(params.company_id);
+      const idempotencyKey = params.idempotency_key.trim();
+      if (!idempotencyKey) throw new Error("idempotency_key is required for task execution");
       return client.post(
         `/api/company/tasks/${encode(params.task_id)}/execute-worker`,
         {
@@ -953,7 +956,10 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
           worker_lane: params.worker_lane,
           resume_if_stale: params.resume_if_stale ?? false,
         },
-        { principalCompanyId: companyId },
+        {
+          principalCompanyId: companyId,
+          headers: { "Idempotency-Key": idempotencyKey },
+        },
       );
     },
 

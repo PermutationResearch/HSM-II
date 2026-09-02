@@ -997,8 +997,12 @@ mod tests {
     };
 
     async fn migrate_reviewed_snapshot(pool: &PgPool) {
+        // A reviewed-snapshot lane can point these tests at a committed migration
+        // tree via `HSM_COMMITTED_MIGRATIONS_DIR`. Unset, the crate's own
+        // `migrations/` is the reviewed set, so the suite runs unattended like
+        // every other `#[sqlx::test(migrations = "./migrations")]` case here.
         let migrations = std::env::var("HSM_COMMITTED_MIGRATIONS_DIR")
-            .expect("HSM_COMMITTED_MIGRATIONS_DIR must name a reviewed migration snapshot");
+            .unwrap_or_else(|_| format!("{}/migrations", env!("CARGO_MANIFEST_DIR")));
         sqlx::migrate::Migrator::new(std::path::Path::new(&migrations))
             .await
             .unwrap()
@@ -1510,7 +1514,10 @@ mod tests {
         )
         .await
         .expect_err("terminal task authority must deny a new effect");
-        assert!(matches!(error, ExtensionEffectError::Refused(_)));
+        assert!(
+            matches!(error, ExtensionEffectError::Refused(_)),
+            "terminal task must be refused, got: {error:?}"
+        );
         let operation_count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM company_extension_effect_operations WHERE company_id=$1",
         )

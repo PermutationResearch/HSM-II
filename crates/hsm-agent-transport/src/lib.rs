@@ -47,11 +47,11 @@ pub use tower;
 
 pub use attempt::{
     BoundaryOutcome, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
-    TransportError,
+    ReasoningItem, TraceContext, TransportError,
 };
 pub use executor::{
-    DeferredCompactionLane, DurableTurnCursor, EventDetail, ProviderTurnExecutor, ToolAdmission,
-    ToolExecutionJournal,
+    DeferredCompactionLane, DurableTurnCursor, EventDetail, OverheadMeasurement,
+    ProviderResumeState, ProviderTurnExecutor, ToolAdmission, ToolExecutionJournal,
 };
 pub use model::Model;
 pub use replay::{
@@ -61,6 +61,7 @@ pub use replay::{
 pub use retry::{ProviderRetryPolicy, RecoveryCapability};
 pub use route::{ProviderRouteError, ProviderRoutePolicy, ProviderRouter, ReversionPolicy};
 pub use spill::{
-    spill_tool_result, MemorySpillStore, SpillError, SpillScope, SpillStore, SpilledToolResult,
+    recall_tool_result, spill_tool_result, MemorySpillStore, RecallError, RecallStore, SpillError,
+    SpillScope, SpillStore, SpilledToolResult,
 };
 pub use tool_loop::{ToolLoopError, ToolLoopGuard, ToolLoopPolicy, ToolLoopToken};

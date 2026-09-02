@@ -190,6 +190,16 @@ struct GatewayInboundBody {
     external_message_id: String,
     sender_ref: String,
     text: String,
+    /// Connected email connector selected by the provider/plugin. Company OS
+    /// uses it to resolve the managed worker and never accepts provider
+    /// credentials in this envelope.
+    #[serde(default)]
+    connector_key: Option<String>,
+    /// Optional routing hint for a registered Company OS worker. It is only
+    /// applied when creating a new gateway task; task-scope admission remains
+    /// authoritative.
+    #[serde(default)]
+    owner_persona: Option<String>,
     #[serde(default)]
     subject: Option<String>,
     #[serde(default)]
@@ -228,6 +238,12 @@ async fn post_inbound(
     let message_external_id = redact_secret_text(&body.external_message_id)
         .trim()
         .to_string();
+    let mut owner_persona = body
+        .owner_persona
+        .as_deref()
+        .map(redact_secret_text)
+        .map(|value| value.trim().chars().take(256).collect::<String>())
+        .filter(|value| !value.is_empty());
     if thread_external_id.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -251,6 +267,41 @@ async fn post_inbound(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
+
+    let email_management = if platform == GatewayPlatform::Email {
+        let management = super::email_control_plane::resolve_for_gateway(
+            &mut tx,
+            company_id,
+            body.connector_key.as_deref(),
+        )
+        .await
+        .map_err(gateway_db_error)?;
+        if let Some(ref management) = management {
+            if !management.inbound_enabled {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "Company OS email inbound management is disabled for this connector",
+                        "connector_key": management.connector_key,
+                    })),
+                ));
+            }
+            if owner_persona.is_none() {
+                owner_persona = management.worker_persona.clone();
+            }
+        } else if body.connector_key.is_some() {
+            return Err((
+                StatusCode::FAILED_DEPENDENCY,
+                Json(json!({
+                    "error": "email connector is not connected in Company OS",
+                    "connector_key": body.connector_key,
+                })),
+            ));
+        }
+        management
+    } else {
+        None
+    };
 
     // Serialize both duplicate deliveries and first messages racing to create
     // the same external thread before consulting either unique key.
@@ -329,7 +380,7 @@ async fn post_inbound(
                    blocked_by_task_id, due_at, display_number, priority
                ) VALUES (
                    $1,NULL,NULL,'[]'::jsonb,$2,$3,'[]'::jsonb,'[]'::jsonb,
-                   NULL,NULL,NULL,NULL,NULL,NULL,$4,0
+                   $4,NULL,NULL,NULL,NULL,NULL,$5,0
                ) RETURNING id"#,
         )
         .bind(company_id)
@@ -339,6 +390,7 @@ async fn post_inbound(
             platform.display_name(),
             text
         ))
+        .bind(&owner_persona)
         .bind(display_number)
         .fetch_one(&mut *tx)
         .await
@@ -364,12 +416,20 @@ async fn post_inbound(
     let payload = json!({
         "schema": GATEWAY_CONTRACT_VERSION,
         "sender_ref": redact_secret_text(&body.sender_ref),
+        "owner_persona": owner_persona,
         "text": text,
         "metadata": redact_value(&body.metadata),
         "artifact_refs": body.artifact_refs,
         "external_workspace_id": workspace_id,
         "external_thread_id": thread_external_id,
         "external_message_id": message_external_id,
+        "connector_key": body.connector_key,
+        "email_management": email_management.as_ref().map(|management| json!({
+            "connector_key": management.connector_key,
+            "provider_key": management.provider_key,
+            "worker_backend": management.worker_backend,
+            "worker_cli": management.worker_cli,
+        })),
     });
     sqlx::query(
         r#"INSERT INTO company_gateway_events (
@@ -395,6 +455,38 @@ async fn post_inbound(
     .execute(&mut *tx)
     .await
     .map_err(gateway_db_error)?;
+
+    // Email ingress is projected into the existing operator queue as well as
+    // the canonical gateway/task trail. The metadata link keeps both views
+    // correlated without creating a second task ledger.
+    if let Some(ref management) = email_management {
+        sqlx::query(
+            r#"INSERT INTO company_email_operator_queue
+                  (company_id, connector_key, mailbox, thread_id, message_id,
+                   from_address, subject, body_text, metadata, status)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,'pending_draft')"#,
+        )
+        .bind(company_id)
+        .bind(&management.connector_key)
+        .bind(&workspace_id)
+        .bind(&thread_external_id)
+        .bind(&message_external_id)
+        .bind(redact_secret_text(&body.sender_ref))
+        .bind(body.subject.as_deref().unwrap_or("Email message"))
+        .bind(&text)
+        .bind(SqlxJson(json!({
+            "gateway_event_id": event_id,
+            "gateway_thread_id": thread_id,
+            "task_id": task_id,
+            "provider_key": management.provider_key,
+            "worker_backend": management.worker_backend,
+            "worker_cli": management.worker_cli,
+            "managed_by": "company_os",
+        })))
+        .execute(&mut *tx)
+        .await
+        .map_err(gateway_db_error)?;
+    }
     sqlx::query(
         r#"INSERT INTO governance_events
              (id,company_id,actor,action,subject_type,subject_id,payload,severity,origin)
@@ -419,6 +511,11 @@ async fn post_inbound(
             "task_id": task_id,
             "receipt_id": receipt_id,
             "idempotency_key": idempotency_key,
+            "email_management": email_management.as_ref().map(|management| json!({
+                "connector_key": management.connector_key,
+                "worker_backend": management.worker_backend,
+                "worker_cli": management.worker_cli,
+            })),
         })),
     ))
 }
@@ -432,6 +529,8 @@ struct QueueOutboundBody {
     idempotency_key: String,
     task_id: Uuid,
     text: String,
+    #[serde(default)]
+    connector_key: Option<String>,
     #[serde(default)]
     artifact_refs: Vec<String>,
 }
@@ -471,17 +570,54 @@ async fn post_outbound(
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await?;
-    let connector: Option<(Uuid, SqlxJson<Value>)> = sqlx::query_as(
-        r#"SELECT id, policy FROM company_connectors
-           WHERE company_id=$1 AND provider_key=$2
-             AND status IN ('configured','connected','active')
-           ORDER BY updated_at DESC LIMIT 1"#,
-    )
-    .bind(company_id)
-    .bind(platform.as_str())
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(gateway_db_error)?;
+    let connector: Option<(Uuid, SqlxJson<Value>)> = if platform == GatewayPlatform::Email {
+        let management = super::email_control_plane::resolve_for_gateway(
+            &mut tx,
+            company_id,
+            body.connector_key.as_deref(),
+        )
+        .await
+        .map_err(gateway_db_error)?;
+        let Some(management) = management else {
+            return Err((
+                StatusCode::FAILED_DEPENDENCY,
+                Json(json!({
+                    "error": "email connector is not connected in Company OS",
+                    "connector_key": body.connector_key,
+                })),
+            ));
+        };
+        if !management.outbound_enabled {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "Company OS email outbound is disabled by connector policy",
+                    "required_policy": {"outbound_enabled": true},
+                    "connector_key": management.connector_key,
+                })),
+            ));
+        }
+        Some((
+            management.connector_id,
+            SqlxJson(json!({
+                "inbound_enabled": management.inbound_enabled,
+                "outbound_enabled": management.outbound_enabled,
+                "send_requires_approval": true,
+            })),
+        ))
+    } else {
+        sqlx::query_as(
+            r#"SELECT id, policy FROM company_connectors
+               WHERE company_id=$1 AND provider_key=$2
+                 AND status IN ('configured','connected','active')
+               ORDER BY updated_at DESC LIMIT 1"#,
+        )
+        .bind(company_id)
+        .bind(platform.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(gateway_db_error)?
+    };
     let Some((connector_id, policy)) = connector else {
         return Err((
             StatusCode::FAILED_DEPENDENCY,
@@ -1170,6 +1306,8 @@ mod tests {
             external_message_id: "Ev-fixture".to_string(),
             sender_ref: "U-fixture".to_string(),
             text: "Create a governed task".to_string(),
+            connector_key: None,
+            owner_persona: None,
             subject: Some("Slack fixture".to_string()),
             metadata: json!({ "signed_fixture": true }),
             artifact_refs: vec![],
@@ -1199,6 +1337,8 @@ mod tests {
                 external_message_id: "Ev-fixture".to_string(),
                 sender_ref: "U-fixture".to_string(),
                 text: "duplicate delivery".to_string(),
+                connector_key: None,
+                owner_persona: None,
                 subject: None,
                 metadata: json!({}),
                 artifact_refs: vec![],
@@ -1222,6 +1362,7 @@ mod tests {
                 idempotency_key: "reply-1".to_string(),
                 task_id,
                 text: "Governed reply".to_string(),
+                connector_key: None,
                 artifact_refs: vec![],
             }),
         )

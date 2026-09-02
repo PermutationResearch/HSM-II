@@ -8,7 +8,7 @@ use std::{
 
 use hsm_agent_transport::{
     tower::Service, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
-    TransportError,
+    ReasoningItem, TransportError,
 };
 use serde_json::json;
 
@@ -114,6 +114,18 @@ impl HttpCodec for OpenAiCodec {
                 .to_owned(),
             tool_calls: parse_tool_calls(&parsed)?,
             total_tokens: parsed["usage"]["total_tokens"].as_u64(),
+            reasoning: parsed["choices"][0]["message"]["reasoning_content"]
+                .as_str()
+                .filter(|content| !content.is_empty())
+                .map(|content| {
+                    vec![ReasoningItem {
+                        provider: "openai-compatible".into(),
+                        kind: "reasoning_content".into(),
+                        content: content.to_owned(),
+                        signature: None,
+                    }]
+                })
+                .unwrap_or_default(),
         })
     }
 
@@ -138,6 +150,17 @@ impl HttpCodec for OpenAiCodec {
         if let Some(content) = parsed["choices"][0]["delta"]["content"].as_str() {
             if !content.is_empty() {
                 events.push(ProviderStreamEvent::TextDelta(content.to_owned()));
+            }
+        }
+        if let Some(content) = parsed["choices"][0]["delta"]["reasoning_content"].as_str() {
+            if !content.is_empty() {
+                events.push(ProviderStreamEvent::ReasoningDelta {
+                    index: 0,
+                    provider: "openai-compatible".into(),
+                    kind: "reasoning_content".into(),
+                    content: content.to_owned(),
+                    signature: None,
+                });
             }
         }
         if let Some(calls) = parsed["choices"][0]["delta"]["tool_calls"].as_array() {
@@ -177,7 +200,7 @@ fn openai_message(message: &ChatMessage) -> serde_json::Value {
         });
     }
     if !message.tool_calls.is_empty() {
-        return json!({
+        let mut encoded = json!({
             "role": "assistant",
             "content": if message.content.is_empty() {
                 serde_json::Value::Null
@@ -190,8 +213,10 @@ fn openai_message(message: &ChatMessage) -> serde_json::Value {
                 "function": { "name": call.name, "arguments": call.arguments }
             })).collect::<Vec<_>>(),
         });
+        attach_openai_reasoning(&mut encoded, message);
+        return encoded;
     }
-    json!({
+    let mut encoded = json!({
         "role": match message.role {
             ChatRole::System => "system",
             ChatRole::User => "user",
@@ -199,7 +224,24 @@ fn openai_message(message: &ChatMessage) -> serde_json::Value {
             ChatRole::Tool => unreachable!("tool handled above"),
         },
         "content": message.content,
-    })
+    });
+    attach_openai_reasoning(&mut encoded, message);
+    encoded
+}
+
+fn attach_openai_reasoning(encoded: &mut serde_json::Value, message: &ChatMessage) {
+    if message.role != ChatRole::Assistant {
+        return;
+    }
+    let content = message
+        .reasoning
+        .iter()
+        .filter(|item| item.provider == "openai-compatible" && item.kind == "reasoning_content")
+        .map(|item| item.content.as_str())
+        .collect::<String>();
+    if !content.is_empty() {
+        encoded["reasoning_content"] = serde_json::Value::String(content);
+    }
 }
 
 fn parse_tool_calls(parsed: &serde_json::Value) -> Result<Vec<ProviderToolCall>, String> {

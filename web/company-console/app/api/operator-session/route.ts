@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { unauthorizedResponse, verifyOperatorCandidate, verifyOperatorToken } from "@/app/lib/auth";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
+import { localDeviceLoginAvailable } from "@/app/lib/operator-session-policy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,6 +41,10 @@ export async function POST(req: NextRequest) {
   }
   const raw = await req.json().catch(() => null);
   const body = isRecordValue(raw) ? raw : {};
+  if (body.mode === "local_device") {
+    if (!localDeviceLoginAvailable(process.env)) return unauthorizedResponse("json");
+    return NextResponse.json({ ok: true, authenticated: true });
+  }
   const candidate = isStringValue(body.token) ? body.token : "";
   if (!verifyOperatorCandidate(candidate)) return unauthorizedResponse("json");
 

@@ -255,7 +255,7 @@ sequenceDiagram
 
 | Layer | Primary repository surfaces |
 | --- | --- |
-| Product UI | `web/company-console/`, `web_interface/`, `docs-site/` |
+| Product UI | `web/company-console/` (canonical); `docs-site/` (handbook). `web_interface/viz/` is retired. |
 | Rust composition service | `src/bin/hsm_console.rs`, `src/company_os/`, `src/tools/`, `src/console/` |
 | Reusable runtime kernel | `crates/hsm-agent-core/`, `crates/hsm-agent-runtime/`, `crates/hsm-agent-context/`, `crates/hsm-agent-tools/`, `crates/hsm-agent-transport/`, `crates/hsm-agent-provider-http/`, `crates/hsm-agent-adapters/` |
 | API and core contracts | `crates/company-os-api/`, `crates/company-os-core/`, `crates/hsm-api-contract/` |

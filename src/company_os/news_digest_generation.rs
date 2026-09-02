@@ -261,10 +261,7 @@ fn slugify(raw: &str) -> String {
 
 /// Bounds and integrity checks over a parsed proposal. Any violation is a
 /// contract failure (the caller falls back), never a partial repair.
-fn validate_proposal(
-    proposal: &NewsDigestProposal,
-    items: &[FeedItem],
-) -> Result<(), String> {
+fn validate_proposal(proposal: &NewsDigestProposal, items: &[FeedItem]) -> Result<(), String> {
     if proposal.title.trim().is_empty() || proposal.title.len() > MAX_TITLE_BYTES {
         return Err("digest title is empty or above 256 bytes".into());
     }
@@ -337,7 +334,9 @@ fn validate_proposal(
         return Err("noise entries must be non-empty and at most 512 bytes".into());
     }
     if proposal.follow.len() > MAX_FOLLOW_ENTRIES {
-        return Err(format!("at most {MAX_FOLLOW_ENTRIES} follow recommendations"));
+        return Err(format!(
+            "at most {MAX_FOLLOW_ENTRIES} follow recommendations"
+        ));
     }
     for follow in &proposal.follow {
         if follow.reason.trim().is_empty() || follow.reason.len() > MAX_NOISE_BYTES {
@@ -462,7 +461,10 @@ pub struct NewsDigestRuntimeExecutor {
     /// task. The agent runtime drives executors on a SPAWNED task, so
     /// task-local scopes wrapped around `run_turn` by the caller never reach
     /// `execute`; the scope must travel with the executor.
-    gateway_scope: Option<(model_gateway::ActiveLlmGateway, super::host_model_binding::HostModelBinding)>,
+    gateway_scope: Option<(
+        model_gateway::ActiveLlmGateway,
+        super::host_model_binding::HostModelBinding,
+    )>,
 }
 
 impl NewsDigestRuntimeExecutor {
@@ -605,7 +607,7 @@ pub async fn generate_digest_with_executor<E: TurnExecutor>(
                 outcome: DigestOutcome::Fallback {
                     refusal: format!("news digest turn failed: {error}"),
                 },
-            })
+            });
         }
     };
     let proposal = match serde_json::from_str::<NewsDigestProposal>(unfence_json(&output)) {
@@ -619,7 +621,7 @@ pub async fn generate_digest_with_executor<E: TurnExecutor>(
                 outcome: DigestOutcome::Fallback {
                     refusal: format!("news digest output is not an exact proposal: {error}"),
                 },
-            })
+            });
         }
     };
     if let Err(violation) = validate_proposal(&proposal, context.items) {

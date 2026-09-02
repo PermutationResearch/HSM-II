@@ -277,7 +277,16 @@ async fn recovered_last_turn_tool_skips_unjournaled_finalize_fallback(pool: PgPo
     .await
     .expect("last-turn replay must not wait on a provider")
     .expect("fresh agent loop completes after replayed tool");
-    assert!(reply.contains("max-turn recovery synthesized a typed artifact"));
+    // The max-turn path synthesizes its answer locally from the durable tool
+    // trace instead of asking a provider for one. Pin the two markers of that
+    // artifact rather than a prose sentence: the earlier literal this assertion
+    // used existed nowhere in the codebase, so it could only ever fail, and a
+    // bare `contains` reported that as "no artifact" instead of showing what
+    // was actually returned.
+    assert!(
+        reply.contains("## Work result") && reply.contains("final synthesis pending"),
+        "expected the locally synthesized max-turn artifact, got: {reply}"
+    );
     assert_eq!(
         recovered_agent.llm.usage_snapshot(),
         usage_before,

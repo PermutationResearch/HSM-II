@@ -3,7 +3,7 @@
 use axum::{
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::{get, patch},
+    routing::{get, patch, post},
     Json, Router,
 };
 use chrono::Utc;
@@ -29,6 +29,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/agents",
             get(list_agents).post(create_agent),
+        )
+        .route(
+            "/api/company/companies/:company_id/hire-pack",
+            post(hire_pack),
         )
         .route("/api/company/companies/:company_id/org", get(org_chart))
         .route(
@@ -815,6 +819,204 @@ async fn create_agent(
     }
 }
 
+/// Server-authored industry pack manifest — the same bytes the Passport API
+/// serves — parsed only as far as roster materialization needs.
+#[derive(Debug, Deserialize)]
+struct IndustryPackManifest {
+    packs: Vec<IndustryPack>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct IndustryPack {
+    id: String,
+    version: i64,
+    label: String,
+    #[serde(default)]
+    starter_roster: Vec<PackRosterAgent>,
+    #[serde(default)]
+    first_task: Option<PackFirstTask>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct PackRosterAgent {
+    template_id: String,
+    title: String,
+    workflow: String,
+    purpose: String,
+    #[serde(default)]
+    suggested_connectors: Vec<String>,
+    capabilities: String,
+    briefing: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PackFirstTask {
+    title: String,
+    description: String,
+    #[serde(default)]
+    requires_connectors: Vec<String>,
+}
+
+fn load_industry_pack(pack_id: &str) -> Result<Option<IndustryPack>, serde_json::Error> {
+    let manifest: IndustryPackManifest = serde_json::from_str(include_str!(
+        "../../config/company-passport-industry-packs.v1.json"
+    ))?;
+    Ok(manifest.packs.into_iter().find(|p| p.id == pack_id))
+}
+
+/// Split a pack roster into entries to hire and entries already on the team,
+/// comparing agent names case-insensitively (the console does the same).
+fn plan_pack_roster<'a>(
+    pack: &'a IndustryPack,
+    existing_names: &HashSet<String>,
+) -> (Vec<&'a PackRosterAgent>, Vec<String>) {
+    let mut to_create = Vec::new();
+    let mut skipped = Vec::new();
+    for entry in &pack.starter_roster {
+        if existing_names.contains(&entry.template_id.to_ascii_lowercase()) {
+            skipped.push(entry.template_id.clone());
+        } else {
+            to_create.push(entry);
+        }
+    }
+    (to_create, skipped)
+}
+
+#[derive(Deserialize)]
+pub struct HirePackBody {
+    pub pack_id: String,
+}
+
+/// Materialize an industry pack's starter roster in one governed transaction:
+/// every missing roster agent is created and receipted individually, plus one
+/// summary receipt binding the batch to the pack id/version. Idempotent —
+/// re-running skips agents whose names already exist and writes no receipts
+/// when nothing was created.
+async fn hire_pack(
+    State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Path(company_id): Path<Uuid>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<HirePackBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let pack = load_industry_pack(body.pack_id.trim())
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("industry pack manifest unreadable: {e}") })),
+            )
+        })?
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "unknown industry pack" })),
+            )
+        })?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("hire pack roster", error))?;
+    let (actor, governance) =
+        authorize_agent_lifecycle_tx(&mut tx, &headers, &admission, company_id).await?;
+    let existing_names: HashSet<String> =
+        sqlx::query_scalar::<_, String>("SELECT name FROM company_agents WHERE company_id=$1")
+            .bind(company_id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|error| db_err("hire pack roster", error))?
+            .into_iter()
+            .map(|n| n.to_ascii_lowercase())
+            .collect();
+    let (to_create, skipped) = plan_pack_roster(&pack, &existing_names);
+    let mut hired: Vec<CompanyAgentRow> = Vec::with_capacity(to_create.len());
+    for (index, entry) in to_create.iter().enumerate() {
+        if !valid_agent_name(&entry.template_id) {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": format!("pack roster template_id {:?} is not a valid agent name", entry.template_id)
+                })),
+            ));
+        }
+        let row = sqlx::query_as::<_, CompanyAgentRow>(
+            r#"INSERT INTO company_agents (
+                   company_id, name, role, title, capabilities, briefing, sort_order
+               ) VALUES ($1,$2,'worker',$3,$4,$5,$6)
+               RETURNING id, company_id, name, role, title, capabilities, reports_to, adapter_type,
+                         adapter_config, budget_monthly_cents, briefing, status, sort_order,
+                         created_at::text, updated_at::text"#,
+        )
+        .bind(company_id)
+        .bind(&entry.template_id)
+        .bind(&entry.title)
+        .bind(&entry.capabilities)
+        .bind(&entry.briefing)
+        .bind(index as i32)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| db_err("hire pack roster", error))?;
+        super::tool_catalog::record_governed_receipt_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            "company_agent_created",
+            "company_agent",
+            &row.id.to_string(),
+            json!({
+                "agent_name": &row.name,
+                "role": &row.role,
+                "status": &row.status,
+                "industry_pack_id": &pack.id,
+                "industry_pack_version": pack.version,
+                "pack_workflow": &entry.workflow,
+                "pack_purpose": &entry.purpose,
+                "suggested_connectors": &entry.suggested_connectors,
+            }),
+            &governance,
+        )
+        .await?;
+        hired.push(row);
+    }
+    if !hired.is_empty() {
+        super::tool_catalog::record_governed_receipt_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            "company_pack_roster_materialized",
+            "industry_pack",
+            &pack.id,
+            json!({
+                "industry_pack_version": pack.version,
+                "hired": hired.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
+                "skipped_existing": &skipped,
+                "first_task_title": pack.first_task.as_ref().map(|t| t.title.clone()),
+            }),
+            &governance,
+        )
+        .await?;
+    }
+    tx.commit()
+        .await
+        .map_err(|error| db_err("hire pack roster", error))?;
+    let status = if hired.is_empty() {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((
+        status,
+        Json(json!({
+            "pack": { "id": pack.id, "version": pack.version, "label": pack.label },
+            "hired": hired,
+            "skipped_existing": skipped,
+            "first_task": pack.first_task,
+        })),
+    ))
+}
+
 #[derive(Deserialize, Default)]
 pub struct PatchAgentBody {
     #[serde(default)]
@@ -1233,8 +1435,67 @@ async fn delete_agent(
 
 #[cfg(test)]
 mod tests {
-    use super::adapter_config_with_skill_refs;
+    use super::{adapter_config_with_skill_refs, load_industry_pack, plan_pack_roster};
     use serde_json::json;
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_industry_pack_roster_is_hireable_without_console_templates() {
+        for pack_id in [
+            "property_management",
+            "professional_services",
+            "retail_ecommerce",
+            "general_business",
+        ] {
+            let pack = load_industry_pack(pack_id)
+                .expect("manifest parses")
+                .expect("pack exists");
+            assert!(
+                pack.starter_roster.len() >= 3,
+                "{pack_id} needs a starter roster"
+            );
+            for agent in &pack.starter_roster {
+                assert!(
+                    super::valid_agent_name(&agent.template_id),
+                    "{pack_id}/{} must be a valid agent name",
+                    agent.template_id
+                );
+                assert!(
+                    !agent.capabilities.trim().is_empty() && !agent.briefing.trim().is_empty(),
+                    "{pack_id}/{} needs capabilities and briefing",
+                    agent.template_id
+                );
+            }
+            let first_task = pack.first_task.as_ref().expect("pack has a first task");
+            assert!(
+                first_task.requires_connectors.is_empty(),
+                "{pack_id} first task must not depend on connectors"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_pack_resolves_to_none_not_an_error() {
+        assert!(load_industry_pack("no_such_pack")
+            .expect("manifest parses")
+            .is_none());
+    }
+
+    #[test]
+    fn roster_planning_skips_existing_names_case_insensitively() {
+        let pack = load_industry_pack("general_business")
+            .expect("manifest parses")
+            .expect("pack exists");
+        let existing: HashSet<String> = ["RIN".to_ascii_lowercase()].into_iter().collect();
+        let (to_create, skipped) = plan_pack_roster(&pack, &existing);
+        assert_eq!(skipped, vec!["rin".to_string()]);
+        assert!(to_create.iter().all(|a| a.template_id != "rin"));
+        assert_eq!(to_create.len(), pack.starter_roster.len() - 1);
+
+        let (all, none) = plan_pack_roster(&pack, &HashSet::new());
+        assert_eq!(all.len(), pack.starter_roster.len());
+        assert!(none.is_empty());
+    }
 
     #[test]
     fn skill_assignment_preserves_private_adapter_configuration() {
@@ -1574,9 +1835,19 @@ fn llm_ctx_note_is_harness_overlay(n: &Value) -> bool {
         == Some("harness_overlay")
 }
 
+#[derive(Debug, Default, serde::Deserialize)]
+pub(crate) struct LlmContextQuery {
+    /// The run this context is being compiled for, when the caller has one.
+    /// Binds the recorded manifest to the run so "what did this run see" is a
+    /// single lookup.
+    #[serde(default)]
+    run_id: Option<Uuid>,
+}
+
 async fn get_task_llm_context(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
+    Query(llm_query): Query<LlmContextQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::policy_config::ensure_loaded();
     let Some(ref pool) = st.company_db else {
@@ -1660,7 +1931,11 @@ async fn get_task_llm_context(
     shared_opts.latest_only = true;
     shared_opts.valid_at = Some(Utc::now());
     shared_opts.limit = 6;
-    let shared_mem_addon = match build_memory_context_addon(
+    // Each memory section records where its text came from: the hybrid
+    // (graph/time-aware) search, or the recency fallback taken when that
+    // search matched nothing or failed. The manifest carries this so a later
+    // reader can tell a retrieval miss from a retrieval hit.
+    let (shared_mem_addon, shared_mem_source) = match build_memory_context_addon(
         pool,
         t.company_id,
         &task_memory_query,
@@ -1669,18 +1944,33 @@ async fn get_task_llm_context(
     )
     .await
     {
-        Ok(addon) if addon.match_count > 0 => addon.markdown,
-        Ok(_) | Err(_) => fetch_shared_memory_addon(pool, t.company_id)
-            .await
-            .map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": e.to_string() })),
-                )
-            })?,
+        Ok(addon) if addon.match_count > 0 => (addon.markdown, "hybrid_search"),
+        Ok(_) => (
+            fetch_shared_memory_addon(pool, t.company_id)
+                .await
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e.to_string() })),
+                    )
+                })?,
+            "recent_fallback:no_match",
+        ),
+        Err(_) => (
+            fetch_shared_memory_addon(pool, t.company_id)
+                .await
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e.to_string() })),
+                    )
+                })?,
+            "recent_fallback:search_error",
+        ),
     };
     let mut agent_mem_addon = String::new();
-    if let Some(aid) = profile.agent_id {
+    let mut agent_mem_source = "hybrid_search";
+    let agent_mem_omission: Option<String> = if let Some(aid) = profile.agent_id {
         let mut agent_opts = HybridSearchOptions::for_scope("agent", aid);
         agent_opts.latest_only = true;
         agent_opts.valid_at = Some(Utc::now());
@@ -1695,16 +1985,33 @@ async fn get_task_llm_context(
         .await
         {
             Ok(addon) if addon.match_count > 0 => addon.markdown,
-            Ok(_) | Err(_) => fetch_agent_memory_addon(pool, t.company_id, aid)
-                .await
-                .map_err(|e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({ "error": e.to_string() })),
-                    )
-                })?,
+            Ok(_) => {
+                agent_mem_source = "recent_fallback:no_match";
+                fetch_agent_memory_addon(pool, t.company_id, aid)
+                    .await
+                    .map_err(|e| {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": e.to_string() })),
+                        )
+                    })?
+            }
+            Err(_) => {
+                agent_mem_source = "recent_fallback:search_error";
+                fetch_agent_memory_addon(pool, t.company_id, aid)
+                    .await
+                    .map_err(|e| {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": e.to_string() })),
+                        )
+                    })?
+            }
         };
-    }
+        None
+    } else {
+        Some("no_agent_binding".to_string())
+    };
     let agent_memory_addon_bytes = agent_mem_addon.len();
     let mut task_addon = format!("## Current task\n\n- **Title:** {}\n", t.title);
     if let Some(spec) = t
@@ -1853,17 +2160,64 @@ async fn get_task_llm_context(
     let combined_system_addon_bytes = combined_system_addon.len();
 
     let pol = crate::policy_config::get();
-    let context_manifest = crate::context_manifest::company_task_llm_context_manifest_with_content(
-        vec![
-            ("company", company_addon.as_str()),
-            ("vision_alignment", vision_alignment_addon.as_str()),
-            ("shared_memory", shared_mem_addon.as_str()),
-            ("agent_memory", agent_mem_addon.as_str()),
-            ("task", task_addon.as_str()),
-            ("agent_profile", profile.system_context_addon.as_str()),
-        ],
-        |k| pol.tier_for_company_llm_section(k),
-    );
+    let context_manifest = {
+        use crate::context_manifest::ContextSectionInput as Section;
+        let vision = if vision_alignment_enabled {
+            Section::new("vision_alignment", vision_alignment_addon.as_str())
+        } else {
+            Section::omitted(
+                "vision_alignment",
+                "disabled:HSM_VISION_ALIGNMENT_LLM_ADDON",
+            )
+        };
+        let agent_memory = match &agent_mem_omission {
+            Some(reason) => Section::omitted("agent_memory", reason.clone()),
+            None => {
+                Section::new("agent_memory", agent_mem_addon.as_str()).with_source(agent_mem_source)
+            }
+        };
+        crate::context_manifest::company_task_llm_context_manifest_with_sections(
+            vec![
+                Section::new("company", company_addon.as_str()),
+                vision,
+                Section::new("shared_memory", shared_mem_addon.as_str())
+                    .with_source(shared_mem_source),
+                agent_memory,
+                Section::new("task", task_addon.as_str()),
+                Section::new("agent_profile", profile.system_context_addon.as_str()),
+            ],
+            |k| pol.tier_for_company_llm_section(k),
+        )
+    };
+    // The durable half. Logging and telemetry below are best-effort mirrors;
+    // this row is what "what did this run see" is answered from.
+    let rendered_digest = crate::context_manifest::rendered_digest(&combined_system_addon);
+    let context_manifest_id = match super::context_manifest_ledger::record(
+        pool,
+        super::context_manifest_ledger::ManifestReceipt {
+            company_id: t.company_id,
+            task_id: Some(task_id),
+            run_id: llm_query.run_id,
+            scope: super::context_manifest_ledger::COMPANY_LLM_CONTEXT_SCOPE,
+            manifest: &context_manifest,
+            rendered_digest: &rendered_digest,
+        },
+    )
+    .await
+    {
+        Ok(id) => Some(id),
+        Err(error) => {
+            tracing::error!(
+                target: "hsm.context_manifest",
+                %task_id,
+                company_id = %t.company_id,
+                run_id = ?llm_query.run_id,
+                %error,
+                "context manifest receipt was not recorded"
+            );
+            None
+        }
+    };
 
     tracing::info!(
         target: "hsm.context_manifest",
@@ -1948,6 +2302,9 @@ async fn get_task_llm_context(
         "combined_system_addon": combined_system_addon,
         "combined_system_addon_bytes": combined_system_addon_bytes,
         "context_manifest": context_manifest_json,
+        "context_manifest_id": context_manifest_id,
+        "context_manifest_recorded": context_manifest_id.is_some(),
+        "rendered_digest": rendered_digest,
     })))
 }
 
@@ -2018,6 +2375,118 @@ mod authority_lifecycle_tests {
             briefing: None,
             sort_order: None,
         }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn hire_pack_materializes_roster_atomically_and_idempotently(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(format!("hire-pack-{}", Uuid::new_v4()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let bootstrap =
+            super::super::work_package_api::bootstrap_owner_principal(&pool, company_id, true)
+                .await
+                .unwrap();
+        let owner_token = bootstrap["principal_token"].as_str().unwrap().to_string();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hire-pack-test"),
+            Some(pool.clone()),
+        );
+        let owner_admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "owner".to_string(),
+            platform_authority: false,
+        };
+
+        let unknown = hire_pack(
+            State(state.clone()),
+            principal_headers(&owner_token, company_id),
+            Path(company_id),
+            Extension(owner_admission.clone()),
+            Json(HirePackBody {
+                pack_id: "no_such_pack".to_string(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+
+        let (status, Json(body)) = hire_pack(
+            State(state.clone()),
+            principal_headers(&owner_token, company_id),
+            Path(company_id),
+            Extension(owner_admission.clone()),
+            Json(HirePackBody {
+                pack_id: "general_business".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        let pack = load_industry_pack("general_business").unwrap().unwrap();
+        assert_eq!(
+            body["hired"].as_array().unwrap().len(),
+            pack.starter_roster.len()
+        );
+        assert!(body["first_task"]["title"].as_str().is_some());
+
+        let briefing: Option<String> = sqlx::query_scalar(
+            "SELECT briefing FROM company_agents WHERE company_id=$1 AND name='rin'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(briefing.unwrap_or_default().contains("Rin"));
+
+        let created_receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 \
+             AND action='company_agent_created' AND payload->>'industry_pack_id'='general_business'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(created_receipts, pack.starter_roster.len() as i64);
+        let summary_receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 \
+             AND action='company_pack_roster_materialized'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(summary_receipts, 1);
+
+        let (again_status, Json(again)) = hire_pack(
+            State(state),
+            principal_headers(&owner_token, company_id),
+            Path(company_id),
+            Extension(owner_admission),
+            Json(HirePackBody {
+                pack_id: "general_business".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(again_status, StatusCode::OK);
+        assert!(again["hired"].as_array().unwrap().is_empty());
+        assert_eq!(
+            again["skipped_existing"].as_array().unwrap().len(),
+            pack.starter_roster.len()
+        );
+        let summary_after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 \
+             AND action='company_pack_roster_materialized'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(summary_after, 1);
     }
 
     #[sqlx::test(migrations = "./migrations")]

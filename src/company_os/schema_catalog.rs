@@ -6,6 +6,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use futures_util::TryStreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -453,43 +454,26 @@ pub async fn ingest_migration_changelog(
 }
 
 pub fn validate_readonly_sql(sql: &str) -> Result<(), String> {
-    let trimmed = sql.trim();
-    if trimmed.is_empty() {
-        return Err("SQL is empty".into());
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.contains(';') {
-        let parts: Vec<_> = lower.split(';').filter(|s| !s.trim().is_empty()).collect();
-        if parts.len() > 1 {
-            return Err("only one SQL statement allowed".into());
-        }
-    }
-    let head: Vec<_> = lower.split_whitespace().collect();
-    let first = head.first().copied().unwrap_or("");
-    if !matches!(first, "select" | "with" | "explain") {
-        return Err("only SELECT, WITH … SELECT, or EXPLAIN are allowed".into());
-    }
-    for word in [
-        "insert", "update", "delete", "drop", "alter", "create", "truncate", "grant", "revoke",
-        "copy", "call", "execute",
-    ] {
-        if lower
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .any(|tok| tok == word)
-        {
-            return Err(format!("forbidden keyword: {word}"));
-        }
-    }
-    Ok(())
+    super::sql_read_policy::parse_postgres_read_query(sql).map(|_| ())
 }
 
-fn ensure_limit(sql: &str, limit: i64) -> String {
-    let lower = sql.to_ascii_lowercase();
-    if lower.contains(" limit ") {
-        sql.to_string()
-    } else {
-        format!("{sql} LIMIT {limit}")
-    }
+pub(crate) fn validate_select_only_sql(sql: &str) -> Result<(), String> {
+    super::sql_read_policy::validate_postgres_select_query(sql)
+}
+
+fn bounded_query_sql(sql: &str, limit: i64) -> Result<String, String> {
+    super::sql_read_policy::plan_postgres_read_query(sql, limit).map(|plan| plan.execution_sql)
+}
+
+async fn set_local_query_timeout(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<(), sqlx::Error> {
+    let timeout = format!("{}ms", QUERY_TIMEOUT_SECS.saturating_mul(1_000));
+    sqlx::query_scalar::<_, String>("SELECT pg_catalog.set_config('statement_timeout', $1, true)")
+        .bind(timeout)
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -899,12 +883,17 @@ async fn safe_sql_query(
         .limit
         .unwrap_or(DEFAULT_QUERY_LIMIT)
         .clamp(1, MAX_QUERY_LIMIT);
-    let sql = ensure_limit(body.sql.trim(), limit);
+    // Always impose an outer bound. Looking for a lexical `LIMIT` is unsafe because an inner CTE,
+    // subquery, comment, or string can contain that text while the outer query remains unbounded.
+    // Fetch one extra row so truncation can be detected without ever buffering an unbounded result.
+    let sql = bounded_query_sql(body.sql.trim(), limit)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
 
     let mut tx =
         company_os_core::database::begin_read_only_tenant_transaction(read_only_pool, company_id)
             .await
             .map_err(db_err)?;
+    set_local_query_timeout(&mut tx).await.map_err(db_err)?;
     super::tool_catalog::require_governed_principal_read_only_tx(
         &mut tx,
         company_id,
@@ -940,10 +929,18 @@ async fn safe_sql_query(
         "company_os".to_string()
     };
 
-    let rows = tokio::time::timeout(
-        std::time::Duration::from_secs(QUERY_TIMEOUT_SECS),
-        sqlx::query(&sql).fetch_all(&mut *tx),
-    )
+    let fetch_limit = limit.saturating_add(1) as usize;
+    let rows = tokio::time::timeout(std::time::Duration::from_secs(QUERY_TIMEOUT_SECS), async {
+        let mut stream = sqlx::query(&sql).fetch(&mut *tx);
+        let mut rows = Vec::with_capacity(fetch_limit);
+        while rows.len() < fetch_limit {
+            let Some(row) = stream.try_next().await? else {
+                break;
+            };
+            rows.push(row);
+        }
+        Ok::<_, sqlx::Error>(rows)
+    })
     .await
     .map_err(|_| {
         (
@@ -983,6 +980,7 @@ async fn safe_sql_query(
         "source": source_label,
         "row_count": out_rows.len(),
         "limit": limit,
+        "truncated": rows.len() > limit as usize,
         "rows": out_rows,
         "safeguards": {
             "read_only": "database_enforced_transaction",
@@ -1254,6 +1252,52 @@ mod tests {
         assert!(validate_readonly_sql("DELETE FROM tasks").is_err());
         assert!(validate_readonly_sql("SELECT 1; DROP TABLE tasks").is_err());
     }
+
+    #[test]
+    fn cte_inner_limit_cannot_bypass_outer_row_bound() {
+        let sql = bounded_query_sql(
+            "WITH sample AS (SELECT * FROM generate_series(1, 1000) LIMIT 1) \
+             SELECT * FROM generate_series(1, 1000)",
+            10,
+        )
+        .expect("bounded SQL");
+
+        assert!(sql.contains("sample AS (SELECT * FROM generate_series(1, 1000) LIMIT 1)"));
+        assert!(sql.ends_with(") AS __hsm_bounded_query LIMIT 11"));
+    }
+
+    #[test]
+    fn limit_text_in_comments_and_strings_cannot_bypass_outer_row_bound() {
+        for query in [
+            "SELECT ' limit 999999 ' FROM generate_series(1, 1000)",
+            "SELECT * FROM generate_series(1, 1000) /* limit 999999 */",
+            "SELECT * FROM generate_series(1, 1000) -- limit 999999",
+        ] {
+            let sql = bounded_query_sql(query, 7).expect("bounded SQL");
+            assert!(
+                sql.ends_with(") AS __hsm_bounded_query LIMIT 8"),
+                "missing outer bound: {sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_semicolon_is_removed_without_splitting_quoted_semicolons() {
+        let sql = bounded_query_sql("SELECT ';' AS value; -- one statement", 3)
+            .expect("semicolon query remains one statement");
+        assert!(sql.contains("SELECT ';' AS value"));
+        assert!(sql.ends_with(") AS __hsm_bounded_query LIMIT 4"));
+        assert!(validate_readonly_sql("SELECT ';' AS value;").is_ok());
+        assert!(bounded_query_sql("SELECT 1; SELECT 2", 3).is_err());
+    }
+
+    #[test]
+    fn existing_outer_limit_is_preserved_and_still_capped() {
+        let sql = bounded_query_sql("SELECT * FROM generate_series(1, 1000) LIMIT 5", 10)
+            .expect("bounded SQL");
+        assert!(sql.contains("generate_series(1, 1000) LIMIT 5"));
+        assert!(sql.ends_with(") AS __hsm_bounded_query LIMIT 11"));
+    }
 }
 
 #[cfg(test)]
@@ -1298,6 +1342,20 @@ mod safe_sql_read_only_tests {
                 platform_authority: false,
             }),
         )
+    }
+
+    #[sqlx::test]
+    async fn executor_sets_database_statement_timeout(pool: PgPool) {
+        let mut tx = pool.begin().await.expect("begin transaction");
+        set_local_query_timeout(&mut tx)
+            .await
+            .expect("set local statement timeout");
+
+        let timeout: String = sqlx::query_scalar("SHOW statement_timeout")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("read statement timeout");
+        assert_eq!(timeout, format!("{}s", QUERY_TIMEOUT_SECS));
     }
 
     #[sqlx::test(migrations = "./migrations")]

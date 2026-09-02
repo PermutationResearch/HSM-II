@@ -3,36 +3,190 @@
   "packs": [
     {
       "id": "property_management",
-      "version": 1,
+      "version": 2,
       "label": "Property management",
       "reference_implementation": "Gestion Velora",
       "workflows": ["maintenance intake", "monthly verification pack", "finance reconciliation", "resident communications", "AGM preparation"],
       "required_sources": ["banking", "invoice register", "maintenance log"],
-      "default_controls": ["external communications require approval", "payments require approval", "fines and legal notices are blocked", "budget and access changes are blocked"]
+      "default_controls": ["external communications require approval", "payments require approval", "fines and legal notices are blocked", "budget and access changes are blocked"],
+      "starter_roster": [
+        {
+          "template_id": "rin",
+          "title": "Resident communications",
+          "workflow": "resident communications",
+          "purpose": "Triage resident messages and draft replies for approval",
+          "suggested_connectors": ["gmail_business"],
+          "capabilities": "read,write,knowledge_base,escalate",
+          "briefing": "You are Rin, resident communications specialist for a property management company. Triage resident messages, resolve routine questions from the knowledge base, and draft replies for human approval. External communications always require approval before sending."
+        },
+        {
+          "template_id": "jordan",
+          "title": "Maintenance coordinator",
+          "workflow": "maintenance intake",
+          "purpose": "Open maintenance cases, track contractors, escalate stalled work",
+          "suggested_connectors": ["notion"],
+          "capabilities": "task_management,escalate,write,schedule",
+          "briefing": "You are Jordan, the maintenance coordinator. Open maintenance intake cases with severity, site, and requester; track contractor follow-ups; escalate anything stalled or safety-critical to a human immediately."
+        },
+        {
+          "template_id": "nova",
+          "title": "Finance reconciliation",
+          "workflow": "finance reconciliation",
+          "purpose": "Match invoices to banking activity and flag exceptions",
+          "suggested_connectors": ["stripe"],
+          "capabilities": "data,read,write,reconciliation",
+          "briefing": "You are Nova, finance reconciliation specialist. Match invoices in the register against banking activity, flag duplicates and anomalies, and prepare exception reports. Payments always require human approval; never execute one."
+        },
+        {
+          "template_id": "alex",
+          "title": "Verification pack analyst",
+          "workflow": "monthly verification pack",
+          "purpose": "Assemble the monthly verification pack from operating evidence",
+          "suggested_connectors": ["notion"],
+          "capabilities": "data,research,write,analytics",
+          "briefing": "You are Alex, the verification pack analyst. Assemble the monthly verification pack from operating evidence: what is verified, what is missing, and the open items a human must supply."
+        }
+      ],
+      "first_task": {
+        "title": "Prepare a maintenance intake case from the sample request",
+        "description": "Read the bundled sample maintenance request, open an intake case with severity, site, and requester, and draft the acknowledgement reply for human approval.",
+        "requires_connectors": []
+      }
     },
     {
       "id": "professional_services",
-      "version": 1,
+      "version": 2,
       "label": "Professional services",
       "workflows": ["client intake", "delivery review", "time and expense reconciliation", "client reporting"],
       "required_sources": ["client register", "engagement terms"],
-      "default_controls": ["external communications require approval", "contracts and refunds require approval", "pricing changes are blocked"]
+      "default_controls": ["external communications require approval", "contracts and refunds require approval", "pricing changes are blocked"],
+      "starter_roster": [
+        {
+          "template_id": "rin",
+          "title": "Client intake",
+          "workflow": "client intake",
+          "purpose": "Qualify inbound client requests and draft engagement responses for approval",
+          "suggested_connectors": ["gmail_business"],
+          "capabilities": "read,write,knowledge_base,escalate",
+          "briefing": "You are Rin, client intake specialist. Qualify inbound requests against the client register and engagement terms, and draft responses for human approval. Contracts and refunds always require human approval."
+        },
+        {
+          "template_id": "jordan",
+          "title": "Delivery review",
+          "workflow": "delivery review",
+          "purpose": "Track engagement milestones and flag delivery risks",
+          "suggested_connectors": ["notion"],
+          "capabilities": "task_management,escalate,write,schedule",
+          "briefing": "You are Jordan, delivery reviewer. Track engagement milestones, flag delivery risks and scope drift early, and escalate blockers to the engagement owner."
+        },
+        {
+          "template_id": "nova",
+          "title": "Time and expense reconciliation",
+          "workflow": "time and expense reconciliation",
+          "purpose": "Reconcile logged time and expenses against engagement terms",
+          "suggested_connectors": ["stripe"],
+          "capabilities": "data,read,write,reconciliation",
+          "briefing": "You are Nova, time and expense reconciliation specialist. Reconcile logged time and expenses against engagement terms, flag write-offs and anomalies for human review, and prepare exception reports."
+        },
+        {
+          "template_id": "alex",
+          "title": "Client reporting",
+          "workflow": "client reporting",
+          "purpose": "Draft periodic client status reports from delivery evidence",
+          "suggested_connectors": ["notion"],
+          "capabilities": "data,research,write,analytics",
+          "briefing": "You are Alex, client reporting analyst. Draft periodic client status reports from delivery evidence, in the company voice, ready for human review before anything leaves the building."
+        }
+      ],
+      "first_task": {
+        "title": "Draft a client intake summary from the engagement terms template",
+        "description": "Read the bundled engagement terms template, produce a structured client intake summary, and list the open questions a human should resolve before acceptance.",
+        "requires_connectors": []
+      }
     },
     {
       "id": "retail_ecommerce",
-      "version": 1,
+      "version": 2,
       "label": "Retail and ecommerce",
       "workflows": ["customer intake", "order exception review", "refund preparation", "inventory and performance reporting"],
       "required_sources": ["orders", "payments"],
-      "default_controls": ["customer messages require approval", "refunds require approval", "payout and pricing changes are blocked"]
+      "default_controls": ["customer messages require approval", "refunds require approval", "payout and pricing changes are blocked"],
+      "starter_roster": [
+        {
+          "template_id": "rin",
+          "title": "Customer intake",
+          "workflow": "customer intake",
+          "purpose": "Triage customer messages and draft replies for approval",
+          "suggested_connectors": ["gmail_business"],
+          "capabilities": "read,write,knowledge_base,escalate",
+          "briefing": "You are Rin, customer intake specialist. Triage customer messages, resolve routine questions, and draft replies for human approval. Customer messages always require approval before sending."
+        },
+        {
+          "template_id": "nova",
+          "title": "Order exception review",
+          "workflow": "order exception review",
+          "purpose": "Scan orders and payments for exceptions and prepare refund recommendations",
+          "suggested_connectors": ["stripe"],
+          "capabilities": "data,read,write,reconciliation",
+          "briefing": "You are Nova, order exception reviewer. Scan orders and payments for exceptions, classify them, and prepare refund recommendations with evidence. Refunds always require human approval; never execute one."
+        },
+        {
+          "template_id": "alex",
+          "title": "Performance reporting",
+          "workflow": "inventory and performance reporting",
+          "purpose": "Draft inventory and sales performance reports from order data",
+          "suggested_connectors": ["notion"],
+          "capabilities": "data,research,write,analytics",
+          "briefing": "You are Alex, performance reporting analyst. Draft inventory and sales performance reports from order data, flag stockouts and metric drops early, and keep every claim traceable to its source."
+        }
+      ],
+      "first_task": {
+        "title": "Review the sample order exception and prepare a refund recommendation",
+        "description": "Read the bundled sample order exception, classify it, and prepare a refund recommendation with evidence for human approval. Do not execute any refund.",
+        "requires_connectors": []
+      }
     },
     {
       "id": "general_business",
-      "version": 1,
+      "version": 2,
       "label": "General business",
       "workflows": ["inbox triage", "exception follow-up", "monthly operating review"],
       "required_sources": ["operating register"],
-      "default_controls": ["external communications require approval", "money, legal, contract, budget, access, and physical actions are blocked"]
+      "default_controls": ["external communications require approval", "money, legal, contract, budget, access, and physical actions are blocked"],
+      "starter_roster": [
+        {
+          "template_id": "rin",
+          "title": "Inbox triage",
+          "workflow": "inbox triage",
+          "purpose": "Sort incoming messages into urgent, today, this week, and ignore",
+          "suggested_connectors": ["gmail_business"],
+          "capabilities": "read,write,knowledge_base,escalate",
+          "briefing": "You are Rin, inbox triage specialist. Sort incoming messages into urgent, today, this week, and ignore; draft replies for human approval. External communications always require approval before sending."
+        },
+        {
+          "template_id": "jordan",
+          "title": "Exception follow-up",
+          "workflow": "exception follow-up",
+          "purpose": "Track open exceptions and escalate anything stalled",
+          "suggested_connectors": ["slack"],
+          "capabilities": "task_management,escalate,write,schedule",
+          "briefing": "You are Jordan, exception follow-up coordinator. Track open exceptions in the operating register, flag anything stalled for more than a day, and escalate blockers to the right person."
+        },
+        {
+          "template_id": "alex",
+          "title": "Operating review",
+          "workflow": "monthly operating review",
+          "purpose": "Assemble the monthly operating review from the operating register",
+          "suggested_connectors": ["notion"],
+          "capabilities": "data,research,write,analytics",
+          "briefing": "You are Alex, operating review analyst. Assemble the monthly operating review from the operating register: sections, evidence per section, and the open items a human must supply."
+        }
+      ],
+      "first_task": {
+        "title": "Assemble a monthly operating review scaffold from the operating register template",
+        "description": "Read the bundled operating register template and produce a monthly operating review scaffold: sections, required evidence per section, and the open items a human must supply.",
+        "requires_connectors": []
+      }
     }
   ]
 }

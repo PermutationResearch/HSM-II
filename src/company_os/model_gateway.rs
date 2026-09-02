@@ -23,7 +23,12 @@ pub struct ActiveLlmGateway {
     pub run_id: Uuid,
     /// `platform` — server `OPENROUTER_API_KEY`. `byo` — decrypted `company_credentials` only.
     pub key_mode: String,
+    /// Credential captured by the admitted gateway scope. Provider adapters
+    /// must not re-read process environment after admission.
     pub openrouter_api_key: Option<String>,
+    /// Provider endpoints captured with the same gateway authority snapshot.
+    pub openrouter_base_url: String,
+    pub ollama_base_url: Option<String>,
     pub tokens_this_run: std::sync::Arc<AtomicUsize>,
     pub api_token_sha256: Option<String>,
     pub max_completion_tokens_per_run: Option<i32>,
@@ -154,6 +159,7 @@ fn context_history_limits(
         hsm_agent_context::TranscriptItem::Message {
             role: hsm_agent_context::MessageRole::System,
             content: system_prompt.to_owned(),
+            reasoning: Vec::new(),
         },
         hsm_agent_context::TranscriptItem::user(current_user_message),
     ]);
@@ -697,8 +703,16 @@ pub async fn enter_company_llm_scope(
         })?;
         Some(s)
     } else {
-        None
+        std::env::var("OPENROUTER_API_KEY")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
     };
+    let openrouter_base_url = std::env::var("OPENROUTER_BASE_URL")
+        .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_owned());
+    let ollama_base_url = std::env::var("OLLAMA_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| format!("{}/v1", value.trim_end_matches('/')));
 
     let max_completion_tokens_per_run = effective_max_tokens_per_run(&policy);
 
@@ -784,6 +798,8 @@ pub async fn enter_company_llm_scope(
         run_id,
         key_mode: key_mode.clone(),
         openrouter_api_key,
+        openrouter_base_url,
+        ollama_base_url,
         tokens_this_run: std::sync::Arc::new(AtomicUsize::new(0)),
         api_token_sha256: bearer_sha256,
         max_completion_tokens_per_run,

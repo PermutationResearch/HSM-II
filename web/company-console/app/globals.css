@@ -390,8 +390,26 @@ body {
     @apply flex items-start gap-2 rounded-lg bg-[#0d0d0f] px-3 py-2 text-[#888888];
   }
 
-  .chat-tool-row--error {
-    @apply text-[#c45a5a];
+  /** Mole-inspired command activity: one scannable status line per tool invocation. */
+  .command-activity-row {
+    @apply rounded-lg border-l border-[#22262b] bg-[#0d0d0f] px-3 py-2;
+    transition: background-color 160ms ease, border-color 160ms ease;
+  }
+
+  .command-activity-row:hover {
+    @apply border-[#3b434d] bg-[#111316];
+  }
+
+  .command-activity-row--running {
+    @apply border-[#2f5f87] bg-[#0e141b];
+  }
+
+  .command-activity-row--failed {
+    @apply border-[#7f3030] bg-[#170f10];
+  }
+
+  .command-activity-row__glyph {
+    @apply mt-0.5 w-4 shrink-0 text-center font-mono text-[14px] leading-none;
   }
 
   /** Compact cockpit — kept but restyled neutral. */
@@ -483,7 +501,7 @@ body {
   border: 1px dashed rgba(91, 155, 246, 0.35);
   border-radius: 1rem;
   opacity: 1;
-  transition: all 120ms ease;
+  transition: transform 120ms ease, width 120ms ease, height 120ms ease;
 }
 
 /* Resize handle: large hit target, pen/touch friendly, above widget chrome */

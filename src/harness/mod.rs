@@ -55,7 +55,7 @@ mod lh_trace;
 pub mod memory_scoping;
 mod migrations;
 pub mod notebook_report;
-mod owned_process;
+pub(crate) mod owned_process;
 pub mod permissions;
 mod posix_sandbox;
 pub mod proactive_clarification;
@@ -72,6 +72,9 @@ mod scheduler;
 pub mod seb;
 pub mod self_correction;
 mod session_persist;
+#[deprecated(
+    note = "lexical harness hints are not a SQL AST and must not be used for authorization; governed PostgreSQL surfaces use parser-backed admission"
+)]
 pub mod sql_parser;
 mod srt_sandbox;
 pub mod step_counter;

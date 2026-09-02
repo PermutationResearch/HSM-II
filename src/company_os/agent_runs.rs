@@ -2681,8 +2681,13 @@ mod tests {
     #[test]
     fn agent_run_waiting_status_is_visible_in_every_operator_inbox_query() {
         let source = include_str!("agent_runs.rs");
+        // Cut at the test MODULE, not the first `#[cfg(test)]` attribute: this
+        // file also has test-only helper fns marked `#[cfg(test)]` far above the
+        // module, and splitting on the bare attribute silently truncates
+        // "production" to the text before the first helper — making these
+        // guards pass or fail on the wrong slice of the file.
         let production = source
-            .split("#[cfg(test)]")
+            .split("#[cfg(test)]\nmod tests")
             .next()
             .expect("production source");
         assert_eq!(
@@ -2697,8 +2702,13 @@ mod tests {
     #[test]
     fn agent_run_patch_supports_compare_and_set_status_updates() {
         let source = include_str!("agent_runs.rs");
+        // Cut at the test MODULE, not the first `#[cfg(test)]` attribute: this
+        // file also has test-only helper fns marked `#[cfg(test)]` far above the
+        // module, and splitting on the bare attribute silently truncates
+        // "production" to the text before the first helper — making these
+        // guards pass or fail on the wrong slice of the file.
         let production = source
-            .split("#[cfg(test)]")
+            .split("#[cfg(test)]\nmod tests")
             .next()
             .expect("production source");
         assert!(production.contains("AND ($7::text IS NULL OR status = $7)"));

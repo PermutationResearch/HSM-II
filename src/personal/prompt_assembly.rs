@@ -130,6 +130,8 @@ where
                 truncated,
                 included: true,
                 digest_sha256: None,
+                omission_reason: None,
+                source: None,
             });
             manifest.total_raw_bytes += raw_bytes;
             manifest.total_emitted_bytes += emitted_bytes;
@@ -150,6 +152,8 @@ where
             truncated: false,
             included: true,
             digest_sha256: None,
+            omission_reason: None,
+            source: None,
         });
         manifest.total_raw_bytes += raw_bytes;
         manifest.total_emitted_bytes += raw_bytes;

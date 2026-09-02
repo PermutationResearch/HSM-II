@@ -10,7 +10,8 @@ use hsm_agent_provider_http::{
     LocalHttpConfig, LocalHttpModel,
 };
 use hsm_agent_transport::{
-    tower::Service, ChatMessage, ChatResponse, ChatRole, Model, ProviderAttempt, RecoveryCapability,
+    tower::Service, ChatMessage, ChatResponse, ChatRole, Model, ProviderAttempt, ReasoningItem,
+    RecoveryCapability,
 };
 use serde_json::{json, Value};
 
@@ -31,6 +32,7 @@ fn attempt(messages: Vec<ChatMessage>) -> ProviderAttempt {
         attempt: 1,
         max_attempts: 1,
         events,
+        trace: hsm_agent_transport::TraceContext::none(),
     }
 }
 
@@ -51,6 +53,7 @@ impl HttpCodec for EchoCodec {
             message: value["answer"].as_str().unwrap_or_default().into(),
             tool_calls: Vec::new(),
             total_tokens: None,
+            reasoning: Vec::new(),
         })
     }
 }
@@ -135,6 +138,60 @@ async fn anthropic_adapter_maps_headers_messages_and_content_blocks() {
 }
 
 #[tokio::test]
+async fn anthropic_signed_thinking_is_replayed_as_a_native_content_block() {
+    let seen = Arc::new(Mutex::new(None));
+    let route_seen = Arc::clone(&seen);
+    let base = serve(Router::new().route(
+        "/v1/messages",
+        post(move |Json(body): Json<Value>| {
+            let route_seen = Arc::clone(&route_seen);
+            async move {
+                *route_seen.lock().unwrap() = Some(body);
+                Json(json!({
+                    "content": [
+                        {"type":"thinking","thinking":"next private state","signature":"sig-next"},
+                        {"type":"text","text":"answer"}
+                    ]
+                }))
+            }
+        }),
+    ))
+    .await;
+    let mut model = AnthropicModel::new(AnthropicConfig::new(
+        format!("{base}/v1"),
+        "anthropic-secret",
+        "claude-test",
+        Duration::from_secs(1),
+    ))
+    .unwrap();
+    let prior = ChatMessage::assistant_response(
+        "prior answer",
+        Vec::new(),
+        vec![ReasoningItem {
+            provider: "anthropic".into(),
+            kind: "thinking".into(),
+            content: "prior private state".into(),
+            signature: Some("sig-prior".into()),
+        }],
+    );
+
+    let response = model
+        .call(attempt(vec![
+            prior,
+            ChatMessage::text(ChatRole::User, "continue"),
+        ]))
+        .await
+        .unwrap();
+
+    assert_eq!(response.reasoning[0].content, "next private state");
+    assert_eq!(response.reasoning[0].signature.as_deref(), Some("sig-next"));
+    let body = seen.lock().unwrap().take().unwrap();
+    assert_eq!(body["messages"][0]["content"][0]["type"], "thinking");
+    assert_eq!(body["messages"][0]["content"][0]["signature"], "sig-prior");
+    assert_eq!(body["messages"][0]["content"][1]["text"], "prior answer");
+}
+
+#[tokio::test]
 async fn anthropic_adapter_decodes_native_sse() {
     let base = serve(Router::new().route(
         "/v1/messages",
@@ -167,6 +224,42 @@ async fn anthropic_adapter_decodes_native_sse() {
 
     assert_eq!(response.message, "anthropic stream");
     assert_eq!(response.total_tokens, Some(9));
+}
+
+#[tokio::test]
+async fn anthropic_stream_preserves_thinking_and_signature_without_surface_delta() {
+    let base = serve(Router::new().route(
+        "/v1/messages",
+        post(|| async {
+            (
+                [("content-type", "text/event-stream")],
+                concat!(
+                    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+                    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"private\"}}\n\n",
+                    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig\"}}\n\n",
+                    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"answer\"}}\n\n",
+                    "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                ),
+            )
+        }),
+    ))
+    .await;
+    let mut model = AnthropicModel::new(AnthropicConfig::new(
+        format!("{base}/v1"),
+        "anthropic-secret",
+        "claude-test",
+        Duration::from_secs(1),
+    ))
+    .unwrap();
+
+    let response = model
+        .call(attempt(vec![ChatMessage::text(ChatRole::User, "hello")]))
+        .await
+        .unwrap();
+
+    assert_eq!(response.message, "answer");
+    assert_eq!(response.reasoning[0].content, "private");
+    assert_eq!(response.reasoning[0].signature.as_deref(), Some("sig"));
 }
 
 #[tokio::test]

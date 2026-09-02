@@ -1,0 +1,7 @@
+interface:
+  display_name: "Explain"
+  short_description: "Build evidence-grounded teaching artifacts"
+  default_prompt: "Use $explain to teach me a substantial concept, change, idea, or window of recent work."
+
+policy:
+  allow_implicit_invocation: true

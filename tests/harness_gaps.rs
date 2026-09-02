@@ -13,6 +13,7 @@ use hyper_stigmergy::tools::shell_tools::BashTool;
 use hyper_stigmergy::tools::tool_permissions::ToolPermissionContext;
 use hyper_stigmergy::tools::{Tool, ToolCall, ToolRegistry};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 /// Restores previous process environment for listed keys (set, unset, or replace).
 struct EnvRestore {
@@ -82,7 +83,11 @@ async fn harness_long_horizon_gaps_smoke() {
         let v: serde_json::Value = serde_json::from_str(line).expect("json");
         assert_eq!(v["tool"], "read");
         assert_eq!(v["correlation_id"], "corr-gap-42");
-        assert_eq!(v["idempotency_key"], "idem-gap-9");
+        assert_eq!(
+            v["idempotency_digest"],
+            format!("sha256:{:x}", Sha256::digest(b"idem-gap-9"))
+        );
+        assert!(v["idempotency_key"].is_null());
         assert!(v["params_redacted"].is_string());
     }
 

@@ -931,9 +931,14 @@ impl RooDb {
         Ok(())
     }
 
-    /// Run an arbitrary SELECT query and return (headers, rows) as strings.
-    /// Suitable for display in the TUI chat.
-    pub async fn raw_query(&self, sql: &str) -> anyhow::Result<(Vec<String>, Vec<Vec<String>>)> {
+    /// Execute a code-owned DSPy context query against the optional legacy RooDB.
+    ///
+    /// This is not an operator SQL surface. Callers must supply one of DSPy's compile-time query
+    /// templates; user-authored SQL belongs on the governed PostgreSQL analytics path.
+    pub(crate) async fn execute_trusted_dspy_query(
+        &self,
+        sql: &str,
+    ) -> anyhow::Result<(Vec<String>, Vec<Vec<String>>)> {
         let mut conn = self.pool.get_conn().await?;
         let mut result = conn.query_iter(sql).await?;
         let columns: Vec<String> = result

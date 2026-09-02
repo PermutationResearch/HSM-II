@@ -10,6 +10,7 @@ use chrono::DateTime;
 use tower::ServiceExt;
 
 mod close_pending_state_regression_tests;
+mod evidence_class_tests;
 mod verification_tests;
 
 async fn test_company_and_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
@@ -1370,7 +1371,13 @@ async fn duplicate_task_decision_does_not_mutate_task(pool: PgPool) {
         }),
     )
     .await;
-    assert_eq!(duplicate.unwrap_err().0, StatusCode::CONFLICT);
+    let duplicate_error = duplicate.unwrap_err();
+    assert_eq!(
+        duplicate_error.0,
+        StatusCode::CONFLICT,
+        "duplicate decision refusal: {}",
+        duplicate_error.1 .0
+    );
     let stored: (String, Option<String>) =
         sqlx::query_as("SELECT state, status_reason FROM tasks WHERE id=$1 AND company_id=$2")
             .bind(task_id)

@@ -17,6 +17,11 @@ use serde_json::{json, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
+use company_os_core::ack::AckLevel;
+use company_os_core::escalation::{
+    EscalationEnvelope, EscalationReason, EscalationSource, RequestedAuthority,
+};
+
 use crate::console::ConsoleState;
 
 use super::http_api::{
@@ -480,6 +485,9 @@ async fn post_admission(
 
     Ok(Json(json!({
         "allowed": true,
+        // Admission is the ladder's `will_execute` rung: the call parsed,
+        // passed governance, and the harness is now committed to running it.
+        "ack": AckLevel::WillExecute.slug(),
         "admission_id": admission_id,
         "expires_at": expires_at,
         "budget": budget,
@@ -554,6 +562,7 @@ async fn post_receipt(
             .map_err(|error| internal("commit idempotent hook receipt", error))?;
         return Ok(Json(json!({
             "recorded": true,
+            "ack": AckLevel::from_hook_outcome(&body.outcome).map(AckLevel::slug),
             "receipt_id": existing.get::<Uuid, _>("id"),
             "idempotent_replay": true,
             "repair": body.outcome == "failure",
@@ -676,8 +685,23 @@ async fn post_receipt(
         .await
         .map_err(|error| internal("commit agent tool receipt", error))?;
 
+    // The streak escalation now speaks the shared envelope; the legacy
+    // `escalation_reason` string stays for existing harness consumers.
+    let escalation = (consecutive_failures >= 2)
+        .then(|| {
+            EscalationEnvelope::new(
+                EscalationSource::AgentToolReceipts,
+                EscalationReason::ConsecutiveFailureStreak,
+                Some(consecutive_failures as u64),
+                &format!("/api/company/companies/{company_id}/ops/overview"),
+                RequestedAuthority::OperatorReview,
+            )
+            .ok()
+        })
+        .flatten();
     Ok(Json(json!({
         "recorded": true,
+        "ack": AckLevel::from_hook_outcome(&body.outcome).map(AckLevel::slug),
         "receipt_id": receipt_id,
         "repair": body.outcome == "failure",
         "consecutive_failures": consecutive_failures,
@@ -686,6 +710,7 @@ async fn post_receipt(
         } else {
             None
         },
+        "escalation": escalation.map(|envelope| envelope.to_json()),
         "context_recovery_path": if body.outcome == "failure" {
             Some(format!("/api/company/companies/{company_id}/ops/overview"))
         } else {

@@ -483,7 +483,12 @@ mod tests {
 
     #[test]
     fn malformed_xml_never_panics_and_never_invents_items() {
-        for garbage in ["", "not xml at all", "<rss><channel><item><title>x</title>", "<<<>>>"] {
+        for garbage in [
+            "",
+            "not xml at all",
+            "<rss><channel><item><title>x</title>",
+            "<<<>>>",
+        ] {
             match parse_rss(garbage) {
                 Ok(feed) => assert!(feed.items.is_empty(), "no items from {garbage:?}"),
                 Err(_) => {}
@@ -493,10 +498,7 @@ mod tests {
 
     #[test]
     fn strip_html_collapses_whitespace() {
-        assert_eq!(
-            strip_html("<p>a</p>\n\n  <b>b</b> c"),
-            "a b c".to_string()
-        );
+        assert_eq!(strip_html("<p>a</p>\n\n  <b>b</b> c"), "a b c".to_string());
     }
 
     /// Live-network smoke: governed client + real beehiiv/alignednews feed.
@@ -547,13 +549,12 @@ mod tests {
         assert!(policy.enabled);
         assert_eq!(policy.model_id.as_deref(), Some("test-model"));
 
-        let (event_company, action): (Uuid, String) = sqlx::query_as(
-            "SELECT company_id, action FROM governance_events WHERE id = $1",
-        )
-        .bind(receipt_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let (event_company, action): (Uuid, String) =
+            sqlx::query_as("SELECT company_id, action FROM governance_events WHERE id = $1")
+                .bind(receipt_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(event_company, company_id);
         assert_eq!(action, CONFIGURE_ACTION);
     }

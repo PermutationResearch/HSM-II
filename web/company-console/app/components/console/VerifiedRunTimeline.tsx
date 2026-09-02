@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Badge } from "@/app/components/ui/badge";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { RunStoryActionBar } from "@/app/components/console/RunStoryActionBar";
+import { RunStoryDecisionCards } from "@/app/components/console/RunStoryDecisionCards";
 import { RunStoryEvidenceRail } from "@/app/components/console/RunStoryEvidenceRail";
 import { RunStoryInspector } from "@/app/components/console/RunStoryInspector";
 import { RunStoryNodeTree } from "@/app/components/console/RunStoryNodeTree";
@@ -79,6 +80,8 @@ export function VerifiedRunTimeline({ runId, companyId }: { runId: string; compa
         loading={vocabularyQuery.isLoading}
         error={vocabularyQuery.error}
       />
+
+      <RunStoryDecisionCards decisions={story.decisions} window={story.projection.windows.decisions} />
 
       <div className="grid gap-4 xl:grid-cols-[15rem_minmax(0,1fr)_19rem]">
         <div className="border-b border-admin-border pb-4 xl:border-b-0 xl:border-r xl:pb-0 xl:pr-4"><RunStoryNodeTree nodes={story.node_tree} selectedFrameId={effectiveFrameId} onSelect={setSelectedFrameId} /></div>

@@ -190,7 +190,10 @@ async fn fenced_and_extra_key_output_still_parses() {
     value["schema"] = serde_json::json!("company-os.news-digest-input/v2");
     let generated = generate_digest_with_executor(
         &context(&items),
-        StaticExecutor(format!("```json\n{}\n```", serde_json::to_string(&value).unwrap())),
+        StaticExecutor(format!(
+            "```json\n{}\n```",
+            serde_json::to_string(&value).unwrap()
+        )),
     )
     .await
     .unwrap();

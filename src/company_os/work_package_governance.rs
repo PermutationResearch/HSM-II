@@ -715,7 +715,41 @@ pub async fn verify_principal_token_read_only_tx(
     }))
 }
 
+/// A replayed request-level `Idempotency-Key`, recognised at the one place the
+/// database can prove it.
+///
+/// `company_authority_event_provenance_before_insert` stamps every authority
+/// event with `hsm.event_idempotency_key`, and
+/// `company_authority_events_idempotency_uq` admits one such event per company
+/// per key. Authenticating a principal token stamps its usage, which is itself
+/// an authority-bearing write — so a replayed key collides during
+/// authentication, before any route can reach its own `request_idempotency`
+/// claim. Authenticating first is the correct order, so the collision is the
+/// idempotency guarantee working, not a server fault, and 409 is its accurate
+/// status.
+///
+/// Matched on the constraint *name*. SQLSTATE 23505 is shared by every unique
+/// index in the schema, so keying on the code would turn unrelated integrity
+/// failures into governed-looking conflicts.
+pub(crate) fn duplicate_command_conflict(error: &sqlx::Error) -> Option<(StatusCode, Json<Value>)> {
+    let sqlx::Error::Database(db) = error else {
+        return None;
+    };
+    (db.constraint() == Some("company_authority_events_idempotency_uq")).then(|| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "duplicate idempotency key",
+                "code": "duplicate_command_idempotency_key",
+            })),
+        )
+    })
+}
+
 fn internal_err(e: sqlx::Error) -> (StatusCode, Json<Value>) {
+    if let Some(conflict) = duplicate_command_conflict(&e) {
+        return conflict;
+    }
     (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": e.to_string() })),

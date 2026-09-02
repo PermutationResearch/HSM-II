@@ -67,7 +67,14 @@ impl TtsrAdapter for DeterministicAdapter {
 }
 
 fn digest(character: char) -> String {
-    format!("sha256:{}", character.to_string().repeat(64))
+    // `valid_digest` requires exactly 64 *lowercase hex* characters, so
+    // repeating the label itself produced digests the request validator refuses
+    // outright for any label outside 0-9a-f -- 'h', 'i', 'm', 't', 'u', 'v',
+    // 'w' and 'x' are all used here. Encode the label's byte as hex instead:
+    // still one deterministic digest per character, still distinct between
+    // characters, but one the validator will actually accept.
+    debug_assert!(character.is_ascii(), "digest labels are ASCII");
+    format!("sha256:{}", format!("{:02x}", character as u8).repeat(32))
 }
 
 fn sealed_sample(id: &str, content: &str) -> TtsrDatasetSample {
@@ -640,6 +647,7 @@ async fn owned_trainer_rejects_oversized_serialized_request_before_spawn() {
     use std::os::unix::fs::PermissionsExt;
 
     let root = std::env::temp_dir().join(format!("hsm-ttsr-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root).expect("create trainer workspace");
     let root = root.canonicalize().expect("canonical trainer workspace");
     let marker = root.join("spawned");
     let trainer = root.join("trainer.sh");

@@ -32,7 +32,7 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::Value;
 
@@ -194,7 +194,7 @@ pub struct ToolContext<'a> {
 }
 
 /// Result of one tool call.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolExecution {
     pub output: String,
     pub success: bool,
@@ -208,7 +208,7 @@ pub struct ToolExecution {
 
 /// Trusted result metadata without a call id. The executor binds each fact to
 /// the actual provider call id, preventing tools from aliasing another call.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "fact", rename_all = "snake_case")]
 pub enum ToolProjectionFact {
     VersionedRead {

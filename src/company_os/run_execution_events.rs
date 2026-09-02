@@ -1042,6 +1042,18 @@ async fn append_insert_tx(
     let seq = next_run_seq_for_parent_tx(tx, run_id, company_id, task_id).await?;
     let payload =
         normalize_payload_for_raw_output_contract(body.tool_name.as_deref(), body.payload.clone());
+    // Observability, not refusal: the payload is already a committed fact,
+    // and a gap in the ledger would be worse than an unregistered label. The
+    // registry's scan test is the fail-closed layer for known producers.
+    if let Some(schema) = super::event_schema_registry::unregistered_embedded_schema(&payload) {
+        tracing::warn!(
+            target: "hsm.company_os.event_schema_registry",
+            %run_id,
+            event_type = %body.event_type,
+            schema,
+            "run event payload declares an unregistered schema string"
+        );
+    }
     let receipt = payload
         .get("receipt")
         .filter(|value| value.is_object())

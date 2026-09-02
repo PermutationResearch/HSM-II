@@ -294,7 +294,9 @@ mod linux {
 
     struct Args {
         workspace: PathBuf,
+        workspace_identity: FileIdentity,
         entry: PathBuf,
+        entry_identity: FileIdentity,
         profile: Profile,
         command: PathBuf,
         command_args: Vec<String>,
@@ -302,10 +304,24 @@ mod linux {
         attestation_fd: Option<c_int>,
     }
 
+    #[derive(Clone, Copy)]
+    struct FileIdentity {
+        device: u64,
+        inode: u64,
+    }
+
+    fn parse_identity(value: String, flag: &str) -> Result<u64, String> {
+        value.parse::<u64>().map_err(|_| format!("invalid {flag}"))
+    }
+
     fn parse_args() -> Result<Args, String> {
         let mut args = std::env::args().skip(1);
         let mut workspace = None;
+        let mut workspace_device = None;
+        let mut workspace_inode = None;
         let mut entry = None;
+        let mut entry_device = None;
+        let mut entry_inode = None;
         let mut profile = None;
         let mut runtime_files = Vec::new();
         let mut attestation_fd = None;
@@ -320,6 +336,14 @@ mod linux {
             match flag.as_str() {
                 "--workspace-root" => workspace = Some(PathBuf::from(value)),
                 "--entry-file" => entry = Some(PathBuf::from(value)),
+                "--workspace-device" => {
+                    workspace_device = Some(parse_identity(value, "--workspace-device")?)
+                }
+                "--workspace-inode" => {
+                    workspace_inode = Some(parse_identity(value, "--workspace-inode")?)
+                }
+                "--entry-device" => entry_device = Some(parse_identity(value, "--entry-device")?),
+                "--entry-inode" => entry_inode = Some(parse_identity(value, "--entry-inode")?),
                 "--runtime-file" => runtime_files.push(PathBuf::from(value)),
                 "--attestation-fd" => {
                     let fd = value
@@ -348,8 +372,16 @@ mod linux {
         Ok(Args {
             workspace: std::fs::canonicalize(workspace.ok_or("missing --workspace-root")?)
                 .map_err(|e| format!("workspace: {e}"))?,
+            workspace_identity: FileIdentity {
+                device: workspace_device.ok_or("missing --workspace-device")?,
+                inode: workspace_inode.ok_or("missing --workspace-inode")?,
+            },
             entry: std::fs::canonicalize(entry.ok_or("missing --entry-file")?)
                 .map_err(|e| format!("entry: {e}"))?,
+            entry_identity: FileIdentity {
+                device: entry_device.ok_or("missing --entry-device")?,
+                inode: entry_inode.ok_or("missing --entry-inode")?,
+            },
             profile: profile.ok_or("missing --profile")?,
             command: std::fs::canonicalize(command).map_err(|e| format!("command: {e}"))?,
             command_args: args.collect(),
@@ -405,7 +437,33 @@ mod linux {
         }
     }
 
-    fn add_path_rule(ruleset_fd: c_int, path: &Path, access: u64) -> Result<(), String> {
+    fn verify_metadata_identity(
+        metadata: &std::fs::Metadata,
+        expected: FileIdentity,
+        label: &str,
+    ) -> Result<(), String> {
+        if metadata.dev() != expected.device || metadata.ino() != expected.inode {
+            return Err(format!("{label} identity changed after host admission"));
+        }
+        Ok(())
+    }
+
+    fn verify_path_identity(
+        path: &Path,
+        expected: FileIdentity,
+        label: &str,
+    ) -> Result<(), String> {
+        let metadata = std::fs::metadata(path)
+            .map_err(|error| format!("{label} metadata {}: {error}", path.display()))?;
+        verify_metadata_identity(&metadata, expected, label)
+    }
+
+    fn add_path_rule(
+        ruleset_fd: c_int,
+        path: &Path,
+        access: u64,
+        expected: Option<(FileIdentity, &'static str)>,
+    ) -> Result<(), String> {
         let c_path = CString::new(path.as_os_str().as_bytes())
             .map_err(|_| format!("path contains NUL: {}", path.display()))?;
         let path_fd = unsafe { open(c_path.as_ptr(), O_PATH | O_CLOEXEC | O_NOFOLLOW) };
@@ -415,6 +473,14 @@ mod linux {
                 path.display(),
                 std::io::Error::last_os_error()
             ));
+        }
+        if let Some((identity, label)) = expected {
+            let pinned = unsafe { File::from_raw_fd(path_fd) };
+            let metadata = pinned
+                .metadata()
+                .map_err(|error| format!("fstat {label} {}: {error}", path.display()))?;
+            verify_metadata_identity(&metadata, identity, label)?;
+            let _ = pinned.into_raw_fd();
         }
         let attr = LandlockPathBeneathAttr {
             allowed_access: access,
@@ -520,20 +586,27 @@ mod linux {
         let ruleset_fd = create_ruleset(handled)?;
         let read = LL_READ_FILE | LL_READ_DIR;
         let mut installed = HashSet::new();
-        let mut allow = |path: &Path, rights: u64| -> Result<(), String> {
+        let mut allow = |path: &Path,
+                         rights: u64,
+                         expected: Option<(FileIdentity, &'static str)>|
+         -> Result<(), String> {
             let canonical = std::fs::canonicalize(path)
                 .map_err(|error| format!("canonicalize {}: {error}", path.display()))?;
             if installed.insert((canonical.clone(), rights)) {
-                add_path_rule(ruleset_fd, &canonical, rights)?;
+                add_path_rule(ruleset_fd, &canonical, rights, expected)?;
             }
             Ok(())
         };
 
-        allow(&args.command, LL_EXECUTE | LL_READ_FILE)?;
-        allow(interpreter, LL_EXECUTE | LL_READ_FILE)?;
-        allow(&args.entry, LL_READ_FILE)?;
+        allow(&args.command, LL_EXECUTE | LL_READ_FILE, None)?;
+        allow(interpreter, LL_EXECUTE | LL_READ_FILE, None)?;
+        allow(
+            &args.entry,
+            LL_READ_FILE,
+            Some((args.entry_identity, "entry")),
+        )?;
         for runtime_file in &args.runtime_files {
-            allow(&validate_runtime_file(runtime_file)?, LL_READ_FILE)?;
+            allow(&validate_runtime_file(runtime_file)?, LL_READ_FILE, None)?;
         }
         if matches!(args.profile, Profile::Workspace | Profile::ReadOnly) {
             let workspace_rights = if args.profile == Profile::Workspace {
@@ -541,7 +614,11 @@ mod linux {
             } else {
                 read
             };
-            allow(&args.workspace, workspace_rights)?;
+            allow(
+                &args.workspace,
+                workspace_rights,
+                Some((args.workspace_identity, "workspace")),
+            )?;
         }
 
         if unsafe { prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
@@ -1532,6 +1609,11 @@ mod linux {
             return probe;
         }
         let args = parse_args()?;
+        // Fast deterministic rejection before any policy setup, followed by
+        // descriptor identity checks in `add_path_rule` at the actual
+        // Landlock grant boundary.
+        verify_path_identity(&args.workspace, args.workspace_identity, "workspace")?;
+        verify_path_identity(&args.entry, args.entry_identity, "entry")?;
         let (command_fd, interpreter) = open_pinned_command(&args.command)?;
         launch_supervised(&args, command_fd, &interpreter)
     }

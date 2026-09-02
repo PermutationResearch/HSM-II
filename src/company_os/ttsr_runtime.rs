@@ -604,7 +604,12 @@ mod tests {
     };
 
     fn digest(character: char) -> String {
-        format!("sha256:{}", character.to_string().repeat(64))
+        // Same contract as `ttsr::tests::digest`: `valid_digest` demands exactly
+        // 64 lowercase hex characters, so repeating a non-hex label ('m', 'u',
+        // ...) yields a digest the validator rejects before the assertion under
+        // test is ever reached. Encode the label's byte as hex instead.
+        debug_assert!(character.is_ascii(), "digest labels are ASCII");
+        format!("sha256:{}", format!("{:02x}", character as u8).repeat(32))
     }
 
     const STUDENT_PROMPT: &str = "Solve the governed training sample as the Student.";

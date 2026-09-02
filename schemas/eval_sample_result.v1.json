@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsmii.local/schemas/eval_sample_result.v1.json",
+  "title": "HSM-II immutable eval sample result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "sample_id",
+    "surface",
+    "model_tier",
+    "compaction_rounds",
+    "provider",
+    "model",
+    "model_config_digest",
+    "provenance",
+    "started_at_ms",
+    "completed_at_ms",
+    "outcome",
+    "events",
+    "cost_evidence_artifact"
+  ],
+  "properties": {
+    "schema_version": { "const": "hsm.eval_sample_result.v1" },
+    "sample_id": { "type": "string", "minLength": 1 },
+    "surface": { "enum": ["empty", "deferred", "full"] },
+    "model_tier": { "enum": ["hosted", "local", "mid_tier"] },
+    "compaction_rounds": { "enum": [1, 5] },
+    "provider": { "type": "string", "minLength": 1 },
+    "model": { "type": "string", "minLength": 1 },
+    "model_config_digest": { "$ref": "#/$defs/sha256" },
+    "provenance": { "$ref": "#/$defs/provenance" },
+    "started_at_ms": { "type": "integer", "minimum": 0 },
+    "completed_at_ms": { "type": "integer", "minimum": 0 },
+    "outcome": { "enum": ["success", "failure"] },
+    "events": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          { "$ref": "#/$defs/provider_attempt" },
+          { "$ref": "#/$defs/tool_call" },
+          { "$ref": "#/$defs/usage" },
+          { "$ref": "#/$defs/compaction" }
+        ]
+      }
+    },
+    "cost_evidence_artifact": { "$ref": "#/$defs/artifact_ref" }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "artifact_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["git_commit", "harness_digest", "task_pack_digest", "runner_version"],
+      "properties": {
+        "git_commit": { "type": "string", "pattern": "^[a-f0-9]{40,64}$" },
+        "harness_digest": { "$ref": "#/$defs/sha256" },
+        "task_pack_digest": { "$ref": "#/$defs/sha256" },
+        "runner_version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "provider_attempt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "attempt_id"],
+      "properties": {
+        "kind": { "const": "provider_attempt" },
+        "attempt_id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "tool_call": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "call_id"],
+      "properties": {
+        "kind": { "const": "tool_call" },
+        "call_id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "input_tokens", "output_tokens"],
+      "properties": {
+        "kind": { "const": "usage" },
+        "input_tokens": { "type": "integer", "minimum": 0 },
+        "output_tokens": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "compaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "round"],
+      "properties": {
+        "kind": { "const": "compaction" },
+        "round": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

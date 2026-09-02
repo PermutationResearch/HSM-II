@@ -30,7 +30,8 @@ export type IntegrationSurface = {
   basis: IntegrationBasis;
   endpoint?: string;
   docsUrl?: string;
-  status: "ready" | "candidate" | "needs_config";
+  status: "ready" | "candidate" | "needs_config" | "unavailable";
+  unavailableReason?: string;
   operations?: string[];
 };
 
@@ -329,7 +330,14 @@ export function buildDiscoveryDocument(
     .map((surface) => ({
       ...surface,
       basis: "seeded" as const,
-      status: surface.endpoint || surface.docsUrl || surface.operations?.length ? ("ready" as const) : ("candidate" as const),
+      status: surface.kind === "graphql"
+        ? ("unavailable" as const)
+        : surface.endpoint || surface.docsUrl || surface.operations?.length
+          ? ("ready" as const)
+          : ("candidate" as const),
+      unavailableReason: surface.kind === "graphql"
+        ? "GraphQL runtime unavailable: discovery is informational and cannot be installed or executed."
+        : undefined,
     }));
   const selectedSurfaces = surfaces.length > 0 ? surfaces : [{
     kind: "http" as const,
@@ -462,7 +470,7 @@ function scoreSeed(seed: IntegrationSeed, request: NormalizedIntegrationRequest)
 }
 
 function buildToolBlueprints(seed: IntegrationSeed, surfaces: IntegrationSurface[]): IntegrationToolBlueprint[] {
-  return surfaces.map((surface) => ({
+  return surfaces.filter((surface) => surface.status !== "unavailable").map((surface) => ({
     toolKey: `company_integration_${seed.key}_${surface.kind}`,
     displayName: `${seed.label} ${surface.label}`,
     description: `Governed ${surface.kind} surface for ${seed.label}: ${seed.notes}`,
@@ -475,7 +483,10 @@ function buildToolBlueprints(seed: IntegrationSeed, surfaces: IntegrationSurface
 }
 
 function installTargetForSurface(kind: IntegrationSurfaceKind): IntegrationToolBlueprint["installTarget"] {
-  if (kind === "openapi" || kind === "graphql" || kind === "http") return "openapi_ingest";
+  if (kind === "openapi" || kind === "http") return "openapi_ingest";
+  // Defensive fallback only: unavailable GraphQL surfaces are filtered before
+  // blueprint construction and therefore never become install candidates.
+  if (kind === "graphql") return "external_adapter";
   if (kind === "mcp") return "mcp_tool";
   if (kind === "browser") return "browser_lane";
   return "external_adapter";
@@ -491,7 +502,7 @@ function permissionsForSurface(kind: IntegrationSurfaceKind, risk: IntegrationRi
 
 function buildPolicy(seed: IntegrationSeed, surfaces: IntegrationSurface[]): IntegrationDiscoveryDocument["policy"] {
   return {
-    routeThroughToolRegistry: true,
+    routeThroughToolRegistry: surfaces.some((surface) => surface.status !== "unavailable"),
     routeThroughReputation: true,
     useConnectorAccount: seed.auth !== "none",
     requireApprovalForMutations: seed.riskLevel !== "low",
@@ -508,7 +519,23 @@ function buildInstallPlan(
   credentials: IntegrationCredentialHint[],
 ): IntegrationDiscoveryDocument["installPlan"] {
   const auth = credentials[0];
-  return [
+  const availableSurfaces = surfaces.filter((surface) => surface.status !== "unavailable");
+  const unavailableSurfaces = surfaces.filter((surface) => surface.status === "unavailable");
+  if (availableSurfaces.length === 0) {
+    return [
+      {
+        step: "Keep unavailable surfaces informational",
+        why: `${unavailableSurfaces.map((surface) => surface.kind).join(", ")} cannot be installed or executed until a typed runtime exists.`,
+        target: "external adapters",
+      },
+      {
+        step: "Add a typed runtime before installation",
+        why: "Do not create tool candidates, health checks, agent capabilities, or execution receipts until the runtime validates and executes this surface.",
+        target: "ToolRegistry",
+      },
+    ];
+  }
+  const steps: IntegrationDiscoveryDocument["installPlan"] = [
     {
       step: "Create connector account",
       why: auth.required
@@ -518,7 +545,9 @@ function buildInstallPlan(
     },
     {
       step: "Import surfaces",
-      why: `Register ${surfaces.map((surface) => surface.kind).join(", ")} surfaces as Company OS tools or adapters.`,
+      why: availableSurfaces.length > 0
+        ? `Register ${availableSurfaces.map((surface) => surface.kind).join(", ")} surfaces as Company OS tools or adapters.`
+        : "No discovered surface has an executable runtime, so there is nothing to import.",
       target: "company_tool_catalog",
     },
     {
@@ -537,6 +566,14 @@ function buildInstallPlan(
       target: "agent_capabilities",
     },
   ];
+  if (unavailableSurfaces.length > 0) {
+    steps.splice(1, 0, {
+      step: "Keep unavailable surfaces informational",
+      why: `${unavailableSurfaces.map((surface) => surface.kind).join(", ")} cannot be installed or executed until a typed runtime exists.`,
+      target: "external adapters",
+    });
+  }
+  return steps;
 }
 
 function buildReceipts(
@@ -544,7 +581,9 @@ function buildReceipts(
   request: NormalizedIntegrationRequest,
   surfaces: IntegrationSurface[],
 ): IntegrationDiscoveryDocument["receipts"] {
-  return [
+  const availableCount = surfaces.filter((surface) => surface.status !== "unavailable").length;
+  const unavailableCount = surfaces.length - availableCount;
+  const receipts: IntegrationDiscoveryDocument["receipts"] = [
     {
       type: "integration_discovery_requested",
       summary: `Matched ${seed.label} from ${request.inputs.length ? request.inputs.join(", ") : "catalog browse"}.`,
@@ -552,15 +591,21 @@ function buildReceipts(
     },
     {
       type: "integration_surfaces_declared",
-      summary: `${surfaces.length} governed surface(s) prepared for Company OS import.`,
+      summary: `${availableCount} executable surface(s) prepared for Company OS import; ${unavailableCount} unavailable surface(s) remain informational.`,
       payload: { surfaces: surfaces.map((surface) => surface.kind) },
     },
-    {
+  ];
+  if (availableCount > 0) receipts.push({
       type: "integration_policy_attached",
       summary: "Policy, reputation, credential, and receipt requirements attached to the integration plan.",
       payload: { provider_key: seed.key, risk_level: seed.riskLevel },
-    },
-  ];
+  });
+  if (unavailableCount > 0) receipts.push({
+    type: "integration_runtime_unavailable",
+    summary: `${unavailableCount} surface(s) are discovery-only; no execution receipts are promised.`,
+    payload: { provider_key: seed.key, unavailable_count: unavailableCount },
+  });
+  return receipts;
 }
 
 function normalizeDomain(value?: string): string {

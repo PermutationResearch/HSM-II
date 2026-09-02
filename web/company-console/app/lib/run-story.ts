@@ -3,7 +3,7 @@ import type { RunTimelineEventInput } from "@/app/lib/run-timeline-model";
 import { isJsonValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
 import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 
-export { evidenceLabel, frameForSelection } from "@/app/lib/run-story-model";
+export { decisionCardView, evidenceLabel, frameForSelection } from "@/app/lib/run-story-model";
 
 type FetchLike = typeof fetch;
 type RunStoryRequestHeaders = {
@@ -33,6 +33,66 @@ export type RunStoryEvidenceRef = {
   kind: string;
   id: string;
   event_seq?: number;
+  digest?: string;
+};
+
+export type DecisionEvidenceFactor = {
+  name: string;
+  observed_value: number;
+  coefficient: number;
+  contribution: number;
+};
+
+export type DecisionEvidenceCandidate = {
+  action: string;
+  eligible: boolean;
+  raw_score: number;
+  probability?: number;
+  bias: number;
+  factors: DecisionEvidenceFactor[];
+};
+
+export type RunStoryDecisionCard = {
+  schema: "hsm.company_os.run_story.decision_card.v1";
+  id: string;
+  family: string;
+  decided_at: string;
+  status: {
+    state: "available" | "not_applicable" | "invalid" | "legacy_unavailable";
+    reason_code: string;
+    field?: string;
+  };
+  chosen_action: string;
+  effective_action: string;
+  confidence: number;
+  evidence: {
+    schema_version: "hsm.company_os.decision_evidence.v1";
+    numeric_tolerance_version: string;
+    decision_id: string;
+    company_id: string;
+    task_id: string | null;
+    run_id: string | null;
+    trace_id: string | null;
+    decided_at: string;
+    decision_family: string;
+    chosen_action: string;
+    effective_action: string;
+    candidates: DecisionEvidenceCandidate[];
+    fallback?: {
+      reason_codes: string[];
+      requested_action: string;
+      effective_action: string;
+    };
+    policy_digest: string;
+    input_digest: string;
+    evidence_refs: RunStoryEvidenceRef[];
+  } | null;
+  evidence_refs: RunStoryEvidenceRef[];
+  source: {
+    kind: "trace_router_decision";
+    id: string;
+    projection: "authoritative_row";
+  };
 };
 
 export type RunStoryWindow = {
@@ -192,6 +252,7 @@ export type RunStory = {
   node_tree: RunStoryNode[];
   frames: RunStoryFrame[];
   events: RunStoryEvent[];
+  decisions: RunStoryDecisionCard[];
   effective_run_contract: EffectiveRunContract;
   economics: {
     usage: JsonObject;

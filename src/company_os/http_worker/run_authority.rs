@@ -6,15 +6,20 @@
 //! and binds those fields into a combination the executor can consume.
 
 use super::ExecuteTaskWorkerBody;
+use crate::company_os::execution_intent::NormalizedExecutionIntent;
 use crate::company_os::http_ops::VerifiedTurnContext;
 use crate::company_os::run_fork_execution::BranchExecutionDispatch;
 use crate::company_os::subagent_delegation::SubagentExecutionDispatch;
 use hsm_agent_runtime::RuntimeSurface;
+use serde_json::Value;
 use uuid::Uuid;
 
 #[derive(Clone, Debug)]
 enum RunOrigin {
-    Console(VerifiedTurnContext),
+    Console {
+        turn_context: VerifiedTurnContext,
+        execution_intent: Option<NormalizedExecutionIntent>,
+    },
     Scheduler,
     Native,
     Branch {
@@ -49,6 +54,7 @@ pub(super) struct RunAuthorityParts {
     pub(super) branch: Option<BranchExecutionDispatch>,
     pub(super) subagent: Option<SubagentExecutionDispatch>,
     pub(super) turn_context: Option<VerifiedTurnContext>,
+    pub(super) execution_intent: Option<NormalizedExecutionIntent>,
 }
 
 impl RunAuthority {
@@ -57,13 +63,17 @@ impl RunAuthority {
         task_id: Uuid,
         body: ExecuteTaskWorkerBody,
         turn_context: VerifiedTurnContext,
+        execution_intent: Option<NormalizedExecutionIntent>,
     ) -> Self {
         Self {
             company_id,
             task_id,
             body,
             runtime_surface: RuntimeSurface::Console,
-            origin: RunOrigin::Console(turn_context),
+            origin: RunOrigin::Console {
+                turn_context,
+                execution_intent,
+            },
         }
     }
 
@@ -133,6 +143,16 @@ impl RunAuthority {
         self.runtime_surface
     }
 
+    pub(super) fn execution_intent_refusal_projection(&self) -> Option<Value> {
+        match &self.origin {
+            RunOrigin::Console {
+                execution_intent: Some(intent),
+                ..
+            } => Some(intent.refusal_projection()),
+            _ => None,
+        }
+    }
+
     /// Best-effort requested-actor attribution for refusal receipts. Branch
     /// and subagent dispatches carry an immutable actor; other origins only
     /// have the caller's claim, resolved before admission mints any identity.
@@ -140,7 +160,7 @@ impl RunAuthority {
         match &self.origin {
             RunOrigin::Branch { dispatch, .. } => Some(dispatch.actor.clone()),
             RunOrigin::Subagent { dispatch, .. } => Some(dispatch.actor.clone()),
-            RunOrigin::Console(_) | RunOrigin::Scheduler | RunOrigin::Native => self
+            RunOrigin::Console { .. } | RunOrigin::Scheduler | RunOrigin::Native => self
                 .body
                 .actor
                 .as_deref()
@@ -151,17 +171,20 @@ impl RunAuthority {
     }
 
     pub(super) fn into_parts(self) -> RunAuthorityParts {
-        let (branch, subagent, turn_context) = match self.origin {
-            RunOrigin::Console(context) => (None, None, Some(context)),
-            RunOrigin::Scheduler | RunOrigin::Native => (None, None, None),
+        let (branch, subagent, turn_context, execution_intent) = match self.origin {
+            RunOrigin::Console {
+                turn_context,
+                execution_intent,
+            } => (None, None, Some(turn_context), execution_intent),
+            RunOrigin::Scheduler | RunOrigin::Native => (None, None, None, None),
             RunOrigin::Branch {
                 dispatch,
                 turn_context,
-            } => (Some(dispatch), None, Some(turn_context)),
+            } => (Some(dispatch), None, Some(turn_context), None),
             RunOrigin::Subagent {
                 dispatch,
                 turn_context,
-            } => (None, Some(dispatch), Some(turn_context)),
+            } => (None, Some(dispatch), Some(turn_context), None),
         };
         RunAuthorityParts {
             company_id: self.company_id,
@@ -171,6 +194,7 @@ impl RunAuthority {
             branch,
             subagent,
             turn_context,
+            execution_intent,
         }
     }
 }

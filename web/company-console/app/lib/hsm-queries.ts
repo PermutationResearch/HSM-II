@@ -705,6 +705,9 @@ export function useCompanyHealth(apiBase: string) {
 export function useCompanies(apiBase: string) {
   return useQuery({
     queryKey: ["hsm", "companies", apiBase],
+    // A missing operator cookie is an authentication state, not a transient
+    // upstream failure. Retrying it keeps the shell stuck on “Loading…”.
+    retry: false,
     queryFn: async () => {
       const r = await fetch(`${apiBase}/api/company/companies`);
       const j = await readJsonObject(r);

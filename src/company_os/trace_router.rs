@@ -8,6 +8,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
@@ -24,6 +25,8 @@ use super::env_flags;
 use super::no_db;
 
 pub const EXPORT_SCHEMA_VERSION: i32 = 2;
+pub(crate) const TRACE_ROUTER_DECISION_PROJECTION_SCHEMA: &str =
+    "hsm.company_os.trace_router_decision_projection.v1";
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -103,6 +106,24 @@ pub fn router_context_json(d: &TraceRouterDecision) -> Value {
     })
 }
 
+/// Enrich disposable trace context only with evidence whose authoritative
+/// decision row was successfully inserted.
+pub(crate) fn router_context_json_with_receipt(
+    d: &TraceRouterDecision,
+    receipt: Option<&PersistedTraceRouterDecision>,
+) -> Value {
+    let mut context = router_context_json(d);
+    if let (Some(object), Some(receipt)) = (context.as_object_mut(), receipt) {
+        object.insert("decision_projection".into(), receipt.envelope.clone());
+    }
+    context
+}
+
+#[derive(Clone, Debug)]
+pub struct PersistedTraceRouterDecision {
+    envelope: Value,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct TraceRouterDecision {
     pub head: String,
@@ -115,6 +136,32 @@ pub struct TraceRouterDecision {
     pub learned_policy: bool,
     pub features: Value,
     pub router_version_id: Option<Uuid>,
+    #[serde(skip)]
+    learned_prediction: Option<LearnedWorkerPathPrediction>,
+    #[serde(skip)]
+    policy_digest: String,
+    #[serde(skip)]
+    input_digest: String,
+    #[serde(skip)]
+    gate_reason_codes: Vec<super::decision_evidence::FallbackReasonCode>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LearnedWorkerPathPrediction {
+    chosen_action: String,
+    confidence: f64,
+    candidates: Vec<super::decision_evidence::CandidateEvidenceInput>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TraceRouterEvidenceContext {
+    pub decision_id: Uuid,
+    pub company_id: Uuid,
+    pub task_id: Option<Uuid>,
+    pub run_id: Option<Uuid>,
+    pub trace_id: Option<Uuid>,
+    pub decided_at: DateTime<Utc>,
+    pub evidence_refs: Vec<super::decision_evidence::EvidenceRefInput>,
 }
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -140,6 +187,13 @@ fn trace_router_policy_digest(policy: &Value) -> String {
     super::governed_effect::canonical_digest(&json!({
         "schema":"hsm.company_os.trace_router_policy.v1",
         "policy":policy,
+    }))
+}
+
+fn trace_router_input_digest(features: &Value) -> String {
+    super::governed_effect::canonical_digest(&json!({
+        "schema":"hsm.company_os.trace_router_input.v1",
+        "features":features,
     }))
 }
 
@@ -210,14 +264,22 @@ pub fn extract_worker_path_features(operator_text: &str) -> Value {
     })
 }
 
-fn score_label(features: &Value, weights: &Value) -> f64 {
+fn score_label(
+    features: &Value,
+    weights: &Value,
+) -> (
+    f64,
+    f64,
+    Vec<super::decision_evidence::FactorContributionInput>,
+) {
     let bias = weights.get("bias").and_then(|v| v.as_f64()).unwrap_or(0.0);
     let w = weights
         .get("weights")
         .and_then(|v| v.as_object())
         .cloned()
         .unwrap_or_default();
-    let mut s = bias;
+    let mut score = bias;
+    let mut factors = Vec::new();
     for (k, fv) in features.as_object().unwrap_or(&serde_json::Map::new()) {
         let x = match fv {
             Value::Bool(b) => f64::from(*b),
@@ -225,10 +287,18 @@ fn score_label(features: &Value, weights: &Value) -> f64 {
             _ => 0.0,
         };
         if let Some(wk) = w.get(k).and_then(|v| v.as_f64()) {
-            s += wk * x;
+            let contribution = wk * x;
+            score += contribution;
+            factors.push(super::decision_evidence::FactorContributionInput {
+                name: k.clone(),
+                observed_value: x,
+                coefficient: wk,
+                contribution,
+            });
         }
     }
-    s
+    factors.sort_by(|left, right| left.name.cmp(&right.name));
+    (score, bias, factors)
 }
 
 fn softmax2(a: f64, b: f64) -> (f64, f64) {
@@ -239,22 +309,56 @@ fn softmax2(a: f64, b: f64) -> (f64, f64) {
     (ea / z, eb / z)
 }
 
-/// Predict from learned weights only. Returns None when policy lacks trained heads.
-pub fn predict_worker_path_learned(features: &Value, policy: &Value) -> Option<(String, f64)> {
+fn predict_worker_path_learned_evidence(
+    features: &Value,
+    policy: &Value,
+) -> Option<LearnedWorkerPathPrediction> {
     let heads = policy.get("heads")?.get("worker_path")?;
     let thin_w = heads.get("thin_local")?;
     let sub_w = heads.get("substantive_rlm")?;
     if !policy_has_learned_weights(policy) {
         return None;
     }
-    let thin_s = score_label(features, thin_w);
-    let sub_s = score_label(features, sub_w);
+    let (thin_s, thin_bias, thin_factors) = score_label(features, thin_w);
+    let (sub_s, sub_bias, sub_factors) = score_label(features, sub_w);
     let (p_thin, p_sub) = softmax2(thin_s, sub_s);
-    if p_thin >= p_sub {
-        Some(("thin_local".into(), p_thin))
+    let (chosen_action, confidence) = if p_thin >= p_sub {
+        ("thin_local".into(), p_thin)
     } else {
-        Some(("substantive_rlm".into(), p_sub))
-    }
+        ("substantive_rlm".into(), p_sub)
+    };
+    Some(LearnedWorkerPathPrediction {
+        chosen_action,
+        confidence,
+        candidates: vec![
+            super::decision_evidence::CandidateEvidenceInput {
+                action: "thin_local".into(),
+                eligible: true,
+                raw_score: thin_s,
+                probability: Some(p_thin),
+                bias: thin_bias,
+                factors: thin_factors,
+            },
+            super::decision_evidence::CandidateEvidenceInput {
+                action: "substantive_rlm".into(),
+                eligible: true,
+                raw_score: sub_s,
+                probability: Some(p_sub),
+                bias: sub_bias,
+                factors: sub_factors,
+            },
+        ],
+    })
+}
+
+/// Predict from learned weights only. Returns None when policy lacks trained heads.
+///
+/// This compatibility projection intentionally retains the original public
+/// `(label, winning_probability)` interface. Internal routing also keeps the
+/// full labeled distribution through `predict_worker_path_learned_evidence`.
+pub fn predict_worker_path_learned(features: &Value, policy: &Value) -> Option<(String, f64)> {
+    predict_worker_path_learned_evidence(features, policy)
+        .map(|prediction| (prediction.chosen_action, prediction.confidence))
 }
 
 fn detect_novel_cluster(confidence: f64, learned: bool, features: &Value) -> bool {
@@ -289,18 +393,185 @@ pub fn apply_gate(
     novel_cluster: bool,
     learned: bool,
 ) -> bool {
+    !gate_reason_codes(confidence, policy, risk_level, novel_cluster, learned).is_empty()
+}
+
+pub(crate) fn gate_reason_codes(
+    confidence: f64,
+    policy: &Value,
+    risk_level: Option<&str>,
+    novel_cluster: bool,
+    learned: bool,
+) -> Vec<super::decision_evidence::FallbackReasonCode> {
+    use super::decision_evidence::FallbackReasonCode;
+
+    let mut reasons = Vec::new();
     if !learned {
-        return true;
+        reasons.push(FallbackReasonCode::LearnedPolicyMissing);
     }
     let tau = confidence_threshold(policy);
     if novel_cluster {
-        return true;
+        reasons.push(FallbackReasonCode::NovelCluster);
     }
     if confidence < tau {
-        return true;
+        reasons.push(FallbackReasonCode::ConfidenceBelowThreshold);
     }
     let risk = risk_level.unwrap_or("medium").to_ascii_lowercase();
-    matches!(risk.as_str(), "high" | "critical")
+    match risk.as_str() {
+        "high" => reasons.push(FallbackReasonCode::RiskHigh),
+        "critical" => reasons.push(FallbackReasonCode::RiskCritical),
+        _ => {}
+    }
+    reasons
+}
+
+/// Project one immutable trace-router decision into advisory decision evidence.
+/// A heuristic/baseline route has no learned posterior and is therefore omitted.
+pub(crate) fn decision_evidence(
+    decision: &TraceRouterDecision,
+    context: TraceRouterEvidenceContext,
+) -> Result<
+    Option<super::decision_evidence::DecisionEvidenceV1>,
+    super::decision_evidence::DecisionEvidenceError,
+> {
+    let Some(prediction) = decision.learned_prediction.as_ref() else {
+        return Ok(None);
+    };
+    let effective_action = if decision.escalate_to_frontier {
+        "frontier".to_string()
+    } else {
+        prediction.chosen_action.clone()
+    };
+    let mut evidence_refs = context.evidence_refs;
+    evidence_refs.push(super::decision_evidence::EvidenceRefInput {
+        kind: "trace_router_policy".into(),
+        id: decision
+            .router_version_id
+            .map(|version_id| version_id.to_string())
+            .unwrap_or_else(|| decision.policy_digest.clone()),
+        digest: Some(decision.policy_digest.clone()),
+    });
+    super::decision_evidence::DecisionEvidenceV1::try_new(
+        super::decision_evidence::DecisionEvidenceInput {
+            decision_id: context.decision_id,
+            company_id: context.company_id,
+            task_id: context.task_id,
+            run_id: context.run_id,
+            trace_id: context.trace_id,
+            decided_at: context.decided_at,
+            decision_family: "trace_router.worker_path".into(),
+            chosen_action: prediction.chosen_action.clone(),
+            effective_action,
+            candidates: prediction.candidates.clone(),
+            fallback_reason_codes: decision.gate_reason_codes.clone(),
+            policy_digest: decision.policy_digest.clone(),
+            input_digest: decision.input_digest.clone(),
+            evidence_refs,
+        },
+    )
+    .map(Some)
+}
+
+/// Construct the complete JSON stored in the authoritative decision row.
+/// Projection failure is represented as data and never changes routing.
+pub(crate) fn decision_persistence_payload(
+    decision: &TraceRouterDecision,
+    mut context: TraceRouterEvidenceContext,
+    path: &str,
+    risk_level: Option<&str>,
+) -> Value {
+    context.evidence_refs.insert(
+        0,
+        super::decision_evidence::EvidenceRefInput {
+            kind: "trace_router_decision".into(),
+            id: context.decision_id.to_string(),
+            digest: None,
+        },
+    );
+    if let Some(task_id) = context.task_id {
+        context
+            .evidence_refs
+            .push(super::decision_evidence::EvidenceRefInput {
+                kind: "task".into(),
+                id: task_id.to_string(),
+                digest: None,
+            });
+    }
+    if let Some(run_id) = context.run_id {
+        context
+            .evidence_refs
+            .push(super::decision_evidence::EvidenceRefInput {
+                kind: "agent_run".into(),
+                id: run_id.to_string(),
+                digest: None,
+            });
+    }
+    if let Some(trace_id) = context.trace_id {
+        context
+            .evidence_refs
+            .push(super::decision_evidence::EvidenceRefInput {
+                kind: "agent_run_trace".into(),
+                id: trace_id.to_string(),
+                digest: None,
+            });
+    }
+
+    let decision_id = context.decision_id;
+    let decided_at = context.decided_at;
+    let (status, evidence) = match decision_evidence(decision, context) {
+        Ok(Some(evidence)) => match serde_json::to_value(evidence) {
+            Ok(value) => (
+                json!({
+                    "state":"available",
+                    "reason_code":"validated_decision_evidence",
+                }),
+                value,
+            ),
+            Err(error) => (
+                json!({
+                    "state":"invalid",
+                    "reason_code":"evidence_serialization_failed",
+                    "field":"decision_evidence",
+                    "detail":error.to_string(),
+                }),
+                Value::Null,
+            ),
+        },
+        Ok(None) => (
+            json!({
+                "state":"not_applicable",
+                "reason_code":"learned_posterior_unavailable",
+            }),
+            Value::Null,
+        ),
+        Err(error) => (
+            json!({
+                "state":"invalid",
+                "reason_code":error.code,
+                "field":error.field,
+            }),
+            Value::Null,
+        ),
+    };
+
+    json!({
+        "schema":TRACE_ROUTER_DECISION_PROJECTION_SCHEMA,
+        "decision_id":decision_id,
+        "decided_at":decided_at,
+        "head":decision.head,
+        "decision":decision.decision,
+        "confidence":decision.confidence,
+        "escalate_to_frontier":decision.escalate_to_frontier,
+        "risk_level":risk_level,
+        "features":decision.features,
+        "model_band":decision.model_band,
+        "frontier_model":decision.frontier_model,
+        "router_version_id":decision.router_version_id,
+        "learned_policy":decision.learned_policy,
+        "path":path,
+        "decision_evidence_status":status,
+        "decision_evidence":evidence,
+    })
 }
 
 pub async fn route_worker_path(
@@ -321,12 +592,14 @@ pub async fn route_worker_path(
     };
 
     let learned = policy_has_learned_weights(&policy);
+    let learned_prediction = trace_router_enabled()
+        .then(|| predict_worker_path_learned_evidence(&features, &policy))
+        .flatten();
     let (decision, confidence) = if trace_router_enabled() {
-        if let Some((d, c)) = predict_worker_path_learned(&features, &policy) {
-            (d, c)
-        } else {
-            ("substantive_rlm".into(), 0.0)
-        }
+        learned_prediction
+            .as_ref()
+            .map(|prediction| (prediction.chosen_action.clone(), prediction.confidence))
+            .unwrap_or_else(|| ("substantive_rlm".into(), 0.0))
     } else {
         let thin = worker_intent::is_thin_execute_worker_task(operator_text);
         if thin {
@@ -338,8 +611,12 @@ pub async fn route_worker_path(
 
     let novel = novel_cluster_override
         .unwrap_or_else(|| detect_novel_cluster(confidence, learned, &features));
-    let escalate =
-        trace_router_enabled() && apply_gate(confidence, &policy, risk_level, novel, learned);
+    let gate_reason_codes = if trace_router_enabled() {
+        gate_reason_codes(confidence, &policy, risk_level, novel, learned)
+    } else {
+        Vec::new()
+    };
+    let escalate = trace_router_enabled() && !gate_reason_codes.is_empty();
     let model_band = if escalate { "frontier" } else { "local" }.to_string();
     let frontier_model = if escalate {
         Some(frontier_model_for_escalation(
@@ -357,8 +634,12 @@ pub async fn route_worker_path(
         model_band,
         frontier_model,
         learned_policy: learned,
+        input_digest: trace_router_input_digest(&features),
         features,
         router_version_id: version_id,
+        learned_prediction,
+        policy_digest: trace_router_policy_digest(&policy),
+        gate_reason_codes,
     }
 }
 
@@ -370,12 +651,30 @@ pub async fn log_decision(
     run_id: Option<Uuid>,
     risk_level: Option<&str>,
     path: &str,
-) {
-    let _ = sqlx::query(
+) -> Option<PersistedTraceRouterDecision> {
+    let decision_id = Uuid::new_v4();
+    let decided_at = DateTime::<Utc>::from_timestamp_micros(Utc::now().timestamp_micros())
+        .unwrap_or_else(Utc::now);
+    let envelope = decision_persistence_payload(
+        d,
+        TraceRouterEvidenceContext {
+            decision_id,
+            company_id,
+            task_id,
+            run_id,
+            trace_id: None,
+            decided_at,
+            evidence_refs: Vec::new(),
+        },
+        path,
+        risk_level,
+    );
+    let inserted = sqlx::query(
         r#"INSERT INTO trace_router_decisions
-           (company_id, router_version_id, head, decision, confidence, escalate, risk_level, features, task_id, run_id)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"#,
+           (id, company_id, router_version_id, head, decision, confidence, escalate, risk_level, features, task_id, run_id, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)"#,
     )
+    .bind(decision_id)
     .bind(company_id)
     .bind(d.router_version_id)
     .bind(&d.head)
@@ -383,27 +682,43 @@ pub async fn log_decision(
     .bind(d.confidence as f32)
     .bind(d.escalate_to_frontier)
     .bind(risk_level)
-    .bind(SqlxJson(&serde_json::json!({
-        "features": d.features,
-        "model_band": d.model_band,
-        "frontier_model": d.frontier_model,
-        "learned_policy": d.learned_policy,
-        "path": path,
-    })))
+    .bind(SqlxJson(&envelope))
     .bind(task_id)
     .bind(run_id)
+    .bind(decided_at)
     .execute(pool)
     .await;
 
-    if let Some(rid) = run_id {
-        mirror_decision_on_trace(pool, rid, d).await;
+    if let Err(error) = inserted {
+        tracing::warn!(
+            target: "hsm.trace_router",
+            %company_id,
+            %decision_id,
+            task_id = ?task_id,
+            run_id = ?run_id,
+            %error,
+            "trace-router decision persistence failed; routing result retained"
+        );
+        return None;
     }
+
+    let receipt = PersistedTraceRouterDecision { envelope };
+
+    if let Some(rid) = run_id {
+        mirror_decision_on_trace(pool, rid, d, Some(&receipt)).await;
+    }
+    Some(receipt)
 }
 
 /// Merge router decision into the trace header when the run trace already exists.
-pub async fn mirror_decision_on_trace(pool: &PgPool, run_id: Uuid, d: &TraceRouterDecision) {
-    let snap = router_context_json(d);
-    let _ = sqlx::query(
+pub async fn mirror_decision_on_trace(
+    pool: &PgPool,
+    run_id: Uuid,
+    d: &TraceRouterDecision,
+    receipt: Option<&PersistedTraceRouterDecision>,
+) {
+    let snap = router_context_json_with_receipt(d, receipt);
+    if let Err(error) = sqlx::query(
         r#"UPDATE agent_run_traces
            SET context_snapshot = context_snapshot || jsonb_build_object('trace_router', $2::jsonb)
            WHERE run_id = $1"#,
@@ -411,7 +726,17 @@ pub async fn mirror_decision_on_trace(pool: &PgPool, run_id: Uuid, d: &TraceRout
     .bind(run_id)
     .bind(SqlxJson(&snap))
     .execute(pool)
-    .await;
+    .await
+    {
+        tracing::warn!(
+            target: "hsm.trace_router",
+            %run_id,
+            decision_id = ?receipt.and_then(|value| value.envelope.get("decision_id")),
+            decided_at = ?receipt.and_then(|value| value.envelope.get("decided_at")),
+            %error,
+            "trace-router trace mirror failed; authoritative decision row retained"
+        );
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1727,6 +2052,61 @@ async fn post_route_preview(
 mod tests {
     use super::*;
 
+    fn learned_policy() -> Value {
+        json!({
+            "confidence_threshold": 0.72,
+            "heads": {
+                "worker_path": {
+                    "thin_local": {
+                        "bias": 0.1,
+                        "weights": { "text_len": 0.2, "has_implement": 0.5 }
+                    },
+                    "substantive_rlm": {
+                        "bias": 0.0,
+                        "weights": { "text_len": 0.1, "has_implement": -0.2 }
+                    }
+                }
+            }
+        })
+    }
+
+    fn evidence_context() -> TraceRouterEvidenceContext {
+        TraceRouterEvidenceContext {
+            decision_id: Uuid::from_u128(1),
+            company_id: Uuid::from_u128(2),
+            task_id: Some(Uuid::from_u128(3)),
+            run_id: Some(Uuid::from_u128(4)),
+            trace_id: Some(Uuid::from_u128(5)),
+            decided_at: DateTime::from_timestamp_millis(1_700_000_000_000).unwrap(),
+            evidence_refs: Vec::new(),
+        }
+    }
+
+    fn decision_with_prediction(escalate: bool) -> TraceRouterDecision {
+        let features = json!({"text_len": 3, "has_implement": true});
+        let policy = learned_policy();
+        let prediction = predict_worker_path_learned_evidence(&features, &policy).unwrap();
+        TraceRouterDecision {
+            head: "worker_path".into(),
+            decision: prediction.chosen_action.clone(),
+            confidence: prediction.confidence,
+            escalate_to_frontier: escalate,
+            model_band: if escalate { "frontier" } else { "local" }.into(),
+            frontier_model: escalate.then(|| "frontier-model".into()),
+            learned_policy: true,
+            features: features.clone(),
+            router_version_id: Some(Uuid::from_u128(6)),
+            learned_prediction: Some(prediction),
+            policy_digest: trace_router_policy_digest(&policy),
+            input_digest: trace_router_input_digest(&features),
+            gate_reason_codes: if escalate {
+                vec![super::super::decision_evidence::FallbackReasonCode::RiskHigh]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
     #[test]
     fn gate_escalates_without_learned_policy() {
         let pol = json!({ "confidence_threshold": 0.72 });
@@ -1767,5 +2147,174 @@ mod tests {
             }
         });
         assert!(policy_has_learned_weights(&pol));
+    }
+
+    #[test]
+    fn learned_prediction_preserves_both_labels_scores_probabilities_and_factors() {
+        let features = json!({"text_len": 3, "has_implement": true});
+        let prediction =
+            predict_worker_path_learned_evidence(&features, &learned_policy()).unwrap();
+        assert_eq!(prediction.chosen_action, "thin_local");
+        assert!((prediction.confidence - 0.750_260_105_595_117_7).abs() < 1e-12);
+        assert_eq!(prediction.candidates.len(), 2);
+
+        let thin = &prediction.candidates[0];
+        let substantive = &prediction.candidates[1];
+        assert_eq!(thin.action, "thin_local");
+        assert!((thin.raw_score - 1.2).abs() < 1e-12);
+        assert_eq!(thin.factors[0].name, "has_implement");
+        assert!((thin.factors[0].contribution - 0.5).abs() < 1e-12);
+        assert_eq!(substantive.action, "substantive_rlm");
+        assert!((substantive.raw_score - 0.1).abs() < 1e-12);
+        let probability_sum = thin.probability.unwrap() + substantive.probability.unwrap();
+        assert!((probability_sum - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn learned_prediction_keeps_existing_thin_tie_break() {
+        let features = json!({"text_len": 3});
+        let policy = json!({
+            "heads": {"worker_path": {
+                "thin_local": {"bias": 0.0, "weights": {}},
+                "substantive_rlm": {"bias": 0.0, "weights": {}}
+            }}
+        });
+        let prediction = predict_worker_path_learned_evidence(&features, &policy).unwrap();
+        assert_eq!(prediction.chosen_action, "thin_local");
+        assert_eq!(prediction.confidence, 0.5);
+    }
+
+    #[test]
+    fn gate_reasons_preserve_multiple_simultaneous_causes() {
+        use super::super::decision_evidence::FallbackReasonCode;
+        let reasons = gate_reason_codes(0.4, &learned_policy(), Some("critical"), true, true);
+        assert_eq!(
+            reasons,
+            vec![
+                FallbackReasonCode::NovelCluster,
+                FallbackReasonCode::ConfidenceBelowThreshold,
+                FallbackReasonCode::RiskCritical,
+            ]
+        );
+        assert!(apply_gate(
+            0.4,
+            &learned_policy(),
+            Some("critical"),
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn evidence_keeps_model_choice_when_gate_routes_to_frontier() {
+        let decision = decision_with_prediction(true);
+        let evidence = decision_evidence(&decision, evidence_context())
+            .unwrap()
+            .unwrap();
+        let value = serde_json::to_value(evidence).unwrap();
+        assert_eq!(value["chosen_action"], "thin_local");
+        assert_eq!(value["effective_action"], "frontier");
+        assert_eq!(value["fallback"]["requested_action"], "thin_local");
+        assert_eq!(value["fallback"]["effective_action"], "frontier");
+        assert_eq!(value["fallback"]["reason_codes"][0], "risk_high");
+        assert_eq!(value["candidates"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn evidence_has_no_fallback_without_gate_and_uses_canonical_digests() {
+        let decision = decision_with_prediction(false);
+        let expected_policy_digest = decision.policy_digest.clone();
+        let expected_input_digest = decision.input_digest.clone();
+        let evidence = decision_evidence(&decision, evidence_context())
+            .unwrap()
+            .unwrap();
+        let value = serde_json::to_value(evidence).unwrap();
+        assert!(value.get("fallback").is_none());
+        assert_eq!(value["policy_digest"], expected_policy_digest);
+        assert_eq!(value["input_digest"], expected_input_digest);
+    }
+
+    #[test]
+    fn evidence_returns_none_without_actual_learned_posterior() {
+        let mut decision = decision_with_prediction(false);
+        decision.learned_prediction = None;
+        decision.confidence = 0.99;
+        assert!(decision_evidence(&decision, evidence_context())
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn persistence_payload_preserves_validated_evidence_identity_and_precision() {
+        let decision = decision_with_prediction(true);
+        let context = evidence_context();
+        let payload = decision_persistence_payload(
+            &decision,
+            context.clone(),
+            "execute-worker",
+            Some("high"),
+        );
+
+        assert_eq!(payload["schema"], TRACE_ROUTER_DECISION_PROJECTION_SCHEMA);
+        assert_eq!(payload["decision_id"], context.decision_id.to_string());
+        assert_eq!(payload["decided_at"], json!(context.decided_at));
+        assert_eq!(payload["confidence"], json!(decision.confidence));
+        assert_eq!(payload["decision_evidence_status"]["state"], "available");
+        assert_eq!(
+            payload["decision_evidence_status"]["reason_code"],
+            "validated_decision_evidence"
+        );
+        assert_eq!(
+            payload["decision_evidence"]["candidates"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            payload["decision_evidence"]["fallback"]["reason_codes"][0],
+            "risk_high"
+        );
+        assert_eq!(
+            payload["decision_evidence"]["evidence_refs"][0]["kind"],
+            "trace_router_decision"
+        );
+    }
+
+    #[test]
+    fn persistence_payload_marks_missing_posterior_not_applicable() {
+        let mut decision = decision_with_prediction(false);
+        decision.learned_prediction = None;
+        decision.confidence = 0.99;
+        let payload =
+            decision_persistence_payload(&decision, evidence_context(), "execute-worker", None);
+
+        assert_eq!(
+            payload["decision_evidence_status"]["state"],
+            "not_applicable"
+        );
+        assert_eq!(
+            payload["decision_evidence_status"]["reason_code"],
+            "learned_posterior_unavailable"
+        );
+        assert!(payload["decision_evidence"].is_null());
+    }
+
+    #[test]
+    fn persistence_payload_records_invalid_projection_without_changing_route() {
+        let mut decision = decision_with_prediction(false);
+        let chosen_before = decision.decision.clone();
+        decision.learned_prediction.as_mut().unwrap().candidates[0].raw_score = 99.0;
+        let payload =
+            decision_persistence_payload(&decision, evidence_context(), "execute-worker", None);
+
+        assert_eq!(decision.decision, chosen_before);
+        assert_eq!(payload["decision_evidence_status"]["state"], "invalid");
+        assert_eq!(
+            payload["decision_evidence_status"]["reason_code"],
+            "raw_score_recomposition_mismatch"
+        );
+        assert!(payload["decision_evidence_status"]["field"].is_string());
+        assert!(payload["decision_evidence"].is_null());
     }
 }

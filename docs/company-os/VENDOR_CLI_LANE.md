@@ -205,6 +205,23 @@ POST /api/company/companies/:company_id/runs/:run_id/steer
 { "text": "stop refactoring, just fix the failing test" }
 ```
 
+For a more explicit steering brief, the legacy `text` field can be combined
+with additive `focus`, `constraints`, and `done_when` fields:
+
+```json
+{
+  "text": "Continue from the current checkpoint",
+  "focus": "Repair the failing migration test",
+  "constraints": ["Do not change the public API"],
+  "done_when": ["The focused test passes and the result is recorded"]
+}
+```
+
+The fields are individually bounded and the rendered brief remains inside the
+existing 16 KiB steer limit. They shape operator guidance only: they do not
+grant tool authority, change task state, or replace the durable `run_nudge`
+path used by parent/system producers.
+
 Steering makes an autonomous agent act on new instructions, so it is authorized
 like moderation, not like a read: an authenticated **operator principal token**
 is required, and a claimed actor alone is refused. Delivery mints a redacted

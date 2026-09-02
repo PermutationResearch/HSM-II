@@ -55,7 +55,12 @@ struct SealedTrainerExecutable {
     identity: TrainerExecutableIdentity,
     #[cfg(unix)]
     _file: File,
-    #[cfg(not(unix))]
+    // Linux execs the unlinked snapshot through `/proc/self/fd`, so nothing has
+    // to keep the directory alive. Darwin cannot exec through `/dev/fd` at all —
+    // the kernel refuses with EACCES even for an ordinary binary — so there the
+    // sealed copy stays linked in its private 0700 directory, which therefore
+    // has to outlive the adapter.
+    #[cfg(any(not(unix), not(target_os = "linux")))]
     _directory: tempfile::TempDir,
 }
 
@@ -239,18 +244,30 @@ fn seal_executable(
                 "TTSR trainer executable descriptor could not be sealed",
             ));
         }
-        std::fs::remove_file(&sealed_path).map_err(|_| {
-            TtsrAdapterError::new("TTSR trainer executable snapshot could not be unlinked")
-        })?;
-        let execution_path = if cfg!(target_os = "linux") {
-            PathBuf::from(format!("/proc/self/fd/{descriptor}"))
-        } else {
-            PathBuf::from(format!("/dev/fd/{descriptor}"))
-        };
-        SealedTrainerExecutable {
-            execution_path,
-            identity: sealed_identity,
-            _file: sealed_file,
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::remove_file(&sealed_path).map_err(|_| {
+                TtsrAdapterError::new("TTSR trainer executable snapshot could not be unlinked")
+            })?;
+            SealedTrainerExecutable {
+                execution_path: PathBuf::from(format!("/proc/self/fd/{descriptor}")),
+                identity: sealed_identity,
+                _file: sealed_file,
+            }
+        }
+        // `/dev/fd/N` is not an exec path on Darwin the way `/proc/self/fd/N` is
+        // on Linux: exec through it fails with EACCES even for a real binary, so
+        // unlink-then-exec left every trainer unrunnable here. Keep the snapshot
+        // linked inside its private 0700 directory instead — it is still a copy
+        // the caller cannot swap underneath us, which is what sealing defends.
+        #[cfg(not(target_os = "linux"))]
+        {
+            SealedTrainerExecutable {
+                execution_path: sealed_path,
+                identity: sealed_identity,
+                _file: sealed_file,
+                _directory: directory,
+            }
         }
     };
     #[cfg(not(unix))]

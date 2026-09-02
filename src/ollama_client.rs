@@ -1801,8 +1801,23 @@ mod tests {
             client.generate("must not reach a provider").await
         })
         .await;
-        assert!(result.timed_out);
-        assert!(result.text.contains("host-bound model changed"));
+        // The fence must fail *closed*. `fallback_result` deliberately keeps the
+        // diagnostic in telemetry and returns an EMPTY text whenever a host
+        // model binding is active: a synthetic `[FALLBACK: ...]` string would
+        // read as a provider answer to any harness that only inspects `text`,
+        // and the immutable receipt would then claim work no provider did.
+        // Asserting the reason appears in `text` would demand exactly the
+        // behaviour that design forbids, so assert the contract instead.
+        assert!(
+            result.timed_out,
+            "bypass must be fenced, got: {:?}",
+            result.text
+        );
+        assert!(
+            result.text.is_empty(),
+            "a bound run must not surface a synthetic assistant message, got: {:?}",
+            result.text
+        );
     }
 
     #[test]

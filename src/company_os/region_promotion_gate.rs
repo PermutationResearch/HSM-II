@@ -557,9 +557,16 @@ mod tests {
         );
         baseline["scenario_memory"]["backpressure"]["p99_growth_bytes"] = json!(2_000_000);
 
+        // `evidence(runtime, scenarios, max_resident)` takes each scenario as
+        // (name, passed, p99_*latency*). Passing the candidate's 24MB resident
+        // size as its latency made this a 24x latency regression, which the gate
+        // blocks on before it can ever judge memory -- so the test could not
+        // reach its own premise. Hold latency equal to the baseline: the point
+        // is a larger *image* (24MB vs 8MB) with smaller runtime *growth* (1MB
+        // vs 2MB) still promoting.
         let mut candidate = evidence(
             "asupersync-candidate",
-            vec![("backpressure", true, 24_000_000)],
+            vec![("backpressure", true, 1_000_000)],
             24_000_000,
         );
         candidate["scenario_memory"]["backpressure"]["p99_growth_bytes"] = json!(1_000_000);

@@ -31,7 +31,7 @@ async fn seed_composition_fixture(
     .await
     .unwrap();
     let reviewer_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'reviewer-a','worker','active') RETURNING id",
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'reviewer','worker','active') RETURNING id",
     )
     .bind(company_id)
     .fetch_one(pool)
@@ -179,7 +179,7 @@ version: 1
 ```hsm-workflow
 <Loop id="review-loop" maxIterations="2" until="review.approved">
   <Task id="work" sandbox="workspace" />
-  <Review id="review" profile="reviewer-a" independent="true" />
+  <Review id="review" profile="reviewer" independent="true" />
   <Task id="repair" when="!review.approved" sandbox="workspace" />
 </Loop>
 ```

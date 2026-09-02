@@ -4,14 +4,12 @@ import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { parseRefinementRequest } from "@/app/lib/agent-chat-refinement.mjs";
 import { refineAgentChatPrompt } from "@/app/lib/agent-chat-refinement-server";
 import { withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
+import { resolveCompanyPrincipalSession } from "@/app/lib/human-session";
 import { rateLimitFromRequest } from "@/app/lib/strict-security";
 
 export const maxDuration = 60;
 
 const MAX_REQUEST_BYTES = 24 * 1024;
-const PRINCIPAL_COOKIE = "hsm_principal_token";
-const PRINCIPAL_COMPANY_COOKIE = "hsm_principal_company_id";
-
 export async function POST(req: NextRequest) {
   if (!verifyOperatorToken(req)) return unauthorizedResponse();
 
@@ -32,10 +30,11 @@ export async function POST(req: NextRequest) {
   const input = parsed.value;
 
   try {
+    const session = await resolveCompanyPrincipalSession(req);
     const result = await withCompanyOsPrincipal(
-      req.cookies.get(PRINCIPAL_COOKIE)?.value,
+      session?.token,
       () => refineAgentChatPrompt(input),
-      req.cookies.get(PRINCIPAL_COMPANY_COOKIE)?.value,
+      session?.companyId,
     );
     return NextResponse.json({
       original: input.message,

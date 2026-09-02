@@ -10,13 +10,12 @@ import {
   sanitizeProxyResponseHeaders,
 } from "@/app/lib/proxy-safety";
 import { declaredBodyTooLarge, readBoundedBody } from "@/app/lib/integration-import";
+import { resolveCompanyPrincipalSession } from "@/app/lib/human-session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
-const PRINCIPAL_COOKIE = "hsm_principal_token";
-const PRINCIPAL_COMPANY_COOKIE = "hsm_principal_company_id";
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const UPSTREAM_TIMEOUT_MS = 30_000;
 
@@ -68,14 +67,15 @@ export async function POST(
   const timeout = setTimeout(() => abort.abort(), UPSTREAM_TIMEOUT_MS);
   let res: Response;
   try {
-    res = await withCompanyOsPrincipal(req.cookies.get(PRINCIPAL_COOKIE)?.value, () =>
+    const session = await resolveCompanyPrincipalSession(req);
+    res = await withCompanyOsPrincipal(session?.token, () =>
       companyOsServerFetch(dest, {
         method: "POST",
         headers,
         body: body.bytes.byteLength ? new Uint8Array(body.bytes).buffer : undefined,
         redirect: "manual",
         signal: abort.signal,
-      }), req.cookies.get(PRINCIPAL_COMPANY_COOKIE)?.value,
+      }), session?.companyId,
     );
   } catch (error) {
     return Response.json(

@@ -418,8 +418,12 @@ mod tests {
 
     #[sqlx::test(migrations = false)]
     async fn live_broker_enforces_resource_tenant_and_revocation(pool: PgPool) {
+        // A reviewed-snapshot lane can point these tests at a committed migration
+        // tree via `HSM_COMMITTED_MIGRATIONS_DIR`. Unset, the crate's own
+        // `migrations/` is the reviewed set, so the suite runs unattended like
+        // every other `#[sqlx::test(migrations = "./migrations")]` case here.
         let migrations = std::env::var("HSM_COMMITTED_MIGRATIONS_DIR")
-            .expect("HSM_COMMITTED_MIGRATIONS_DIR must name a reviewed migration snapshot");
+            .unwrap_or_else(|_| format!("{}/migrations", env!("CARGO_MANIFEST_DIR")));
         sqlx::migrate::Migrator::new(std::path::Path::new(&migrations))
             .await
             .unwrap()

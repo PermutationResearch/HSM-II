@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { CheckCircle2, ChevronRight, Loader2, Users } from "lucide-react";
 import { Button } from "@/app/components/ui/button";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
@@ -13,6 +13,19 @@ import type { AgentTemplate } from "@/app/lib/agent-templates";
 
 const TEMPLATES = AGENT_TEMPLATES;
 const fmt = fmtMoney;
+
+type IndustryPackRosterEntry = {
+  template_id: string;
+  title?: string;
+  workflow?: string;
+  purpose?: string;
+};
+
+type IndustryPack = {
+  id: string;
+  label?: string;
+  starter_roster?: IndustryPackRosterEntry[];
+};
 
 // ─── Role card ────────────────────────────────────────────────────────────────
 
@@ -160,14 +173,53 @@ export default function WorkspaceHirePage() {
   const { apiBase, companyId } = useWorkspace();
   const router = useRouter();
   const qc = useQueryClient();
+  const searchParams = useSearchParams();
+  const packId = searchParams.get("pack")?.trim() || undefined;
   const { data: existingAgents = [] } = useCompanyAgents(apiBase, companyId);
 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [hiring, setHiring] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hired, setHired] = useState<string[]>([]);
+  const [pack, setPack] = useState<IndustryPack | null>(null);
+  const packPreselected = useRef(false);
 
   const existingNames = new Set(existingAgents.map((a) => a.name.toLowerCase()));
+
+  useEffect(() => {
+    if (!packId) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const r = await fetch(`${apiBase}/api/company/passports/industry-packs`);
+        if (!r.ok) return;
+        // SAFETY: server-authored pack manifest; only the fields typed here are read.
+        const body = (await r.json()) as { packs?: IndustryPack[] };
+        const match = body.packs?.find((p) => p.id === packId) ?? null;
+        if (!cancelled) setPack(match);
+      } catch {
+        // Pack preselection is a convenience; the grid works without it.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [apiBase, packId]);
+
+  useEffect(() => {
+    if (!pack?.starter_roster?.length || packPreselected.current) return;
+    const rosterIds = pack.starter_roster
+      .map((entry) => entry.template_id)
+      .filter((id) => {
+        const template = TEMPLATES.find((t) => t.id === id);
+        return template !== undefined && !existingNames.has(template.name);
+      });
+    if (rosterIds.length === 0) return;
+    packPreselected.current = true;
+    setSelected((prev) => (prev.size > 0 ? prev : new Set(rosterIds)));
+    // existingNames is derived per render; the ref guard makes this effect one-shot.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pack, existingAgents]);
 
   function toggle(id: string) {
     setSelected((prev) => {
@@ -183,10 +235,56 @@ export default function WorkspaceHirePage() {
     setSelected(new Set(hireable));
   }
 
+  /** True when the current selection is exactly the pack's not-yet-hired roster,
+   *  so the atomic server-side hire-pack verb can take the whole batch. */
+  function selectionIsPackRoster(): boolean {
+    if (!pack?.starter_roster?.length) return false;
+    const hireableRoster = new Set(
+      pack.starter_roster
+        .map((entry) => entry.template_id)
+        .filter((id) => {
+          const template = TEMPLATES.find((t) => t.id === id);
+          return template !== undefined && !existingNames.has(template.name);
+        }),
+    );
+    if (hireableRoster.size === 0 || hireableRoster.size !== selected.size) return false;
+    return [...selected].every((id) => hireableRoster.has(id));
+  }
+
   async function hireSelected() {
     if (!companyId || selected.size === 0) return;
     setHiring(true);
     setError(null);
+
+    if (pack && selectionIsPackRoster()) {
+      try {
+        const r = await fetch(`${apiBase}/api/company/companies/${companyId}/hire-pack`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pack_id: pack.id }),
+        });
+        // SAFETY: this endpoint's envelope is owned by the hire-pack route; only these fields are read.
+        const j = (await r.json().catch(() => ({}))) as {
+          error?: string;
+          hired?: Array<{ name: string }>;
+        };
+        if (!r.ok) throw new Error(j.error ?? `${r.status}`);
+        const names = (j.hired ?? []).map((a) => a.name);
+        setHired((prev) => [...prev, ...names]);
+        setSelected(new Set());
+        await qc.invalidateQueries({ queryKey: ["hsm", "agents", apiBase, companyId] });
+        setHiring(false);
+        if (names.length > 0) router.push("/workspace/agents");
+        return;
+      } catch (e) {
+        setError(
+          `Failed to hire the ${pack.label ?? pack.id} starter team: ${e instanceof Error ? e.message : String(e)}`,
+        );
+        setHiring(false);
+        return;
+      }
+    }
+
     const toHire = TEMPLATES.filter((t) => selected.has(t.id) && !existingNames.has(t.name));
     const results: string[] = [];
     let failed = false;
@@ -249,6 +347,18 @@ export default function WorkspaceHirePage() {
           contractors. Pick the roles you need, hire in one click, and assign tasks immediately.
         </p>
       </div>
+
+      {/* Industry pack starter team */}
+      {pack?.starter_roster?.length ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-primary/25 bg-primary/[0.05] px-5 py-4">
+          <Users className="size-4 shrink-0 text-primary" />
+          <p className="text-sm text-foreground">
+            Starter team for <span className="font-semibold">{pack.label ?? pack.id}</span> preselected —{" "}
+            {pack.starter_roster.map((entry) => entry.title ?? entry.template_id).join(", ")}. Adjust
+            the selection, then hire in one click.
+          </p>
+        </div>
+      ) : null}
 
       {/* Cost comparison strip */}
       <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-admin-border bg-muted/30 px-5 py-4">

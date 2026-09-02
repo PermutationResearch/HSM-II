@@ -302,9 +302,28 @@ impl DeferredCatalog {
         if self.index.is_none() {
             self.index = Some(Bm25Index::new(self.entries.values().cloned()));
         }
-        let selected = self.index.as_ref().map_or_else(Vec::new, |index| {
-            index.search(query, limit.min(MAX_SEARCH_LIMIT))
-        });
+        let limit = limit.min(MAX_SEARCH_LIMIT);
+        // A provider that already knows an exact registered name must be able
+        // to activate that tool deterministically. BM25 remains the fallback
+        // for natural-language discovery, but shared name tokens must not
+        // displace the exact tool when the caller asks for only one result.
+        let exact = self.entries.get(query).cloned();
+        let mut selected = exact.iter().cloned().collect::<Vec<_>>();
+        let remaining = limit.saturating_sub(selected.len());
+        if remaining > 0 {
+            selected.extend(self.index.as_ref().map_or_else(Vec::new, |index| {
+                index
+                    .search(query, limit)
+                    .into_iter()
+                    .filter(|entry| {
+                        exact
+                            .as_ref()
+                            .is_none_or(|exact| exact.canonical_name != entry.canonical_name)
+                    })
+                    .take(remaining)
+                    .collect()
+            }));
+        }
         let mut exposed = Vec::new();
         for entry in selected {
             if self.active.contains(&entry.canonical_name)
@@ -618,6 +637,35 @@ mod tests {
         // Non-matching queries return nothing rather than noise.
         let response = catalog.search("kubernetes", None).unwrap();
         assert!(response.tools.is_empty());
+    }
+
+    #[test]
+    fn exact_registered_name_precedes_ambiguous_bm25_matches() {
+        let mut catalog = DeferredCatalog::new(1);
+        catalog.complete_server(
+            "native",
+            Ok(vec![
+                DeferredToolEntry::native(ToolDefinition::function(
+                    "company_context_canvas_branch",
+                    "Create a task-shaped context branch",
+                    json!({"type":"object","properties":{}}),
+                )),
+                DeferredToolEntry::native(ToolDefinition::function(
+                    "company_create_task",
+                    "Create a governed company task",
+                    json!({"type":"object","properties":{}}),
+                )),
+            ]),
+        );
+
+        let response = catalog.search("company_create_task", Some(1)).unwrap();
+
+        assert_eq!(response.tools.len(), 1);
+        assert_eq!(response.tools[0].name, "company_create_task");
+        assert!(catalog.active_entry("company_create_task").is_some());
+        assert!(catalog
+            .active_entry("company_context_canvas_branch")
+            .is_none());
     }
 
     #[test]

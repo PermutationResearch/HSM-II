@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { evidenceLabel, frameForSelection } from "../app/lib/run-story-model.ts";
+import {
+  decisionCardView,
+  evidenceLabel,
+  frameForSelection,
+} from "../app/lib/run-story-model.ts";
 
 function story() {
   return {
@@ -23,5 +27,31 @@ test("evidence labels retain durable kind, id, and optional event sequence", () 
   assert.equal(
     evidenceLabel({ kind: "run_event", id: "event-a", event_seq: 42 }),
     "run event · event-a · seq 42",
+  );
+});
+
+test("decision card view uses only labeled learned probability and exposes fallback", () => {
+  const card = {
+    status: { state: "available", reason_code: "validated_decision_evidence" },
+    chosen_action: "thin_local",
+    effective_action: "frontier",
+    confidence: 0.7502601055951177,
+    evidence: {
+      candidates: [
+        { action: "thin_local", probability: 0.7502601055951177, factors: [] },
+        { action: "substantive_rlm", probability: 0.24973989440488234, factors: [] },
+      ],
+      fallback: { reason_codes: ["risk_high"] },
+    },
+  };
+
+  assert.deepEqual(decisionCardView(card), {
+    probability: 0.7502601055951177,
+    changedByGate: true,
+    fallbackReasons: ["risk_high"],
+  });
+  assert.equal(
+    decisionCardView({ ...card, status: { state: "not_applicable", reason_code: "learned_posterior_unavailable" } }).probability,
+    null,
   );
 });

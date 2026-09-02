@@ -9,7 +9,7 @@ use std::{
 
 use hsm_agent_core::AgentEventKind;
 use hsm_agent_transport::{
-    tower::Service, ChatResponse, ProviderAttempt, ProviderToolCall, TransportError,
+    tower::Service, ChatResponse, ProviderAttempt, ProviderToolCall, ReasoningItem, TransportError,
 };
 use sha2::{Digest, Sha256};
 
@@ -36,6 +36,15 @@ pub enum ProviderStreamEvent {
         id: Option<String>,
         name: Option<String>,
         arguments: String,
+    },
+    /// Private provider reasoning state. It is accumulated but deliberately
+    /// does not emit an assistant delta to surface observers.
+    ReasoningDelta {
+        index: usize,
+        provider: String,
+        kind: String,
+        content: String,
+        signature: Option<String>,
     },
     Usage {
         input_tokens: Option<u64>,
@@ -380,9 +389,18 @@ struct ToolCallAccumulator {
 }
 
 #[derive(Default)]
+struct ReasoningAccumulator {
+    provider: String,
+    kind: String,
+    content: String,
+    signature: Option<String>,
+}
+
+#[derive(Default)]
 struct StreamAccumulator {
     message: String,
     tool_calls: BTreeMap<usize, ToolCallAccumulator>,
+    reasoning: BTreeMap<usize, ReasoningAccumulator>,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
     total_tokens: Option<u64>,
@@ -416,6 +434,31 @@ impl StreamAccumulator {
                     call.name = name;
                 }
                 call.arguments.push_str(&arguments);
+                Ok(None)
+            }
+            ProviderStreamEvent::ReasoningDelta {
+                index,
+                provider,
+                kind,
+                content,
+                signature,
+            } => {
+                let item = self.reasoning.entry(index).or_default();
+                if (!item.provider.is_empty() && item.provider != provider)
+                    || (!item.kind.is_empty() && item.kind != kind)
+                {
+                    return Err(format!(
+                        "reasoning item {index} changed identity during stream"
+                    ));
+                }
+                item.provider = provider;
+                item.kind = kind;
+                item.content.push_str(&content);
+                if let Some(signature) = signature {
+                    item.signature
+                        .get_or_insert_with(String::new)
+                        .push_str(&signature);
+                }
                 Ok(None)
             }
             ProviderStreamEvent::Usage {
@@ -464,10 +507,21 @@ impl StreamAccumulator {
                 .zip(self.output_tokens)
                 .and_then(|(input, output)| input.checked_add(output))
         });
+        let reasoning = self
+            .reasoning
+            .into_values()
+            .map(|item| ReasoningItem {
+                provider: item.provider,
+                kind: item.kind,
+                content: item.content,
+                signature: item.signature,
+            })
+            .collect();
         Ok(ChatResponse {
             message: self.message,
             tool_calls,
             total_tokens,
+            reasoning,
         })
     }
 }

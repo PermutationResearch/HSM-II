@@ -38,6 +38,40 @@ pub(crate) async fn require_governed_principal_tx(
     headers: &HeaderMap,
     scope: &str,
 ) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    require_governed_principal_inner_tx(tx, company_id, headers, scope, true).await
+}
+
+/// Re-validation for a request that admission already authenticated.
+///
+/// Identical to [`require_governed_principal_tx`] except that it does **not**
+/// stamp token usage a second time. `last_used_at` is part of the
+/// principal-token authority snapshot, so each stamp appends an authority
+/// event carrying this request's `Idempotency-Key`; a second stamp within the
+/// same request therefore collides with the first on
+/// `company_authority_events_idempotency_uq` and fails the whole request. The
+/// second stamp also records nothing new — admission stamped this same token,
+/// for this same request, moments earlier.
+///
+/// It keeps the delegation row lock, which is why this is not simply
+/// [`require_governed_principal_read_only_tx`]: the mutating path must pin
+/// every link of the delegation chain between the authorization decision and
+/// the mutation that decision permits.
+pub(crate) async fn require_governed_principal_revalidation_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    scope: &str,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    require_governed_principal_inner_tx(tx, company_id, headers, scope, false).await
+}
+
+async fn require_governed_principal_inner_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+    scope: &str,
+    stamp_usage: bool,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
     let token = headers
         .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
         .and_then(|value| value.to_str().ok())
@@ -49,11 +83,13 @@ pub(crate) async fn require_governed_principal_tx(
                 Json(json!({"error":"principal token required"})),
             )
         })?;
-    let Some((token_id, principal)) =
-        super::work_package_governance::verify_principal_token_tx(tx, company_id, token)
+    let verified = if stamp_usage {
+        super::work_package_governance::verify_principal_token_tx(tx, company_id, token).await
+    } else {
+        super::work_package_governance::verify_principal_token_read_only_tx(tx, company_id, token)
             .await
-            .map_err(|e| db_err("tool governance", e))?
-    else {
+    };
+    let Some((token_id, principal)) = verified.map_err(|e| db_err("tool governance", e))? else {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({"error":"invalid principal token"})),
@@ -419,6 +455,27 @@ struct CreateToolSourceBody {
     config: Option<Value>,
 }
 
+fn normalize_supported_tool_source_kind(raw: &str) -> Result<String, (StatusCode, Json<Value>)> {
+    let kind = raw.trim().to_ascii_lowercase();
+    if kind == "graphql" {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "error": "GraphQL tool sources are not supported by the execution runtime",
+                "code": "graphql_runtime_unsupported",
+                "supported_kinds": ["openapi", "openapi_http", "mcp", "custom"]
+            })),
+        ));
+    }
+    if !matches!(kind.as_str(), "openapi" | "openapi_http" | "mcp" | "custom") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "kind must be openapi|openapi_http|mcp|custom" })),
+        ));
+    }
+    Ok(kind)
+}
+
 fn contains_inline_credential_value(value: &Value) -> bool {
     contains_inline_credential(value, true)
 }
@@ -574,16 +631,35 @@ async fn create_tool_source(
     let (actor, governance) =
         require_governed_principal_tx(&mut tx, company_id, &headers, "company_os:tools").await?;
 
-    let kind = body.kind.trim().to_ascii_lowercase();
-    if !matches!(
-        kind.as_str(),
-        "openapi" | "openapi_http" | "graphql" | "mcp" | "custom"
-    ) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "kind must be openapi|openapi_http|graphql|mcp|custom" })),
-        ));
-    }
+    let kind = match normalize_supported_tool_source_kind(&body.kind) {
+        Ok(kind) => kind,
+        Err((status, Json(refusal))) => {
+            let subject = {
+                let sanitized = sanitize_tool_key(&body.name)
+                    .chars()
+                    .take(128)
+                    .collect::<String>();
+                if sanitized.is_empty() {
+                    "graphql".to_string()
+                } else {
+                    sanitized
+                }
+            };
+            if let Err(error) = tx.rollback().await {
+                tracing::warn!(%company_id, %error, "tool source refusal transaction rollback failed");
+            }
+            spawn_tool_admission_refusal(
+                &st,
+                company_id,
+                &actor,
+                "tool_source",
+                &subject,
+                status,
+                &refusal,
+            );
+            return Err((status, Json(refusal)));
+        }
+    };
     let name = body.name.trim();
     if name.is_empty() {
         return Err((
@@ -668,6 +744,12 @@ async fn create_tool_source(
 fn extract_tools_from_source(
     src: &ToolSourceRow,
 ) -> Vec<(String, String, Option<String>, Value, Value)> {
+    // Legacy databases may contain GraphQL rows from before the runtime gap
+    // was made explicit. Keep those source records readable, but never turn
+    // their configuration (or the generic fallback) into executable tools.
+    if src.kind.eq_ignore_ascii_case("graphql") {
+        return Vec::new();
+    }
     let mut out: Vec<(String, String, Option<String>, Value, Value)> = Vec::new();
     if let Some(arr) = src.config.0.get("tools").and_then(|v| v.as_array()) {
         for t in arr {
@@ -1131,6 +1213,34 @@ async fn record_tool_admission_refusal(
     }
 }
 
+fn spawn_tool_admission_refusal(
+    st: &ConsoleState,
+    company_id: Uuid,
+    actor: &str,
+    subject_type: &str,
+    subject_id: &str,
+    status: StatusCode,
+    body: &Value,
+) {
+    let st = st.clone();
+    let actor = actor.to_string();
+    let subject_type = subject_type.to_string();
+    let subject_id = subject_id.to_string();
+    let body = body.clone();
+    tokio::spawn(async move {
+        record_tool_admission_refusal(
+            &st,
+            company_id,
+            &actor,
+            &subject_type,
+            &subject_id,
+            status,
+            &body,
+        )
+        .await;
+    });
+}
+
 /// Refusal-receipt boundary for tool execution: every FORBIDDEN — the scope
 /// guard, the delegation recheck, or a deeper approval gate — lands one
 /// reason-coded governance event carrying the tool key.
@@ -1153,8 +1263,10 @@ async fn call_tool(
     .await;
     if let Err((status, Json(refusal))) = &result {
         if *status == StatusCode::FORBIDDEN {
-            record_tool_admission_refusal(&st, company_id, &actor, "tool", &subject, *status, refusal)
-                .await;
+            record_tool_admission_refusal(
+                &st, company_id, &actor, "tool", &subject, *status, refusal,
+            )
+            .await;
         }
     }
     result
@@ -2017,6 +2129,39 @@ async fn seed_builtin_tools(
 mod tests {
     use super::*;
 
+    #[test]
+    fn graphql_tool_sources_are_rejected_before_they_can_be_advertised() {
+        let (status, Json(error)) = normalize_supported_tool_source_kind(" GraphQL ").unwrap_err();
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error["code"], "graphql_runtime_unsupported");
+        assert!(!error["supported_kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|kind| kind == "graphql"));
+    }
+
+    #[test]
+    fn legacy_graphql_sources_do_not_manufacture_executable_tools() {
+        let source = ToolSourceRow {
+            id: Uuid::new_v4(),
+            company_id: Uuid::new_v4(),
+            kind: "graphql".to_string(),
+            name: "legacy-graph".to_string(),
+            source_url: Some("https://example.invalid/graphql".to_string()),
+            auth: SqlxJson(json!({})),
+            config: SqlxJson(json!({
+                "tools": [{"name": "query", "schema": {"type": "object"}}]
+            })),
+            status: "active".to_string(),
+            last_ingested_at: None,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+
+        assert!(extract_tools_from_source(&source).is_empty());
+    }
+
     async fn governed_headers(pool: &sqlx::PgPool, company_id: Uuid) -> HeaderMap {
         let principal_id: Uuid = sqlx::query_scalar("INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'tool-owner','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id")
             .bind(company_id).fetch_one(pool).await.unwrap();
@@ -2374,6 +2519,69 @@ mod tests {
             response["source"]["auth"]["credential_provider_key"],
             "billing"
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn creating_graphql_source_is_refused_and_receipted_after_admission(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('graphql-source-refusal', 'GraphQL Source Refusal') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-graphql-source-refusal"),
+            Some(pool.clone()),
+        );
+        let headers = governed_headers(&pool, company_id).await;
+
+        let (status, Json(refusal)) = create_tool_source(
+            State(state),
+            Path(company_id),
+            headers,
+            Json(CreateToolSourceBody {
+                kind: "graphql".to_string(),
+                name: "legacy_graphql".to_string(),
+                source_url: Some("https://example.invalid/graphql".to_string()),
+                auth: None,
+                config: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(refusal["code"], "graphql_runtime_unsupported");
+        let source_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_tool_sources WHERE company_id=$1 AND name='legacy_graphql')",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!source_exists, "the refused source must not be persisted");
+
+        let mut receipt = None;
+        for _ in 0..50 {
+            receipt = sqlx::query_as::<_, (String, SqlxJson<Value>)>(
+                "SELECT actor,payload FROM governance_events \
+                 WHERE company_id=$1 AND action='tool_admission_refused' \
+                   AND subject_type='tool_source' AND subject_id='legacy_graphql'",
+            )
+            .bind(company_id)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+            if receipt.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let (actor, payload) =
+            receipt.expect("the GraphQL refusal must be ledgered after principal admission");
+        assert_eq!(actor, "tool-owner");
+        assert_eq!(payload.0["reason"], "graphql_runtime_unsupported");
+        assert_eq!(payload.0["http_status"], 422);
     }
 
     #[sqlx::test(migrations = "./migrations")]

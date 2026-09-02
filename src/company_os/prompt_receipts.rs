@@ -300,6 +300,14 @@ pub(crate) async fn start_agent_chat_run(
     if inserted != run_id {
         return Err(sqlx::Error::RowNotFound);
     }
+    super::effective_guardrails::resolve_and_seal_existing_run_tx(
+        &mut tx,
+        company_id,
+        run_id,
+        None,
+        Some(&host_model_binding.provider),
+    )
+    .await?;
     tx.commit().await?;
     Ok(receipt)
 }

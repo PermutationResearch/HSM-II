@@ -26,6 +26,8 @@ use super::http_api::VerifiedMutationAdmission;
 pub const COMPANY_SKILL_CONTRACT_VERSION: &str = "hsm.company_skill.v1";
 pub const COMPANY_SKILL_LIFECYCLE_SCHEMA: &str = "hsm.company_skill_lifecycle.v1";
 
+mod expression_pack;
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillGovernanceClass {
@@ -1106,6 +1108,7 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/company-skills/:slug/lifecycle",
             post(post_skill_lifecycle),
         )
+        .merge(expression_pack::router())
 }
 
 #[cfg(test)]

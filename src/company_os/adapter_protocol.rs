@@ -44,6 +44,7 @@ pub fn canonical_execution_backend(value: &str) -> Option<&'static str> {
         "rlm_repl" | "rlm" | "repl" => Some("rlm_repl"),
         "coding_worker" | "coding" | "external_coder" => Some("coding_worker"),
         "vendor_cli" => Some("vendor_cli"),
+        "openclaw" | "openclaw_2" | "openclaw_2.0" => Some("vendor_cli"),
         "remote_daemon" => Some("remote_daemon"),
         other if other.starts_with("vendor_cli:") => Some("vendor_cli"),
         _ => None,
@@ -311,6 +312,37 @@ pub fn adapter_catalog() -> Vec<AdapterManifest> {
             &["transcript"],
         ),
         manifest(
+            "vendor_cli:openclaw",
+            "OpenClaw 2.0 Agent CLI",
+            AdapterExecutionMode::VendorCli,
+            &["openclaw", "openclaw_2", "openclaw_2.0"],
+            &[
+                "agent_exec",
+                "tool_calls",
+                "streaming",
+                "isolated_execution",
+                "cancellation",
+            ],
+            vec![
+                permission("process:vendor_cli", true),
+                permission("credential:openclaw", true),
+                permission("company_os:tasks", true),
+            ],
+            &["transcript", "usage", "provider_result"],
+        ),
+        manifest(
+            "remote_daemon",
+            "Company OS daemon CLI",
+            AdapterExecutionMode::Bridged,
+            &["daemon_cli", "custom_daemon", "hsm_daemon"],
+            &["task_claim", "cli_exec", "heartbeat", "cancellation"],
+            vec![
+                permission("company_os:tasks", true),
+                permission("process:daemon_cli", true),
+            ],
+            &["transcript", "usage", "daemon_receipt"],
+        ),
+        manifest(
             "mcp",
             "MCP worker adapter",
             AdapterExecutionMode::Mcp,
@@ -398,6 +430,8 @@ mod tests {
             "vendor_cli:claude_code",
             "vendor_cli:gemini",
             "vendor_cli:opencode",
+            "vendor_cli:openclaw",
+            "remote_daemon",
             "mcp",
             "browser",
         ] {
@@ -426,6 +460,7 @@ mod tests {
             );
         }
         assert_eq!(canonical_execution_backend("rlm"), Some("rlm_repl"));
+        assert_eq!(canonical_execution_backend("openclaw"), Some("vendor_cli"));
         assert_eq!(canonical_execution_backend("unknown"), None);
     }
 
@@ -456,5 +491,9 @@ mod tests {
             .iter()
             .any(|alias| alias == "company_react_worker"));
         assert_eq!(native.execution_mode, AdapterExecutionMode::InProcess);
+        assert_eq!(
+            adapter_manifest("openclaw").unwrap().adapter_id,
+            "vendor_cli:openclaw"
+        );
     }
 }

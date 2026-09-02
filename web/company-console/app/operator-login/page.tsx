@@ -11,6 +11,42 @@ export default function OperatorLoginPage() {
   const [token, setToken] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
+  async function establishHumanSession() {
+    const response = await fetch("/api/human-session", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    if (!response.ok) {
+      throw new Error("This device could not be signed in. Ask your administrator to authorize it.");
+    }
+  }
+
+  async function continueOnDevice() {
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/api/operator-session", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "local_device" }),
+      });
+      if (!response.ok) {
+        setError("Local sign-in is unavailable. Use the advanced operator-key option or ask your administrator.");
+        return;
+      }
+      await establishHumanSession();
+      window.location.assign("/workspace/start");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "The Console could not be reached. Check that it is running and try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -27,9 +63,10 @@ export default function OperatorLoginPage() {
         setError(response.status === 401 ? "That operator key is not valid." : "Sign-in is temporarily unavailable.");
         return;
       }
+      await establishHumanSession();
       window.location.assign("/workspace/start");
-    } catch {
-      setError("The Console could not be reached. Check that it is running and try again.");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "The Console could not be reached. Check that it is running and try again.");
     } finally {
       setBusy(false);
     }
@@ -44,37 +81,60 @@ export default function OperatorLoginPage() {
           </div>
           <CardTitle className="font-serif text-3xl font-normal text-balance">Operator sign-in</CardTitle>
           <CardDescription className="text-pretty">
-            Enter the private operator key to open the Company OS workspace on this device.
+            Open the Company OS workspace on this device.
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form className="space-y-4" onSubmit={signIn}>
-            <div className="space-y-2">
-              <Label htmlFor="operator-key">Operator key</Label>
-              <Input
-                id="operator-key"
-                type="password"
-                value={token}
-                onChange={(event) => setToken(event.target.value)}
-                autoComplete="current-password"
-                autoFocus
-                required
-                aria-invalid={Boolean(error)}
-                aria-describedby={error ? "operator-login-error" : undefined}
-              />
-              {error ? (
-                <p id="operator-login-error" role="alert" className="text-sm text-destructive text-pretty">
-                  {error}
-                </p>
-              ) : null}
+          <div className="space-y-4">
+            <div className="rounded-xl border border-primary/25 bg-primary/5 p-4">
+              <p className="text-sm font-medium text-foreground">This device is running Company OS locally.</p>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                Continue without copying a key. Your sign-in stays on this device.
+              </p>
+              <Button className="mt-4 w-full" type="button" onClick={() => void continueOnDevice()} disabled={busy}>
+                {busy ? "Opening Company OS…" : "Continue on this device"}
+              </Button>
             </div>
-            <Button className="w-full" type="submit" disabled={busy || !token.trim()}>
-              {busy ? "Signing in…" : "Open Company OS"}
-            </Button>
-            <p className="text-xs text-muted-foreground text-pretty">
-              The key is stored in an HttpOnly session cookie and is not exposed to workspace scripts.
-            </p>
-          </form>
+
+            <button
+              type="button"
+              className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+              onClick={() => setShowAdvanced((value) => !value)}
+              aria-expanded={showAdvanced}
+            >
+              {showAdvanced ? "Hide advanced sign-in" : "Use an operator key instead"}
+            </button>
+
+            {showAdvanced ? (
+              <form className="space-y-4" onSubmit={signIn}>
+                <div className="space-y-2">
+                  <Label htmlFor="operator-key">Operator key</Label>
+                  <Input
+                    id="operator-key"
+                    type="password"
+                    value={token}
+                    onChange={(event) => setToken(event.target.value)}
+                    autoComplete="current-password"
+                    autoFocus
+                    required
+                    aria-invalid={Boolean(error)}
+                    aria-describedby={error ? "operator-login-error" : undefined}
+                  />
+                </div>
+                <Button className="w-full" type="submit" disabled={busy || !token.trim()}>
+                  {busy ? "Signing in…" : "Open Company OS"}
+                </Button>
+                <p className="text-xs text-muted-foreground text-pretty">
+                  The key is stored in an HttpOnly session cookie and is not exposed to workspace scripts.
+                </p>
+              </form>
+            ) : null}
+            {error ? (
+              <p id="operator-login-error" role="alert" className="text-sm text-destructive text-pretty">
+                {error}
+              </p>
+            ) : null}
+          </div>
         </CardContent>
       </Card>
     </main>

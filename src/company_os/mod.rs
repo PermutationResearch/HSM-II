@@ -9,9 +9,12 @@
 
 pub(crate) mod adaptive_retrieval;
 pub use adaptive_retrieval::RetrievalIntent;
+pub mod acp_refusal_recorder;
 pub mod adapter_protocol;
 mod admission_control;
+pub mod adoption_packets;
 pub mod agent_channel;
+pub mod agent_chat_queue;
 pub mod agent_definitions;
 pub mod agent_file_leases;
 mod agent_hooks;
@@ -47,12 +50,19 @@ pub mod coding_worker_runtime;
 pub mod colgrep_bridge;
 pub mod compaction_guidelines;
 pub(crate) mod company_capacity;
+pub(crate) mod company_navigator;
 mod company_memory;
 mod company_resilience;
 // `pub` (not `pub(crate)`): the hsm_console bin crate starts the canary daemon.
-pub mod control_liveness;
 pub mod company_skills;
 pub mod config_contract;
+pub mod control_liveness;
+#[cfg_attr(
+    not(test),
+    deprecated(
+        note = "use company_os::vcs_broker governed workspace cloning; this compatibility API does not provide atomic publication or ledger receipts"
+    )
+)]
 pub mod cow_workspace;
 pub mod mcp_discovery;
 mod mcp_lifecycle;
@@ -71,6 +81,12 @@ pub(crate) mod setup_readiness;
 // (bead `hsm-run-lifecycle-terminality-authority-u2q.1`).
 pub mod run_status;
 pub mod run_steer;
+// The single authority for task-state vocabulary and transitions. Raw
+// `SET state='…'` writers on `tasks` outside this module are ratcheted down by
+// `scripts/check-task-state-authority.sh`.
+pub mod task_state;
+// Append-only receipts of what the context compiler gave each run.
+pub mod context_manifest_ledger;
 // The parent->child run primitive for governed subagent delegation
 // (bead `hsm-governed-subagent-delegation-5pp6`).
 pub mod subagent_delegation;
@@ -93,6 +109,8 @@ pub mod daemon_auth;
 pub mod daemon_scheduler;
 mod db_intelligence;
 pub mod dead_star;
+pub(crate) mod decision_calibration;
+pub(crate) mod decision_evidence;
 pub mod desktop_control;
 pub mod dialogue_api;
 pub mod dialogue_continuation;
@@ -102,14 +120,18 @@ pub mod document_parse;
 pub mod dsh_adaptation_catalog;
 pub mod dynamic_workflow;
 pub mod effective_guardrails;
+pub mod email_control_plane;
 mod env_flags;
 mod eval_harness;
 mod eval_packs;
 mod event_provenance;
+pub mod event_schema_registry;
 pub mod event_signatures;
 pub mod execution_controller;
+pub(crate) mod execution_intent;
 pub mod execution_log;
 mod executor_bridge;
+pub(crate) mod expected_loss;
 pub mod extension_artifacts;
 pub mod extension_effects;
 pub mod extension_host;
@@ -140,6 +162,7 @@ pub mod governed_diff_review;
 pub(crate) mod governed_effect;
 pub mod governed_prompt;
 mod grounded_answer;
+pub(crate) mod handoff_brief;
 mod hitl_scheduler;
 pub mod host_model_binding;
 mod host_model_handoff;
@@ -153,6 +176,7 @@ mod http_onboarding;
 mod http_ops;
 mod http_tasks;
 mod http_worker;
+mod human_access;
 pub mod identity;
 pub(crate) mod intelligence_operator;
 pub mod intelligence_signals;
@@ -178,6 +202,7 @@ pub(crate) mod observed_si_cycle;
 pub mod onboarding_contracts;
 mod openapi_connector;
 pub mod operator_turn_routing;
+pub(crate) mod outcome_radar;
 mod paperclip_import;
 mod paperclip_parity;
 pub mod paperclip_sync;
@@ -212,6 +237,7 @@ pub mod review_maps;
 pub mod review_readiness;
 pub mod review_readiness_store;
 pub mod review_rollout_eval;
+pub(crate) mod risk_posture;
 mod rlm_repl;
 mod rlm_tools_bridge;
 pub mod run_execution_events;
@@ -236,11 +262,13 @@ pub mod signing_broker;
 mod snapshot_service;
 mod spend;
 pub(crate) mod spend_identity;
+pub(crate) mod sql_read_policy;
 pub mod state_first_runtime;
 pub mod step_events;
 mod store_promotion;
 mod structured_runtime;
 pub(crate) mod task_admission;
+pub(crate) mod task_evidence;
 pub(crate) mod task_terminal_settlement;
 pub mod tenant;
 mod tool_catalog;
@@ -257,6 +285,7 @@ pub mod ttsr;
 mod ttsr_runtime;
 mod typed_combinator_controller;
 pub mod validation_broker;
+pub(crate) mod validator_runner;
 pub mod vcs_backend;
 pub mod vcs_broker;
 mod vcs_rewind;

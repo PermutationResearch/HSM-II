@@ -20,6 +20,25 @@ import { realpathSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, isAbsolute } from 'node:path';
 
+interface FileIdentity {
+  canonical: string;
+  device: bigint;
+  inode: bigint;
+}
+
+function fileIdentity(path: string, kind: 'workspace' | 'entry'): FileIdentity {
+  const canonical = realpathSync(path);
+  const metadata = statSync(canonical, { bigint: true });
+  if (kind === 'workspace' ? !metadata.isDirectory() : !metadata.isFile()) {
+    throw new Error(`${kind} path has the wrong file type: ${canonical}`);
+  }
+  return {
+    canonical,
+    device: metadata.dev,
+    inode: metadata.ino,
+  };
+}
+
 export type SandboxProfileName = 'workspace' | 'read-only' | 'strict' | 'code-mode';
 
 export interface KernelSandboxRequest {
@@ -279,13 +298,27 @@ export function resolveKernelSandbox(
       ? []
       : ['--attestation-fd', String(request.attestationFd)];
     const runtimeArgs = linuxRuntimeFiles().flatMap((path) => ['--runtime-file', path]);
+    // Bind the host's admitted pathnames to exact objects. The native
+    // launcher verifies these identities both before confinement setup and
+    // on the descriptors used to grant Landlock rights, closing the
+    // host-to-launcher pathname-swap window.
+    const workspace = fileIdentity(request.workspaceRoot, 'workspace');
+    const entry = fileIdentity(request.entryFile, 'entry');
     return {
       command: launcher,
       args: [
         '--workspace-root',
-        realpathSync(request.workspaceRoot),
+        workspace.canonical,
         '--entry-file',
-        realpathSync(request.entryFile),
+        entry.canonical,
+        '--workspace-device',
+        workspace.device.toString(),
+        '--workspace-inode',
+        workspace.inode.toString(),
+        '--entry-device',
+        entry.device.toString(),
+        '--entry-inode',
+        entry.inode.toString(),
         '--profile',
         request.profile,
         ...attestationArgs,

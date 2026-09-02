@@ -2503,6 +2503,51 @@ mod governance_adoption_tests {
         .execute(&pool)
         .await
         .unwrap();
+        // The proposer must be a *different* principal from the verifier:
+        // activation enforces four-eyes with
+        // `trace_skill_separate_verifier_required`, comparing the receipt's
+        // principal id against the verifying token's. Seeding the receipt
+        // against `operator` (the verifier below) trades the missing-receipt
+        // refusal for a same-principal refusal.
+        let proposer_agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'trace2skill','worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let proposer_token_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'trace2skill',$2,'test','company_agent',$3) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            "hsm_trace_evidence_one_proposer_token",
+        ))
+        .bind(proposer_agent_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // Activation requires an immutable authenticated proposer receipt: the
+        // propose route writes a `trace_skill_proposed` governance event whose
+        // payload carries the proposer's principal token id, and activation
+        // joins against it. This fixture inserts the promotion row directly, so
+        // without seeding that receipt the request is refused with
+        // `trace_skill_proposer_principal_id_required` long before the
+        // re-run/binding rule under test is reached.
+        sqlx::query(
+            r#"INSERT INTO governance_events
+               (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+               VALUES($1,'trace2skill','trace_skill_proposed','trace_skill_promotion',$2,
+                      jsonb_build_object('governance',
+                          jsonb_build_object('principal_token_id',$3::text)),
+                      'medium','system')"#,
+        )
+        .bind(company_id)
+        .bind(promotion_id.to_string())
+        .bind(proposer_token_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query(
             r#"INSERT INTO company_delegations
                (company_id,grantor,grantee,action_scope,expires_at,
@@ -2539,7 +2584,12 @@ mod governance_adoption_tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(error.0, StatusCode::CONFLICT);
+        assert_eq!(
+            error.0,
+            StatusCode::CONFLICT,
+            "refusal body: {}",
+            error.1 .0
+        );
         assert_eq!(error.1 .0["error"], json!("re-run required before approve"));
 
         let approve = |regression_eval_run_id| VerifyTraceSkillPromotionBody {

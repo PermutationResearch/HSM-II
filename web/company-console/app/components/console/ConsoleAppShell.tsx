@@ -31,6 +31,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { readKnownValue } from "@/app/lib/known-value";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -53,9 +54,18 @@ import { workspaceNavActive } from "@/app/lib/workspace-nav";
 
 type NavItem = { href: string; label: string; icon: LucideIcon; title: string };
 
+type PendingCompanyAccessRequest = {
+  id: string;
+  displayName: string;
+  deviceName: string;
+  requestedRole: string;
+  note: string | null;
+};
+
 /** Short primary list — everyday surfaces only (Apple-style shallow nav). */
 const WORKSPACE_NAV_PRIMARY: NavItem[] = [
   { href: "/workspace/start", label: "Chat", icon: MessagesSquare, title: "The front door — tell the company what needs to happen" },
+  { href: "/workspace/radar", label: "Radar", icon: Zap, title: "Evidence-backed next moves — decide what deserves attention" },
   { href: "/workspace/issues", label: "Work", icon: FolderKanban, title: "One task ledger — every task, ready work, and approvals" },
   { href: "/workspace/quality", label: "Proof", icon: ClipboardCheck, title: "Receipts, quality, and run history for every task" },
   { href: "/workspace/operate", label: "Operate", icon: Settings, title: "Govern, connect, automate, and observe the company" },
@@ -78,6 +88,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
     blurb: "Lenses over the same task ledger.",
     entries: [
       { href: "/workspace/dashboard", label: "Overview", title: "Agents, tasks, and spend at a glance" },
+      { href: "/workspace/radar", label: "Outcome Radar", title: "Ranked, evidence-backed next moves" },
       { href: "/workspace/scenarios", label: "Scenario rehearsal", title: "Forecasts and decision rehearsal" },
       { href: "/workspace/voice", label: "Voice intake", title: "Reviewed dictation to verified task evidence" },
       { href: "/workspace/review", label: "Diff review", title: "Diff review and worktree recovery" },
@@ -171,6 +182,7 @@ const WORK_FAMILY_TABS: FamilyTab[] = [
 ];
 const PROOF_FAMILY_TABS: FamilyTab[] = [
   { href: "/workspace/quality", label: "Quality" },
+  { href: "/workspace/quality/decision-calibration", label: "Calibration" },
   { href: "/workspace/runs", label: "Run receipts" },
   { href: "/workspace/trace", label: "Trust trail" },
   { href: "/workspace/papercuts", label: "Papercuts" },
@@ -190,13 +202,16 @@ function familyTabsForPath(pathname: string | null): { name: string; tabs: Famil
 function FamilyTabStrip({ pathname }: { pathname: string | null }) {
   const family = familyTabsForPath(pathname);
   if (!family) return null;
+  const activeHref = family.tabs
+    .filter((tab) => pathname === tab.href || (pathname ?? "").startsWith(tab.href + "/"))
+    .sort((left, right) => right.href.length - left.href.length)[0]?.href;
   return (
     <nav
       aria-label={`${family.name} views`}
       className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[color:var(--apple-sidebar-border)] bg-[color:var(--apple-sidebar)] px-3 py-1.5 sm:px-4"
     >
       {family.tabs.map((tab) => {
-        const active = pathname === tab.href || (pathname ?? "").startsWith(tab.href + "/");
+        const active = tab.href === activeHref;
         return (
           <Link
             key={tab.href}
@@ -247,6 +262,7 @@ function humanizePackName(name: string): string {
 function breadcrumbsForPath(pathname: string): Crumb[] {
   const root: Crumb = { label: "Workspace", href: "/workspace/dashboard" };
   if (pathname.startsWith("/workspace/start")) return [root, { label: "Start", href: null }];
+  if (pathname.startsWith("/workspace/radar")) return [root, { label: "Outcome Radar", href: null }];
   if (pathname.startsWith("/workspace/dashboard")) return [root, { label: "Dashboard", href: null }];
   if (/^\/workspace\/companies\/[^/]+\/runs\/[^/]+(?:\/|$)/.test(pathname)) {
     return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Run receipt", href: null }];
@@ -277,6 +293,9 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/pixels")) return [root, { label: "Agent Pixels", href: null }];
   if (pathname.startsWith("/workspace/squads")) return [root, { label: "Squads", href: null }];
   if (pathname.startsWith("/workspace/approvals")) return [root, { label: "Work", href: "/workspace/issues" }, { label: "Approvals", href: null }];
+  if (pathname.startsWith("/workspace/quality/decision-calibration")) {
+    return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Calibration", href: null }];
+  }
   if (pathname.startsWith("/workspace/quality")) return [root, { label: "Proof", href: null }];
   if (pathname.startsWith("/workspace/models")) return [root, { label: "Models", href: null }];
   if (pathname.startsWith("/workspace/costs")) return [root, { label: "Costs", href: null }];
@@ -394,6 +413,8 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
     companySession,
     companySelectionPending,
     companySelectionError,
+    requestCompanyAccess,
+    acceptCompanyInvitation,
     companies,
     companiesLoading,
     healthLabel,
@@ -427,11 +448,61 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
   const [rightRailWidth, setRightRailWidth] = useState(352);
   const [rightRailResizing, setRightRailResizing] = useState(false);
   const [moreNavOpen, setMoreNavOpen] = useState(false);
+  const [companyAccessOpen, setCompanyAccessOpen] = useState(false);
+  const [companyAccessMode, setCompanyAccessMode] = useState<"request" | "invitation">("request");
+  const [companyLocator, setCompanyLocator] = useState("");
+  const [invitationCode, setInvitationCode] = useState("");
+  const [companyAccessConfirmation, setCompanyAccessConfirmation] = useState<string | null>(null);
+  const [companyAccessActionError, setCompanyAccessActionError] = useState<string | null>(null);
+  const [pendingAccessRequests, setPendingAccessRequests] = useState<PendingCompanyAccessRequest[]>([]);
+  const [pendingAccessRequestId, setPendingAccessRequestId] = useState<string | null>(null);
   const rightRailResizingRef = useRef(false);
   const hasRailContext = Boolean(propertiesSelection);
   const canToggleRightRail = mounted && hasRailContext;
   const showRightRail = propsOpen && hasRailContext;
 
+  useEffect(() => {
+    if (
+      !companyAccessOpen
+      || !companyId
+      || !companySession?.role
+      || !["owner", "admin"].includes(companySession.role.toLowerCase())
+    ) {
+      setPendingAccessRequests([]);
+      return;
+    }
+    let cancelled = false;
+    setCompanyAccessActionError(null);
+    void fetch(`/api/company/companies/${companyId}/human-access/requests`, {
+      cache: "no-store",
+      credentials: "include",
+    })
+      .then(async (response) => {
+        const raw = await response.json().catch(() => null);
+        const body = isRecordValue(raw) ? raw : {};
+        if (!response.ok) throw new Error(isStringValue(body.error) ? body.error : "Pending access requests are unavailable");
+        const rows: unknown[] = Array.isArray(body.requests) ? body.requests : [];
+        return rows.flatMap((value): PendingCompanyAccessRequest[] => {
+          if (!isRecordValue(value) || !isStringValue(value.id) || !isStringValue(value.displayName)) return [];
+          return [{
+            id: value.id,
+            displayName: value.displayName,
+            deviceName: isStringValue(value.deviceName) ? value.deviceName : "This device",
+            requestedRole: isStringValue(value.requestedRole) ? value.requestedRole : "member",
+            note: isStringValue(value.note) ? value.note : null,
+          }];
+        });
+      })
+      .then((requests) => {
+        if (!cancelled) setPendingAccessRequests(requests);
+      })
+      .catch((error) => {
+        if (!cancelled) setCompanyAccessActionError(error instanceof Error ? error.message : String(error));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [companyAccessOpen, companyId, companySession?.role]);
   useEffect(() => {
     try {
       const v = window.localStorage.getItem(SIDEBAR_OPEN_KEY);
@@ -801,6 +872,19 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
                 Not authorized
               </span>
             ) : null}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-8 shrink-0 px-2 text-[12px]"
+              aria-expanded={companyAccessOpen}
+              onClick={() => {
+                setCompanyAccessOpen((open) => !open);
+                setCompanyAccessConfirmation(null);
+              }}
+            >
+              Company access
+            </Button>
           </div>
 
             {canToggleRightRail ? (
@@ -847,6 +931,172 @@ export function ConsoleAppShell({ children }: { children: React.ReactNode }) {
             </>
           ) : null}
         </header>
+
+        {companyAccessOpen ? (
+          <section
+            className="shrink-0 border-b border-[color:var(--apple-separator)] bg-[color:var(--apple-surface-2)] px-3 py-3 text-[12px] sm:px-4"
+            aria-label="Company access"
+          >
+            <div className="mx-auto flex max-w-4xl flex-col gap-3 sm:flex-row sm:items-end">
+              <div className="min-w-0 flex-1">
+                <p className="font-medium text-foreground">Join another company</p>
+                <p className="mt-0.5 text-muted-foreground">
+                  Ask its owner for access, or use an invitation they sent you. Approval happens securely on this device.
+                </p>
+                <div className="mt-2 flex gap-1" role="tablist" aria-label="Company access method">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={companyAccessMode === "request" ? "secondary" : "ghost"}
+                    className="h-7"
+                    onClick={() => {
+                      setCompanyAccessMode("request");
+                      setCompanyAccessConfirmation(null);
+                    }}
+                  >
+                    Request access
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={companyAccessMode === "invitation" ? "secondary" : "ghost"}
+                    className="h-7"
+                    onClick={() => {
+                      setCompanyAccessMode("invitation");
+                      setCompanyAccessConfirmation(null);
+                    }}
+                  >
+                    Accept invitation
+                  </Button>
+                </div>
+              </div>
+
+              {companyAccessMode === "request" ? (
+                <form
+                  className="flex min-w-0 flex-1 gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    setCompanyAccessConfirmation(null);
+                    void requestCompanyAccess(companyLocator).then((submitted) => {
+                      if (!submitted) return;
+                      setCompanyLocator("");
+                      setCompanyAccessConfirmation("Request pending owner approval.");
+                    });
+                  }}
+                >
+                  <label htmlFor="company-access-locator" className="sr-only">Company ID or address</label>
+                  <input
+                    id="company-access-locator"
+                    value={companyLocator}
+                    onChange={(event) => setCompanyLocator(event.target.value)}
+                    placeholder="Company ID or address"
+                    autoComplete="organization"
+                    className="h-8 min-w-0 flex-1 rounded-lg border border-input bg-background px-3 text-[12px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/25"
+                  />
+                  <Button type="submit" size="sm" className="h-8" disabled={companySelectionPending || !companyLocator.trim()}>
+                    {companySelectionPending ? "Sending…" : "Request access"}
+                  </Button>
+                </form>
+              ) : (
+                <form
+                  className="flex min-w-0 flex-1 gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    setCompanyAccessConfirmation(null);
+                    void acceptCompanyInvitation(invitationCode).then((accepted) => {
+                      if (!accepted) return;
+                      setInvitationCode("");
+                      setCompanyAccessConfirmation("Invitation accepted. Updating your companies…");
+                    });
+                  }}
+                >
+                  <label htmlFor="company-invitation-code" className="sr-only">Invitation link or code</label>
+                  <input
+                    id="company-invitation-code"
+                    value={invitationCode}
+                    onChange={(event) => setInvitationCode(event.target.value)}
+                    placeholder="Invitation link or code"
+                    autoComplete="off"
+                    className="h-8 min-w-0 flex-1 rounded-lg border border-input bg-background px-3 text-[12px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/25"
+                  />
+                  <Button type="submit" size="sm" className="h-8" disabled={companySelectionPending || !invitationCode.trim()}>
+                    {companySelectionPending ? "Checking…" : "Accept invitation"}
+                  </Button>
+                </form>
+              )}
+            </div>
+            {companyAccessConfirmation || companySelectionError ? (
+              <p
+                className={cn(
+                  "mx-auto mt-2 max-w-4xl text-[11px]",
+                  companySelectionError ? "text-destructive" : "text-emerald-700 dark:text-emerald-300",
+                )}
+                role="status"
+              >
+                {companySelectionError ?? companyAccessConfirmation}
+              </p>
+            ) : null}
+            {pendingAccessRequests.length > 0 ? (
+              <div className="mx-auto mt-3 max-w-4xl border-t border-[color:var(--apple-separator)] pt-3">
+                <p className="font-medium text-foreground">Pending access requests</p>
+                <div className="mt-2 grid gap-2">
+                  {pendingAccessRequests.map((request) => (
+                    <div
+                      key={request.id}
+                      className="flex flex-col gap-2 rounded-lg border border-[color:var(--apple-separator)] bg-background px-3 py-2 sm:flex-row sm:items-center"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="font-medium text-foreground">{request.displayName}</p>
+                        <p className="text-[11px] text-muted-foreground">
+                          {request.deviceName} · {request.requestedRole}
+                          {request.note ? ` · ${request.note}` : ""}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="h-8"
+                        disabled={pendingAccessRequestId === request.id}
+                        onClick={() => {
+                          if (!companyId) return;
+                          setPendingAccessRequestId(request.id);
+                          setCompanyAccessActionError(null);
+                          setCompanyAccessConfirmation(null);
+                          void fetch(`/api/company/companies/${companyId}/human-access/requests/${request.id}/decision`, {
+                            method: "POST",
+                            credentials: "include",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ decision: "approve" }),
+                          })
+                            .then(async (response) => {
+                              const raw = await response.json().catch(() => null);
+                              const body = isRecordValue(raw) ? raw : {};
+                              if (!response.ok) {
+                                throw new Error(isStringValue(body.error) ? body.error : "This access request could not be approved");
+                              }
+                              setPendingAccessRequests((requests) => requests.filter((candidate) => candidate.id !== request.id));
+                              setCompanyAccessConfirmation(`${request.displayName} can now use this company on ${request.deviceName}.`);
+                            })
+                            .catch((error) => {
+                              setCompanyAccessActionError(error instanceof Error ? error.message : String(error));
+                            })
+                            .finally(() => setPendingAccessRequestId(null));
+                        }}
+                      >
+                        {pendingAccessRequestId === request.id ? "Approving…" : "Approve"}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            {companyAccessActionError ? (
+              <p className="mx-auto mt-2 max-w-4xl text-[11px] text-destructive" role="alert">
+                {companyAccessActionError}
+              </p>
+            ) : null}
+          </section>
+        ) : null}
 
         <FamilyTabStrip pathname={pathname} />
 

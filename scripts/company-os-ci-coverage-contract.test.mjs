@@ -30,10 +30,43 @@ test("Company OS path filters cover the workspace and desktop boundaries", () =>
       "scripts/company-skill-functional-fixture-runner.mjs",
       "scripts/imported-hermes-skill-proof.mjs",
       "web/company-console-desktop/**",
+      "web_interface/**",
+      "**/Makefile",
+      "**/Makefile.*",
+      "**/*.mk",
+      "**/CMakeLists.txt",
+      "**/*.cmake",
+      "**/*.tf",
+      "**/.terraform.lock.hcl",
+      "**/*.graphql",
+      "**/*.graphqls",
+      "**/*.gql",
+      "**/*.yaml",
+      "**/*.yml",
     ]) {
       assert.ok(section.includes(`- "${path}"`), `${name} paths must include ${path}`);
     }
   }
+});
+
+test("future DSL files trigger fail-closed validators", () => {
+  const workflow = read(".github/workflows/company-os.yml");
+  const installer = read("scripts/install-sensitive-dsl-validators.sh");
+  const dispatcher = read("scripts/validate-sensitive-dsls.mjs");
+  assert.match(workflow, /bash scripts\/install-sensitive-dsl-validators\.sh/);
+  assert.match(workflow, /node scripts\/validate-sensitive-dsls\.mjs --all/);
+  for (const command of ["checkmake", "cmake-lint", "terraform", "helm", "kustomize", "kubeconform", "hsm-graphql-validate"]) {
+    assert.ok(dispatcher.includes(`\"${command}\"`), `dispatcher must invoke ${command}`);
+  }
+  assert.match(dispatcher, /required validator.*is not installed/);
+  assert.match(dispatcher, /has no schema mapping/);
+  assert.match(installer, /terraform\/1\.9\.8/);
+  assert.match(installer, /helm-v3\.16\.4/);
+  assert.match(installer, /kustomize%2Fv5\.5\.0/);
+  assert.match(installer, /kubeconform\/releases\/download\/v0\.6\.7/);
+  assert.match(installer, /checkmake-0\.2\.2\.linux\.amd64/);
+  assert.match(installer, /graphql@16\.11\.0/);
+  assert.match(installer, /sha256sum -c/);
 });
 
 test("canonical workflows explicitly compile the workspace and native member", () => {

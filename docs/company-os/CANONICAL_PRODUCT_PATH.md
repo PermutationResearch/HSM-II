@@ -29,6 +29,8 @@ This document labels the **supported product spine** vs legacy/research surfaces
 | Surface | Label |
 |---------|--------|
 | `src/main.rs` (TUI mega-binary) | Legacy runtime |
+| `web_interface/viz/` (HSM-II Studio) | **Retired UI** — inert notice only; do not add product capabilities |
+| `src/bin/hypergraphd.rs` | Legacy/internal diagnostics API only; no supported operator UI |
 | Top-level `web/` (non company-console) | Legacy dashboard |
 | `best_config.json` without RuntimePolicyDelta | Eval artifact only — see `docs/EVAL_AND_META_HARNESS.md` |
 | `HSM_COMPANY_OS_HARNESS_POLICY_PATH` file policy | **Fallback only** — agent-chat prefers `runtime_policy_versions` via `/runtime-policy/active`; file path for local/dev when DB policy is unset |

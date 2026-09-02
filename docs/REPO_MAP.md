@@ -40,7 +40,7 @@ Company OS product path unless a task explicitly says otherwise.
 | Path | Role |
 |------|------|
 | `src/main.rs` / default `hyper-stigmergy` binary | Large historical TUI/API surface with many subsystems. Not the primary Company OS launch path. |
-| `src/bin/hypergraphd.rs` | Compatibility/proxy server with several stub/proxy routes. |
+| `src/bin/hypergraphd.rs` | Legacy/internal diagnostics proxy; its former Studio UI is retired. |
 | `src/bin/personal_agent.rs` | Personal-agent CLI and optional embedded console API. Useful, but Company OS work should prefer `hsm_console` unless explicitly personal-agent scoped. |
 | `src/bin/integrated_agent.rs`, `src/bin/teamd.rs`, `src/bin/conductord.rs`, `src/bin/agentd.rs` | Alternate/historical agent runtimes. |
 | `web/` top-level dashboard | Older Next dashboard separate from `web/company-console`. |

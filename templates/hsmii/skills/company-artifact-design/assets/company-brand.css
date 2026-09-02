@@ -1,0 +1,14 @@
+:root {
+  --company-ink: #17202a;
+  --company-muted: #64748b;
+  --company-surface: #f8fafc;
+  --company-accent: #0f766e;
+  --company-border: #dbe3ea;
+  --company-radius: 0.5rem;
+}
+
+.company-report { color: var(--company-ink); background: var(--company-surface); }
+.company-report__title { color: var(--company-ink); }
+.company-report__meta { color: var(--company-muted); }
+.company-report__section { border-top: 1px solid var(--company-border); padding-top: 1rem; }
+.company-report__callout { border-left: 3px solid var(--company-accent); border-radius: var(--company-radius); padding: 1rem; }

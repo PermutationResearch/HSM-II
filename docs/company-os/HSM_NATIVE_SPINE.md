@@ -78,7 +78,7 @@ Each canonical company skill defines:
 - eval fixtures: prompts, acceptance checks, adversarial cases, replay traces;
 - promotion evidence: reviewer, trace IDs, gate verdicts, regression command.
 
-Hermes, AgentSkills, Codex, Claude, and local repo skills are import/export
+Hermes, AgentSkills, Codex, Claude, OpenClaw, and local repo skills are import/export
 formats. They can populate `company_skills`, but the promoted row and its
 evidence are the live Company OS standard.
 
@@ -121,11 +121,11 @@ The HSM-owned manifest is implemented in
 - `GET /api/company/adapters/:adapter_id`.
 
 The catalog covers the HSM native worker, external webhooks, Codex, Claude
-Code, Gemini, OpenCode, MCP, and browser workers. Every manifest uses the same
+Code, Gemini, OpenCode, OpenClaw 2.0, MCP, and browser workers. Every manifest uses the same
 capability, permission, execution-mode, transcript, artifact, and receipt
 contract. Transport-specific runtimes remain adapters behind that contract.
 
-Codex, Claude Code, Gemini, and OpenCode are admitted through the same
+Codex, Claude Code, Gemini, OpenCode, and OpenClaw 2.0 are admitted through the same
 `vendor_cli` lane and typed frame protocol. Runtime admission validates the
 manifest before launch. The manifest intentionally does not advertise durable
 patch/file/usage artifacts for these CLIs until host-side artifact correlation

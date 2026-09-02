@@ -1,8 +1,10 @@
 "use client";
 
+import { Suspense } from "react";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/app/components/ui/tabs";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
+import { useSearchParams } from "next/navigation";
 import { CompanyCredentialsPanel } from "@/app/components/workspace/CompanyCredentialsPanel";
 import { CompanyConnectorIntegrationsPanel } from "@/app/components/workspace/CompanyConnectorIntegrationsPanel";
 import { CompanyIntegrationDiscoveryPanel } from "@/app/components/workspace/CompanyIntegrationDiscoveryPanel";
@@ -11,6 +13,17 @@ import { useCompanyCredentials } from "@/app/lib/hsm-queries";
 
 export default function WorkspaceCredentialsPage() {
   const { apiBase, companyId } = useWorkspace();
+  return (
+    <Suspense fallback={<Skeleton className="h-80 rounded-3xl" />}>
+      <CredentialsContent apiBase={apiBase} companyId={companyId} />
+    </Suspense>
+  );
+}
+
+function CredentialsContent({ apiBase, companyId }: { apiBase: string; companyId: string | null }) {
+  const searchParams = useSearchParams();
+  const focusConnector = searchParams.get("connector")?.trim() || undefined;
+  const initialTab = searchParams.get("tab") === "integrations" ? "integrations" : "secrets";
   const { data: credentials = [], isLoading, error } = useCompanyCredentials(apiBase, companyId);
 
   if (!companyId) {
@@ -36,7 +49,7 @@ export default function WorkspaceCredentialsPage() {
         </p>
       </div>
 
-      <Tabs defaultValue="secrets" className="w-full">
+      <Tabs defaultValue={initialTab} className="w-full">
           <TabsList className="mb-4">
             <TabsTrigger value="secrets">API secrets</TabsTrigger>
             <TabsTrigger value="integrations">Accounts &amp; automations</TabsTrigger>
@@ -51,7 +64,11 @@ export default function WorkspaceCredentialsPage() {
           )}
         </TabsContent>
         <TabsContent value="integrations">
-          <CompanyConnectorIntegrationsPanel apiBase={apiBase} companyId={companyId} />
+          <CompanyConnectorIntegrationsPanel
+            apiBase={apiBase}
+            companyId={companyId}
+            focusConnector={focusConnector}
+          />
         </TabsContent>
         <TabsContent value="discovery">
           <CompanyIntegrationDiscoveryPanel companyId={companyId} />

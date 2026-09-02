@@ -329,6 +329,7 @@ impl ContextManager {
         let TranscriptItem::Message {
             role: MessageRole::User,
             content,
+            ..
         } = item
         else {
             return false;

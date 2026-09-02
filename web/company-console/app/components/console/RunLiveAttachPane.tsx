@@ -35,6 +35,11 @@ type OutputLine = {
   text: string;
 };
 
+type SteerRequest = {
+  text?: string;
+  focus?: string;
+};
+
 function parseSseBlock(block: string): { event: string; data: string } | null {
   let event = "message";
   const data: string[] = [];
@@ -58,6 +63,7 @@ export function RunLiveAttachPane({
   const [lines, setLines] = useState<OutputLine[]>([]);
   const [gaps, setGaps] = useState(0);
   const [steerText, setSteerText] = useState("");
+  const [steerFocus, setSteerFocus] = useState("");
   const [steerBusy, setSteerBusy] = useState(false);
   const [steerNote, setSteerNote] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -126,7 +132,11 @@ export function RunLiveAttachPane({
   // mid-run turn, run finished, missing principal token) is shown verbatim.
   const sendSteer = useCallback(async () => {
     const text = steerText.trim();
-    if (!text || steerBusy) return;
+    const focus = steerFocus.trim();
+    if ((!text && !focus) || steerBusy) return;
+    const request: SteerRequest = {};
+    if (text) request.text = text;
+    if (focus) request.focus = focus;
     setSteerBusy(true);
     setSteerNote(null);
     try {
@@ -135,11 +145,12 @@ export function RunLiveAttachPane({
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text }),
+          body: JSON.stringify(request),
         },
       );
       if (response.ok) {
         setSteerText("");
+        setSteerFocus("");
         setSteerNote("delivered");
       } else {
         let message = `steer refused (${response.status})`;
@@ -156,7 +167,7 @@ export function RunLiveAttachPane({
     } finally {
       setSteerBusy(false);
     }
-  }, [apiBase, companyId, runId, steerText, steerBusy]);
+  }, [apiBase, companyId, runId, steerText, steerFocus, steerBusy]);
 
   const attach = useCallback(async () => {
     abortRef.current?.abort();
@@ -280,6 +291,19 @@ export function RunLiveAttachPane({
 
       {state.kind === "live" && (
         <div className="border-t border-border px-3 py-2">
+          <input
+            value={steerFocus}
+            onChange={(e) => setSteerFocus(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void sendSteer();
+              }
+            }}
+            placeholder="Optional focus (what should change)…"
+            aria-label="Optional steer focus"
+            className="mb-1.5 w-full bg-transparent text-[12px] outline-none placeholder:text-muted-foreground"
+          />
           <div className="flex items-center gap-2">
             <input
               value={steerText}
@@ -297,7 +321,7 @@ export function RunLiveAttachPane({
               size="sm"
               variant="ghost"
               onClick={() => void sendSteer()}
-              disabled={steerBusy || !steerText.trim()}
+              disabled={steerBusy || (!steerText.trim() && !steerFocus.trim())}
               className="h-6 px-2 text-[11px]"
             >
               <SendHorizonal className="w-3 h-3 mr-1" /> Steer

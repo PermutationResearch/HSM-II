@@ -234,7 +234,7 @@ test("server principal reaches task-scoped Company OS mutations without widening
   assert.match(auth, /boundCompanyRequest \|\| taskScopedRequest/);
   assert.match(auth, /session && \(boundCompanyRequest \|\| taskScopedRequest\)/);
   assert.match(chat, /\/api\/company\/tasks\/\$\{encodeURIComponent\(taskId\)\}\/checkout/);
-  assert.match(chat, /\/api\/company\/tasks\/\$\{encodeURIComponent\(activeTaskId\)\}\/execute-worker/);
+  assert.match(chat, /\/api\/company\/tasks\/\$\{encodeURIComponent\(params\.activeTaskId\)\}\/execute-worker/);
 });
 
 test("integration import prefers the browser cookie principal binding", () => {
@@ -313,7 +313,7 @@ test("control.v2 Console traffic binds the HttpOnly principal to the body compan
   const proxy = read("app/api/company/[[...path]]/route.ts");
   assert.match(proxy, /CONTROL_V2_PATHS/);
   assert.match(proxy, /controlV2RequestCompany\(pathSegments, forwardedBody\)/);
-  assert.match(proxy, /principalToken && boundCompanyId && principalCompanyId === boundCompanyId/);
+  assert.match(proxy, /principalToken && boundCompanyId && legacyRequestCompanyId === boundCompanyId/);
   assert.ok(
     proxy.indexOf("readBoundedBody(req.body, MAX_PROXY_BODY_BYTES)")
       < proxy.indexOf("controlV2RequestCompany(pathSegments, forwardedBody)"),

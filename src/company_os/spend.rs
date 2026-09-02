@@ -365,11 +365,19 @@ mod tests {
         .await
         .expect("grant runtime capability");
 
-        let options: sqlx::postgres::PgConnectOptions = std::env::var("DATABASE_URL")
-            .expect("sqlx test database URL")
-            .parse()
-            .expect("parse sqlx test database URL");
-        let runtime_url = options.username(&runtime_login).to_url_lossy().to_string();
+        // Derive the runtime login's URL from the pool this test was handed, not
+        // from `DATABASE_URL`. `#[sqlx::test]` runs against a per-test
+        // `_sqlx_test_*` database, while the env var still names the base
+        // database — connecting there would look for `company_id` in a database
+        // that never saw the INSERT below and fail as "unknown Company OS
+        // tenant", which reads like a role/tenant-context defect rather than a
+        // fixture pointed at the wrong database.
+        let options = admin
+            .connect_options()
+            .as_ref()
+            .clone()
+            .username(&runtime_login);
+        let runtime_url = options.to_url_lossy().to_string();
         let company_id: Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,$2) RETURNING id",
         )

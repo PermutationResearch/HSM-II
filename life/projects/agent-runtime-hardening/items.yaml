@@ -1,0 +1,55 @@
+- id: agent-runtime-hardening-001
+  fact: "The 2026-08-30 architecture fitness audit recommends embedding the Rust agent kernel but not treating the full Company OS as the sole daily-driver harness until the legacy AgentChat loop, durable resume, sandbox fixtures, and provider fixtures are closed."
+  category: milestone
+  timestamp: "2026-08-30"
+  source: "2026-08-30"
+  status: active
+  superseded_by: null
+  related_entities:
+    - projects/agent-runtime-hardening
+  last_accessed: "2026-08-30"
+  access_count: 1
+- id: agent-runtime-hardening-002
+  fact: "Durable resume, ACP stdio restore/settle, exact overhead measurement, compaction preservation, scoped recall, and provider reasoning continuation are implemented and covered by focused regression suites."
+  category: status
+  timestamp: "2026-08-30"
+  source: "2026-08-30"
+  status: active
+  superseded_by: null
+  related_entities:
+    - projects/agent-runtime-hardening
+  last_accessed: "2026-08-30"
+  access_count: 1
+- id: agent-runtime-hardening-003
+  fact: "The highest-impact remaining architectural gap is Company Console AgentChat still executing through EnhancedPersonalAgent's legacy JSON/keyword loop instead of ProviderTurnExecutor directly."
+  category: status
+  timestamp: "2026-08-30"
+  source: "2026-08-30"
+  status: superseded
+  superseded_by: agent-runtime-hardening-005
+  related_entities:
+    - projects/agent-runtime-hardening
+  last_accessed: "2026-08-30"
+  access_count: 1
+- id: agent-runtime-hardening-004
+  fact: "Linux sandbox host-to-launcher workspace and entry device/inode binding has been added, but Linux-native swap probes remain unverified on the macOS host."
+  category: status
+  timestamp: "2026-08-30"
+  source: "2026-08-30"
+  status: active
+  superseded_by: null
+  related_entities:
+    - projects/agent-runtime-hardening
+  last_accessed: "2026-08-30"
+  access_count: 1
+- id: agent-runtime-hardening-005
+  fact: "The canonical Company Console AgentChat route now executes directly through ProviderTurnExecutor with bounded deferred registry-backed tools, shared provider/tool run-scope journals, gateway-owned transport authority, and preserved prompt receipt and terminal settlement boundaries."
+  category: milestone
+  timestamp: "2026-08-31"
+  source: "2026-08-31"
+  status: active
+  superseded_by: null
+  related_entities:
+    - projects/agent-runtime-hardening
+  last_accessed: "2026-08-31"
+  access_count: 1

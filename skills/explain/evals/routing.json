@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "skill": "explain",
+  "cases": [
+    {
+      "request": "Teach me how the retry coordinator works.",
+      "expect": {"invoke": true, "shape": "concept", "format": "html", "audience": "personal"}
+    },
+    {
+      "request": "diff:main..HEAD",
+      "expect": {"invoke": true, "shape": "diff", "subject": "main..HEAD"}
+    },
+    {
+      "request": "Walk me through the diff: why did we split the parser?",
+      "expect": {"invoke": true, "shape": "diff", "must_not_resolve_ref": "why"}
+    },
+    {
+      "request": "since last Monday",
+      "expect": {"invoke": true, "shape": "recap", "window_source": "prose"}
+    },
+    {
+      "request": "since:monday output:md",
+      "expect": {"invoke": true, "shape": "recap", "format": "md"}
+    },
+    {
+      "request": "Explain my idea of caching explainers per repository.",
+      "expect": {"invoke": true, "shape": "idea", "must_not_brainstorm": true}
+    },
+    {
+      "request": "Why is the worker timing out right now?",
+      "expect": {"invoke": false, "route": "operational_direct_answer"}
+    },
+    {
+      "request": "Teach the team how refusal receipts work audience:engineering",
+      "expect": {"invoke": true, "shape": "concept", "audience": "engineering"}
+    },
+    {
+      "request": "diff:HEAD since:7d",
+      "expect": {"invoke": true, "route": "ask_conflict"}
+    },
+    {
+      "request": "Give me a two-line standup update.",
+      "expect": {"invoke": false, "route": "status_update"}
+    },
+    {
+      "request": "Should we adopt this library?",
+      "expect": {"invoke": false, "route": "verdict"}
+    },
+    {
+      "request": "Catch me up on what changed this week so I can speak at standup.",
+      "expect": {"invoke": true, "shape": "recap", "audience": "personal", "offer_quiz": false}
+    }
+  ]
+}

@@ -20,7 +20,7 @@ use hsm_agent_provider_http::{
     ProviderDispatchJournal, ProviderFinishEvidence, ProviderIntentEvidence,
 };
 use hsm_agent_transport::{
-    tower::Service, BoundaryOutcome, ChatMessage, ChatRole, Model, ProviderAttempt,
+    tower::Service, BoundaryOutcome, ChatMessage, ChatRole, Model, ProviderAttempt, ReasoningItem,
     RecoveryCapability,
 };
 use serde_json::{json, Value};
@@ -42,6 +42,7 @@ fn attempt() -> ProviderAttempt {
         attempt: 1,
         max_attempts: 1,
         events,
+        trace: hsm_agent_transport::TraceContext::none(),
     }
 }
 
@@ -56,6 +57,7 @@ fn observed_attempt() -> (ProviderAttempt, AgentEvents) {
             attempt: 1,
             max_attempts: 3,
             events,
+            trace: hsm_agent_transport::TraceContext::none(),
         },
         stream,
     )
@@ -105,6 +107,53 @@ async fn maps_neutral_request_headers_and_response() {
     assert_eq!(body["messages"][0]["content"], "hello");
     assert_eq!(body["stream"], true);
     assert_eq!(body["stream_options"]["include_usage"], true);
+}
+
+#[tokio::test]
+async fn openai_compatible_reasoning_is_private_round_trip_state() {
+    let seen = Arc::new(Mutex::new(None));
+    let route_seen = Arc::clone(&seen);
+    let base_url = serve(Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let route_seen = Arc::clone(&route_seen);
+            async move {
+                *route_seen.lock().unwrap() = Some(body);
+                Json(json!({
+                    "choices": [{"message": {
+                        "content": "answer",
+                        "reasoning_content": "private next-state"
+                    }}]
+                }))
+            }
+        }),
+    ))
+    .await;
+    let mut model = OpenAiCompatibleModel::new(config(base_url)).unwrap();
+    let mut request = attempt();
+    request.messages.insert(
+        0,
+        ChatMessage::assistant_response(
+            "prior",
+            Vec::new(),
+            vec![ReasoningItem {
+                provider: "openai-compatible".into(),
+                kind: "reasoning_content".into(),
+                content: "private prior-state".into(),
+                signature: None,
+            }],
+        ),
+    );
+
+    let response = model.call(request).await.unwrap();
+
+    assert_eq!(response.reasoning[0].content, "private next-state");
+    let body = seen.lock().unwrap().take().unwrap();
+    assert_eq!(
+        body["messages"][0]["reasoning_content"],
+        "private prior-state"
+    );
+    assert_eq!(body["messages"][0]["content"], "prior");
 }
 
 #[derive(Default)]

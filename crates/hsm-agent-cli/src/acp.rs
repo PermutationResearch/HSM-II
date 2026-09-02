@@ -23,7 +23,7 @@
 //! [`AcpAgent::agent_message_chunk`] updates along the way).
 //!
 //! Capabilities are advertised honestly: text-only prompts (no
-//! image/audio/embedded-context), no session loading, and explicit
+//! image/audio/embedded-context), host-gated session loading, and explicit
 //! company-principal authentication metadata. Each capability flips on only
 //! when the corresponding runtime surface exists.
 
@@ -54,6 +54,79 @@ impl AcpScope {
             Self::Tasks => "company_os:tasks",
             Self::Tools => "company_os:tools",
             Self::WorkspaceFiles => "company_os:workspace_files",
+        }
+    }
+}
+
+/// ACP method identity carried into Company OS refusal evidence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AcpMethod {
+    SessionNew,
+    SessionLoad,
+    SessionPrompt,
+    SessionCancel,
+}
+
+impl AcpMethod {
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::SessionNew => "session/new",
+            Self::SessionLoad => "session/load",
+            Self::SessionPrompt => "session/prompt",
+            Self::SessionCancel => "session/cancel",
+        }
+    }
+}
+
+/// Secret-free fact describing a governance refusal at the ACP boundary.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AcpRefusalFact {
+    pub method: AcpMethod,
+    pub action: &'static str,
+    pub reason: &'static str,
+    pub required_scope: Option<AcpScope>,
+    pub session_id: Option<String>,
+}
+
+impl AcpRefusalFact {
+    fn delegation_required(method: AcpMethod, params: &Value, scope: AcpScope) -> Self {
+        Self {
+            method,
+            action: "delegation_refused",
+            reason: "delegation_required",
+            required_scope: Some(scope),
+            session_id: bounded_session_id(params),
+        }
+    }
+
+    #[must_use]
+    pub fn dispatch_refused(
+        method: AcpMethod,
+        reason: &'static str,
+        session_id: Option<String>,
+    ) -> Self {
+        Self {
+            method,
+            action: "acp_dispatch_refused",
+            reason,
+            required_scope: None,
+            session_id,
+        }
+    }
+
+    #[must_use]
+    pub fn delegation_refused(
+        method: AcpMethod,
+        reason: &'static str,
+        session_id: Option<String>,
+    ) -> Self {
+        Self {
+            method,
+            action: "delegation_refused",
+            reason,
+            required_scope: None,
+            session_id,
         }
     }
 }
@@ -148,6 +221,13 @@ impl AcpStopReason {
 pub enum AcpAction {
     /// Send this JSON-RPC response back to the client.
     Respond(Value),
+    /// Record this governance refusal at the host boundary, then preserve the
+    /// exact ACP protocol behavior in `protocol`. Notifications such as
+    /// unauthorized cancel remain frame-silent with `None`.
+    Refused {
+        protocol: Option<Value>,
+        refusal: AcpRefusalFact,
+    },
     /// Run a prompt turn through the shared runtime session API, then call
     /// [`AcpAgent::prompt_response`] with the request id and outcome.
     StartPrompt {
@@ -158,6 +238,18 @@ pub enum AcpAction {
         prompt_text: String,
         /// The session's working directory from `session/new`.
         cwd: String,
+        /// Durable checkpoint identity for a host-loaded session.
+        resume: Option<AcpResumeBinding>,
+    },
+    /// Ask the authenticated host to load and consume-once claim a durable
+    /// checkpoint. The host calls [`AcpAgent::session_loaded`] only after the
+    /// resume store validates the checkpoint and grants this consumer.
+    LoadSession {
+        request_id: Value,
+        session_id: String,
+        cwd: String,
+        governance_scope: AcpScope,
+        consumer_id: String,
     },
     /// Cancel the in-flight prompt for this session (a notification; no
     /// response is sent). The embedder finishes the turn with the
@@ -168,10 +260,22 @@ pub enum AcpAction {
     None,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AcpResumeBinding {
+    pub generation: u64,
+    pub checkpoint_digest: String,
+}
+
 struct SessionState {
     cwd: String,
     governance_scope: AcpScope,
     prompt_in_flight: bool,
+    resume: Option<AcpResumeBinding>,
+}
+
+struct PendingLoad {
+    request_id: Value,
+    cwd: String,
 }
 
 /// Agent-side ACP state machine over one client connection.
@@ -181,6 +285,8 @@ pub struct AcpAgent {
     initialized: bool,
     authorization: AcpAuthorization,
     sessions: HashMap<String, SessionState>,
+    pending_loads: HashMap<String, PendingLoad>,
+    session_loading: bool,
 }
 
 impl AcpAgent {
@@ -202,7 +308,17 @@ impl AcpAgent {
             initialized: false,
             authorization,
             sessions: HashMap::new(),
+            pending_loads: HashMap::new(),
+            session_loading: false,
         }
+    }
+
+    /// Advertises and accepts `session/load` only when the embedding host has
+    /// a durable resume store and consume-once admission implementation.
+    #[must_use]
+    pub fn with_session_loading(mut self, enabled: bool) -> Self {
+        self.session_loading = enabled;
+        self
     }
 
     #[must_use]
@@ -242,6 +358,7 @@ impl AcpAgent {
         match (method, id) {
             ("initialize", Some(id)) => self.initialize(id, &params),
             ("session/new", Some(id)) => self.session_new(id, &params, mint_session_id),
+            ("session/load", Some(id)) if self.session_loading => self.session_load(id, &params),
             ("session/prompt", Some(id)) => self.session_prompt(id, &params),
             ("session/cancel", None) => self.session_cancel(&params),
             (_, Some(id)) => AcpAction::Respond(error_response(
@@ -277,7 +394,7 @@ impl AcpAgent {
             "result": {
                 "protocolVersion": negotiated,
                 "agentCapabilities": {
-                    "loadSession": false,
+                    "loadSession": self.session_loading,
                     "promptCapabilities": {
                         "image": false,
                         "audio": false,
@@ -308,7 +425,14 @@ impl AcpAgent {
             return AcpAction::Respond(error_response(id, -32002, "session/new before initialize"));
         }
         if !self.authorization.allows(AcpScope::Tasks) {
-            return AcpAction::Respond(authorization_error(id, AcpScope::Tasks));
+            return AcpAction::Refused {
+                protocol: Some(authorization_error(id, AcpScope::Tasks)),
+                refusal: AcpRefusalFact::delegation_required(
+                    AcpMethod::SessionNew,
+                    params,
+                    AcpScope::Tasks,
+                ),
+            };
         }
         let Some(cwd) = params
             .get("cwd")
@@ -328,6 +452,7 @@ impl AcpAgent {
                 cwd: cwd.to_owned(),
                 governance_scope: AcpScope::Tasks,
                 prompt_in_flight: false,
+                resume: None,
             },
         );
         AcpAction::Respond(json!({
@@ -335,6 +460,157 @@ impl AcpAgent {
             "id": id,
             "result": { "sessionId": session_id },
         }))
+    }
+
+    fn session_load(&mut self, id: Value, params: &Value) -> AcpAction {
+        if !self.initialized {
+            return AcpAction::Respond(error_response(
+                id,
+                -32002,
+                "session/load before initialize",
+            ));
+        }
+        if !self.authorization.allows(AcpScope::Tasks) {
+            return AcpAction::Refused {
+                protocol: Some(authorization_error(id, AcpScope::Tasks)),
+                refusal: AcpRefusalFact::delegation_required(
+                    AcpMethod::SessionLoad,
+                    params,
+                    AcpScope::Tasks,
+                ),
+            };
+        }
+        let Some(session_id) = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty() && value.len() <= 256)
+        else {
+            return AcpAction::Respond(error_response(
+                id,
+                -32602,
+                "session/load requires a bounded non-empty sessionId",
+            ));
+        };
+        let Some(cwd) = params
+            .get("cwd")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty() && value.len() <= 4096)
+        else {
+            return AcpAction::Respond(error_response(
+                id,
+                -32602,
+                "session/load requires a bounded non-empty cwd",
+            ));
+        };
+        if self.sessions.contains_key(session_id) || self.pending_loads.contains_key(session_id) {
+            return AcpAction::Respond(error_response(
+                id,
+                -32002,
+                "session is already loaded or loading",
+            ));
+        }
+        self.pending_loads.insert(
+            session_id.to_owned(),
+            PendingLoad {
+                request_id: id.clone(),
+                cwd: cwd.to_owned(),
+            },
+        );
+        AcpAction::LoadSession {
+            request_id: id,
+            session_id: session_id.to_owned(),
+            cwd: cwd.to_owned(),
+            governance_scope: AcpScope::Tasks,
+            consumer_id: self.authorization.principal.clone(),
+        }
+    }
+
+    /// Finishes a host-verified `session/load` action and binds the durable
+    /// checkpoint generation to future prompt actions on this connection.
+    pub fn session_loaded(
+        &mut self,
+        request_id: Value,
+        session_id: &str,
+        cwd: &str,
+        generation: u64,
+        checkpoint_digest: &str,
+    ) -> Result<Value, String> {
+        let valid_digest = checkpoint_digest
+            .strip_prefix("sha256:")
+            .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        if generation == 0 || !valid_digest {
+            return Err("loaded ACP checkpoint has invalid generation or digest".into());
+        }
+        let Some(pending) = self.pending_loads.get(session_id) else {
+            return Err("session_loaded has no matching pending load".into());
+        };
+        if pending.request_id != request_id || pending.cwd != cwd {
+            return Err("session_loaded contradicts the pending load identity".into());
+        }
+        self.pending_loads.remove(session_id);
+        self.sessions.insert(
+            session_id.to_owned(),
+            SessionState {
+                cwd: cwd.to_owned(),
+                governance_scope: AcpScope::Tasks,
+                prompt_in_flight: false,
+                resume: Some(AcpResumeBinding {
+                    generation,
+                    checkpoint_digest: checkpoint_digest.to_owned(),
+                }),
+            },
+        );
+        Ok(json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": {
+                "sessionId": session_id,
+                "_hsm": {
+                    "generation": generation,
+                    "checkpointDigest": checkpoint_digest,
+                },
+            },
+        }))
+    }
+
+    /// Clears a matching pending load after the host rejects checkpoint
+    /// admission, allowing the client to correct the request and retry.
+    pub fn session_load_failed(
+        &mut self,
+        request_id: Value,
+        session_id: &str,
+        message: &str,
+    ) -> Value {
+        if self
+            .pending_loads
+            .get(session_id)
+            .is_some_and(|pending| pending.request_id == request_id)
+        {
+            self.pending_loads.remove(session_id);
+        }
+        error_response(request_id, -32005, message)
+    }
+
+    /// Advances the in-memory ACP binding only after the durable store has
+    /// committed the successful terminal turn.
+    pub fn session_checkpointed(
+        &mut self,
+        session_id: &str,
+        binding: AcpResumeBinding,
+    ) -> Result<(), String> {
+        let session = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| "checkpointed ACP session is unknown".to_owned())?;
+        session.resume = Some(binding);
+        Ok(())
+    }
+
+    /// Removes a session whose runtime worker could not be constructed after
+    /// the sans-I/O state machine admitted `session/new`.
+    pub fn discard_session(&mut self, session_id: &str) {
+        self.sessions.remove(session_id);
+        self.pending_loads.remove(session_id);
     }
 
     fn session_prompt(&mut self, id: Value, params: &Value) -> AcpAction {
@@ -346,7 +622,14 @@ impl AcpAgent {
             ));
         }
         if !self.authorization.allows(AcpScope::Tasks) {
-            return AcpAction::Respond(authorization_error(id, AcpScope::Tasks));
+            return AcpAction::Refused {
+                protocol: Some(authorization_error(id, AcpScope::Tasks)),
+                refusal: AcpRefusalFact::delegation_required(
+                    AcpMethod::SessionPrompt,
+                    params,
+                    AcpScope::Tasks,
+                ),
+            };
         }
         let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
             return AcpAction::Respond(error_response(
@@ -396,6 +679,7 @@ impl AcpAgent {
             governance_scope: session.governance_scope,
             prompt_text,
             cwd: session.cwd.clone(),
+            resume: session.resume.clone(),
         }
     }
 
@@ -403,7 +687,14 @@ impl AcpAgent {
         if !self.authorization.allows(AcpScope::Tasks) {
             // `session/cancel` is a notification. Refusing it without a
             // response is the JSON-RPC-safe fail-closed behaviour.
-            return AcpAction::None;
+            return AcpAction::Refused {
+                protocol: None,
+                refusal: AcpRefusalFact::delegation_required(
+                    AcpMethod::SessionCancel,
+                    params,
+                    AcpScope::Tasks,
+                ),
+            };
         }
         let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
             return AcpAction::None;
@@ -499,6 +790,15 @@ fn authorization_error(id: Value, scope: AcpScope) -> Value {
     )
 }
 
+fn bounded_session_id(params: &Value) -> Option<String> {
+    params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|session_id| !session_id.is_empty() && session_id.len() <= 256)
+        .map(ToOwned::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -563,6 +863,83 @@ mod tests {
     }
 
     #[test]
+    fn session_loading_is_advertised_only_when_the_host_enables_resume_authority() {
+        let mut disabled = authorized_agent();
+        let AcpAction::Respond(disabled_response) = disabled.handle(
+            &json!({"jsonrpc":"2.0","id":0,"method":"initialize",
+                    "params":{"protocolVersion":1}}),
+            || unreachable!(),
+        ) else {
+            panic!("initialize must respond");
+        };
+        assert_eq!(
+            disabled_response["result"]["agentCapabilities"]["loadSession"],
+            false
+        );
+
+        let mut enabled = authorized_agent().with_session_loading(true);
+        let AcpAction::Respond(enabled_response) = enabled.handle(
+            &json!({"jsonrpc":"2.0","id":0,"method":"initialize",
+                    "params":{"protocolVersion":1}}),
+            || unreachable!(),
+        ) else {
+            panic!("initialize must respond");
+        };
+        assert_eq!(
+            enabled_response["result"]["agentCapabilities"]["loadSession"],
+            true
+        );
+    }
+
+    #[test]
+    fn session_load_is_an_authenticated_host_action_and_binds_resume_identity() {
+        let mut agent = authorized_agent().with_session_loading(true);
+        let _ = agent.handle(
+            &json!({"jsonrpc":"2.0","id":0,"method":"initialize",
+                    "params":{"protocolVersion":1}}),
+            || unreachable!(),
+        );
+        let action = agent.handle(
+            &json!({"jsonrpc":"2.0","id":1,"method":"session/load",
+                    "params":{"sessionId":"session-a","cwd":"/workspace"}}),
+            || unreachable!("loading preserves the durable session id"),
+        );
+        assert_eq!(
+            action,
+            AcpAction::LoadSession {
+                request_id: json!(1),
+                session_id: "session-a".into(),
+                cwd: "/workspace".into(),
+                governance_scope: AcpScope::Tasks,
+                consumer_id: "agent-test".into(),
+            }
+        );
+
+        let response = agent
+            .session_loaded(
+                json!(1),
+                "session-a",
+                "/workspace",
+                3,
+                &format!("sha256:{}", "a".repeat(64)),
+            )
+            .expect("host-verified checkpoint binds the session");
+        assert_eq!(response["result"]["sessionId"], "session-a");
+        assert_eq!(response["result"]["_hsm"]["generation"], 3);
+
+        let prompt = agent.handle(
+            &json!({"jsonrpc":"2.0","id":2,"method":"session/prompt",
+                    "params":{"sessionId":"session-a",
+                              "prompt":[{"type":"text","text":"continue"}]}}),
+            || unreachable!(),
+        );
+        let AcpAction::StartPrompt { resume, .. } = prompt else {
+            panic!("loaded session must accept a prompt");
+        };
+        assert_eq!(resume.unwrap().generation, 3);
+    }
+
+    #[test]
     fn an_unsupported_version_gets_the_latest_supported_not_an_error() {
         let mut agent = authorized_agent();
         let AcpAction::Respond(response) = agent.handle(
@@ -594,6 +971,7 @@ mod tests {
             governance_scope: _,
             prompt_text,
             cwd,
+            ..
         } = action
         else {
             panic!("a valid prompt must start a turn, got {action:?}");
@@ -743,11 +1121,15 @@ mod tests {
                     "params": {"protocolVersion": ACP_PROTOCOL_VERSION}}),
             || unreachable!(),
         );
-        let AcpAction::Respond(response) = agent.handle(
+        let AcpAction::Refused {
+            protocol: Some(response),
+            refusal,
+        } = agent.handle(
             &json!({"jsonrpc": "2.0", "id": 1, "method": "session/new",
                     "params": {"cwd": "/workspace"}}),
             || unreachable!(),
-        ) else {
+        )
+        else {
             panic!("unauthorized session must produce a response");
         };
         assert_eq!(response["error"]["code"], -32003);
@@ -755,6 +1137,8 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("company_os:tasks"));
+        assert_eq!(refusal.method, AcpMethod::SessionNew);
+        assert_eq!(refusal.reason, "delegation_required");
     }
 
     #[test]

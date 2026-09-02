@@ -50,6 +50,16 @@ test("the approvals UI starts a ceremony and sends its evidence to both decision
   assert.match(page, /\.\.\.assertion/);
 });
 
+test("the launcher binds loopback while advertising the WebAuthn localhost origin", async () => {
+  const launcher = await source("scripts/company-os-up.sh");
+
+  assert.match(launcher, /dev -H 127\.0\.0\.1 -p/);
+  assert.match(launcher, /NEXT_PUBLIC_COMPANY_CONSOLE_ORIGIN="http:\/\/localhost:/);
+  assert.match(launcher, /HSM_WEBAUTHN_RP_ID="\$\{HSM_WEBAUTHN_RP_ID:-localhost\}"/);
+  assert.match(launcher, /HSM_WEBAUTHN_ORIGIN="\$\{HSM_WEBAUTHN_ORIGIN:-http:\/\/localhost:/);
+  assert.match(launcher, /UI \(Next dev\):\s+http:\/\/localhost:/);
+});
+
 test("AgentChat completion is a channel-bound human request, never a direct done mutation", async () => {
   const chat = await source("web/company-console/app/lib/agent-chat-server.ts");
   const channel = await source("src/company_os/agent_channel.rs");

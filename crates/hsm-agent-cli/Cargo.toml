@@ -12,10 +12,6 @@ path = "src/lib.rs"
 name = "hsm_agent"
 path = "src/bin/hsm_agent.rs"
 
-[[bin]]
-name = "hsm_acp"
-path = "src/bin/hsm_acp.rs"
-
 [dependencies]
 anyhow = "1.0"
 async-trait = "0.1"

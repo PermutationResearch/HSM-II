@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "graphql": {
+    "mappings": []
+  },
+  "kubernetes": {
+    "version": "1.31.2",
+    "schemaLocation": "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/v1.31.2-standalone-strict/{{.ResourceKind}}{{.KindSuffix}}.json"
+  }
+}

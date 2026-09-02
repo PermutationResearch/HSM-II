@@ -13,7 +13,26 @@ const httpWorker = join(root, "src", "company_os", "http_worker.rs");
 const firstRunCheck = join(root, "scripts", "company-os-first-run-check.sh");
 const rootReadme = join(root, "README.md");
 
-function runInstaller(profile) {
+const immutableImage = "ghcr.io/permutationresearch/company-os@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+function installFakeRuntime(installDir) {
+  const fakeBin = join(installDir, "fake-bin");
+  mkdirSync(fakeBin, { recursive: true });
+  for (const [name, source] of [
+    [
+      "docker",
+      `#!/usr/bin/env bash\nif [[ "\${1:-}" == "image" && "\${2:-}" == "inspect" ]]; then\n  printf '%s\\n' '${immutableImage}'\nfi\nexit 0\n`,
+    ],
+    ["curl", "#!/usr/bin/env bash\nprintf '{\"postgres_ok\":true}\\n'\n"],
+  ]) {
+    const path = join(fakeBin, name);
+    writeFileSync(path, source, "utf8");
+    chmodSync(path, 0o755);
+  }
+  return fakeBin;
+}
+
+function runInstaller(profile, envOverrides = {}) {
   const installDir = mkdtempSync(join(tmpdir(), "company-os-companion-install-"));
   const {
     OPENROUTER_API_KEY: _openRouterKey,
@@ -24,30 +43,25 @@ function runInstaller(profile) {
   const result = spawnSync(
     "bash",
     [installer, "--dir", installDir, "--profile", profile, "--no-start", "--no-open"],
-    { cwd: root, encoding: "utf8", env: modelFreeEnv },
+    {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...modelFreeEnv, COMPANY_OS_IMAGE: immutableImage, ...envOverrides },
+    },
   );
   return { installDir, result };
 }
 
-function runStartedInstaller(profile) {
+function runStartedInstaller(profile, envOverrides = {}) {
   const installDir = mkdtempSync(join(tmpdir(), "company-os-companion-started-"));
-  const fakeBin = join(installDir, "fake-bin");
-  mkdirSync(fakeBin);
-  for (const [name, source] of [
-    ["docker", "#!/usr/bin/env bash\nexit 0\n"],
-    ["curl", "#!/usr/bin/env bash\nprintf '{\"postgres_ok\":true}\\n'\n"],
-  ]) {
-    const path = join(fakeBin, name);
-    writeFileSync(path, source, "utf8");
-    chmodSync(path, 0o755);
-  }
+  const fakeBin = installFakeRuntime(installDir);
   const result = spawnSync(
     "bash",
     [installer, "--dir", installDir, "--profile", profile, "--no-open"],
     {
       cwd: root,
       encoding: "utf8",
-      env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}` },
+      env: { ...process.env, ...envOverrides, PATH: `${fakeBin}:${process.env.PATH ?? ""}` },
     },
   );
   return { installDir, result };
@@ -137,8 +151,10 @@ test("image release makes the package public and proves an anonymous install", (
   assert.ok(visibilityStep < logoutStep);
   assert.ok(logoutStep < installStep);
   assert.match(workflow, /docker logout \$\{\{ env\.REGISTRY \}\}/);
-  assert.match(workflow, /image_version: \$\{\{ steps\.meta\.outputs\.version \}\}/);
-  assert.match(workflow, /needs\.manifest\.outputs\.image_version/);
+  assert.match(workflow, /image_digest: \$\{\{ steps\.[a-z_-]+\.outputs\.[a-z_-]+ \}\}/);
+  assert.match(workflow, /COMPANY_OS_IMAGE:.*@\$\{\{ needs\.manifest\.outputs\.image_digest \}\}/);
+  assert.match(workflow, /sbom:\s*true/);
+  assert.match(workflow, /provenance:\s*mode=max/);
   assert.doesNotMatch(workflow, /COMPANY_OS_IMAGE:.*github\.ref_name/);
   assert.match(workflow, /publish-mcp:\n[\s\S]*needs: \[smoke\]/);
   assert.match(workflow, /if: startsWith\(github\.ref, 'refs\/tags\/v'\)/);
@@ -150,6 +166,61 @@ test("image release makes the package public and proves an anonymous install", (
   }
   assert.match(workflow, /publish-mcp:[\s\S]*?permissions:[\s\S]*?id-token:\s*write/);
   assert.doesNotMatch(workflow.slice(0, workflow.indexOf("jobs:")), /id-token:\s*write/);
+});
+
+test("production no-start installs require an immutable image reference", () => {
+  const mutable = runInstaller("companion", {
+    COMPANY_OS_IMAGE: "ghcr.io/permutationresearch/company-os:latest",
+  });
+  assert.notEqual(mutable.result.status, 0);
+  assert.match(mutable.result.stderr, /immutable.*sha256|digest/i);
+
+  const immutable = runInstaller("companion", { COMPANY_OS_IMAGE: immutableImage });
+  assert.equal(immutable.result.status, 0, immutable.result.stderr);
+  assert.match(readFileSync(join(immutable.installDir, ".env"), "utf8"), new RegExp(`^COMPANY_OS_IMAGE=${immutableImage}$`, "m"));
+});
+
+test("started production installs migrate a stored tag to its resolved digest", () => {
+  const initial = runInstaller("companion");
+  assert.equal(initial.result.status, 0, initial.result.stderr);
+  const envPath = join(initial.installDir, ".env");
+  writeFileSync(
+    envPath,
+    readFileSync(envPath, "utf8").replace(immutableImage, "ghcr.io/permutationresearch/company-os:latest"),
+    { encoding: "utf8", mode: 0o600 },
+  );
+  chmodSync(envPath, 0o600);
+  const fakeBin = installFakeRuntime(initial.installDir);
+  const { COMPANY_OS_IMAGE: _image, ...withoutImage } = process.env;
+  const result = spawnSync("bash", [installer, "--dir", initial.installDir, "--no-open"], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...withoutImage, PATH: `${fakeBin}:${process.env.PATH ?? ""}` },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(readFileSync(envPath, "utf8"), new RegExp(`^COMPANY_OS_IMAGE=${immutableImage}$`, "m"));
+});
+
+test("development profile may use an explicit mutable local image", () => {
+  const { result } = runInstaller("dev", { COMPANY_OS_IMAGE: "company-os:dev" });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("production Compose and Docker build inputs are digest pinned", () => {
+  const compose = readFileSync(join(root, "docker-compose.company-os.yml"), "utf8");
+  const dockerfile = readFileSync(join(root, "infrastructure", "docker", "Dockerfile"), "utf8");
+  assert.doesNotMatch(compose, /company-os:latest/);
+  assert.match(compose, /COMPANY_OS_IMAGE:\?[^}]+/);
+  assert.match(compose, /pgvector\/pgvector:pg16@sha256:[a-f0-9]{64}/);
+  for (const fromLine of dockerfile.match(/^FROM\s+.+$/gm) ?? []) {
+    assert.match(fromLine, /@sha256:[a-f0-9]{64}(?:\s+AS\s+\S+)?$/i, `unpinned base image: ${fromLine}`);
+  }
+  assert.match(dockerfile, /cargo build --locked --release --bin hsm_console/);
+  assert.match(dockerfile, /ARG DEBIAN_SNAPSHOT=\d{8}T\d{6}Z/);
+  assert.match(dockerfile, /snapshot\.debian\.org\/archive\/debian\/\%s/);
+  assert.doesNotMatch(dockerfile, /^RUN apt-get update/m);
+  assert.match(readFileSync(imageWorkflow, "utf8"), /git show -s --format=%ct/);
+  assert.doesNotMatch(readFileSync(imageWorkflow, "utf8"), /SOURCE_DATE_EPOCH=\$\{\{ github\.event\.repository\.pushed_at/);
 });
 
 test("companion runtime is host-managed rather than provider-shaped", () => {

@@ -125,7 +125,8 @@ async fn post_operator_canary(
     };
     let actor = super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     verify_company(pool, company_id).await?;
-    let payload = super::control_liveness::run_negative_path_canaries(pool, company_id, &actor).await?;
+    let payload =
+        super::control_liveness::run_negative_path_canaries(pool, company_id, &actor).await?;
     Ok(Json(json!({
         "schema": OPERATOR_UTILITY_SCHEMA_V1,
         "company_id": company_id,

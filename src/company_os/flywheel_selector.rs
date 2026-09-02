@@ -1776,6 +1776,24 @@ async fn projection_reconciliation_health(
         }
         Some(_) => "healthy",
     };
+    let failure_alarm = consecutive_failures >= PROJECTION_CONSECUTIVE_FAILURE_ALARM;
+    // The alarm now speaks the shared escalation vocabulary instead of a
+    // shape private to this endpoint; `failure_alarm` stays for existing
+    // consumers.
+    let escalation = failure_alarm
+        .then(|| {
+            company_os_core::escalation::EscalationEnvelope::new(
+                company_os_core::escalation::EscalationSource::BeadsProjectionReconciliation,
+                company_os_core::escalation::EscalationReason::ConsecutiveFailureStreak,
+                Some(consecutive_failures.max(0) as u64),
+                &format!(
+                    "/api/company/companies/{company_id}/flywheel/projection-reconciliation/health"
+                ),
+                company_os_core::escalation::RequestedAuthority::OperatorReview,
+            )
+            .ok()
+        })
+        .flatten();
     Ok(Json(json!({
         "schema":"hsm.beads_projection.health.v1",
         "company_id":company_id,
@@ -1785,7 +1803,8 @@ async fn projection_reconciliation_health(
         "last_success":last_success,
         "consecutive_failures":consecutive_failures,
         "failing_since":failing_since,
-        "failure_alarm":consecutive_failures >= PROJECTION_CONSECUTIVE_FAILURE_ALARM,
+        "failure_alarm":failure_alarm,
+        "escalation":escalation.map(|envelope| envelope.to_json()),
     })))
 }
 

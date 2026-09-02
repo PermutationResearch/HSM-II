@@ -1055,7 +1055,9 @@ async fn refused_claim_ledgers_a_reason_coded_event(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let claim = claim_auto_dispatch(&pool, task_id, company_id).await.unwrap();
+    let claim = claim_auto_dispatch(&pool, task_id, company_id)
+        .await
+        .unwrap();
     assert!(claim.is_none());
     let payload: serde_json::Value = sqlx::query_scalar(
         r#"SELECT payload FROM governance_events
@@ -1084,7 +1086,9 @@ async fn concurrent_run_refusal_is_reason_coded(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let claim = claim_auto_dispatch(&pool, task_id, company_id).await.unwrap();
+    let claim = claim_auto_dispatch(&pool, task_id, company_id)
+        .await
+        .unwrap();
     assert!(claim.is_none());
     let payload: serde_json::Value = sqlx::query_scalar(
         r#"SELECT payload FROM governance_events
@@ -1098,4 +1102,184 @@ async fn concurrent_run_refusal_is_reason_coded(pool: PgPool) {
     .await
     .expect("a refused claim must ledger its reason, never a silent None");
     assert_eq!(payload["reason"], "running_execution");
+}
+
+/// Reclaim used to retry a refused run every tick forever with no record.
+/// Refusals are now counted on the run (fenced on the observed lease
+/// generation), zeroed by a successful reclaim, and dead-lettered at the
+/// bound: run settled as `error`, dead-letter row written, task handed to a
+/// human via the task-state authority.
+#[sqlx::test(migrations = "./migrations")]
+async fn repeated_reclaim_refusals_dead_letter_the_run_and_hand_the_task_to_a_human(pool: PgPool) {
+    use super::super::{
+        note_native_worker_reclaim_refusal, ExpiredNativeWorkerCandidate, ReclaimRefusalOutcome,
+    };
+
+    let (company_id, task_id) = seed_scheduler_task(&pool, "reclaim-dead-letter").await;
+    crate::company_os::http_worker::begin_native_worker_dispatch_for_test(
+        &pool, task_id, company_id, "operator",
+    )
+    .await
+    .expect("start leased worker");
+    let load_run = |pool: PgPool| async move {
+        sqlx::query_as::<_, (Uuid, Uuid, i32, String)>(
+            r#"SELECT id, worker_lease_generation, reclaim_refusals, status
+               FROM agent_runs
+               WHERE company_id=$1 AND task_id=$2 AND external_system='hsm'"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load run")
+    };
+    let expire = |pool: PgPool, run_id: Uuid| async move {
+        sqlx::query(
+            "UPDATE agent_runs SET worker_lease_expires_at=NOW()-INTERVAL '1 second' WHERE id=$1",
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .expect("expire lease");
+    };
+    let (run_id, generation, _, _) = load_run(pool.clone()).await;
+    expire(pool.clone(), run_id).await;
+    let candidate = |generation: Uuid, prior: i32| ExpiredNativeWorkerCandidate {
+        task_id,
+        company_id,
+        actor: "operator".to_string(),
+        run_id,
+        lease_generation: generation,
+        reclaim_refusals: prior,
+    };
+
+    // Two refusals are counted, then a real reclaim wins and zeroes them.
+    for attempt in 1..=2 {
+        let outcome = note_native_worker_reclaim_refusal(
+            &pool,
+            &candidate(generation, attempt - 1),
+            "HTTP 409: busy",
+        )
+        .await
+        .expect("count refusal");
+        assert_eq!(outcome, ReclaimRefusalOutcome::Counted(attempt));
+    }
+    let home = tempfile::tempdir().expect("isolated recovery home");
+    let state = crate::console::ConsoleState::new(home.path().to_path_buf(), Some(pool.clone()));
+    let recovered = super::super::reclaim_expired_native_worker_runs(&pool, &state)
+        .await
+        .expect("reclaim");
+    assert_eq!(recovered, 1);
+    let (_, rotated, refusals, status) = load_run(pool.clone()).await;
+    assert_ne!(rotated, generation, "reclaim rotates the generation");
+    assert_eq!(refusals, 0, "a successful reclaim zeroes the refusal count");
+    assert_eq!(status, "running");
+
+    // A refusal recorded against the OLD generation is fenced out.
+    assert_eq!(
+        note_native_worker_reclaim_refusal(&pool, &candidate(generation, 0), "stale")
+            .await
+            .expect("stale refusal"),
+        ReclaimRefusalOutcome::Fenced
+    );
+    // A refusal against a live lease is fenced out too: only expired runs count.
+    assert_eq!(
+        note_native_worker_reclaim_refusal(&pool, &candidate(rotated, 0), "live")
+            .await
+            .expect("live refusal"),
+        ReclaimRefusalOutcome::Fenced
+    );
+
+    // Expire again and refuse to the bound.
+    expire(pool.clone(), run_id).await;
+    for attempt in 1..=4 {
+        assert_eq!(
+            note_native_worker_reclaim_refusal(
+                &pool,
+                &candidate(rotated, attempt - 1),
+                "HTTP 409: busy"
+            )
+            .await
+            .expect("count refusal"),
+            ReclaimRefusalOutcome::Counted(attempt)
+        );
+    }
+    assert_eq!(
+        note_native_worker_reclaim_refusal(
+            &pool,
+            &candidate(rotated, 4),
+            "HTTP 503: sandbox unavailable"
+        )
+        .await
+        .expect("final refusal"),
+        ReclaimRefusalOutcome::DeadLettered
+    );
+
+    let (run_status, finished, summary, meta): (
+        String,
+        bool,
+        Option<String>,
+        sqlx::types::Json<serde_json::Value>,
+    ) = sqlx::query_as(
+        "SELECT status, finished_at IS NOT NULL, summary, meta FROM agent_runs WHERE id=$1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .expect("load dead-lettered run");
+    assert_eq!(run_status, "error");
+    assert!(finished, "a dead-lettered run is finished");
+    assert!(summary.unwrap_or_default().starts_with("dead_letter:"));
+    assert_eq!(meta.0["dead_letter"]["refusals"], 5);
+    assert_eq!(meta.0["dead_letter"]["kind"], "native_worker_reclaim");
+
+    let task_state: String = sqlx::query_scalar("SELECT state FROM tasks WHERE id=$1")
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load task");
+    assert_eq!(task_state, "waiting_admin", "the task is handed to a human");
+
+    let dead_letters: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM automation_dead_letters WHERE company_id=$1 AND job_id=$2 AND kind='native_worker_reclaim'",
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count dead letters");
+    assert_eq!(dead_letters, 1);
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM task_events WHERE company_id=$1 AND task_id=$2 AND event_type='execution_dead_letter'",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count receipts");
+    assert_eq!(receipts, 1);
+    let snapshot: Option<(String, bool)> = sqlx::query_as(
+        "SELECT run_status, finished_at IS NOT NULL FROM task_run_snapshots WHERE task_id=$1 AND run_id=$2",
+    )
+    .bind(task_id)
+    .bind(run_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("load snapshot");
+    if let Some((snapshot_status, snapshot_finished)) = snapshot {
+        assert_eq!(snapshot_status, "error");
+        assert!(snapshot_finished);
+    }
+
+    // Terminal now: the reclaimer no longer sees it, and a repeat refusal is fenced.
+    let recovered = super::super::reclaim_expired_native_worker_runs(&pool, &state)
+        .await
+        .expect("reclaim after dead-letter");
+    assert_eq!(recovered, 0);
+    assert_eq!(
+        note_native_worker_reclaim_refusal(&pool, &candidate(rotated, 5), "again")
+            .await
+            .expect("post-terminal refusal"),
+        ReclaimRefusalOutcome::Fenced
+    );
 }

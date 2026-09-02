@@ -47,7 +47,21 @@ test("Statica-native board runtime and dead-star routes are mounted and backed b
   );
 
   const daemon = read("src/bin/hsm_daemon.rs");
-  assertIncludes(daemon, ["register_with_company_os", "send_heartbeat", "poll_once", "checkout_task", "post_stigmergic_note"], "hsm_daemon lifecycle");
+  // Presence-only daemon: registration + heartbeat survive; the poll/checkout/
+  // note-posting execution lane is retired because it bypassed the governed
+  // worker runtime. The contract now pins BOTH halves of that decision.
+  assertIncludes(
+    daemon,
+    ["register_with_company_os", "send_heartbeat", "deregister", "presence_only", "execution_retired"],
+    "hsm_daemon presence lifecycle",
+  );
+  for (const retired of ["poll_once", "checkout_task", "post_stigmergic_note"]) {
+    assert.doesNotMatch(
+      daemon,
+      new RegExp(`fn ${retired}\\b`),
+      `hsm_daemon must not reintroduce retired execution lane function ${retired}`,
+    );
+  }
 
   const deadStar = read("src/company_os/dead_star.rs");
   assertIncludes(

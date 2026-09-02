@@ -50,6 +50,24 @@ STAY_RESIDENT="${HSM_AGENTCHAT_STAY_RESIDENT:-}"
 RESIDENT_POLL_SECS="${HSM_AGENTCHAT_RESIDENT_POLL_SECS:-2}"
 RESIDENT_FAILURE_THRESHOLD="${HSM_AGENTCHAT_RESIDENT_FAILURE_THRESHOLD:-3}"
 
+# Finder-launched desktop builds must never compile the monolithic workspace or
+# advance shared migrations as part of opening the window.  New desktop builds
+# set this contract explicitly; the log-path fallback keeps already-installed
+# desktop binaries safe until the next app update replaces them.
+if [[ "${HSM_COMPANY_OS_DESKTOP_MANAGED_RUNTIME:-0}" == "1" \
+  || "$STACK_LOG" == "$HOME/.company-os-desktop/logs/"* ]]; then
+  managed_runtime_target="${HSM_COMPANY_OS_RUNTIME_TARGET_DIR:-$HOME/.company-os-desktop/runtime-target}"
+  if [[ -x "$managed_runtime_target/debug/hsm_console" ]]; then
+    export HSM_COMPANY_OS_SKIP_BUILD="${HSM_COMPANY_OS_SKIP_BUILD:-1}"
+    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$managed_runtime_target}"
+    export HSM_COMPANY_OS_AUTO_MIGRATE="${HSM_COMPANY_OS_AUTO_MIGRATE:-0}"
+    echo "Using desktop-managed Company OS runtime: $managed_runtime_target/debug/hsm_console"
+  else
+    echo "warning: desktop-managed Company OS runtime is missing: $managed_runtime_target/debug/hsm_console" >&2
+  fi
+  unset managed_runtime_target
+fi
+
 OPEN_BROWSER=1
 FORCE_RESTART="${HSM_AGENTCHAT_FORCE_RESTART:-0}"
 RUN_SMOKE=0

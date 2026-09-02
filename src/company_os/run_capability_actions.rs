@@ -228,7 +228,13 @@ fn semantic_action_digest(company_id: Uuid, run_id: Uuid, body: &AuthorizeAction
 fn bounded_display(value: &str, max: usize) -> String {
     value
         .chars()
-        .map(|character| if character.is_control() { ' ' } else { character })
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
         .take(max)
         .collect()
 }
@@ -1344,8 +1350,14 @@ async fn authorize_action(
             &reason,
         )
         .await?;
-        let mut payload =
-            receipt_payload(&claims, &body, &eligible, &digest, "require_approval", &reason);
+        let mut payload = receipt_payload(
+            &claims,
+            &body,
+            &eligible,
+            &digest,
+            "require_approval",
+            &reason,
+        );
         payload["approval_request_id"] = json!(approval_request_id);
         payload["semantic_digest"] = json!(semantic_digest);
         let receipt_id = insert_run_capability_action_receipt(
@@ -2231,10 +2243,9 @@ mod tests {
         .await
         .unwrap();
 
-        let mut tx =
-            company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
-                .await
-                .unwrap();
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
+            .await
+            .unwrap();
         let wrong_digest = decide_native_action_approval_tx(
             &mut tx,
             fixture.company_id,
@@ -2250,10 +2261,9 @@ mod tests {
         assert_eq!(wrong_digest.0, StatusCode::CONFLICT);
         drop(tx);
 
-        let mut tx =
-            company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
-                .await
-                .unwrap();
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
+            .await
+            .unwrap();
         let self_decision = decide_native_action_approval_tx(
             &mut tx,
             fixture.company_id,
@@ -2269,10 +2279,9 @@ mod tests {
         assert_eq!(self_decision.0, StatusCode::FORBIDDEN);
         drop(tx);
 
-        let mut tx =
-            company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
-                .await
-                .unwrap();
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
+            .await
+            .unwrap();
         let decided = decide_native_action_approval_tx(
             &mut tx,
             fixture.company_id,
@@ -2376,10 +2385,9 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let mut tx =
-            company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
-                .await
-                .unwrap();
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
+            .await
+            .unwrap();
         decide_native_action_approval_tx(
             &mut tx,
             fixture.company_id,
@@ -2398,7 +2406,10 @@ mod tests {
         let different = authorize_action(
             State(fixture.state.clone()),
             Path((fixture.company_id, fixture.run_id)),
-            Json(doorbell_denied_body(&fixture, "/workspace/project/src/other.rs")),
+            Json(doorbell_denied_body(
+                &fixture,
+                "/workspace/project/src/other.rs",
+            )),
         )
         .await
         .unwrap();
@@ -2449,10 +2460,9 @@ mod tests {
         assert_eq!(lapsed, "expired");
 
         // A decided doorbell can never be re-decided.
-        let mut tx =
-            company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
-                .await
-                .unwrap();
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, fixture.company_id)
+            .await
+            .unwrap();
         let redecide = decide_native_action_approval_tx(
             &mut tx,
             fixture.company_id,

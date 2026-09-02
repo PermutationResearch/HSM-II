@@ -999,10 +999,16 @@ async fn get_operation_detail(
     tx.commit()
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    // The shared acknowledgement-ladder reading of this operation's status.
+    // `null` for `reconciliation_required`: the outcome is unknown until
+    // reconciliation runs, and the ladder refuses to guess.
+    let ack = company_os_core::ack::AckLevel::from_outbox_status(&operation.status)
+        .map(company_os_core::ack::AckLevel::slug);
     Ok(Json(json!({
         "schema":"company_os.bead_outbox_detail.v1",
         "principal":principal,
         "operation":operation,
+        "ack":ack,
         "attempts":attempts,
         "results":results,
         "events":events,

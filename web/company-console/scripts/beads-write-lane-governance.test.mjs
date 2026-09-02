@@ -175,12 +175,13 @@ test("route records every close gate failure through the durable outbox", () => 
 test("POST enforces operator gate, principal resolution, and receipt before br runs", () => {
   const post = routeSource.slice(routeSource.indexOf("export async function POST"));
   const gate = post.indexOf("verifyOperatorToken(request)");
-  const session = post.indexOf("resolveBeadsPrincipal(");
+  const broker = post.indexOf("resolveCompanyPrincipalSession(request)");
+  const session = post.indexOf("resolveBeadsPrincipalSession(");
   const receipt = post.indexOf("persistMutationReceipt(");
   const prepare = post.indexOf("prepareOutbox(");
   const begin = post.indexOf("beginOutbox(");
   const mutation = post.indexOf("runBeadsAction(");
-  assert.ok(gate >= 0 && session > gate, "operator gate must precede principal resolution");
+  assert.ok(gate >= 0 && broker > gate && session > broker, "operator gate must precede brokered principal resolution");
   assert.ok(receipt > session, "receipt must follow principal resolution");
   assert.ok(prepare > receipt && begin > prepare && mutation > begin, "br must follow receipt, durable intent, and execution-attempt creation");
   assert.match(post, /mutation refused: governance receipt could not be written/);

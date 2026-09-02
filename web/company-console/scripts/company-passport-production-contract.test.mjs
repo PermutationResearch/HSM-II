@@ -79,6 +79,31 @@ test("industry packs are versioned, curated, and non-duplicated", () => {
   assert.ok(packs.packs.every((pack) => pack.workflows.length && pack.default_controls.length));
 });
 
+test("industry packs carry a starter roster bound to hireable templates and pack workflows", () => {
+  const templates = read("web/company-console/app/lib/agent-templates.ts");
+  const templateIds = [...templates.matchAll(/^\s{4}id: "([a-z]+)",$/gm)].map((m) => m[1]);
+  assert.ok(templateIds.length >= 8);
+  for (const pack of packs.packs) {
+    assert.ok(Array.isArray(pack.starter_roster) && pack.starter_roster.length >= 3, `${pack.id} needs a starter roster`);
+    const rosterIds = pack.starter_roster.map((agent) => agent.template_id);
+    assert.equal(new Set(rosterIds).size, rosterIds.length, `${pack.id} roster has duplicate templates`);
+    for (const agent of pack.starter_roster) {
+      assert.ok(templateIds.includes(agent.template_id), `${pack.id}/${agent.template_id} is not a hireable template`);
+      assert.ok(pack.workflows.includes(agent.workflow), `${pack.id}/${agent.template_id} workflow "${agent.workflow}" is not a pack workflow`);
+      assert.ok(agent.title && agent.purpose, `${pack.id}/${agent.template_id} needs title and purpose`);
+      assert.ok(Array.isArray(agent.suggested_connectors), `${pack.id}/${agent.template_id} needs suggested_connectors`);
+      assert.ok(agent.capabilities && agent.briefing, `${pack.id}/${agent.template_id} needs capabilities and briefing so the server can hire it without console templates`);
+    }
+  }
+});
+
+test("every pack's first task runs without any connector", () => {
+  for (const pack of packs.packs) {
+    assert.ok(pack.first_task?.title && pack.first_task?.description, `${pack.id} needs a first task`);
+    assert.deepEqual(pack.first_task.requires_connectors, [], `${pack.id} first task must not depend on connectors`);
+  }
+});
+
 test("global optional-worker off switch gates previously unconditional workers", () => {
   assert.match(worker, /HSM_OPTIONAL_BACKGROUND_WORKERS/);
   assert.match(worker, /HSM_AUTOMATION_WORKER/);

@@ -1,5 +1,273 @@
 # Task Plan Board
 
+## PREFLIGHT — make AWS architecture map legible (2026-09-01)
+
+Goal: make slide 7 communicate one canonical request flow with explicit ownership, control/data planes, feedback loops, source-of-truth direction, vendor boundaries, guarantees, and lifecycle states.
+Risk 1: the architecture map is dynamically rendered -> if this happens: preserve the existing LAYERS/NODES/EDGES hooks and only extend their metadata/rendering.
+Risk 2: added explanatory UI makes the slide too dense -> if this happens: keep the new cues compact and let the map remain responsive at the existing breakpoint.
+Risk 3: the scratchpad source is not the live localhost source -> if this happens: compare the served HTML and active file before claiming browser verification.
+Abort if: the source cannot be edited safely without overwriting unrelated work or the rendered map throws a runtime error that cannot be isolated.
+
+- [x] Add canonical flow, ownership bands, plane labels, guarantees, lifecycle, and feedback/source-of-truth callouts.
+- [x] Update map metadata and node labels while preserving selection and edge routing behavior.
+- [x] Verify the rendered slide and scoped file checks.
+
+Outcome: redesigned the scratchpad-backed architecture map on slide 7 with a six-step canonical request strip, visible company-os-core / hsm-agent-* / vendor adapter / infrastructure bands, control/data/source plane labels, explicit vendor hard-boundary copy, receipts/projections and telemetry/eval/promotion feedback rows, projection-fed Beads/Memory/UI provenance, cross-cutting guarantees, and lifecycle states. Moved MCP Server into the API edge layer and clarified Worker Lane, Model Call Transport, Runtime Session, and Live Sessions responsibilities. Extracted JavaScript syntax check, localhost render, selection checks for Mutation Admission / ATG Task Graph / Postgres, clear-selection check, served-label probe, and agent-red-squigglies passed. Browser console had no errors/warnings. Shared-tree doctor reported 0 fatal and 11 unrelated untracked-migration warnings. The user-owned file tab could not be refreshed by browser automation because its file:// URL is blocked; the localhost verification tab rendered the updated source.
+
+## PREFLIGHT — repair AWS deck connector geometry (2026-09-01)
+
+Goal: fix the S4 architecture connector lines so they attach to the broad interior of the triangle/arrowhead geometry and read as intentional flow.
+Risk 1: the requested page may be served from a different checkout -> if this happens: identify the closest tracked source or report the missing source instead of patching an unrelated deck.
+Risk 2: connector coordinates may be responsive -> if this happens: use geometry derived from rendered bounds rather than fixed viewport pixels.
+Risk 3: shared-tree edits may overlap another deck change -> if this happens: preserve unrelated changes and inspect only the scoped diff.
+Abort if: the exact page source cannot be located without inventing a replacement file.
+
+- [x] Locate the source rendered at `company-os-aws-deck.html#s4`.
+- [x] Repair connector geometry and inspect the rendered result.
+- [x] Run scoped static/browser verification and report any unavailable checks.
+
+Outcome: patched `/private/tmp/claude-501/-Users-cno-hyper-stigmergic-morphogenesisII/1d1a85b1-47d6-438f-a078-bbca22397c28/scratchpad/company-os-aws-deck.html` so same-row map edges use left/right chip anchors, same-layer wrapped edges use the gutter between rows, and SVG arrow shafts meet the wide/base edge of each triangle via `refX="0"`. The live `:8791` page verified `ATG Task Graph → hsm_daemon` side-to-side routing and `Mutation Admission → HITL Gates` gutter routing with the corrected marker attachment; cross-layer routing remains vertical. Browser console errors/warnings: none. `git diff --check -- tasks/todo.md`: passed. The served page is scratchpad-backed rather than a tracked repository file.
+
+## PREFLIGHT — close reviewed Company OS blockers (2026-08-31)
+
+Goal: fix and verify the reviewed resume-leasing, canonical Radar task creation, evidence-integrity, ACP refusal-receipt, validator wiring, and distribution-test blockers without staging or committing shared-tree work.
+Risk 1: public resume API changes break ACP callers or durable file compatibility -> if this happens: evolve through the existing `ResumeStore` seam, add reconstruction tests, and keep deserialization fail-closed with an explicit version-compatible default only where safe.
+Risk 2: extracting canonical task creation changes existing HTTP behavior -> if this happens: preserve the current handler contract, move invariants into a transaction-bound helper, and verify both ordinary and Radar creation paths.
+Risk 3: shared Cargo/disk pressure obscures results -> if this happens: run package-level tests first, avoid concurrent Cargo jobs, inspect shared-tree attribution, and report blocked checks exactly.
+Abort if: a fix requires weakening principal admission, bypassing receipts, applying migrations, destructive cleanup, or staging/committing another session's work.
+
+- [ ] Implement leased, generation-fenced resume claims and ACP renewal.
+- [ ] Reuse canonical task-creation invariants in Outcome Radar.
+- [ ] Replace self-attested eval/calibration release claims with bound evidence.
+- [ ] Add reason-coded ACP refusal receipts and complete governed validator routing.
+- [ ] Repair distribution fixtures and run final verification.
+
+## PREFLIGHT — review unstaged Claude work (2026-08-31)
+
+Goal: produce an evidence-backed assessment of the current unstaged/untracked work, its Company OS value, remaining defects, verification state, and exact staged/committed/merged status.
+Risk 1: the shared tree mixes multiple authors and sessions -> if this happens: review the entire working-tree delta but label authorship as unprovable from Git.
+Risk 2: the diff is too broad for exhaustive runtime verification -> if this happens: prioritize security, authority, persistence, and release gates, run focused checks, and state untested areas explicitly.
+Risk 3: verification is distorted by low disk or shared-tree drift -> if this happens: use focused checks first, preserve all existing edits, and report resource failures verbatim.
+Abort if: review would require staging, committing, pushing, merging, destructive cleanup, or production/database mutation.
+
+- [x] Pin the working-tree baseline and inventory tracked, untracked, staged, branch, and ancestry state.
+- [x] Re-review the remediated security/correctness boundaries and remaining blockers.
+- [x] Run focused verification and report Company OS impact plus exact delivery status.
+
+Outcome: the remediation materially fixed the operator-session Host-header bypass, unauthenticated sensitive company reads, wrong-mailbox IMAP acknowledgement, arbitrary validator process execution, WebAuthn origin mismatch, stale Console security fixture, and Radar actor/transaction split. The tree is not release-ready: permanent ACP resume claims can brick a generation after a crash; Radar directly inserts tasks and skips canonical task invariants/events; eval metrics and calibration holdout evidence remain self-attested; ACP refusal receipts are absent; validator execution is fail-closed but not wired through ToolRegistry; and distribution-hardening remains 2/4 because two fixtures are stale. Evidence in this session: root library check passed with 16 unused-validator warnings; Console security 33/33, Radar/WebAuthn 8/8, TypeScript, eval-gate 8/8, resume 10/10, Bash syntax, diff check, red-squigglies, and shared-tree fatal checks passed. Distribution was 2/4; the ACP stdio test was interrupted after 90 seconds waiting on another Cargo artifact lock; database-backed tests, live WebAuthn, live IMAP, and the full Rust suite were not completed. Root Git has 0 staged, 176 unstaged tracked, and 59 untracked status entries; the branch is 24 commits ahead of its locally cached remote and 43 ahead of cached `origin/main`. Remote refresh failed with `Repository not found`, so remote merge status is based on existing refs. No staging, commit, push, or merge was performed.
+
+## PREFLIGHT — executable DSL hardening program (2026-08-31)
+
+Goal: implement and verify staged controls for legacy SQL execution, bounded SQL parsing/fetching, HTML/JavaScript safety, truthful GraphQL behavior, strict frontend dependency policy, future DSL review gates, and reproducible immutable releases.
+Risk 1: cross-cutting security changes break existing operator workflows -> if this happens: preserve explicit compatibility seams, add public-boundary regression tests first, and stage CSP/deprecation changes behind observable rollout points.
+Risk 2: shared-tree edits overlap unrelated work -> if this happens: assign non-overlapping file ownership, inspect scoped diffs before every patch, and stop on conflicting modifications.
+Risk 3: low disk space makes broad Rust or frontend builds unreliable -> if this happens: run lightweight static and focused tests first, avoid cache-heavy builds, and report any unexecuted verification without claiming success.
+Abort if: the changes require weakening governed admission/receipts, inventing a GraphQL runtime, applying database migrations, or replacing mutable release references without a compatible local-development override.
+
+- [x] Confirm public test seams and receive cross-module architecture review.
+- [x] Govern legacy SQL and enforce parsed, bounded, executor-level query safety.
+- [x] Remove HTML/JavaScript context mixing and enforce CSP/vendor integrity.
+- [x] Preserve GraphQL partial errors and refuse unsupported GraphQL execution truthfully.
+- [x] Expand sensitive-path/CI gates for future DSLs.
+- [x] Add reproducible-build and immutable-image provenance controls.
+- [x] Run focused regression, static, drift, and shared-tree verification.
+
+Outcome: retired `/query` and `/q` at TUI/HTTP boundaries and removed the Studio SQL client; replaced lexical PostgreSQL admission with `sqlparser` AST policy, an outer result cap, bounded streaming, a database statement timeout, and the existing tenant/read-only controls. Studio/chat now use external same-origin scripts, have no inline handlers or raw HTML mutation sinks, vendor four hash-checked libraries with notices, and receive an enforced same-origin script CSP. GraphQL complete/partial/errors-only results are preserved; unsupported GraphQL sources are refused after admission, legacy rows yield no tools, discovery is informational only, and the refusal has a reason-coded receipt path. CI now classifies and validates future Make/CMake, Terraform, Kubernetes/Helm/Kustomize, and GraphQL files with pinned fail-closed tools and explicit GraphQL schema mappings. Production image inputs, Compose, and installer state use verified OCI digests; release jobs emit SBOM/provenance, smoke the manifest digest, and build from locked/snapshotted inputs. Final evidence: Rust formatting, locked no-default library check, 25 Node contracts, 5 GraphJin tests, 11 Console GraphQL discovery tests, Compose/infrastructure contracts, diff check, red-squigglies, and shared-tree fatal checks passed. The root Rust test binary still cannot link on this host: `rustc` was SIGKILLed even with one job, so the new database-backed SQL timeout and GraphQL refusal-receipt tests remain execution-unverified; shared-tree doctor also reports nine unrelated untracked-migration warnings. Docker registry digest existence checks passed, but the Docker daemon was unavailable, so no local image build is claimed.
+
+## PREFLIGHT — research-backed DSL recommendations (2026-08-31)
+
+Goal: produce a cited, repository-mapped synthesis of what primary research papers and authoritative standards recommend for the audited SQL, HTML/CSS, build, infrastructure, and GraphQL DSL risks.
+Risk 1: standards guidance is presented as experimental evidence -> if this happens: label empirical papers, formal methods, and normative specifications separately.
+Risk 2: broad DSL literature produces generic advice -> if this happens: connect every recommendation to a concrete audited repository finding or an explicitly absent surface.
+Risk 3: secondary summaries distort original results -> if this happens: cite original papers, official specifications, or first-party project publications and flag any unresolved claims.
+Abort if: primary sources cannot support a concrete recommendation for a category; report the evidence gap instead of inventing consensus.
+
+- [x] Collect primary papers and authoritative specifications by DSL category.
+- [x] Map evidence to the repository findings and distinguish active defects from future controls.
+- [x] Write and verify one cited research note, then summarize the priorities for the user.
+
+Outcome: completed `docs/research/2026-08-31-dsl-safety-and-reliability-research-review.md` with 21 primary papers, specifications, and first-party platform contracts. The literature supports typed parsing and semantic validation, executor-level least privilege, independent time/result/cost bounds, context-safe DOM construction with strict CSP, hermetic reproducible builds, semantic IaC validation and admission policy, and schema-aware GraphQL cost admission that preserves partial errors. Recommendations for absent Make/CMake, Terraform, Kubernetes, and GraphQL document files are explicitly prospective. Crossref metadata and available primary pages were checked; Semantic Scholar rate-limited the cross-check with HTTP 429 and is not relied upon.
+
+## PREFLIGHT — repository-wide DSL audit (2026-08-31)
+
+Goal: deliver an evidence-backed review with prioritized, file-specific findings across SQL, HTML/CSS, Make/CMake, Terraform/Kubernetes, and GraphQL DSL surfaces in the current repository.
+Risk 1: generated or embedded DSLs evade extension-based scans -> if this happens: trace builders, templates, and shell/process invocations in addition to file extensions.
+Risk 2: the shared worktree contains unrelated edits -> if this happens: keep the audit read-only apart from this task-trail entry and do not attribute uncommitted work to a specific author.
+Risk 3: the repository is too broad for exhaustive semantic validation -> if this happens: quantify inspected scope, prioritize execution and trust boundaries, and label unverified areas explicitly.
+Abort if: the intended target is an external DSL ecosystem survey rather than this repository; request the missing scope before making code changes.
+
+- [x] Inventory checked-in and embedded DSL surfaces and their validation/tooling.
+- [x] Trace high-risk generation, execution, templating, and configuration paths.
+- [x] Run focused static/parse/contract checks that do not mutate runtime state.
+- [x] Deliver prioritized findings, strengths, coverage limits, and remediation guidance.
+
+Outcome: audited 396 SQL files, 17 HTML files, 6 CSS files, 38 visible tracked/non-hidden YAML files, and the embedded GraphQL discovery/execution paths. No Make/CMake, Terraform/HCL, Kubernetes, or GraphQL document files are present, so those portions were architecture and coverage reviews. The highest-risk defects are the unauthenticated legacy `/query` path executing arbitrary MySQL statements, GraphQL integrations being ingestible but not executable, lexical SQL row limiting followed by `fetch_all`, HTML injection sinks, and unsandboxed CDN JavaScript in a high-authority studio. CSS, YAML, Compose normalization, infrastructure contracts, GraphJin snapshot tests, red-squigglies, and task-trail whitespace checks passed. The focused Rust SQL-parser test was interrupted after compilation stalled with the disk nearly full and therefore did not pass or fail. Shared-tree doctor reported zero fatal issues and seven unrelated untracked-migration warnings.
+
+## PREFLIGHT — assess `franken-evidence` for Company OS (2026-08-31)
+
+Goal: determine which `franken-evidence` concepts concretely improve Company OS, where they map into the current architecture, and whether adopting the crate itself is justified.
+Risk 1: docs.rs marketing/API surface hides operational constraints -> if this happens: inspect source-level docs and dependency shape.
+Risk 2: superficial name-matching to “evidence” -> if this happens: compare against Company OS’s actual ledger, gates, claims, and refusal receipts.
+Risk 3: recommending duplicate infrastructure -> if this happens: identify overlap and focus only on capability gaps.
+Abort if: the public docs/source cannot establish semantics strongly enough for a responsible recommendation.
+
+- [x] Inspect `franken-evidence` primary sources and dependency/maturity signals.
+- [x] Map its abstractions to Company OS evidence, claims, gates, provenance, and observability.
+- [x] Record a cited recommendation with a bounded adoption path.
+
+Outcome: Company OS can benefit from a normalized, quantitative decision-evidence read model (labeled probabilities/propensities, expected loss or utility, fallback disclosure, feature attribution, and cohort-bound calibration), especially for Outcome Radar and cross-surface decision cards. The existing Flywheel already has stronger sealed slates, feature/context digests, propensities, fallback reasons, receipt-backed outcome lineage, censoring, and score-only regret semantics; Workflow Economics also has richer typed provenance and unknown-value handling. Direct crate adoption is not recommended: its JSONL is telemetry rather than an authoritative ledger, the latest API is 0.4.9 while the optional `asupersync` path resolves 0.3.9, and the custom OpenAI/Anthropic rider requires legal/rightsholder clearance. The cited assessment is in `docs/research/franken-evidence-assessment-upstream.md`.
+
+## PREFLIGHT — governed Claude/Codex subscriptions and Outcome Radar in Zeron (2026-08-31)
+
+Goal: make the default Claude Code and Codex subscription lanes explicitly Company OS-governed, expose Company OS child-run delegation, and make Outcome Radar a first-class surface in the canonical GPUiX desktop shell.
+Risk 1: provider-native subagents could bypass Company OS -> if this happens: keep the provider-native Task path refused and expose only `company_os_delegate_subagent` when the signed grant allows it.
+Risk 2: the desktop could display or mutate a second radar authority -> if this happens: read `company_os.outcome_radar.v1` and route accept/dismiss through typed Company OS RPC only.
+Risk 3: the shared desktop worktree contains unrelated changes -> if this happens: preserve them, inspect only scoped diffs, and report compilation limits exactly.
+Abort if: the implementation requires copying provider credentials into the UI, launching a direct provider by default, or inventing a local task/radar store.
+
+- [ ] Add governed delegation affordances to Claude/Codex only.
+- [ ] Add Outcome Radar to the canonical GPUiX shell.
+- [ ] Run focused TypeScript/Rust/static verification and inspect the scoped diff.
+
+## PREFLIGHT — start Company OS and connect Gestion Velora email (2026-08-31)
+
+Goal: start the local Company OS service and reach the Gestion Velora email connector authorization surface, then run one bounded inbound test only after a connector is connected.
+Risk 1: startup could use the wrong tenant/database -> if this happens: confirm the Gestion Velora company ID and refuse to ingest.
+Risk 2: OAuth/password setup could expose credentials or mutate mailbox state -> if this happens: use only the provider’s interactive authorization and do not log, send, move, archive, or delete mail.
+Risk 3: a connected mailbox could contain business-sensitive messages -> if this happens: limit the probe to one unread message and retain only task/thread/queue/receipt IDs in the report.
+Abort if: connector authorization is unavailable, the service cannot prove readiness, or the test requires plaintext credentials or an unapproved outbound action.
+
+- [x] Start Company OS and verify readiness.
+- [ ] Connect or confirm the Gestion Velora email connector through the authorized setup surface.
+- [ ] Run and verify the bounded one-message inbound test.
+
+Outcome: Company OS API started successfully at `http://127.0.0.1:3847` with automatic migrations disabled because the shared database contains unpublished migrations; no database migration was applied. The Company Console UI started successfully at `http://127.0.0.1:3050/workspace/credentials` and was opened in Codex. The authenticated live management response for Gestion Velora remains `connected_provider_is_managed_by_company_os=false` with `connectors=[]`. Connector authorization is still a human/provider step: Gmail uses Executor OAuth; Microsoft 365 and IMAP/SMTP require provider credentials through the setup surface. No credential was read or written and no email was touched.
+
+Outage repair: the Console process later exited during Next.js filesystem-cache compaction because the disk was 100% full. Removed only the rebuildable `web/company-console/.next` cache (1.5 GiB), restarted the UI with the existing private API bearer in the process environment, and verified `/operator-login`, `/api/company/companies`, and `/api/company/health` all return HTTP 200. The Rust target cache, database, credentials, and mailbox were not touched.
+
+UX correction: the Console initially left unauthenticated users on an indefinite `Company: Loading…` state because `/api/company/companies` returned `401` without an `op_token`. The Console now redirects that state to `/operator-login`, and local loopback development offers `Continue on this device`, which sets the server-held operator cookie without exposing the key. Production and non-loopback requests remain key-gated.
+
+## 2026-08-31 — Company OS desktop launch readiness
+
+PREFLIGHT
+
+Goal: make launching Company OS bring up its required runtime dependencies and expose a truthful ready state before native surfaces query them.
+Risk 1: Finder/Dock launches lack shell environment or PATH -> if this happens: resolve the launcher from explicit app-owned paths and preserve the existing authenticated binding.
+Risk 2: startup races the API/worker readiness -> if this happens: add bounded health/readiness polling and keep the UI in a connecting state until the stack is ready.
+Risk 3: existing development or already-running stacks are disrupted -> if this happens: reuse the existing supervisor/ports and make startup idempotent.
+Abort if: the desktop cannot start the governed stack without inventing credentials, bypassing Company OS authority, or killing unrelated processes.
+
+## PREFLIGHT — live Gestion Velora email ingress test (2026-08-31)
+
+Goal: verify that the connected Gestion Velora email connector can be discovered by Company OS and, if the local stack and mailbox credentials are available, convert one controlled unread message into a governed Company OS task/queue item without sending, moving, archiving, or deleting email.
+Risk 1: the connector or mailbox is disconnected -> if this happens: run only read-only status checks and report the exact refusal; do not manufacture a test message.
+Risk 2: a live ingest could create duplicate work or expose email content -> if this happens: use the existing idempotent gateway path, a bounded one-message poll, and capture IDs/statuses only; never log body or credentials.
+Risk 3: the service or provider is unavailable -> if this happens: separate infrastructure/provider failure from product behavior and report the exact next runnable probe.
+Abort if: the test would send mail, alter mailbox state beyond the ingester's normal read acknowledgement, require plaintext credentials, or mutate Gestion Velora business state without explicit confirmation.
+
+- [x] Resolve the live company and email connector without exposing secrets.
+- [ ] Run a bounded inbound ingest probe if the connector, service, and credentials are available.
+- [x] Verify task/queue/receipt evidence and record exact limitations.
+
+Outcome: resolved Gestion Velora Inc. as company `083b7e62-ff0b-47aa-9c89-bf9e09ffd883` in the active local Company OS database. The tenant currently has zero `company_connectors` rows and zero `connector_accounts` rows, including no Outlook/Microsoft Graph, Gmail, or IMAP/SMTP account. The local Company OS HTTP service and built binaries were also not running, and no mailbox environment variables were configured. Read-only ledger counts were zero for email gateway events, email gateway threads, and operator-queue items. No email was fetched, sent, moved, archived, deleted, or marked read; the live inbound probe remains blocked until Gestion Velora’s email connector is connected and the Company OS service is started.
+
+## PREFLIGHT — Company OS-owned connected email management (2026-08-31)
+
+Goal: make connected Outlook/Microsoft Graph, Gmail, and IMAP/SMTP accounts expose one Company OS email-management contract that owns email task identity, routing, approvals, and provider-action readiness while allowing native, OpenClaw 2.0, or a custom daemon CLI execution choice.
+Risk 1: a connector can appear configured without a usable connected account -> if this happens: report `connected=false`, refuse managed ingress, and preserve the message for provider-side retry.
+Risk 2: worker selection could create a second authority or bypass approval -> if this happens: persist only the selected adapter/CLI hint in connector metadata, keep Company OS task/gateway/queue ledgers authoritative, and retain approval for send/archive/delete.
+Risk 3: shared worktree edits or low disk space could obscure verification -> if this happens: preserve unrelated changes, inspect only the scoped diff, run formatting/static/contract checks first, and report compilation limits exactly.
+Abort if: implementing provider transport would require copying secrets into task data, bypassing the existing gateway/approval ledger, or inventing an unverified Outlook API contract.
+
+- [x] Add the connected email-management contract and worker selector.
+- [x] Route normalized email ingress through Company OS ownership and link it to the existing queue/task trail.
+- [x] Add custom-daemon/OpenClaw/native configuration documentation and focused contract tests.
+- [x] Run scoped formatting, diff, red-squiggle, shared-tree, and available compile/test verification.
+
+Outcome: added `hsm.company_os.email_management.v1` with connected-provider projection and governed worker selection (`hsm_native_worker`, `vendor_cli:openclaw`, or `remote_daemon` with a caller-supplied CLI/persona). Email gateway ingress now validates a supplied connector, resolves the selected worker, creates the canonical task/thread/event/receipt, and projects the message into the existing operator queue. Email outbox routing now resolves real provider keys instead of assuming a provider named `email`. Focused daemon/inbox compilation passed; formatting for the new module, `git diff --check`, red-squigglies, and shared-tree checks passed. Root test execution and test-enabled check were attempted but interrupted during the repository's long silent final link/check phase; no runtime test pass is claimed. Shared-tree doctor reported 0 fatal and 7 unrelated untracked-migration warnings.
+
+## 2026-08-31 — Native Company OS Pulse surface
+
+PREFLIGHT
+
+Goal: add the highest-leverage native Company OS addition as a ranked Pulse projection with governed task/decision actions and no second authority.
+Risk 1: the desktop could drift from the existing Outcome Radar contract -> if this happens: reuse `company_os.outcome_radar.v1`, validate schema/company identity, and keep ranking server-owned.
+Risk 2: an action could bypass Company OS governance -> if this happens: route accept and dismiss through typed engine RPC, canonical task creation, idempotency, and decision receipts.
+Risk 3: shared worktree or build resources could obscure verification -> if this happens: inspect scoped diffs, run static guards, and report environment failures exactly.
+Abort if: Pulse requires a local task database, local authority, or an ungoverned mutation path.
+
+- [x] Add the typed Pulse projection and RPC methods to the native desktop seam.
+- [x] Add the native Home Pulse card with ranked factors and Start task / Dismiss actions.
+- [x] Run scoped formatting, diff, red-squiggle, and shared-tree checks.
+- [ ] Run Cargo compilation/tests when disk space permits.
+
+Outcome: implemented in `external/company-os-desktop`. Cargo verification was attempted with `RUSTC_WRAPPER=` and elevated cache access, but dependency fetching stopped at `No space left on device` with 116 MiB available. Static verification passed; compilation remains unverified.
+
+## PREFLIGHT — identify the highest-leverage next product addition (2026-08-31)
+
+Goal: recommend one concrete addition that compounds the existing Company OS substrate and materially improves operator value.
+Risk 1: the recommendation duplicates an existing surface -> if this happens: anchor it to current routes, endpoints, and documented gaps and define the missing layer precisely.
+Risk 2: the idea becomes speculative product theater -> if this happens: ground the proposal in existing signals, tasks, goals, agents, governance, and receipts.
+Risk 3: the idea expands into an unsafe autonomous executor -> if this happens: keep the first slice proposal/task creation only, with normal admission and approval gates unchanged.
+Abort if: repository evidence cannot establish a stable current product spine or the proposed addition needs a parallel authority system.
+
+## PREFLIGHT — prepare AWS Postgres deployment contract (2026-08-30)
+
+Goal: codify the agreed AWS target (RDS PostgreSQL Multi-AZ, ECS/Fargate, S3, Secrets Manager/KMS, CloudWatch/OTLP, SQLx) as a reviewable repository runbook and environment template without provisioning resources or changing runtime behavior.
+Risk 1: documentation could imply AWS resources are already deployed -> if this happens: label every item as target/preparation and require a disposable compatibility gate before promotion.
+Risk 2: managed Postgres could differ from local PostgreSQL in roles, extensions, pooling, or failover -> if this happens: preserve the existing role/extension/migration/failover acceptance gates and stop short of provider approval.
+Risk 3: shared-tree work could overlap the deployment docs or env contract -> if this happens: inspect the scoped diff and preserve unrelated changes; do not stage or commit.
+Abort if: preparation requires cloud credentials, provisioning, secrets, or a runtime code change not explicitly requested.
+
+- [x] Add AWS target architecture and rollout runbook.
+- [x] Add a non-secret hosted-environment variable template.
+- [x] Verify the scoped documentation/config diff and repository drift guards.
+
+Outcome: added `docs/company-os/AWS_DEPLOYMENT_ARCHITECTURE.md` and documented the hosted AWS target variables in `.env.example`. The preparation contract keeps RDS PostgreSQL/SQLx authoritative, separates ECS lanes and environments, routes artifacts to S3, and requires Secrets Manager/KMS plus CloudWatch/OTLP. It explicitly treats RDS compatibility, failover, restore, pooling, and Aurora selection as evidence-gated; no cloud resources were provisioned and no runtime code was changed. Verification passed: `scripts/env-example-contract.test.mjs` 2/2, `git diff --check`, `agent-red-squigglies`, and shared-tree doctor (0 fatal; 7 pre-existing untracked-migration warnings).
+
+## PREFLIGHT — HSM-II agent-runtime architecture and fitness audit (2026-08-30)
+
+Goal: produce a decision-grade, source-cited audit of the current HSM-II / Company OS agent runtime, including its real request lifecycle, embeddable kernel, measured surface, peer complementarity, and adoption recommendation.
+Risk 1: the shared checkout contains concurrent or uncommitted features that differ from the pinned commit -> if this happens: cite committed `HEAD` for stable claims, label working-tree-only evidence separately, and do not attribute unrelated edits to this audit.
+Risk 2: public peer runtimes are version-volatile or proprietary -> if this happens: pin accessible source/docs by commit or access date, restrict proprietary claims to public contracts and reproducible probes, and mark inaccessible internals `UNVERIFIED`.
+Risk 3: exhaustive runtime probes could mutate shared state, require credentials, or exceed the audit budget -> if this happens: use read-only source/test evidence and isolated safe checks; report unrun probes and the exact reproduction needed.
+Abort if: evidence cannot distinguish the committed runtime from concurrent shared-tree changes, or a decisive experiment requires production credentials, destructive workspace mutation, or executing untrusted extensions on the host.
+
+- [ ] Freeze the target and peer evidence fixtures; map repository packages, binaries, tests, protocols, and language composition.
+- [ ] Trace one real request and inspect loop, tools, context, permissions, persistence, provider, extension, observability, and failure seams.
+- [ ] Measure available prompt/tool/core surfaces and test the narrowest safe build or contract probes.
+- [ ] Write the full sections 0–10 audit with citations, confidence, reproduction plan, and decision memo.
+- [ ] Run report and repository drift checks; record all failures, skipped probes, and limitations.
+
+## PREFLIGHT — repair the coding-agent runtime audit prompt (2026-08-30)
+
+Goal: produce a safe, reproducible, source-first audit prompt that yields a decision-grade architecture and fitness report for a pinned coding-agent runtime.
+Risk 1: the prompt may demand unverifiable proprietary internals -> if this happens: require public source, first-party documentation, or reproducible black-box evidence and label every unsupported claim `UNVERIFIED`.
+Risk 2: dynamic prompt/tool measurements may be reported as universal constants -> if this happens: require a recorded measurement fixture covering commit, platform, model, configuration, extensions, tokenizer, and cold/warm state.
+Risk 3: auditing an untrusted target may execute hooks or expose credentials -> if this happens: keep discovery read-only, require isolation before execution, and prohibit ambient production credentials.
+Abort if: the target, pinned revision, intended use, or constraints are missing; return an intake-gap report instead of manufacturing an audit verdict.
+
+- [x] Rewrite the prompt around explicit intake, evidence classes, safety phases, and measurement fixtures.
+- [x] Preserve the requested architecture, embeddability, peer-comparison, adversarial, reproduction, and decision outputs without duplicated instructions.
+- [x] Review the resulting prompt for unresolved placeholders, internal contradictions, and repository drift warnings.
+
+Outcome: created `docs/research/coding-agent-runtime-architecture-fitness-audit-prompt.md`. The revised prompt stops with an intake-gap report when the target or use-case contract is incomplete; pins target and peer revisions; freezes the measurement fixture; distinguishes source, docs, probes, measurements, inferences, judgments, and unverified claims; requires read-only discovery before isolated execution; and separates observed failures from hypothetical risk scenarios. Its decision report retains the original architecture, implementation-quality, embeddability, peer-comparison, current-practice, adversarial, reproduction, and decision sections. Verification: all numbered report headings 0–10 are present, the placeholder inventory is explicit, and scoped `git diff --check` plus `agent-red-squigglies` passed. `shared-tree-doctor --attribute` reported 0 fatal and 7 warnings, all for unrelated pre-existing untracked migrations.
+
+## PREFLIGHT — Company OS scale forecasting study (2026-08-30)
+
+Goal: determine what Company OS would require at increasing scale, assess whether its existing forecasting tools can credibly predict capacity/cost/failure behavior, and deliver an evidence-backed architecture recommendation.
+Risk 1: scenario tools may produce plausible outputs without calibrated production evidence -> if this happens: distinguish implemented model capability from validated predictive accuracy and identify the calibration data required.
+Risk 2: repository docs may describe intended rather than live behavior -> if this happens: trace claims to executable code, tests, migrations, and run artifacts, and label roadmap-only capabilities explicitly.
+Risk 3: cloud-provider conclusions may depend on volatile service features or pricing -> if this happens: use first-party sources, date the assumptions, and present provider choices as conditional rather than timeless facts.
+Abort if: the available evidence cannot support quantitative claims without invented workload or pricing assumptions; report bounded scenarios and the missing measurements instead.
+
+- [x] Inventory forecasting, scenario, capacity, economics, observability, and database-scaling capabilities.
+- [x] Establish what is executable and what has calibration/validation evidence.
+- [x] Model practical scale tiers and identify expected bottlenecks and AWS service needs.
+- [x] Record a cited research note and present conclusions with confidence levels.
+
+Outcome: the repository has credible deterministic workflow-economics and bounded sensitivity arithmetic, present-state capacity/admission controls, a formula-based PostgreSQL pool gate, and load/restore harness contracts. It does not yet have a calibrated whole-system demand/resource forecaster or prediction-versus-observation history sufficient for tenant/RPS capacity claims. The study recommends AWS RDS PostgreSQL Multi-AZ plus S3 initially, retaining SQLx; Aurora is an evidence-gated later option and DynamoDB is not a ledger replacement. Verification in this session: default pool gate passed (202/300 configured), production proof contracts passed 8/8, economics conversation tests passed 7/7, economics model tests passed 25/25 with the repository path-alias loader, and economics surface tests passed 12/12. The package's direct workflow-economics command initially failed on unresolved `@/app`; a corrected invocation passed. A focused Rust sensitivity test compiled but stalled before executing and was interrupted, so it is not claimed green. No live load test or AWS compatibility test ran.
+
 ## PREFLIGHT — resolve PR #6 against main (2026-08-27)
 
 Goal: resolve the conflicts preventing `feat/org-chart-authority-and-project-hierarchy` from merging into `main`, preserve both branches' intended behavior, finish the merge without rewriting history, and verify the result.
@@ -20347,3 +20615,999 @@ focused worker-boundary tests passed 3/3; SQLx state-first tests passed 4/4 agai
 PostgreSQL 16.14. State-first is fail-closed to required immutable
 `engineering-verification` workflow refs and `hsm_native_worker`; current execution remains
 the default and transcript fallback is persisted only with an allowlisted reason and run budget.
+
+## 2026-08-30 — Agent runtime architecture fitness audit
+
+PREFLIGHT
+
+Goal: complete a source-first architecture/fitness audit at pinned commit `2c1570ed25e5972cf73fb674da3c7c96decec684`, with focused kernel verification and an explicit embed/adopt decision.
+Risk 1: the shared checkout contains concurrent edits -> if this happens: audit only the clean committed export and do not credit working-tree behavior.
+Risk 2: provider, sandbox, or proprietary-peer probes require unavailable credentials or network -> if this happens: use static source evidence or a safe fake-provider substitute and mark the claim `UNVERIFIED`.
+Risk 3: the product path still contains duplicate runtime authorities -> if this happens: separate the embeddable kernel score from the shipping Company OS path and make the duality the primary adoption condition.
+Abort if: the report would require inventing peer internals, suppressing failed/skipped checks, or claiming the full product is equivalent to the minimal kernel.
+
+- [x] Freeze fixture and map kernel/product architecture.
+- [x] Inspect permissions, sandbox, extensions, persistence, telemetry, and tests.
+- [x] Run focused kernel tests on the clean export.
+- [x] Write sections 0–10 audit report with measured and `UNVERIFIED` claims.
+- [x] Run final repository drift and red-squiggle checks.
+
+Outcome: report written to `docs/research/hsm-ii-agent-runtime-architecture-fitness-audit-2026-08-30.md`. Recommendation is to embed the Rust kernel and not adopt the whole Company OS as the sole daily-driver coding harness until the legacy AgentChat loop is retired or isolated, durable session resume/export exists, and sandbox/crash/provider fixtures pass.
+
+## 2026-08-30 — Runtime hardening program from architecture audit
+
+PREFLIGHT
+
+Goal: converge the audited agent stack on one recoverable runtime contract with exact resume semantics, ACP-shaped handoff, measured schema/context overhead, and executable sandbox/provider conformance evidence.
+Risk 1: the shared checkout contains extensive concurrent product edits -> if this happens: build reusable slices in currently clean `hsm-agent-*` crates, inspect every overlapping diff before touching a product adapter, and never reset or overwrite concurrent work.
+Risk 2: session persistence becomes a second authority beside Company OS journals -> if this happens: extract the existing tool-cycle resume vocabulary into the runtime seam and keep database/workspace adapters host-owned.
+Risk 3: broad end-to-end probes require credentials, production databases, or unsupported kernels -> if this happens: use fake providers, temporary workspaces, and platform-gated sandbox probes, and report skipped evidence exactly.
+Abort if: a slice would weaken policy admission, tool journaling, tenant/principal authority, kernel sandboxing, or the current shared-tree state.
+
+Confirmed public seams for TDD:
+
+- `hsm_agent_runtime::resume`: checkpoint validation, deterministic recovery/fork, and consume-once resume admission.
+- `hsm_agent_cli::acp::AcpAgent`: authenticated `session/load` action and honest capability advertisement.
+- `hsm_agent_context::ContextManager`: repeat-compaction preservation and addressable recall evidence.
+- `hsm_agent_transport::ProviderTurnExecutor`: deferred-schema fixture and provider contract matrix.
+- executor sandbox command/result interface: OS enforcement, TOCTOU, cancellation, and attestation.
+
+- [x] Extract and deepen the reusable resume contract with six conformance properties.
+- [x] Add ACP-shaped session loading bound to host-verified resume authority.
+- [x] Add deterministic prompt/schema/context overhead fixtures.
+- [x] Add compaction-cliff and addressable-recall conformance tests.
+- [ ] Complete sandbox TOCTOU/cancellation probes and provider model matrix.
+- [ ] Converge supported product lanes on the canonical executor without overwriting shared work.
+- [ ] Run focused tests, drift guards, and scoped review for each slice.
+
+### AgentChat canonical-executor cutover slice
+
+PREFLIGHT
+
+Goal: make the authenticated Company Console AgentChat route execute model/tool turns directly through `ProviderTurnExecutor`, with its existing HTTP, authority, receipt, and settlement behavior preserved by focused conformance tests.
+Risk 1: bypassing `ToolRegistry::execute` would drop policy, approval, principal, spill, checkpoint, or journal behavior -> if this happens: introduce one registry-backed typed-tool adapter and reject any direct inner-tool execution path.
+Risk 2: the shared checkout has overlapping Company OS edits -> if this happens: inspect scoped diffs before and after every patch, avoid unrelated formatting, and stop if the target hunk changed underneath this slice.
+Risk 3: provider selection could fall back to ambient environment credentials -> if this happens: bind the executor to the authenticated host-model resolution path and fail closed when that authority cannot be established.
+Abort if: the cutover cannot preserve admission-before-effect, exact tool-call identity, terminal settlement, or tenant/principal isolation at the existing route seam.
+
+- [x] RED: prove the canonical AgentChat execution seam rejects the legacy `/agent` / `EnhancedPersonalAgent` path.
+- [x] GREEN: execute AgentChat through `ProviderTurnExecutor` with governed registry-backed tools.
+- [x] Verify focused route, transport, policy/journal, and shared-tree drift gates.
+
+Outcome (2026-08-31): the canonical Company Console AgentChat handler now constructs a bounded deferred-schema `ProviderTurnExecutor` directly. It restores prior user/assistant turns, executes selected tools only through `ToolRegistry::execute`, carries the verified harness principal and scope enforcement, composes sealed-contract plus final registry policy evidence, and shares one `ToolCycleJournalRunScope` between provider dispatch and exact tool-result journals. Provider credentials/endpoints are captured by `ActiveLlmGateway`; each HTTP attempt acquires gateway capacity, accepted responses are model-identity checked and charged before journal finish, and oversized results are journaled in full before the executor emits a governed spill preview. Nested batch/finalize meta-tools are not model-visible on this lane. Existing start/terminal prompt receipts and chat settlement remain at the route boundary.
+
+Evidence: `cargo check --lib` passed post-format; exact route cutover and bounded-surface tests passed; registry facade principal-scope replay, exact tool-result replay, contradictory-model refusal, journal-before-HTTP, and outer+registry policy-composition tests passed; `agent-red-squigglies` passed; shared-tree doctor reported 0 fatal / 7 unrelated untracked-migration warnings. One broad `cargo test --lib agent_chat_` run was not green: the new source test initially self-matched and was fixed, while three unrelated SQLx tests failed because `DATABASE_URL` was unset. The corrected exact source test passed. Sandbox DNS and loopback restrictions were rerun with approved access and recorded where required. Linux isolation/cancellation proof, eval release gates, and the ACP ownership audit remain open; no Linux claim is made from this macOS session.
+
+## 2026-08-30 — Company OS research-backed prioritization
+
+PREFLIGHT
+
+Goal: produce a prioritized Company OS recommendation from the supplied 2026 harness review, current architecture, and primary-source verification, with explicit do-now, pilot, and defer boundaries.
+Risk 1: the supplied review overstates paper relevance -> if this happens: separate verified evidence from inference.
+Risk 2: proposed work duplicates existing Company OS machinery -> if this happens: map recommendations to current components instead of proposing a parallel stack.
+Risk 3: benchmark-oriented changes harm the live runtime -> if this happens: require runtime-facing validation and promotion gates.
+Abort if: the attachment or canonical Company OS references are unavailable.
+
+- [x] Reconcile the supplied review with the canonical Company OS architecture and runtime-hardening trail.
+- [x] Verify the external claims against primary sources.
+- [x] Deliver a sequenced do-now / pilot / defer recommendation.
+
+Outcome: recommend Company OS as the ledger/governance plane around one canonical recoverable runtime. Finish the AgentChat `ProviderTurnExecutor` cutover and Linux cancellation/isolation evidence first; then run fixed-budget compaction, deferred-schema, and provider conformance pilots; keep ACP as a thin external adapter and defer new tools/UI/integrations. Primary-source findings are recorded in `docs/research/2026-08-30-company-os-runtime-plan-source-review.md`.
+
+## 2026-08-30 — Company OS positioning memory
+
+PREFLIGHT
+
+Goal: preserve the canonical Company OS value proposition in a durable, discoverable repository document.
+Risk 1: positioning could overclaim implementation maturity -> if this happens: keep the statement outcome-focused and qualify capability-specific claims in supporting docs.
+Risk 2: the statement could be lost in a general research note -> if this happens: use a dedicated Company OS documentation file with an explicit canonical-positioning section.
+Abort if: storing the statement requires changing runtime behavior or adding unsupported quantitative claims.
+
+- [x] Add the canonical positioning statement and interpretation to `docs/company-os/COMPANY_OS_VALUE_PROPOSITION.md`.
+- [x] Verify the new document and scoped diff for formatting/drift issues.
+
+Outcome: stored the requested Company OS value proposition in `docs/company-os/COMPANY_OS_VALUE_PROPOSITION.md` as a durable positioning reference; no runtime behavior changed.
+
+## 2026-08-30 — Luna execution + Sol reasoning workflow and login 500
+
+PREFLIGHT
+
+Goal: install a durable repo-local Luna-execution/Sol-reasoning handoff contract and prove it by reproducing, fixing, and verifying the intermittent login 500.
+Risk 1: "login module" is ambiguous across IMAP, local Company OS auth, WebAuthn, and console routes -> if this happens: trace actual HTTP login/auth entry points and runtime evidence before selecting a target.
+Risk 2: the shared checkout contains concurrent edits in auth or workflow files -> if this happens: inspect scoped diffs before each patch, preserve unrelated work, and stop on overlapping hunks that cannot be safely separated.
+Risk 3: the intermittent failure depends on unavailable runtime state or credentials -> if this happens: build the smallest deterministic reproduction from code/log evidence and label any unobserved production claim explicitly.
+Abort if: the task would require exposing credentials, guessing a root cause without evidence, or overwriting another session's changes.
+
+- [x] Add and verify the Luna/Sol dual-model workflow contract.
+- [x] Reproduce and isolate the observed 500s with code, logs, dependency, and recent-change evidence.
+- [x] Produce a 1–3K-token Task Packet and obtain a Sol structured judgment.
+- [x] Add a RED/GREEN regression and harden launcher reporting for incompatible binary startup.
+- [ ] Restore safe disk headroom, build/package a migration-compatible backend, and live-verify the exact login path.
+
+Status: dual-model routing is configured and the launcher diagnostic defect is fixed. The browser operator-session route did not reproduce a 500 and no auth code was changed. The remaining proven causes are PostgreSQL ENOSPC and an incompatible prebuilt `hsm_console`. The authorized removal of the regenerable 2.6 GiB `web/company-console/.next` cache completed, but concurrent disk growth reduced reported free space from 9.2 GiB to 7.6 GiB; no Rust build was started because it could drive PostgreSQL back into ENOSPC.
+
+## 2026-08-30 — Launcher/desktop stale-binary compatibility lane
+
+PREFLIGHT
+
+Goal: determine whether the shipped launcher/desktop path can surface and recover from the proven stale-binary migration failure, then add one minimal regression test and causal hardening fix only if the evidence supports it.
+Risk 1: concurrent shared-tree edits overlap `scripts/company-os-up.sh`, desktop sources, or this task trail -> if this happens: preserve all existing hunks, inspect scoped diffs before/after patches, and stop if separation is unsafe.
+Risk 2: startup probes could mutate the database, migrations, credentials, or leave child processes running -> if this happens: use read-only provenance/static checks or isolated temporary inputs, and terminate any process started by this lane.
+Risk 3: stale binary and PostgreSQL ENOSPC are distinct failures -> if this happens: keep the diagnoses separate and do not claim login resolution without a valid same-origin route reproduction or compatible backend startup evidence.
+Abort if: remediation requires deleting data/logs, changing migration history/credentials, editing auth routes without a reproduced same-origin 500, or inventing unavailable runtime evidence.
+
+- [x] Inspect migration presence/checksums/history, binary provenance, and current disk/inode state.
+- [x] Reproduce the stale-binary startup path and identify the narrowest test seam.
+- [x] Add RED regression, implement one owned-file hardening fix, and run GREEN/focused plus broader verification.
+- [x] Run diff/drift guards, stop temporary processes, and report exact unresolved operational authority.
+
+Outcome: `scripts/company-os-up.sh` now checks for a child exit throughout startup health polling and reports the real exit status (plus inherited migration diagnostics) instead of reducing a stale/incompatible binary to a generic health timeout. The exact migration file is present in the worktree and `HEAD` with matching SHA-256, but no local `hsm_console` binary or packaged app was available to execute; the configured PostgreSQL role `company_runtime_login` lacks `_sqlx_migrations` SELECT access, so live history inspection and startup/login verification were not possible. RED/GREEN and guard results are recorded in the task report.
+
+## 2026-08-31 — Upstream `.agents` comparative study
+
+PREFLIGHT
+
+Goal: inventory the supplied `ain3sh/.agents` repository from primary sources and produce a cited, Company OS-specific adoption assessment without changing runtime behavior.
+Risk 1: upstream content may be incomplete, generated, or stale -> if this happens: distinguish repository evidence from interpretation and record the commit/ref studied.
+Risk 2: recommendations may duplicate existing Company OS capabilities -> if this happens: map every proposal to current Company OS docs/components and label only genuine gaps as candidates.
+Risk 3: the shared checkout has unrelated edits -> if this happens: use a temporary clone for upstream reading and limit repository writes to one research note plus this task-trail entry.
+Abort if: the upstream repository cannot be fetched or the local Company OS architecture references needed for comparison are unavailable.
+
+- [x] Inventory and read the upstream repository.
+- [x] Compare upstream patterns with Company OS capabilities and gaps.
+- [x] Write and verify the cited research note.
+
+Outcome: studied `ain3sh/.agents` at pinned commit `b89d502cda076d88fce1ac09ca072e7d82b04feb` from a temporary clone. The tree contains 61 skill packages, four workflow commands, 30 hook/config utility files, a canonical `run-check` validator wrapper, context-packet design material, session/workspace helpers, and an optional local model proxy. Company OS already has stronger tenant-bound lifecycle receipts, context policy/compaction governance, checkpoints/resume, execution supervision, workspace leases, snapshots, and promotion gates. The adoption recommendation is to implement a typed receipt-backed validator invocation, a durable context-packet projection, and a machine-readable verification/evidence packet; pilot bounded instruction rules, prompt-conflict analysis, and broker-backed environment verification; and reject personal prompt policy, harness-specific registration, OAuth shell helpers, and model-proxy authority. Full report: `docs/research/2026-08-31-ain3sh-agents-company-os-adoption-study.md`.
+
+## 2026-08-31 — Implement selected `.agents` patterns in Company OS
+
+PREFLIGHT
+
+Goal: implement the selected first three adoption slices as typed, durable, tenant-bound Company OS contracts, with bounded pilot seams for the fourth item and no parallel local filesystem authority.
+Risk 1: existing validation/context/review modules are concurrently edited or already contain partial contracts -> if this happens: preserve unrelated hunks, extend the narrowest existing seam, and add compatibility tests before changing behavior.
+Risk 2: new packets or receipts could persist secrets, stale paths, or unverified claims -> if this happens: use bounded/redacted fields, digests and references, explicit freshness/authority checks, and fail closed on ambiguity.
+Risk 3: process execution or new routes could bypass existing admission, leases, budgets, or receipts -> if this happens: keep execution behind the validation/VCS/governance brokers and refuse direct shell/path authority.
+Abort if: implementation requires destructive migrations, ambient credentials, a second ledger/runtime authority, or broad changes that cannot be isolated from shared work.
+
+- [x] Add red/green typed validator invocation and receipt-backed process supervision.
+- [x] Add red/green durable context-packet schema/projection for handoff and pickup.
+- [x] Add red/green machine-readable verification/evidence packet and closeability projection.
+- [ ] Define bounded pilot seams for instruction rules, prompt conflict, and broker-backed worktree verification (deferred; no pilot behavior enabled).
+- [x] Run focused checks, red-squiggle/shared-tree checks, and inspect the scoped diff.
+
+Outcome (2026-08-31): implemented `validator_runner` with a versioned exact-argv invocation, shell/interpreter and bounded-input validation, secret-free environment-key identity, owned process-group execution, typed terminal receipts, and a transaction helper for `governance_events`. Added `adoption_packets` with bounded versioned context/evidence schemas, deterministic SHA-256 digests, Markdown handoff rendering, tenant-bound task routes, and governance-event persistence. Context pickup now returns both the validated packet and its Markdown projection and emits a separate read receipt; evidence packets retain failed/blocked/unverified states instead of manufacturing success. No second filesystem ledger or runtime was introduced. The bounded instruction-rule, prompt-conflict, and broker-backed worktree pilots remain deferred.
+
+Verification: isolated `cargo check --lib` passed after the final edit; standalone rustfmt checks for the two new Rust modules passed; `bash scripts/agent-red-squigglies.sh` passed; `node scripts/shared-tree-doctor.mjs --attribute` reported 0 fatal / 7 unrelated untracked-migration warnings. The focused `cargo test --lib company_os::adoption_packets::tests` and the reduced-parallelism retry could not complete: both full root test-binary builds were terminated by `SIGKILL` during rustc linking/resource pressure, with no test assertion or compiler diagnostic. The changed existing files remain interleaved with unrelated shared-worktree edits; no unrelated changes were reverted.
+
+## 2026-08-31 — Runtime hardening gates continuation
+
+PREFLIGHT
+
+Goal: prove the canonical AgentChat route preserves admission, shared run scope, authority evidence, receipts, exact provider identity, and settlement end to end, then advance the Linux, eval-release, and ACP ownership gates in that order.
+Risk 1: the shared dirty tree contaminates results -> if this happens: use an isolated Cargo target, inspect scoped diffs, and attribute unrelated failures explicitly.
+Risk 2: a live fixture accidentally calls a real provider -> if this happens: bind it to a controlled mock transport and fail closed if provider isolation cannot be demonstrated.
+Risk 3: broad test binaries are prohibitively slow -> if this happens: run one public-seam tracer test first and expand verification only after it is green.
+Abort if: completing a gate requires changing unrelated work or weakening Company OS authority, effect, receipt, or settlement boundaries.
+
+Confirmed public seam: the Company OS AgentChat HTTP route, observed through its response and durable Company OS ledger, with a controlled provider endpoint as the only mocked system boundary.
+
+- [x] RED/GREEN live DB + mock-provider AgentChat route proof.
+- [x] Focused verification, shared-tree doctor, red-squiggle guard, and scoped review.
+- [x] Linux-native isolation and descendant-cancellation proofs.
+- [ ] Enforceable fixed-budget eval release gate across tool surfaces, compaction rounds, and model tiers.
+- [x] ACP thin-adapter ownership audit and correction of verified boundary violations.
+
+AgentChat evidence (2026-08-31): `tests/agent_chat_route.rs` passed through the
+real `console_router`, a disposable migrated PostgreSQL database, and a local
+OpenAI-compatible provider boundary. The fixture proved exact deferred
+`company_create_task` activation, verified-principal override of forged request
+and provider actors, one shared provider/tool journal session, the real task
+effect plus `task_created` receipt, sealed guardrails and exact provider model,
+budget usage of 3 provider attempts / 1 tool call / 46 tokens, successful run
+settlement, and one terminal assistant message. The red/green cycle also found
+and fixed three cutover defects: guardrail sealing occurred after gateway entry,
+exact deferred names could lose to ambiguous BM25 matches, and spawned agent
+drivers lost task-local Company gateway scope for provider/tool accounting.
+Focused deferred-executor and exact-name catalog tests passed;
+`agent-red-squigglies` passed; shared-tree doctor reported 0 fatal and 7
+unrelated untracked-migration warnings.
+
+Linux boundary evidence (2026-08-31): ran the complete
+`services/executor` suite in an ephemeral Node 22 container on the local Colima
+arm64 Linux 6.8 kernel, with the outer Docker seccomp profile disabled and the
+inner Rust 1.84 Landlock/seccomp launcher built from source. Final result:
+131 tests, 123 passed, 0 failed, 8 expected macOS/x86_64 skips. The Linux-native
+cases proved post-admission entry/workspace inode swaps fail closed, a readable
+workspace symlink to an external secret becomes unreadable under Landlock,
+outside-workspace and sensitive-root secrets do not cross the boundary,
+code-mode cannot create a real localhost socket, non-vacuous `unshare` and
+`process_vm_readv` baselines are denied only after seccomp, completed effect
+evidence survives a later worker failure without a forged terminal, and killing
+the trusted supervisor terminates its sole confined child. Three earlier full
+suite attempts were not green because the disposable fixture omitted repo-level
+files (5, then 4, then 1 failure); a subsequent toolchain/image pull also hit
+host ENOSPC/I/O errors. The final corrected-layout run is the promotion evidence.
+
+### Eval release-gate slice (active 2026-08-31)
+
+PREFLIGHT
+
+Goal: add a versioned, deterministic release-gate artifact and CLI that accepts only a complete fixed-budget 3-surface x 3-model-tier x 2-compaction-round benchmark matrix with attributable success, cost, and latency evidence.
+Risk 1: a new gate could duplicate Company OS promotion authority -> if this happens: keep the validator pure/read-only and route accepted evidence through the existing validation/promotion contracts.
+Risk 2: unavailable provider credentials could be mistaken for passing evidence -> if this happens: require every matrix cell and verified cost provenance, and report live cells as unavailable rather than synthesizing them.
+Risk 3: concurrent shared-tree work could overlap harness files -> if this happens: add narrowly scoped new artifacts/tests, inspect every scoped diff, and stop on unsafe overlap.
+Abort if: the gate would require weakening fixed budgets, accepting incomplete/unattributed measurements, or changing live runtime policy automatically.
+
+Confirmed public seam: a versioned benchmark JSON artifact consumed by a deterministic CLI validator whose exit status and structured report are suitable for release automation; live-provider collection remains a separate evidence-producing step.
+
+- [x] RED: fixture proving incomplete/unverified/budget-drift/regressed matrices fail with reason-coded findings.
+- [x] GREEN: versioned schema and deterministic validator for complete fixed-budget matrix evidence.
+- [x] Add a complete passing fixture plus release-gate documentation and existing-promotion integration guidance.
+- [x] Run focused tests, scoped review, red-squiggle, and shared-tree checks.
+
+Status: the release gate is implemented and the canonical market-readiness command now fails closed without candidate and baseline matrix artifacts. The live benchmark remains open: no hosted provider credentials are present, the Company OS API at `127.0.0.1:3847` is not running, and only local Ollama models (`qwen2.5:7b`, `qwen2.5:1.5b`) are currently available. Those unavailable hosted/mid-tier and live-route cells are missing evidence, not skips or passes.
+
+Verification: eight public-CLI fixture tests passed; Python compilation, JSON-schema syntax, shell syntax, and scoped diff checks passed; `agent-red-squigglies` passed. The market-readiness command itself was not run because the API/Console are down and the required live matrix artifacts do not exist; its new eval step is intentionally a release refusal in that state.
+
+### ACP thin-adapter ownership slice (active 2026-08-31)
+
+PREFLIGHT
+
+Goal: prove the ACP surface only translates protocol lifecycle and cannot instantiate Company OS identity/capability, receipt/exactly-once, or workspace-checkpoint authority of its own.
+Risk 1: removing adapter-owned persistence could regress the protocol core -> if this happens: retain sans-IO `session/load` actions for a Company OS host while disabling standalone local checkpoint ownership.
+Risk 2: concurrent uncommitted ACP/resume work overlaps the boundary fix -> if this happens: preserve the generic runtime resume contracts and limit changes to the ACP CLI/stdio ownership seam.
+Risk 3: a broad Cargo test rebuild could exhaust the remaining disk -> if this happens: run package/bin-focused checks first and stop before a root-wide rebuild under resource pressure.
+Abort if: the correction would require deleting generic resume work, weakening fail-closed authority, or inventing a second Company OS service/ledger.
+
+Confirmed public seam: the `hsm_acp` process and `run_acp_stdio` adapter. The sans-IO `AcpAgent` may request a host load, but the standalone adapter must not accept a local resume-store path or advertise loading without a Company OS host implementation.
+
+- [x] RED: standalone `hsm_acp` refuses adapter-owned resume-store configuration.
+- [x] GREEN: remove file-store/checkpoint authority from the standalone ACP stdio adapter while preserving host-driven sans-IO load actions.
+- [x] Verify ACP protocol, stdio, and authority-focused tests; document the ownership boundary.
+
+Status: the audit found and removed the standalone `--resume-store-path` authority leak, made the binary advertise no load capability, required `company_os:tools` in addition to task scope before the governed MCP bridge can activate, and refuses resumable MCP sessions because the adapter cannot synthesize Company OS effect checkpoints. The sans-IO host load contract and generic runtime resume store remain intact for a future Company OS-owned embedding.
+
+Verification: the complete `hsm-agent-cli` package passed serially (37 tests across library, binaries, ACP stdio, headless streaming, and replay); the generic runtime resume contract passed 10/10; Rust formatting and scoped diff checks passed. The first sandboxed ACP stdio run failed before assertions because localhost binds were denied; the approved run then exposed one intermittent parallel load response, while the focused rerun and final serial suite passed. Both incidents are recorded in OMP papercuts. Final shared-tree doctor: 0 fatal / 7 unrelated untracked-migration warnings.
+
+## PREFLIGHT — OpenClaw 2.0 compatibility and inbound email tasks (2026-08-31)
+
+Goal: make Company OS compatible with OpenClaw v2026.8.1 through a governed vendor-CLI adapter and route unread IMAP messages into durable Company OS tasks before marking them read or reporting work as started.
+Risk 1: upstream OpenClaw changes its CLI/session contract -> if this happens: pin the documented `agent exec --message-file - --json` contract and report any live probe mismatch rather than guessing.
+Risk 2: email retries create duplicate work -> if this happens: use the existing gateway idempotency key and only mark IMAP messages read after a successful gateway response.
+Risk 3: email tasks are created but never claimable -> if this happens: carry an authenticated `ownerPersona` routing hint and verify the existing daemon claim path; do not bypass task checkout.
+Abort if: compatibility requires importing OpenClaw session state as a second ledger, bypassing Company OS admission/receipts, or storing credentials in task payloads.
+
+- [x] Add OpenClaw adapter and documented headless invocation.
+- [x] Add email-to-gateway task ingestion with read-after-accept ordering.
+- [x] Run focused compile/tests, red-squiggle, shared-tree, and scoped-diff checks.
+
+Outcome: added the `vendor_cli:openclaw` adapter manifest and aliases, invoked
+OpenClaw 2.0 through its documented `agent exec --message-file - --json`
+contract, and projected successful final text into the existing daemon task
+note. Added `hsm_inbox_ingest`, which fetches only unread IMAP messages with
+`BODY.PEEK[]`, submits authenticated `email` gateway events with optional
+`ownerPersona`, and calls `mark_read` only after a successful/idempotent
+gateway response. Rejected messages remain unread for retry. No OpenClaw
+binary is installed in this environment, so no live CLI probe was run.
+
+Verification: final `bash scripts/cargo-reliable.sh check --features
+email-imap --bin hsm_daemon --bin hsm_inbox_ingest` passed; `cargo fmt`,
+`git diff --check`, `bash scripts/agent-red-squigglies.sh`, and
+`node scripts/shared-tree-doctor.mjs --attribute` passed (0 fatal, 7
+pre-existing untracked-migration warnings). The focused library test and
+bin-level tests were attempted but did not reach assertions: rustc/sccache
+was terminated by signal 9 during the library-test link, and the later bin
+test build failed with `No space left on device` on a 100%-full filesystem
+(`target/` was 4.4G with 605 MiB available). These checks are not reported as
+green.
+
+## PREFLIGHT — Company OS desktop Pulse (2026-08-31)
+
+Goal: add a native, projection-only Pulse queue that surfaces ranked Company OS attention items and routes every action through existing governed RPCs.
+Risk 1: the desktop could become a second Company OS authority -> if this happens: keep Pulse read-only except for existing receipt-backed follow-up/task routes and reject unvalidated payloads at the viewport seam.
+Risk 2: a noisy queue could damage the calm desktop workflow -> if this happens: cap and prioritize the queue, expose only high-signal summaries, and preserve the existing chat-first shell.
+Risk 3: the native UI may overlap concurrent Company OS desktop edits -> if this happens: inspect the nested desktop worktree and limit changes to the owned viewport/UI seam.
+Abort if: implementation requires local business-state persistence, direct database access, ungoverned mutation, credential exposure, or destructive cleanup.
+
+## PREFLIGHT — Company OS desktop one-click launch readiness (2026-08-31)
+
+Goal: opening the installed Company OS app must converge on one healthy, current Company OS supervisor with API and web runtime readiness, while recoverable startup failures retry automatically and non-recoverable failures remain diagnosable.
+Risk 1: retries could create duplicate supervisors or kill unrelated local services -> if this happens: keep the existing singleton lock and repo-owned listener checks, and only clean child processes owned by this launch.
+Risk 2: a stale or incomplete packaged runtime could be mistaken for a healthy app -> if this happens: require a verified managed `hsm_console` runtime and report build/install limitations explicitly.
+Risk 3: disk pressure or restricted permissions could prevent rebuilding/installing -> if this happens: do not delete shared build artifacts without explicit authorization; finish code-level verification and record the blocked live install.
+Abort if: the fix requires weakening database role separation, bypassing Company OS health, overwriting unrelated work, or claiming the installed app was updated without a successful build/install probe.
+
+Outcome: the canonical `company-os-up.sh` startup boundary now retries failed
+`hsm_console` startup with bounded exponential backoff, cleans up only its own
+failed child, and preserves the existing sandbox fallback. The Company OS home
+surface now says it is connecting/starting and retrying rather than presenting a
+transient boot race as a permanent unavailable state. Live API health reported
+`postgres_ok=true` and the Console runtime responded after stale repo-owned
+launcher trees were removed. The installed app remains the Aug 26 binary: the
+current desktop rebuild reached Rust compilation but failed on `No space left
+on device`, so no app replacement is claimed. Existing build artifacts were
+preserved.
+## PREFLIGHT — Fix Outcome Radar 404 (2026-08-31)
+
+Goal: the live `/workspace/radar` surface must load the selected company's Outcome Radar data without a 404, with a regression check covering the browser-facing API path.
+Risk 1: the Rust route may be present in source but absent from the running binary -> if this happens: verify route registration and rebuild/restart only the Company OS runtime.
+Risk 2: the proxy may rewrite the path incorrectly -> if this happens: compare direct upstream and browser proxy URLs with redacted HTTP probes and fix only the path boundary.
+Risk 3: the route may depend on unpublished shared migrations -> if this happens: do not apply unrelated migrations; make the endpoint degrade safely or report the precise prerequisite.
+Abort if: fixing the route requires destructive database changes, exposing credentials, or modifying unrelated work.
+
+## PREFLIGHT — Evaluate `franken-evidence` for Company OS (2026-08-31)
+
+Goal: determine whether `franken-evidence` can strengthen Company OS evidence, refusal-receipt, claim-integrity, and agent-observability paths, and recommend a bounded integration experiment backed by primary sources.
+Risk 1: crate terminology may resemble Company OS concepts without matching its guarantees -> if this happens: compare concrete types, storage, trust, and verification semantics rather than names.
+Risk 2: current repository architecture may already cover the useful primitives -> if this happens: recommend selective reuse or no adoption instead of introducing a redundant subsystem.
+Risk 3: docs.rs alone may omit operational constraints -> if this happens: inspect first-party crate source and package metadata, and mark unresolved production-readiness questions explicitly.
+Abort if: a useful conclusion would require inventing undocumented guarantees or changing Company OS code before an evidence-backed design decision.
+
+- [x] Map `franken-evidence` primitives and guarantees from first-party docs/source.
+- [x] Compare those primitives with Company OS ledgers, gates, memory, traces, and claim-integrity paths.
+- [x] Produce a sourced recommendation and bounded spike with explicit go/no-go criteria.
+
+Outcome: no-go for using `franken-evidence` as a production dependency or ledger replacement today. Conditional go for a test-only shadow spike after custom-license and MSRV review. Its best contribution is compact decision telemetry and human-readable decision cards inside existing Company OS traces; Postgres receipts, provenance, replay, validation proofs, and claim-integrity gates remain authoritative. Full primary-source assessment: `docs/research/2026-08-31-franken-evidence-company-os-fit.md`.
+
+## PREFLIGHT — Extract Company OS design improvements from the complete `franken-evidence` API (2026-08-31)
+
+Goal: map every materially useful `franken-evidence` API/implementation pattern into a prioritized Company OS-native improvement, with exact integration seams and without weakening existing authority boundaries.
+Risk 1: the small API may be over-generalized into unrelated Company OS domains -> if this happens: require each proposal to name the decision producer, measured inputs, persisted envelope, and outcome feedback loop.
+Risk 2: copying implementation details could create licensing or MSRV exposure -> if this happens: separate standard decision-theory concepts from crate-specific code and keep direct adoption blocked pending review.
+Risk 3: attractive renderers may hide unverifiable inputs -> if this happens: make provenance, labels, calibration support, and raw evidence mandatory before presentation.
+Abort if: a proposed improvement cannot be grounded in both a crate primitive and an existing Company OS-owned decision/evidence seam.
+
+- [x] Inventory every public API and enforced invariant in `franken-evidence` 0.4.9.
+- [x] Map the reusable patterns to existing Company OS routing, governance, eval, trace, and UI contracts.
+- [x] Prioritize a Company OS-native roadmap with acceptance criteria and explicit non-goals.
+
+Outcome: extract the product pattern, not the crate's authority or storage implementation. P0 is a private, validated `DecisionEvidenceV1`, labeled trace-router candidate probabilities, strict import diagnostics, and progressive run-story Decision Cards. P1 adds outcome-linked probability calibration, reason-coded fallback observability, immutable decision comparisons, and durable artifact accounting. P2 introduces expected-loss routing/model choice only in shadow mode after a real versioned loss policy and outcome model exist. Full mapping: `docs/research/2026-08-31-franken-evidence-company-os-design-extraction.md`.
+
+## PREFLIGHT — Company OS desktop connector branding and connection handoff (2026-08-31)
+
+Goal: replace connector initials with recognizable provider marks and make the selected connector open the existing governed connection setup in one click.
+Risk 1: the desktop could become a credential authority -> if this happens: keep the new action projection-only and route to the existing Company Console surface without collecting or displaying secrets.
+Risk 2: a deep link could land on the wrong console/runtime -> if this happens: resolve the same console URL precedence as the existing Company OS launcher and default to the documented local web port.
+Risk 3: provider assets could be visually misleading or break the embedded icon registry -> if this happens: use deterministic provider-key mapping, a generic fallback, and run the icon parser plus native UI checks.
+Abort if: the connection flow requires new local persistence, direct database access, raw credentials in the desktop, or destructive changes.
+# PREFLIGHT — native decision evidence P0 slice (2026-08-31)
+
+Goal: implement and verify a native, validated `hsm.company_os.decision_evidence.v1` read model plus a pure `trace_router` adapter that preserves both learned candidate probabilities and explains requested-versus-effective routing without changing routing, admission, authority, or persistence behavior.
+
+Risk 1: probability-like fields are given false semantics -> if a value is not the learned two-label softmax posterior, omit the projection rather than relabeling a score or confidence.
+Risk 2: evidence construction can bypass validation -> keep fields private, expose fallible constructors/accessors, and require serialization to cross the validated type.
+Risk 3: the shared dirty tree causes unrelated regressions or overlapping edits -> add isolated files and the narrowest `trace_router` changes, inspect scoped diffs, and attribute broader failures with the shared-tree doctor.
+Abort if: implementing the slice would make evidence authoritative, alter an effective routing decision, or require a database/migration contract before the read model is stable.
+
+Confirmed test seams: `DecisionEvidenceV1::try_new` is the contract-validation seam; `trace_router::decision_evidence` is the read-only projection seam. Tests observe only those public interfaces and serialized output.
+
+- [x] Add RED contract and adapter behavior tests.
+- [x] Implement the validated evidence module and trace-router projection.
+- [x] Run focused tests, library check, red-squigglies, and shared-tree doctor.
+
+Outcome: added a private, versioned `DecisionEvidenceV1` whose fallible constructor and validated deserialization reject partial/non-finite/unnormalized probabilities, duplicate or ineligible candidates, non-recomposable linear factors, malformed digests, and inconsistent requested-versus-effective fallback. The trace router now preserves both learned labels, raw scores, probabilities, factor contributions, canonical policy/input digests, and every applicable machine fallback reason while retaining its existing public `(decision, confidence)` projection and routing truth table. The pure adapter returns no evidence for disabled-router heuristic confidence or missing learned posteriors and does not persist, authorize, or change a route. Verification: the actual contract module's isolated harness ran 9/9 tests successfully; an intermediate `cargo check --lib` passed, but the final recheck after the additive public-compatibility wrapper failed only while writing root metadata because the shared disk had 169 MiB free, so no final full-crate check pass is claimed. `agent-red-squigglies` and `git diff --check` passed; shared-tree doctor reported 0 fatal and 7 unrelated untracked-migration warnings. The root lib-test linker was attempted twice and SIGKILLed before tests executed; `cargo check --tests` also failed for lack of disk, so trace-router unit tests are added but not claimed executed. A rebuildable 1.5 GiB Company Console `.next` cache was removed to recover workspace capacity.
+
+## PREFLIGHT — persist and surface native decision evidence (2026-08-31)
+
+Goal: persist every trace-router decision with an explicit validated/not-applicable/invalid evidence status in the existing authoritative Postgres decision row and expose a bounded, read-only progressive Decision Card without creating a second ledger or changing routing behavior.
+Risk 1: an evidence projection survives when the authoritative decision insert failed -> build one envelope and mirror it only from a successfully inserted decision identity.
+Risk 2: missing trace identity is silently invented -> resolve an existing trace ID when present and otherwise serialize it as absent while retaining run/task identity.
+Risk 3: UI or read-model code becomes a new authority -> expose only immutable evidence already bound to the Postgres decision row; no action, admission, or mutation capability is added.
+Abort if: persistence requires a second ledger or broadens write authority, fabricates a durable identity, blocks routing on telemetry failure, or makes the Decision Card authoritative.
+
+Architecture evidence revised the original no-migration assumption: the Run Story endpoint prefers `company_db_read_only`, and `hsm_company_readonly` has no `SELECT` grant on `trace_router_decisions`. A forward, grant-only migration is therefore required to read the authoritative row without weakening the read-only seam or treating a derived run/trace mirror as truth. The migration adds no table, writer, or behavioral authority.
+
+Confirmed test seams: a pure decision-envelope builder owns projection/error semantics; existing `log_decision` owns the Postgres write and returns a receipt only after success; Run Story queries the authoritative decision rows in its existing single MVCC statement; Console consumes only the server-authored card projection.
+
+- [x] Add RED persistence-envelope behavior tests for available, not-applicable, and invalid evidence.
+- [x] Store the validated evidence additively in existing trace-router decision and run-trace JSON.
+- [x] Add one bounded, read-only progressive Decision Card projection/surface.
+- [x] Run focused verification and shared-tree guards.
+
+Outcome: every new trace-router decision now receives an explicit UUID and microsecond timestamp before persistence, stores one complete `hsm.company_os.trace_router_decision_projection.v1` envelope in the authoritative `trace_router_decisions` row, and reports evidence as `available`, `not_applicable`, or `invalid` without changing or blocking the route. A receipt exists only after the insert succeeds and is the only evidence copied into later worker trace context; mirror failures are warning-logged and never replace the authoritative row. Run Story reads all run-associated router decisions directly under its existing single MVCC query, exposes a 100-row bounded window and legacy/invalid states, and uses a forward `SELECT`-only grant for `hsm_company_readonly`. The Console renders compact action/probability/policy status, then progressively reveals fallback causes, leading feature contributions, and escaped JSON; it explicitly labels predictions uncalibrated and has no action or fetch capability.
+
+Verification: `bash scripts/cargo-reliable.sh check --lib` passed cleanly; `bash scripts/cargo-reliable.sh check --tests` passed, so all Rust test targets and new assertions compile. The focused `cargo test --lib trace_router::tests::persistence_payload` attempt did not execute because rustc's monolithic lib-test link failed with `No space left on device`; this was recorded in the papercut ledger and is not claimed as a test pass. Console decision-model tests passed 3/3, focused Decision Card surface/grant contracts passed 2/2, `tsc --noEmit` passed, and the production Console build passed. `agent-red-squigglies`, `git diff --check`, and shared-tree doctor passed; the doctor reported 0 fatal and 8 untracked-migration warnings, including this new unapplied/untracked grant migration and 7 unrelated existing migrations.
+
+## PREFLIGHT — decision calibration and expected-loss shadow governance (2026-08-31)
+
+Goal: add a read-only, outcome-linked trace-router calibration report and immutable comparison surface, then add a versioned expected-loss projection that remains shadow-only and refuses to rank when acceptable-outcome probabilities or unit-bearing loss inputs are unsupported.
+Risk 1: selector softmax is mislabeled as success probability -> if this happens: calibrate only the explicitly named route-label event and keep acceptable-outcome probability unavailable until a separately validated outcome model exists.
+Risk 2: censored, unsettled, or sparse evidence creates a false calibrated claim -> if this happens: exclude it from scores, report it explicitly, and require minimum support plus a chronological held-out cohort before status can become calibrated.
+Risk 3: expected loss bypasses constitutional gates or silently combines incompatible units -> if this happens: keep the projection read-only/shadow-only, require admissible candidates and a versioned unit policy, and return reason-coded unavailability instead of a ranking.
+Abort if: the slice changes live routing, promotion, admission, safety/authority/budget gates, mutates historical decisions, or treats score/class probability as acceptable-outcome probability.
+
+Confirmed architecture inputs: `trace_router_decisions` contains immutable versioned labeled distributions; `agent_runs` and `llm_gateway_events` provide later terminal outcome, latency, and spend; existing Flywheel calibration already establishes censoring, chronological holdout, minimum-support, and advisory-only conventions.
+
+- [x] Define and RED-test the route-label calibration and immutable comparison contracts.
+- [x] Add a bounded tenant/policy/risk/window calibration read model with Brier score, ECE, fallback, outcome, latency, and cost metrics.
+- [x] Add a read-only Console dashboard for calibration cohorts and immutable policy/decision comparisons.
+- [x] Add and RED-test a versioned expected-loss shadow projection that refuses unsupported probability/unit inputs.
+- [x] Verify focused contracts, Rust checks, Console build, red-squigglies, and shared-tree safety.
+
+Architecture outcome: calibration targets `hsm.company_os.trace_router.route_complexity_event.v1` and scores only `P(substantive_rlm_event)`; it never presents router probabilities as success probabilities. Cohorts bind exact policy digest, risk and gate slices, window, scorer/binning/split versions, decision-ID digest, and artifact digest. Chronological evaluation stays descriptive unless immutable policy evidence proves the training cutoff predates the evaluation slice. The expected-loss module is pure, shadow-only, authority-free, and currently returns `acceptable_outcome_probability_missing`. Decision UPDATE is forbidden by `20260831020000__trace_router_decision_semantic_immutability.sql`, while DELETE remains available to governed retention and company-cascade paths.
+
+Verification outcome: `cargo check --lib`, Console `tsc --noEmit`, the production Console build, 3/3 focused calibration surface tests, the focused Decision Card contract, `agent-red-squigglies`, and diff checks passed. Shared-tree doctor reported 0 fatal and 9 untracked-migration warnings (this new migration plus eight existing warnings). Rust lib-test execution and `cargo check --tests` did not complete: the monolithic root lib-test rustc was killed by SIGKILL during link/metadata generation under host resource pressure, and those failures were recorded in the papercut ledger. The library implementation compiles; the migration-backed SQLx test code was neither compiled nor executed in this session.
+
+## PREFLIGHT — Evidence-grounded `/explain` skill (2026-08-31)
+
+Goal: add a discoverable `explain` skill that produces durable, evidence-grounded teaching artifacts in concept, diff, idea, and work-recap modes.
+Risk 1: the skill could duplicate or conflict with `visual-explainer` -> keep rendering in the existing visual skill and make `explain` own intake, grounding, learning, and artifact lifecycle.
+Risk 2: upstream assumptions may not fit HSM-II -> adapt paths, browser behavior, and delegation rules to repo-local policy rather than importing the plugin wholesale.
+Risk 3: the prompt could be attractive but route poorly -> validate metadata and run focused routing and artifact-invariant checks.
+Abort if: the shared tree contains overlapping edits to `skills/explain` or this task-trail entry.
+
+- [x] Inspect local skill conventions and the upstream `ce-explain` contract.
+- [x] Implement the repo-local `explain` skill with focused references and attribution.
+- [x] Validate skill metadata, routing, artifact invariants, drift, and shared-tree safety.
+
+Outcome: added `skills/explain` as an implicitly discoverable teaching skill with concept, diff, idea, and recap routing; evidence-first grounding; opt-in active recall; offline HTML/markdown contracts; a deterministic artifact validator; routing eval fixtures; and upstream MIT attribution. Verification passed: Codex `quick_validate`, routing JSON parse, Python compilation, focused validator behavior checks, `agent-red-squigglies`, and shared-tree doctor (0 fatal; 7 unrelated untracked-migration warnings). `skills-ref` is not installed, so its optional validation was not run.
+
+## PREFLIGHT — security audit remediation packet (2026-08-31)
+
+Goal: eliminate the reported remotely exploitable SQL and browser injection paths, make advertised integration/runtime behavior truthful, bound governed SQL execution at the database boundary, and add focused regression evidence for each code-level fix.
+Risk 1: shared-tree edits already overlap security-sensitive Company OS files -> if this happens: preserve existing work, scope diffs by file/hunk, and stop before overwriting an unresolved overlap.
+Risk 2: a lexical SQL patch creates a false security guarantee -> if this happens: use a dialect-aware parser or fail closed and retain read-only credentials/transactions as independent controls.
+Risk 3: broad frontend CSP or runtime rejection breaks intentional legacy flows -> if this happens: remove the dangerous capability first, then verify the live route and document any intentionally deferred compatibility work.
+Abort if: remediation requires destructive database changes, credential rotation, deployment-state mutation, or an unresolved overlapping edit whose ownership cannot be preserved.
+
+- [x] Remove or gate the unauthenticated legacy raw SQL route and enforce fail-closed binding.
+- [x] Bound schema-catalog SQL at the database boundary with safe outer wrapping, bounded streaming, and focused tests.
+- [x] Remove script-context/HTML injection paths and harden static-browser policy/dependencies.
+- [x] Make GraphQL source support truthful and preserve GraphJin partial-response errors.
+- [x] Replace or truthfully bound the misleading SQL parser analysis.
+- [x] Harden privileged-schema defaults, review classification, and low-risk HTML/CSS issues where safely testable.
+- [ ] Pin production image digests and implement executable cloud provisioning after release/deployment design approval.
+- [x] Run focused checks, drift guard, and shared-tree attribution; report verification failures and deferred infrastructure decisions explicitly.
+
+Outcome: the unauthenticated HTTP command surface now refuses legacy `/query` and `/q`, RooDB validates one conservative MySQL SELECT before acquiring a connection, and bind fallback never escalates loopback to a wildcard. Governed schema SQL is normalized as one statement, wrapped with an outer `LIMIT + 1`, and streamed only to that bound while retaining the read-only transaction and timeout. GraphQL tool sources are rejected as unsupported and discovery no longer labels GraphQL as OpenAPI; GraphJin preserves bounded partial-response errors. Browser work removed the reported data-interpolated handlers and chat HTML sink, added verified SHA-384 SRI, a restricted CSP, and an apostrophe-safe escape fallback. PUBLIC schema CREATE is revoked during bootstrap and validated at connection time. Review classification now recognizes CMake, Terraform/HCL, Kubernetes/Helm/Kustomize, and GraphQL paths; the isolated SQL analyzer is explicitly non-AST and its concrete column/JOIN/WHERE errors were corrected. Focus, transition, and doctype issues were also fixed.
+
+Verification evidence: GraphJin unit tests passed 3/3; integration-discovery behavior tests passed 9/9; Console TypeScript check passed; frontend inline scripts parsed and focused injection assertions passed; all four CDN SRI hashes were independently recomputed and matched; the PUBLIC-schema focused test, shell syntax, scoped rustfmt, `git diff --check`, agent red-squigglies, and shared-tree doctor passed (0 fatal, 8 unrelated untracked-migration warnings). The full distribution test passed the new assertion but failed later in a pre-existing `hsm_admin` backup-role mock. Rust unit tests did not execute: root test linking failed with `rustc-LLVM ERROR: No space left on device`; a fallback `cargo check --lib` was stopped with exit 130 after eight minutes behind another task's active shared Cargo lock. No Rust test/check pass is claimed. Mutable image defaults and executable AWS provisioning remain explicit release/infrastructure follow-up work; CSP still retains `unsafe-inline` for legacy static handlers/styles.
+
+## PREFLIGHT — review Claude work outside merged history (2026-08-31)
+
+Goal: identify all Claude-authored work still outside the merged history and report actionable defects with exact evidence, without changing or staging the reviewed work.
+Risk 1: shared-tree changes from other agents get misattributed -> inventory authorship signals and separate uncertain ownership.
+Risk 2: unmerged work spans branches or worktrees beyond the current checkout -> inspect refs, worktrees, and dirty state before defining the review set.
+Risk 3: generated or dependency artifacts swamp the signal -> classify them separately and review source/config behavior first.
+Abort if: ownership cannot be distinguished enough to avoid reviewing another active session's work as Claude's.
+
+- [x] Inventory dirty files, staged files, worktrees, branches, and Claude authorship evidence.
+- [x] Pin the review set and recover the originating specs/task notes.
+- [x] Review standards and spec compliance across the complete pinned set.
+- [x] Verify every reported finding with a focused check or direct execution path where practical.
+
+## PREFLIGHT — Claude work remediation (2026-08-31)
+
+Goal: fix and verify the confirmed security, correctness, and release blockers in the reviewed Claude work without staging, committing, pushing, or merging any source changes.
+Risk 1: active shared-tree work overlaps a target file -> if this happens: inspect the scoped diff before and after every patch, preserve unrelated hunks, and stop on ambiguous ownership.
+Risk 2: a local patch hides a cross-boundary design flaw -> if this happens: require the Sol architecture decision first and test the public HTTP/runtime seam rather than an internal helper alone.
+Risk 3: a focused test passes while tenant isolation or governance remains broken -> if this happens: add missing/foreign/valid principal triads and verify refusal receipts/transaction rollback where applicable.
+Abort if: a fix requires destructive database changes, deployment mutation, credential rotation, or staging/committing work without explicit user authorization.
+
+- [ ] Confirm each reported blocker with a red test or direct execution evidence.
+- [ ] Remediate company-scoped read authorization and atomic Outcome Radar decisions.
+- [ ] Remediate mailbox mutation, operator bootstrap, resume leases, eval evidence, calibration evidence, WebAuthn, validator admission, and ACP refusal receipts.
+- [ ] Repair or accurately classify the two failing integration suites.
+- [ ] Run focused and broad verification plus red-squigglies/shared-tree attribution.
+## PREFLIGHT — Gestion Velora managed-property portfolio provisioning (2026-08-31)
+
+Goal: provision governed Company OS workspaces for the signed unit 1401 rental-management mandate and the pre-mandate 2180–2186 rue des Seigneurs Ouest property, while preserving SDC Enticy as its existing tenant and leaving Gestion Velora as the portfolio operator.
+Risk 1: an address or mandate is matched to the wrong client -> if this happens: use only the signed 1401 contract and the St-Hyacinthe draft as authoritative sources, keep the unrelated Habitation Drapeau proposal out of scope, and stop on any duplicate or contradictory tenant.
+Risk 2: the St-Hyacinthe draft is mistaken for an active contract -> if this happens: mark the workspace pre-mandate/onboarding, create only verification tasks, and block operational activation until legal identity, board authority, signed contract, and start date are confirmed.
+Risk 3: one-time tenant credentials or personal information leak into logs or tasks -> if this happens: keep credentials in mode-0600 bindings, do not print them, and persist only the minimum business facts needed for operations.
+Abort if: provisioning would apply unpublished migrations, overwrite another session's work, bypass tenant authority, duplicate an existing company, or treat an unsigned draft as authority to operate.
+Rollback: archive newly created empty workspaces through the governed API if provisioning fails before business records are seeded; after seeding, preserve receipts and require explicit operator review rather than deleting evidence.
+
+- [x] Confirm the existing Gestion Velora and SDC Enticy tenants and absence of unit 1401 / St-Hyacinthe duplicates.
+- [x] Create and securely bind the two new tenants without changing the active Gestion Velora selection.
+- [x] Seed property-management profiles, mandate registers, projects, and evidence-based initial tasks.
+- [x] Verify tenant isolation, governance receipts, and provisioning counts.
+
+Outcome: provisioned `Unité 1401 Enticy — Gestion locative` as an active, signed rental-management tenant and `SDC St-Hyacinthe — 2180–2186 des Seigneurs Ouest (pré-mandat)` as a non-operational onboarding tenant. Each has a private mode-0600 owner binding, one project, one goal, one project-scoped mandate register, and a receipted task ledger. Unit 1401 has five open startup tasks with dates grounded in the signed contract; the external resident notice is human-gated. St-Hyacinthe has six open tasks, all human-gated, with the contract, transition, financial, and launch tasks dependency-blocked where appropriate; its profile explicitly records `operational_authority=false` and the unconfirmed legal/governance fields. Gestion Velora now has a `Portefeuille immobilier géré` project, portfolio goal, broadcast register, property-management profile referencing the three managed tenants, and two internal coordination tasks. SDC Enticy remained a separate existing tenant with its 13 open AGM/operations tasks and one active project.
+
+Verification: authenticated Company OS health returned Postgres and control-liveness green; governance receipts account for both owner credentials, three profile updates, three projects, three goals, three memories, thirteen task creations, and seven human-queue transitions. Project-scoped memory queries returned exactly one mandate register in each new tenant. The PC's active-company pointer remained Gestion Velora, both new binding files are mode 0600, and the latest applied migration remained `20260829020000`, proving startup did not apply the unpublished migration chain. The configured read-only database role could not read `company_memory_entries`; that grant gap was logged as a papercut and the final content/count audit used authenticated per-tenant HTTP reads instead.
+## 2026-08-31 — Retire legacy HSM-II Studio
+
+PREFLIGHT
+
+Goal: Retire the public HSM-II Studio path, preserve only uniquely useful diagnostics behind an explicit internal/debug surface if any exist, and make Company Console the sole canonical UI in launchers, documentation, and contracts.
+Risk 1: A live operator flow still depends on Studio -> if found, preserve its unique capability behind an internal/debug-only seam before removing the public route.
+Risk 2: The shared dirty tree contains unrelated Studio edits -> if overlap is found, isolate this change and do not overwrite or revert others' work.
+Risk 3: Removing files obscures the security-hardening evidence -> if needed, retain a minimal retirement page and contract tests that prohibit product capabilities from returning.
+Abort if: retirement would require deleting or rewriting an operator-critical capability with no Company Console replacement.
+
+Plan:
+
+- [x] Inventory Studio-only capabilities and all launch/documentation references.
+- [x] Retire or redirect the public Studio route; keep only justified debug diagnostics.
+- [x] Update canonical-path documentation, launchers, and security/retirement contracts.
+- [x] Run focused web contracts, Console checks, Rust check, diff checks, red-squigglies, and shared-tree doctor; report any blocked checks truthfully.
+
+Outcome: retired the simulation-era Studio application and removed its JavaScript/vendor bundle. `web_interface/viz/index.html` is now a scriptless, form-free retirement notice with a deny-by-default CSP and links to Company Console replacements. The legacy visualization launcher no longer starts RooDB, the monolith, or `hypergraphd`; it opens Company Console's graph only when the canonical UI is reachable. Legacy simulator and `hypergraphd` JSON/WebSocket APIs remain default-off diagnostics, not a supported UI. Active-reference scanning finds no remaining Studio launch/operator advertisement.
+
+Verification: Studio retirement/security contracts passed 5/5; Company Console product-surface contracts passed 35/35; launcher shell syntax, `cargo fmt --all -- --check`, scoped `git diff --check`, and red-squigglies passed. Shared-tree doctor reported 0 fatal issues and 9 unrelated untracked-migration warnings. The locked legacy-binary Rust check did not pass: after resolving sandbox networking and the target's declared features, compilation stopped with `No space left on device`; no Rust source error appeared before ENOSPC, but compilation remains unverified. The final ENOSPC papercut append initially failed for the same disk condition. Only exact incomplete Cargo build directories from this attempt were removed (rebuildable, not recoverable except by rebuilding); no shared source or complete cache was deleted.
+
+## PREFLIGHT — Comet upstream delta audit (2026-08-31)
+
+Goal: identify changes added to `zeronsh/comet` after the Company OS fork pin and produce a preservation-safe adoption assessment that does not erase Company OS integrations or concurrent desktop edits.
+Risk 1: upstream history has moved or been rewritten -> if this happens: pin the fetched commit SHA and compare by merge-base, not dates or release labels alone.
+Risk 2: a naive merge would overwrite fork-specific governance and integrations -> if this happens: classify deltas by file/hunk overlap and recommend selective ports or a conflict-reviewed merge only.
+Risk 3: concurrent dirty edits in `external/company-os-desktop` get misattributed -> if this happens: keep the audit read-only, inventory dirty paths separately, and do not reset, checkout, merge, rebase, or stash.
+Abort if: fetching upstream requires changing credentials/remotes, or the comparison cannot distinguish the fork pin from unrelated local work.
+
+- [x] Fetch and pin current upstream history.
+- [x] Compare upstream commits and changed paths since the documented fork pin.
+- [x] Map upstream deltas against Company OS fork commits and dirty integration paths.
+- [x] Report missed changes, conflicts, and the safest adoption sequence with evidence.
+
+Outcome: fetched `zeronsh/comet` through `b3fa518` (`main`, 2026-08-25; latest release `v0.2.29`) and compared it with the documented Company OS pin `b53a68e` (`v0.2.1` era). The upstream delta is 378 commits including merges, 259 non-merge patches with no patch-equivalent fork commit, and 260 paths. A read-only merge-tree simulation found 32 conflicts; 67 paths overlap committed fork work and five upstream paths overlap current uncommitted desktop work. The most important missing work is the delivery/sync correctness and bounded-transport train, plus native OpenCode and modern native harness/model-catalog behavior. A blind merge is unsafe because the conflicts cross the governed broker, protocol, RPC, picker, shell, transcript, package identity, and current GPUiX/Outcome Radar/connector work. The preservation-safe adoption matrix and ordered integration sequence are recorded in `docs/research/2026-08-31-comet-upstream-delta-audit.md`.
+
+Verification: upstream fetch succeeded; merge base, tag/head SHAs, release notes, prioritized PR metadata, commit counts, diff/path overlap, fork-only additions, and dirty overlap were inspected. `git diff --check` passed for the audit trail changes. Shared-tree doctor reported 0 fatal and nine unrelated untracked-migration warnings. No source merge, checkout, rebase, reset, stash, commit, push, build, or test was performed; this was a read-only adoption audit.
+## 2026-08-31 — Authoritative Company Console company selection
+
+PREFLIGHT
+
+Goal: Make Company Console company selection update the authoritative workspace scope, persist across navigation and reload, and drive subsequent tenant-scoped API requests to the selected company.
+Risk 1: The selector changes only client state while server cookies or URLs remain stale -> if found, establish one server-backed selection contract and assert both UI and request scope.
+Risk 2: Existing multi-session work overlaps Console state files -> preserve unrelated edits, inspect scoped diffs before patches, and stop on conflicting modifications.
+Risk 3: Live tenant data or credentials leak into tests -> use redacted IDs or fixtures and assert only company identity/scope, never business content or secrets.
+Abort if: fixing selection would require mutating tenant data, weakening authentication, or changing the active company outside the operator's explicit UI action.
+
+Confirmed public seams: visible company selector; server-backed active-company session across navigation/reload; tenant-scoped API responses after selection.
+
+Plan:
+
+- [x] Build a deterministic browser/HTTP reproduction for false company selection.
+- [x] Rank and test competing causes across client context, session persistence, and API scoping.
+- [x] Add a failing regression contract, implement the smallest authoritative fix, and make it green.
+- [x] Re-run the original live loop plus focused Console, security, formatting, drift, and shared-tree checks.
+
+Outcome: the database-wide company catalog no longer produces a silent false switch. A company with an existing verified principal binding switches immediately; an unbound company leaves the current tenant authoritative and opens a visible activation row for its principal token. The Console changes company state only after `/api/governance-session` verifies and persists the exact company binding, then invalidates tenant query caches. Live proof switched Gestion Velora Inc. to News Brief Demo (Radar changed from one tenant proposal to zero), survived reload, and switched back (the original proposal returned). An unbound Acme choice kept Velora active and exposed the activation flow instead of silently reverting.
+
+Verification: `active-company-binding.test.mjs` + `active-company-interface.test.mjs` passed 7/7; security/runtime boundary contracts passed 33/33; focused oxlint passed; TypeScript passed with `--noEmit --incremental false`; `git diff --check` passed; `agent-red-squigglies.sh` passed; shared-tree doctor reported 0 fatal and nine unrelated untracked-migration warnings. The production Next.js build did not complete: it failed with `ENOSPC` while writing `.next/cache` and `.next/static`; the first TypeScript invocation and papercut logger also hit the same full-disk condition. No disk cleanup or migration was performed.
+
+## 2026-08-31 — Non-technical Company Console directory audit
+
+PREFLIGHT
+
+Goal: Verify all 40 pages listed in the Company Console Operate directory and produce a route-level, evidence-backed UI/UX audit for non-technical company operators.
+Risk 1: A page technically renders but is unusable because jargon, empty states, or missing next actions hide the intended job -> if found, score task comprehension and recovery separately from route health.
+Risk 2: Exercising destructive or externally connected controls mutates company state -> inspect and test safe/read-only interactions only; stop before submit, delete, deploy, notify, or credential actions.
+Risk 3: The nearly full disk prevents screenshot/report evidence -> keep the report text-first, capture only issue-critical visuals, and report ENOSPC rather than deleting caches or user data.
+Abort if: verification requires credentials not already active, destructive tenant mutations, external messages, migration changes, or disk cleanup without explicit approval.
+
+Public audit seams: every directory route returns a usable page; selected-company identity remains authoritative; page heading/purpose/primary action are understandable without internal vocabulary; loading/empty/error states teach recovery; keyboard/semantic structure and narrow-layout behavior remain operable.
+
+Plan:
+
+- [x] Inventory the 40 directory routes and define a consistent non-technical operator rubric.
+- [ ] Exercise every route in the live Console and collect route, heading, action, tenant, error, and jargon evidence.
+- [ ] Visually inspect representative and anomalous pages on desktop and narrow layouts.
+- [ ] Inspect code only for verified systemic findings and map them to owning components.
+- [ ] Write the scored audit report and record verified coverage, exclusions, and blockers.
+
+Current blocker: the first ten route shells were reached while the Company OS API on port 3847 was down and are intentionally discarded. The stack was restarted successfully with migrations disabled and the API is healthy again, but the controlled browser rejected subsequent localhost reload/navigation under its URL security policy and explicitly forbade alternate browser or raw-command workarounds. Live route verification resumes after the user manually refreshes the existing Console tab.
+
+## 2026-08-31 — Human company membership and device authorization
+
+PREFLIGHT
+
+Goal: Replace ordinary principal-token handling with one person/device sign-in, membership-filtered company selection, invitations/access requests, owner approval, and securely persisted device-bound company authorization.
+Risk 1: Hiding tokens accidentally weakens company-bound authority -> preserve upstream principal validation and issue/store credentials only behind verified membership or owner approval.
+Risk 2: A new membership model conflicts with existing identity, WebAuthn, delegation, or invitation primitives -> map and reuse existing seams before adding schema or routes; stop on contradictory invariants.
+Risk 3: The shared tree contains unpublished migrations and concurrent Console edits -> inspect migration versions and scoped diffs, avoid applying migrations, and stop if a new migration cannot be isolated safely.
+Abort if: the design requires exposing bearer credentials, auto-approving unknown identities, applying unpublished migrations to the live database, or changing another session's overlapping work.
+
+Confirmed public seams: sign in once as a person/device; list only member companies; directly select an authorized company; request access or accept an invitation for unknown companies; owner approval creates durable device authorization; ordinary UI contains no principal-token field or terminology.
+
+Plan:
+
+- [x] Map current identity, membership, invitation, device, company-selection, and governance seams.
+- [x] Obtain Sol architecture review and choose the smallest deep-module interface.
+- [x] Add a failing public-seam regression for membership-filtered switching.
+- [x] Implement vertical slices for direct switching, invitation/access request, and approval-backed device authorization.
+- [ ] Verify focused contracts, live UX, security boundaries, build, and shared-tree health without applying migrations.
+
+Outcome: ordinary Company Console company switching now starts from device-signed membership projections, selects an authorized company by ID only, and obtains a 15-minute internal company credential through the server broker. The browser never receives that credential. Sign-in establishes the device identity once; macOS stores its Ed25519 private key in Keychain, with a mode-0600 non-production fallback. Unknown-company UX offers `Request access` and `Accept invitation`; owners/admins see pending requests and approve the exact person/device from the same panel. Invitation acceptance and owner approval create durable company membership plus device authorization, and legacy owner sessions are adopted behind the scenes for migration without keeping token entry in ordinary UI. AgentChat, Beads mutations, integration import, memory deletion, workspace-file deletion, and the generic Company OS proxy now resolve the selected human company through the same server broker. Direct browser access to device registration and credential-exchange/adoption endpoints is refused.
+
+Verification evidence: the human-company interface contract passed 7/7; the Beads governance contract passed 12/12; focused oxlint passed; the Console TypeScript compiler passed; scoped rustfmt, `git diff --check`, agent red-squigglies, and shared-tree doctor passed (0 fatal, 10 untracked-migration warnings). The repository-wide `cargo fmt --check` is not green because concurrent unrelated edits in `http_tasks.rs` and `outcome_radar.rs` are unformatted. All 392 migrations applied in order to an isolated PostgreSQL 16 cluster, and a lifecycle probe returned one valid authentication before device revocation and zero after revocation. The disposable cluster was stopped and deleted; the shared database was not touched. The Console dev server compiled and returned HTTP 200 for `/workspace/dashboard` and `/operator-login`. Visible browser verification did not run because the in-app browser's localhost URL policy rejected reload and prohibited workaround. The final Rust check did not run: it remained blocked on the shared Cargo build lock and was stopped after a bounded wait (exit 130). An earlier check reached the crate and stopped only on an unrelated `http_tasks.rs` missing `compute_goal_ancestry` import. No full Rust-check pass or live migrated end-to-end flow is claimed; production activation still requires reviewed migration deployment and service restart.
+
+## PREFLIGHT — Comet v0.2.29 preservation-safe implementation (2026-08-31)
+
+Goal: integrate upstream Comet through `b3fa518` on a dedicated Company OS branch, preserve the complete current desktop/GPUiX/connector state, add governed OpenCode and modern native-driver/catalog behavior, and port selected transcript/diff UX without adopting cosmetic raw-GPUI or iOS scope.
+Risk 1: the 32 merge conflicts disconnect Company OS authority or fork-only registrations -> if this happens: resolve from primary fork/upstream sources, preserve both intents, and require broker/delegation/refusal tests before accepting the merge.
+Risk 2: concurrent dirty desktop work changes during integration -> if this happens: seed the branch from a synthetic snapshot without touching the shared index/worktree, record the snapshot SHA, and keep later shared-tree changes outside the merge until explicit reconciliation.
+Risk 3: the host has only about 1.6 GiB free and verification exhausts disk -> if this happens: run lightweight checks first, reuse a scoped target when safe, log ENOSPC faithfully, and request permission before deleting any material cache.
+Abort if: preserving the current desktop state requires resetting/stashing the shared checkout, a resolution would weaken Company OS authority or expose credentials, or a destructive cleanup is required without approval.
+Rollback: the integration is isolated in `.codex-worktrees/company-os-desktop-comet-v029` on `codex/comet-v0.2.29-integration`; delete only that disposable worktree/branch if explicitly requested, leaving the shared `company-os` checkout untouched.
+
+- [x] Create and verify the preservation snapshot and isolated integration worktree (`ceef646`, `.codex-worktrees/company-os-desktop-comet-v029`).
+- [x] Merge upstream `b3fa518` and resolve all conflicts while retaining Company OS identity and authority.
+- [x] Govern OpenCode/native drivers, catalog compatibility, and subagent delegation/refusal behavior.
+- [x] Port selected transcript/diff UX into GPUiX; defer raw-GPUI cosmetics and iOS.
+- [x] Run focused/broad verification, finish the merge commit, and record exact evidence or failures.
+
+Outcome: merge commit `4144c182a3780d9612ea6f38a667a677a7e6a239` integrates Comet v0.2.29 through `b3fa518` on top of preservation snapshot `ceef646`. Company OS remains authoritative for identity, scopes, tools, approvals, delegation, receipts, memory, and outcomes. Claude, Codex, Pi, OMP, and OpenRouter use governed broker lanes; Cursor, OpenCode, Grok, and Hermes fail closed in governed mode and remain available only through explicit `COMPANY_OS_DESKTOP_RUNTIME=direct`. The model picker now caches/ranks flattened catalogs and virtualizes catalogs over 100 rows. GPUiX Runs consumes the real chat/session/transcript/diff RPC streams with reasoning, grouped tool activity, expandable before/after diffs, and partial/stale/binary/unknown-record handling. Cosmetic raw-GPUI themes, theme ADRs/docs, iOS, landing, and redirect apps were excluded.
+
+Verification evidence: a full `cargo check --workspace` passed before the last focused sync-warning cleanup and removal of the unused upstream theme package; afterward `cargo check -p zeron-ui` passed, harness runtime-policy tests passed 8/8, engine registry tests passed 12/12, sync library tests passed 30/30, registry mock-server tests passed 11/11, queued-attachment and relay-delivery tests passed 1/1 each, workspace-sync tests passed 7/7 with one live-edge case ignored, and the RPC origin-header rejection test passed. GPUiX typechecking and build passed and its tests passed 10/10. Edge `npm ci`, typechecking, and Wrangler dry-run build passed; edge unit tests passed 36/36 and workerd tests passed 11/11. `git diff --check`, staged diff checks, unresolved-path scan, conflict-marker scan, deferred-scope scan, and theme-reference scan passed. The root agent red-squigglies guard passed, and shared-tree doctor reported 0 fatal findings plus 10 unrelated untracked-migration warnings. Live-edge Rust tests were not run because `ZERON_EDGE_WS` was not configured. The final repository-wide `cargo fmt --all -- --check` was blocked by an unrelated concurrent formatting change in the parent checkout's `src/company_os/http_tasks.rs`; an earlier run passed before that external change. A second full workspace check was not attempted with only 1.8 GiB free after an earlier ENOSPC incident; no broader final pass is claimed.
+
+## PREFLIGHT — rebuild and open Comet-integrated Company OS desktop (2026-09-01)
+
+Goal: produce a launchable macOS app from merge commit `4144c182a3780d9612ea6f38a667a677a7e6a239`, open that exact build, and verify its running process.
+Risk 1: low disk space causes a partial or corrupted build -> if this happens: stop, report ENOSPC, and do not replace an existing app with incomplete output.
+Risk 2: the packaging script targets a different checkout or overwrites a user installation -> if this happens: resolve paths first and keep replacement recoverable or launch directly from the isolated build output.
+Risk 3: an existing desktop process makes the opened version ambiguous -> if this happens: identify the executable path and process before claiming the new build is running.
+Abort if: completion requires deleting material caches without approval, resetting/stashing shared work, or terminating a process not proven to be the Company OS desktop app.
+
+Outcome: with approval, removed the inactive 6.4 GiB shared Cargo target after confirming no Cargo/rustc process was using it. Release compilation for `company-os-desktop` 0.2.29 completed in 5m17s. Packaging exposed a missing-font-license merge seam; restored the upstream Geist OFL and bundled-font notice in commit `a17e1a8`, then the escalated macOS packaging path produced a valid ad-hoc-signed app bundle, 23 MiB updater tarball, and 27 MiB DMG. The built executable SHA-256 is `2fcebae667518ddb626164f906ca04d21a734f3f5ca3c5e21273080c97f2f9e1`. The two old installed-app processes were re-verified, stopped with SIGTERM, and confirmed exited. The new bundle was opened directly from `target/package/Company OS.app` and verified running as PID 75186; the installed app bundle was not overwritten.
+
+Launch observation: the UI started roughly 10 seconds before the resident launcher restored `hsm_console` on port 3847, so the connector catalog's initial request surfaced a raw `error sending request` banner. This was a transient startup race, not lost connector state: `/api/health` returned 200 once the API was live, the exact catalog route reached the server (401 without a desktop credential, as expected), and process elapsed times showed launcher recovery beginning about 7 seconds after the UI and `hsm_console` becoming live about 10 seconds after the UI. No retry/startup behavior was changed because the follow-up request was diagnostic.
+
+## PREFLIGHT — correct Company OS connector identity assets (2026-09-01)
+
+Goal: replace incorrect or generic connector marks in the native connector catalog with accurate, consistently rendered identity assets and verify the rebuilt connector list visually and functionally.
+Risk 1: catalog metadata may supply unsafe or unavailable remote logo URLs -> if this happens: keep rendering local/allowlisted and fail to a deliberate neutral connector glyph rather than arbitrary network content.
+Risk 2: official brand assets may carry licensing or trademark constraints -> if this happens: use redistributable upstream assets with notices or deterministic first-party marks only, and record provenance.
+Risk 3: changing icon plumbing could distort size, contrast, or light/dark behavior across every connector -> if this happens: add focused mapping/render tests and compare the complete connector row at its actual 58px asset container.
+Abort if: the correction requires scraping unlicensed assets, weakening connector catalog trust boundaries, or overwriting concurrent shared-tree work.
+## 2026-08-31 — Filesystem-research alignment for governed CoW workspaces
+
+PREFLIGHT: goal=retain the native-CoW -> verified-copy fallback -> recorded-backend policy while replacing macOS whole-directory clonefile with a contained per-entry clone path, making staging/publication atomic, adding ENOSPC safeguards, and adding representative workload evidence. risks=(1) shared-tree overlap or unrelated dirty failures -> inventory first, isolate edits, and attribute failures with shared-tree-doctor; (2) changing clone semantics for symlinks, metadata, or hard links -> reuse the broker's validated traversal and extend focused adversarial tests before wiring publication; (3) capacity/benchmark policy accidentally becomes a portability blocker -> keep thresholds explicit and backend-observable, with deterministic focused fixtures. abort=the safe macOS path requires weakening broker containment, capability checks, or reconciliation authority.
+
+- [x] Preserve Linux validated traversal plus per-file `FICLONE` and the recorded backend slugs.
+- [x] Replace the live macOS whole-directory syscall with per-file `fclonefileat` under the shared validated traversal.
+- [x] Add native exclusive publication and exchange adapters for macOS and Linux.
+- [x] Add pre-materialization/pre-publication free-space admission and document its heuristic limits.
+- [x] Add adversarial backend, capacity, atomic rename, hard-link isolation, fallback, and validation tests.
+- [x] Add a deterministic governed-clone benchmark and operator policy documentation.
+- [ ] Complete test-only compilation and runtime benchmark after the shared Cargo lock and disk pressure clear.
+
+Verification so far: scoped rustfmt and whitespace/diff checks passed; the final benchmark shape still needs its post-edit Cargo check. An earlier benchmark shape passed `bash scripts/cargo-reliable.sh check --bin hsm_workspace_clone_bench` with 16 unrelated `validator_runner` dead-code warnings. The focused libtest build reached the test warning/link stage but rustc was killed by SIGKILL while another Cargo job shared the target, so no test ran. Subsequent check attempts were stopped while queued because concurrent builds repeatedly reduced free disk to 116 MiB and caused a scoped rustfmt ENOSPC; immediate integrity checks showed the files remained intact. Shared-tree doctor reported 0 fatal and 10 unrelated untracked-migration warnings. Red-squigglies emitted one inaccurate nearby-test warning even though `workspace_clone/tests.rs` contains the focused additions.
+
+## 2026-08-31 — Company OS design.md feasibility research
+
+PREFLIGHT
+
+Goal: Determine whether Vercel's agent-facing `design.md` pattern should be adapted for Company OS and propose a concrete, governed architecture grounded in the current repository.
+Risk 1: Copying a web-page style guide misses Company OS's broader operational identity -> if this happens: separate durable company identity from channel-specific rendering contracts.
+Risk 2: A static file becomes stale or contradicts runtime authority -> if this happens: make Company OS the source of truth and treat generated context packs as versioned projections with provenance and freshness checks.
+Risk 3: The recommendation duplicates existing memory, policy, skills, or workspace primitives -> if this happens: map existing seams first and propose only the missing layer.
+Abort if: the recommendation would make prose or generated artifacts override the Company OS ledger, authorization, policy, or refusal controls.
+
+Plan:
+
+- [x] Research Vercel's first-party article and linked implementation sources.
+- [x] Map the pattern to Company OS's current world model, memory, workspace, policy, and agent-context seams.
+- [x] Produce a concise architecture, MVP path, risks, and verification criteria.
+
+Outcome: Company OS is a strong fit for the pattern when the portable artifact is a governed, digest-pinned projection rather than a second source of truth. The smallest credible shape is a promoted company artifact-design skill for judgment, a versioned CSS/token/asset foundation for mechanics, a task capability reference for explicit retrieval, and a fixed-scenario quality pack with deterministic checks plus blind human review. Public publication must be explicit and redacted; operational context, secrets, authority, and policy remain private and ledger-owned. The cited analysis is in `docs/research/vercel-design-md-company-os.md`.
+
+## 2026-09-01 — Governed Company Expression Pack vertical slice
+
+PREFLIGHT
+
+Goal: Implement an end-to-end Company OS Expression Pack interface that returns a digest-pinned Markdown judgment artifact plus bounded foundation/assets metadata, can be explicitly bound to tasks, and is governed through existing company-skill and eval contracts.
+Risk 1: A new expression store duplicates `company_skills`, memory, or Company Passport -> if this happens: keep canonical content in promoted `company_skills` and make the new module a deterministic read projection only.
+Risk 2: Public or agent-facing output leaks operational context, secrets, or unapproved assets -> if this happens: default to authenticated private reads, allow only explicit publication metadata, and fail closed on non-promoted or incomplete contracts.
+Risk 3: Concurrent shared-tree work or unpublished migrations makes a schema change unsafe -> if this happens: prefer a migration-free vertical slice, isolate file ownership, and attribute unrelated failures with shared-tree doctor.
+Abort if: implementation requires weakening Company OS mutation admission, allowing Markdown to grant authority, applying an unpublished migration to the shared database, or overwriting another session's overlapping edits.
+
+Public seams: one expression snapshot interface with schema/version/content digest; explicit task capability binding; bounded foundation/assets references; exact run/context provenance; inert candidate changes until reviewed promotion.
+
+Plan:
+
+- [x] Compare alternative deep-module interfaces and map the live skill/task/context seams.
+- [x] Add failing interface and route contracts for governed expression projection and task binding.
+- [x] Implement the minimal migration-free vertical slice and seed/template artifacts.
+- [x] Run focused tests plus formatting, drift, red-squigglies, and shared-tree checks; record limitations truthfully.
+
+Outcome (verification limited by disk): implemented a migration-free, read-only
+Expression Pack projector over promoted `company_skills`, with authenticated
+company and task JSON/Markdown routes, explicit single-pack task binding,
+centralized lifecycle/trust/content/eval/publication validation, versioned
+rights-checked resource references, and a projection digest bound to company,
+skill identity, contract hash, exact body hash, specification, and selected
+surface. The task Markdown route now uses its own Markdown handler. The portable
+seed includes Agent Skills `name`/`description` fields and private-by-default
+foundation metadata. The Node contract passed 2/2; the Rust library check
+passed with 17 unrelated existing dead-code warnings; standalone rustfmt,
+scoped diff checks, CSS SHA-256 verification, and agent red-squigglies passed;
+shared-tree doctor reported 0 fatal findings and 10 unrelated untracked-migration
+warnings. The focused Rust unit-test command compiled through unrelated warnings
+but was stopped at the link stage (exit 130) when free disk fell to 527 MiB, so
+no Rust unit-test pass is claimed.
+
+## PREFLIGHT — reviewed Claude/shared WIP release remediation continuation (2026-09-01)
+
+Goal: close the confirmed Company OS security, governance, and evidence blockers through their public seams until the reviewed working tree is release-ready, without staging, committing, pushing, merging, or applying migrations.
+Risk 1: concurrent shared-tree edits overlap a target file -> if this happens: re-read the exact scoped diff before each patch, preserve unrelated hunks, and stop on ambiguous ownership.
+Risk 2: a narrow green test masks a cross-boundary authority defect -> if this happens: require a red public-seam test and verify both refusal behavior and durable evidence at the owning boundary.
+Risk 3: one remediation expands into a parallel runtime or ledger -> if this happens: route it through the existing ToolRegistry, Company OS ledger, and tenant-authority seams instead of adding a compatibility shortcut.
+Abort if: a required fix needs destructive database action, secret material, deployment mutation, or overwriting another session's work.
+
+Public seams in order: generic Company OS proxy; ACP stdio host; governed daemon/tool dispatch; registered validator operation; evidence/eval acceptance; human invitation verification; desktop local/relay RPC admission.
+
+- [x] Fail closed when a selected human company does not match the proxied request company.
+- [ ] Emit durable reason-coded ACP refusal receipts without changing JSON-RPC behavior.
+- [ ] Remove or govern direct daemon process execution.
+- [ ] Wire validator execution through the canonical governed tool runtime.
+- [ ] Bind evidence/eval claims to authoritative producer receipts.
+- [ ] Complete verified-email invitation enrollment and authenticated/restricted desktop RPC.
+- [ ] Run focused and broad verification plus shared-tree attribution.
+
+Progress (2026-09-01): the generic Company OS proxy now treats a selected human company as authoritative and returns 403 before upstream dispatch when request scope differs or cannot be resolved; legacy recovery is reachable only without a human-company selection. The behavioral route regression proved the former bug returned 200 and forwarded upstream before the patch. Focused regression passed and the complete Console security suite is now 34/34. ACP now emits typed refusal facts from its sans-I/O state machine, awaits an injected best-effort host recorder without changing JSON-RPC behavior, preserves silent unauthorized cancellation, types missing-checkpoint and lease-loss refusals, and includes a Company OS PostgreSQL governance-event adapter. ACP unit tests passed 10/10, stdio integration passed 7/7 with loopback permission, and root `cargo check --lib` passed with 17 warnings (16 are the pre-existing unwired validator surface plus one unrelated dead helper). The PostgreSQL adapter's SQLx test compiled into the monolithic root libtest attempt but did not execute because rustc was killed by SIGKILL during the shared resource-constrained test build; that database assertion and production embedding confirmation remain open.
+
+## 2026-09-01 — Adopt dotagents test-writing rules
+
+PREFLIGHT
+
+Goal: Add the user-provided test-writing guidance to the canonical repository rules in an actionable form with source provenance.
+Risk 1: Copying the source verbatim bloats the agent prompt -> if this happens: preserve every operative principle in a concise local adaptation and link the original.
+Risk 2: New guidance conflicts with existing verification or refusal-receipt requirements -> if this happens: scope it to test construction without weakening required coverage or evidence assertions.
+Risk 3: Shared-tree edits are overwritten -> if this happens: patch only a new standalone section and verify the scoped diff preserves existing work.
+Abort if: the source requires weakening behavioral coverage, truthful verification, or mandatory refusal-event assertions.
+
+- [x] Read the upstream `writing-tests.md` source.
+- [x] Compare it with existing repository testing guidance.
+- [x] Add the adapted rules and source link to root `AGENTS.md`.
+- [x] Verify the Markdown diff, red-squigglies, and shared-tree state.
+
+Outcome: Added the full operative guidance as a concise `Test-Writing Rules`
+section in root `AGENTS.md`, with the upstream source linked. `git diff --check`
+and `bash scripts/agent-red-squigglies.sh` passed. Shared-tree doctor exited 0
+with 0 fatal findings and 10 unrelated pre-existing untracked-migration warnings.
+No build or test suite was run because this change only updates agent Markdown.
+
+## 2026-09-01 — AgentChat enqueue/obtain primitives
+
+PREFLIGHT
+
+Goal: Add explicit AgentChat input enqueue and response-obtain operations while
+preserving the durable task/run/event ledgers and legacy immediate responses.
+Risk 1: queued inputs bypass authorization or receipts -> reuse the existing
+AgentChat admission and emit a durable queue receipt in the enqueue transaction.
+Risk 2: concurrent obtains split one thread or strand claimed input -> serialize
+claims per thread with an expiring durable lease and bounded batches.
+Risk 3: shared-tree edits overlap active runtime work -> preserve unrelated
+changes, inspect only the scoped diff, and report shared-tree warnings.
+Abort if: the implementation requires replacing task/event authority, bypassing
+model/run governance, or applying a migration to the shared database.
+
+- [x] Add durable typed AgentChat inputs and per-thread response claims.
+- [x] Preserve legacy immediate AgentChat behavior and add explicit operations.
+- [x] Run focused tests and final repository drift/health checks.
+
+Outcome: added a migration-backed AgentChat input projection with typed
+enqueue-only and obtain-response operations. Enqueue requires idempotency,
+redacts content, records an agent_chat_input_queued governance event, and never
+constructs a model runtime. Obtain claims up to 64 inputs per thread behind an
+expiring serialized lease, releases claims on model failure, restores expired
+claims to pending, and projects inputs into the legacy transcript only after
+successful response settlement. `operation=respond` remains a compatibility
+spelling for legacy immediate messages. Added runtime/read-only/reconciler/admin
+database grants and the interface contract at
+docs/company-os/AGENTCHAT_TWO_PRIMITIVES.md.
+
+Verification: `bash scripts/cargo-reliable.sh check --lib` passed with 19
+existing warnings after the final code changes; the existing AgentChat runtime
+boundary contract passed 5/5. Scoped rustfmt, diff checks,
+agent-red-squigglies, and shared-tree fatal checks passed. Focused Rust test
+execution was interrupted during the repository's long final-link phase with
+exit 130 after affected crates compiled; no Rust test execution pass is
+claimed. The shared-tree doctor reported 0 fatal findings and 11 warnings, all
+untracked-migration warnings. A read-only migration-ledger check confirmed that
+all earlier warned versions were already applied and only 20260901010000 was
+pending. With explicit authorization for that exact version, the guarded
+`hsm_company_os_migrate` binary applied it successfully; post-apply verification
+found the ledger entry, both queue tables, and the required
+`hsm_company_runtime` grants.
+
+## PREFLIGHT — durable operator focus nudge (2026-09-01)
+
+Goal: Give Company OS a structured, durable operator focus control for coding tasks that reuses the existing nudge ledger and worker drain, with bounded focus/constraints/done-when fields and no new authority.
+Risk 1: the new route could become an unaudited command channel -> if this happens: require the existing verified mutation admission and principal-token revalidation, and persist both send and delivery receipts through `send_nudge`.
+Risk 2: structured guidance could leak secrets or grow unbounded -> if this happens: enforce tight byte/count limits and pass the complete rendered brief through the existing redaction path before storage.
+Risk 3: shared-tree work could overlap the runtime surface -> if this happens: patch only the focused route/module/docs/test hunks, inspect scoped diffs, and use shared-tree attribution before reporting.
+Abort if: implementation requires a new migration, bypasses ToolRegistry/Company OS authority, injects operator text directly into a worker without the nudge ledger, or overwrites unrelated active edits.
+
+- [x] Add the additive structured live-steer payload and Console focus field.
+- [x] Preserve existing admission, worker delivery, redaction, and receipt behavior.
+- [x] Run scoped verification and record shared-tree/environment limitations.
+
+Outcome: added optional `focus`, `constraints`, and `done_when` fields to the
+authenticated live-run steer payload. The server validates bounded fields and
+renders one operator brief into the existing steer queue; the existing
+principal-token admission and redacted `run_steer_delivered` receipt remain the
+only authority/evidence path. The live attach Console now exposes the optional
+focus field and sends it through that route. No migration or new authority was
+introduced. The linked GitHub README could not be fetched because DNS is
+unavailable in this environment, so the implementation is grounded in the
+repository's existing steer/nudge design and the requested steering focus.
+Verification: isolated `cargo check --lib` passed with 19 unrelated dead-code
+warnings; `rustfmt --check`, scoped `git diff --check`, and red-squigglies
+passed; shared-tree doctor reported 0 fatal and 11 pre-existing untracked-
+migration warnings. The focused Rust test compiled the root crate but its final
+link was interrupted after free disk fell to 167 MiB, so no Rust test-runtime
+pass is claimed. Console typecheck remains blocked by the pre-existing
+`app/lib/device-key-store.ts:217` Buffer/ArrayBufferView error. Console lint
+remains non-green on pre-existing anti-slop findings, with no new findings from
+the request-object fix.
+
+## PREFLIGHT — canonical governed execution architecture (2026-09-01)
+
+Goal: establish and incrementally adopt one versioned execution envelope and
+owned task lifecycle seam across Company OS entry points, with durable recovery,
+capability propagation, event identity, and evidence-backed verification.
+Risk 1: broad refactoring collides with concurrent shared-tree runtime work ->
+if this happens: inventory dirty ownership first and choose an additive,
+non-overlapping contract slice before changing callers.
+Risk 2: a new envelope duplicates an existing canonical contract -> if this
+happens: deepen or consolidate the existing module and migrate adapters rather
+than layer a second authority.
+Risk 3: lifecycle or capability changes weaken handler-owned admission -> if
+this happens: keep authority derivation and mutation ownership at the existing
+governed choke point and add denial receipts plus behavioral tests.
+Abort if: the next slice would bypass Company OS authority, require applying an
+unpublished migration to the shared database, or overwrite concurrent edits
+whose ownership cannot be separated.
+
+- [ ] Inventory existing execution-envelope, lifecycle, lease/fencing,
+  capability, event, context-manifest, and trace contracts.
+- [ ] Compare alternative deep interfaces and obtain Sol architecture review.
+- [ ] Select and implement the smallest canonical slice that moves all future
+  entry-point adoption toward one seam.
+- [ ] Run focused behavioral verification, scoped diff review, red-squigglies,
+  and shared-tree attribution.
+
+## PREFLIGHT — governed desktop AgentChat queue/obtain adapter (2026-09-01)
+
+Goal: expose Company OS' independent AgentChat enqueue and obtain operations
+through the authenticated Zeron desktop engine without making the local CRDT
+the business authority or changing direct/development harness behavior.
+Risk 1: a desktop chat id may not be a Company OS thread UUID -> if this
+happens, require an explicit server-returned thread id and reject ambiguous
+calls rather than guessing a mapping.
+Risk 2: the current ACP transcript path is streaming while AgentChat obtain is
+unary -> if this happens, keep the new interface additive and do not pretend
+the existing ACP run has been converted.
+Risk 3: shared-tree edits may overlap active runtime work -> if this happens,
+patch only the Company OS surface/RPC/docs seams and preserve unrelated edits.
+Abort if: integration requires replacing the task/event ledger, exposing
+credentials to the UI, or silently routing direct mode through Company OS.
+
+- [x] Add typed authenticated enqueue/obtain desktop RPC methods.
+- [x] Add focused transport validation and document the desktop contract.
+- [x] Run scoped formatting/checks, red-squigglies, and shared-tree attribution.
+
+Outcome: added `EnqueueCompanyChat` and `ObtainCompanyChat` to the nested Zeron
+desktop engine's authenticated Company OS surface and mirrored the typed
+params/results in the GPUiX RPC protocol. Enqueue validates typed input kinds,
+bounded content, idempotency, and Company OS UUIDs; it returns only the server
+thread/input identity and idempotency result. Obtain validates the server
+thread UUID and returns only the sanitized reply/count, never the host model
+binding. The durable Company OS queue/thread ledger remains authoritative; the
+local Zeron chat id is not guessed as a remote thread id. The pre-existing
+unstable `if let` match guard in the same desktop projection module was
+converted to equivalent stable control flow because it blocked compilation.
+The existing ACP streaming path remains unchanged.
+
+Verification: isolated `cargo check -p zeron-engine` passed; focused
+`cargo test -p zeron-engine company_surfaces --lib` passed 17/17; scoped
+desktop rustfmt passed; GPUiX `bun run typecheck` passed; GPUiX RPC tests
+passed 8/8. The first shared-target Cargo attempt was blocked by another
+session's build lock, and the sandboxed isolated attempt was blocked by
+sccache permissions; the escalated isolated run passed. Full desktop tests and
+live authenticated enqueue/obtain were not run. `agent-red-squigglies.sh`
+passed, scoped diff/rustfmt checks passed, and shared-tree doctor reported 0
+fatal findings with 11 existing untracked-migration warnings.
+## PREFLIGHT — MailOps obligations monthly verification pack (2026-09-01)
+
+Goal: complete the SDC Enticy obligations product with evidence-linked monthly and annual board packs, broader automatic extraction, and an evidence-backed production rollout path.
+Risk 1: MailOps source tables may not contain enough accounting detail -> report unresolved exceptions and source coverage instead of asserting a false reconciliation.
+Risk 2: generated packs may expose sensitive local paths or mailbox content -> emit controlled evidence references without credentials or raw message bodies.
+Risk 3: the external MailOps checkout contains broad unrelated edits -> patch only the pack, extraction, surface, documentation, and focused-test seams and inspect every scoped diff.
+Abort if: live deployment would mutate production data or trigger communication/payment/approval without separate explicit confirmation.
+
+- [ ] Inventory source schemas and existing document/PDF facilities.
+- [ ] Implement monthly verification model, source-linked PDF generation, and annual AGA roll-up.
+- [ ] Expand obligation extraction from cases, contracts, insurance/document facts, and board decisions.
+- [ ] Add CLI/MCP/dashboard or API surfaces, schedules, docs, and focused behavioral tests.
+- [ ] Run focused/full verification; prepare and validate the production import/deploy/smoke procedure without executing live mutations absent confirmation.
+## PREFLIGHT — cross-surface company-capability discovery guardrail (2026-09-01)
+
+Goal: prevent false “unsupported” conclusions by checking Company OS and the
+named company’s local/domain-specific capability surfaces before answering.
+Risk 1: a capability exists outside the Company OS catalog -> if this happens:
+inspect the repo-local CLI, MCP server/resources, skill, dashboard/API, and
+scheduler/deployment documentation using exact capability terms.
+Risk 2: a catalog or runtime surface is unavailable -> if this happens: report
+the unavailable surface precisely and continue with every safe local/read-only
+surface rather than treating the gap as proof of absence.
+Risk 3: two surfaces expose similarly named commands -> if this happens:
+identify the canonical company and explicitly distinguish Company OS tools from
+the domain-specific connector before reporting support or lack of support.
+Abort if: answering would require claiming a live deployment or external action
+without in-session evidence.
+
+- [x] Record the cross-surface discovery rule in the lessons ledger.
+- [x] Apply the rule to the Gestion Velora funding-radar correction.
+
+Outcome: the prior answer was corrected. The funding radar is a separate
+company-mailops-sales/local MailOps capability, not a Company OS catalog verb.
+
+## PREFLIGHT — run Gestion Velora funding radar (2026-09-01)
+
+Goal: use the deployed/local funding-radar command or MCP surface to return
+current funding, event, and public-offering possibilities for Gestion Velora,
+with live results distinguished from analysis.
+Risk 1: the local MailOps checkout or connector is unavailable -> if this
+happens: inspect every safe local surface and report the exact unavailable
+boundary instead of substituting an unsupported catalog result.
+Risk 2: scan or review commands mutate production state -> if this happens:
+use the read-only ask/sources/latest-resource path first and do not approve,
+send, or alter alerts without explicit authorization.
+Risk 3: opportunities are stale, mismatched, or regulatory-sensitive -> if
+this happens: preserve source/deadline/status evidence, label uncertainty, and
+separate grants/loans/contracts/equity from a public offering.
+Abort if: execution requires credentials, destructive changes, or an external
+capital-markets action.
+
+## PREFLIGHT — funding-radar dead-link correction (2026-09-02)
+
+Goal: prevent a public opportunity whose source page returns 404 from being presented as actionable.
+Risk 1: a source can retain a withdrawn notice in its open-data feed -> verify the live notice URL and preserve the source inconsistency as evidence.
+Risk 2: link checks can mistake a transient network failure for a dead notice -> only retire confirmed 404/410 links and report other failures as unverified.
+Risk 3: cleanup can alter an operator's decision state -> do not infer a bid decision; change only data-quality handling and keep review state intact.
+Abort if: no live replacement can be verified or a correction would submit, dismiss, or apply for anything.
+
+Outcome: confirmed the SCHL CanadaBuys URL returned HTTP 404; added and tested a
+404/410 quarantine for official CanadaBuys notice links, including fallback URLs;
+the live scan quarantined six dead notices and installed-runtime `funding-ask`
+excluded SCHL without changing review state. Full deploy was not run because it
+would overwrite and reload unrelated services; only the tested funding module
+was published and hash-verified in the installed runtime.
+
+## PREFLIGHT (2026-09-01) — Company OS navigation/capability-gap review
+
+- Goal: Identify concrete additions that measurably improve Company OS navigation, action selection, and verification.
+- Risk 1: Recommend something already implemented -> if found, reframe it as surfacing or integration work.
+- Risk 2: Produce a feature wishlist without operational leverage -> tie every suggestion to a failure mode, signal, and next action.
+- Risk 3: Over-index on the pasted inventory -> cross-check against canonical Company OS docs and current repository.
+- Abort if: The pasted material is unreadable or lacks enough context to identify what it represents.
+
+Outcome: The pasted MailOps surface is capability-rich but flat. Highest-leverage recommendation is a machine-readable intent-to-capability navigation contract that exposes schemas, effects, readiness, prerequisites, entity bindings, evidence, and exact next actions; bridge accepted plans and results into canonical Company OS tasks, capability refs, Radar, and receipts rather than creating another dashboard or ledger. Secondary priorities are cross-domain entity resolution, a unified operator brief, consistent preview/explain/verify semantics, connector freshness, and a governed property-operations capability pack.
+
+### Implementation preflight (2026-09-01)
+
+- Goal: A tenant-scoped agent can discover capabilities, resolve business entities, preview/approve/execute/verify governed actions, see freshness and capability gaps, and receive property-operation proposals through Outcome Radar.
+- Risk 1: Existing shared-tree work overlaps these seams -> if overlap appears, isolate changes to new modules and narrow integration points.
+- Risk 2: Seven features expand into disconnected APIs -> enforce one shared schema, entity binding, governance envelope, and receipt contract.
+- Risk 3: Database changes collide with untracked migrations -> inspect the migration tail and shared-tree attribution before choosing any version.
+- Abort if: Implementation would bypass canonical tasks, tenant admission, approval authority, or receipt/evidence paths.
+
+- [ ] Design the shared navigation, capability, entity, lifecycle, freshness, gap, and property-operation contracts.
+- [ ] Add focused public-boundary tests before implementation.
+- [ ] Implement canonical API/tool projections and Radar integration.
+- [ ] Verify focused tests, Console contracts if touched, drift guard, and shared-tree health.
+## PREFLIGHT — Gestion Velora funding source coverage audit (2026-09-02)
+
+Goal: determine whether the configured funding, event, and public-tender sources are broad and healthy enough for Gestion Velora, and identify concrete blind spots without claiming exhaustive coverage.
+Risk 1: source count may be mistaken for completeness -> compare coverage by jurisdiction, opportunity type, and discovery method.
+Risk 2: configured sources may be stale or manual-only -> inspect live freshness/error state and label those limitations explicitly.
+Risk 3: “public offering” may mean tenders or securities -> assess public procurement separately from equity/public-markets coverage.
+Abort if: evidence requires credentials, applications, registrations, payments, or an unsupported claim of exhaustive coverage.
+
+Outcome: live audit found 28 configured sources: 13 item-producing automatic sources, 10 reference-only sources, and 5 change-only watch pages (2 failing). Procurement coverage is strong but not exhaustive; grant, equity, and tax-credit capture is currently zero, financing records come only from PME MTL, and events come only from PME MTL and Investissement Québec. Recommended expansion targets are federal/DEC ingestion, automated finance/tax-credit programs, industry events, energy/workforce incentives, and additional procurement networks.
+## PREFLIGHT — Gestion Velora funding radar coverage expansion (2026-09-02)
+
+Goal: implement, test, document, scan, and safely publish the six requested source families so the radar produces structured opportunities where public access permits and visible manual/watch coverage elsewhere.
+Risk 1: portals may require login, JavaScript, or prohibit scraping -> use official feeds/pages first and fall back to explicit watch/reference sources with honest coverage state.
+Risk 2: broad source ingestion may flood Velora with irrelevant opportunities -> preserve profile scoring, source-specific filters, deduplication, and focused regression fixtures.
+Risk 3: the MailOps checkout contains extensive unrelated edits -> touch only funding source/parser/test/docs/skill surfaces and deploy only scoped funding artifacts after verification.
+Abort if: a source requires credential capture, bypassing access controls, paid registration, form submission, or broad production overwrite.
+
+- [ ] Research official source URLs, formats, access restrictions, and relevant program/event/procurement paths.
+- [ ] Extend the source catalog and parsers/watch/reference handling with structured metadata and deduplication.
+- [ ] Add fixtures and behavior-focused tests for every new automatic source family and restricted-source fallback.
+- [ ] Update funding radar documentation and skill guidance with coverage and manual-access boundaries.
+- [ ] Run focused/full verification, scan the new live sources, and publish only the scoped funding changes.

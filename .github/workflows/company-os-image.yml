@@ -36,6 +36,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Resolve reproducible build metadata
+        id: build_metadata
+        shell: bash
+        run: echo "source_date_epoch=$(git show -s --format=%ct \"$GITHUB_SHA\")" >> "$GITHUB_OUTPUT"
+
       - name: Prepare platform pair
         run: echo "PLATFORM_PAIR=${{ matrix.platform }}" | tr '/' '-' >> "$GITHUB_ENV"
 
@@ -56,6 +61,12 @@ jobs:
           platforms: ${{ matrix.platform }}
           cache-from: type=gha,scope=${{ env.PLATFORM_PAIR }}
           cache-to: type=gha,mode=max,scope=${{ env.PLATFORM_PAIR }}
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.build_metadata.outputs.source_date_epoch }}
+            VCS_REF=${{ github.sha }}
+            VERSION=${{ github.ref_name }}
+          sbom: true
+          provenance: mode=max
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest
@@ -76,9 +87,12 @@ jobs:
     needs: [build]
     runs-on: ubuntu-latest
     permissions:
+      attestations: write
       contents: read
+      id-token: write
       packages: write
     outputs:
+      image_digest: ${{ steps.manifest_digest.outputs.digest }}
       image_version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -113,6 +127,25 @@ jobs:
             $(jq -cr '.tags | map("-t " + .) | join(" ")' <<<"$DOCKER_METADATA_OUTPUT_JSON") \
             $(printf '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
 
+      - name: Resolve immutable manifest digest
+        id: manifest_digest
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
+        run: |
+          digest="$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')"
+          case "$digest" in
+            sha256:????????????????????????????????????????????????????????????????) ;;
+            *) echo "invalid manifest digest: $digest" >&2; exit 1 ;;
+          esac
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Attest promoted multi-architecture image
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.manifest_digest.outputs.digest }}
+          push-to-registry: true
+
       - name: Make package anonymously pullable
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -138,7 +171,7 @@ jobs:
           exit 1
 
       - name: Inspect
-        run: docker buildx imagetools inspect ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
+        run: docker buildx imagetools inspect ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.manifest_digest.outputs.digest }}
 
   smoke:
     # The install path is only "working" if a fresh machine can run it, so this
@@ -162,7 +195,7 @@ jobs:
 
       - name: Install from the published image
         env:
-          COMPANY_OS_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.manifest.outputs.image_version }}
+          COMPANY_OS_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.manifest.outputs.image_digest }}
         run: bash install.sh --dir "$RUNNER_TEMP/hsm-ii" --no-open
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

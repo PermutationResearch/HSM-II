@@ -16,6 +16,8 @@ import test from "node:test";
 const root = resolve(import.meta.dirname, "..");
 const install = join(root, "install.sh");
 const backup = join(root, "scripts/company_os_backup.sh");
+const roleBootstrap = join(root, "infrastructure/docker/postgres-init/10-company-os-roles.sh");
+const databaseBootstrap = join(root, "crates/company-os-core/src/database.rs");
 const requiredCredentials = [
   "COMPANY_OS_SUPERUSER_PASSWORD",
   "COMPANY_OS_MIGRATION_PASSWORD",
@@ -27,8 +29,19 @@ const requiredCredentials = [
   "COMPANY_OS_API_TOKEN",
 ];
 
+const fixtureImage =
+  "ghcr.io/permutationresearch/company-os@sha256:" + "a".repeat(64);
+
 function runInstall(dir) {
-  return spawnSync("bash", [install, "--dir", dir, "--no-start", "--no-open"], {
+  return spawnSync("bash", [
+    install,
+    "--dir",
+    dir,
+    "--image",
+    fixtureImage,
+    "--no-start",
+    "--no-open",
+  ], {
     cwd: root,
     encoding: "utf8",
   });
@@ -71,6 +84,14 @@ test("installer rejects symlink and incomplete credential reuse", () => {
   assert.match(incomplete.stderr, /missing non-empty COMPANY_OS_SUPERUSER_PASSWORD/);
 });
 
+test("role bootstrap revokes and runtime validates public schema CREATE", () => {
+  const roles = readFileSync(roleBootstrap, "utf8");
+  const database = readFileSync(databaseBootstrap, "utf8");
+  assert.match(roles, /REVOKE CREATE ON SCHEMA public FROM PUBLIC;/);
+  assert.match(database, /grant_row\.grantee=0/);
+  assert.match(database, /PUBLIC must not have CREATE on schema public/);
+});
+
 test("backup uses private atomic files and rejects existing or symlink targets", () => {
   const dir = mkdtempSync(join(tmpdir(), "hsm-backup-hardening-"));
   const bin = join(dir, "bin");
@@ -82,10 +103,10 @@ test("backup uses private atomic files and rejects existing or symlink targets",
       "#!/usr/bin/env bash",
       'args="$*"',
       'if [[ "$args" == *"pg_auth_members"* ]]; then',
-      '  printf "%s\\n" "hsm_review_ledger_owner|hsm_company_migration_owner|f|t|t" "hsm_vcs_broker|hsm_company_migration_owner|t|t|t" "hsm_vcs_broker|hsm_vcs_broker_login|f|f|t" "hsm_vcs_ledger_client|hsm_company_migration_owner|t|t|t" "hsm_vcs_ledger_owner|hsm_company_migration_owner|t|t|t"',
-      'elif [[ "$args" == *"role=hsm_vcs_broker_login"* ]]; then printf "t|f|f|f|f|f|f|4\\n"',
-      'elif [[ "$args" == *"role=hsm_vcs_ledger_owner"* || "$args" == *"role=hsm_vcs_ledger_client"* || "$args" == *"role=hsm_vcs_broker"* || "$args" == *"role=hsm_review_ledger_owner"* ]]; then printf "f|f|f|f|f|f|f|-1\\n"',
-      'else printf "f|t|f|f|f|f|%s|-1\\n" "$([[ "$args" == *"role=hsm_admin"* ]] && echo t || echo f)"',
+      '  printf "%s\\n" "hsm_review_ledger_owner|hsm_company_migration_owner|t|t|t" "hsm_vcs_broker|hsm_company_migration_owner|t|t|t" "hsm_vcs_broker|hsm_vcs_broker_login|f|f|t" "hsm_vcs_ledger_client|hsm_company_migration_owner|t|t|t" "hsm_vcs_ledger_owner|hsm_company_migration_owner|t|t|t"',
+      "elif [[ \"$args\" == *\"rolname='hsm_vcs_broker_login'\"* ]]; then printf \"t|f|f|f|f|f|f|4\\\\n\"",
+      "elif [[ \"$args\" == *\"rolname='hsm_vcs_ledger_owner'\"* || \"$args\" == *\"rolname='hsm_vcs_ledger_client'\"* || \"$args\" == *\"rolname='hsm_vcs_broker'\"* || \"$args\" == *\"rolname='hsm_review_ledger_owner'\"* ]]; then printf \"f|f|f|f|f|f|f|-1\\\\n\"",
+      "else printf \"f|t|f|f|f|f|%s|-1\\\\n\" \"$([[ \"$args\" == *\"rolname='hsm_admin'\"* ]] && echo t || echo f)\"",
       "fi",
       "",
     ].join("\n"),

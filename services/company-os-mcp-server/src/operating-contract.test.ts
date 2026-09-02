@@ -54,6 +54,10 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
     assert.ok(qualityPackTool, "read-only harness quality pack must be advertised");
     assert.match(qualityPackTool.description ?? "", /never promotes/);
     assert.deepEqual(qualityPackTool.inputSchema.required ?? [], []);
+    const executeTaskTool = tools.tools.find((tool) => tool.name === "company_os_execute_task");
+    assert.ok(executeTaskTool, "canonical governed task execution must be advertised");
+    assert.match(executeTaskTool.description ?? "", /caller-stable idempotency key is required/);
+    assert.deepEqual(executeTaskTool.inputSchema.required, ["task_id", "idempotency_key"]);
     const qualityPackResult = await client.callTool({
       name: "company_os_quality_pack",
       arguments: { section: "evals" },

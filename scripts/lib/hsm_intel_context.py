@@ -57,6 +57,47 @@ def _format_block(title: str, text: str, max_chars: int = 6000) -> str:
     return f"## {title}\n\n{t}\n"
 
 
+def _graphql_error_summary(errors: Any) -> list[str]:
+    """Keep bounded, display-safe GraphQL partial-response diagnostics."""
+    if not isinstance(errors, list):
+        return []
+    summaries: list[str] = []
+    for error in errors[:10]:
+        if not isinstance(error, dict):
+            continue
+        raw_message = error.get("message")
+        message = " ".join(raw_message.split())[:300] if isinstance(raw_message, str) else "GraphQL error"
+        extensions = error.get("extensions")
+        code = extensions.get("code") if isinstance(extensions, dict) else None
+        prefix = f"[{str(code)[:80]}] " if isinstance(code, (str, int)) else ""
+        summaries.append(f"- {prefix}{message}")
+    return summaries
+
+
+def _format_graphql_response(response: Any) -> str:
+    """Render an honest, bounded GraphQL complete/partial/failed result."""
+    if not isinstance(response, dict):
+        return ""
+    data = response.get("data")
+    errors = _graphql_error_summary(response.get("errors"))
+    if isinstance(data, dict):
+        sections = [f"Status: {'partial' if errors else 'complete'}"]
+        if errors:
+            sections.append(
+                "PARTIAL RESPONSE — GraphQL reported errors; do not treat this context "
+                "as complete:\n" + "\n".join(errors)
+            )
+        sections.append(json.dumps(data, ensure_ascii=False, indent=2)[:5500])
+        return "\n\n".join(sections)
+    if errors:
+        return (
+            "Status: failed\n\n"
+            "FAILED RESPONSE — GraphQL returned no usable data:\n"
+            + "\n".join(errors)
+        )
+    return ""
+
+
 def _snapshot_path() -> Optional[Path]:
     raw = os.environ.get("HSM_CODEGRAPH_SNAPSHOT_PATH", "").strip()
     if not raw:
@@ -229,10 +270,11 @@ def fetch_graphjin_context(company_id: str, query: str, root: Optional[str] = No
                 payload,
                 timeout=float(os.environ.get("HSM_GRAPHJIN_HTTP_TIMEOUT_SEC", "20")),
             )
-            if resp and isinstance(resp.get("data"), dict):
+            rendered = _format_graphql_response(resp)
+            if rendered:
                 return _format_block(
                     "Data + code graph (graphjin GraphQL)",
-                    json.dumps(resp["data"], ensure_ascii=False, indent=2)[:5500],
+                    rendered,
                 )
 
     cli = os.environ.get("HSM_GRAPHJIN_CLI", "graphjin").strip()

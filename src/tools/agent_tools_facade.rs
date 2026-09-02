@@ -18,7 +18,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use hsm_agent_tools::{Tool as AgentTool, ToolContext, ToolDefinition, ToolExecution, ToolInput};
 
-use crate::tools::Tool as RegistryTool;
+use crate::tools::{Tool as RegistryTool, ToolCall, ToolDescriptor, ToolRegistry};
 
 /// One existing registry tool, exposed through the crate trait.
 pub struct RegistryToolFacade {
@@ -64,13 +64,131 @@ impl AgentTool for RegistryToolFacade {
     }
 }
 
+/// One model-visible descriptor backed by the complete legacy registry
+/// execution boundary.
+///
+/// Unlike [`RegistryToolFacade`], this adapter never calls an individual
+/// legacy tool directly. Every call enters [`ToolRegistry::execute`], retaining
+/// its policy, principal, approval, checkpoint, retry, spill, and telemetry
+/// behavior while the provider loop uses the typed `hsm-agent-tools` surface.
+pub struct RegistryBackedToolFacade {
+    registry: Arc<tokio::sync::Mutex<ToolRegistry>>,
+    descriptor: ToolDescriptor,
+    company_gateway: Option<crate::company_os::model_gateway::ActiveLlmGateway>,
+}
+
+impl RegistryBackedToolFacade {
+    /// Resolve and snapshot one model-visible descriptor from the governed
+    /// registry. Execution still resolves the tool by name inside the registry,
+    /// so removing or denying a tool after construction fails closed.
+    pub async fn from_registry(
+        registry: Arc<tokio::sync::Mutex<ToolRegistry>>,
+        name: &str,
+    ) -> Result<Self, String> {
+        let descriptor = {
+            let registry = registry.lock().await;
+            registry
+                .get(name)
+                .ok_or_else(|| format!("registry tool `{name}` is not model-visible"))?
+                .descriptor()
+        };
+        Ok(Self {
+            registry,
+            descriptor,
+            company_gateway: None,
+        })
+    }
+
+    /// Re-enter the immutable Company gateway around registry execution.
+    /// Agent drivers run on a spawned Tokio task, so the route's task-local
+    /// scope does not otherwise reach tool-budget and Company attribution
+    /// checks inside [`ToolRegistry::execute`].
+    #[must_use]
+    pub fn with_company_gateway(
+        mut self,
+        gateway: crate::company_os::model_gateway::ActiveLlmGateway,
+    ) -> Self {
+        self.company_gateway = Some(gateway);
+        self
+    }
+
+    fn execution_from_output(output: crate::tools::ToolOutput) -> ToolExecution {
+        let policy = output
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("tool_policy"))
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok());
+        let mut execution = if output.success {
+            ToolExecution::text(output.result)
+        } else {
+            let error = output
+                .error
+                .unwrap_or_else(|| "tool reported failure without an error message".to_owned());
+            if output.result.trim().is_empty() {
+                ToolExecution::error(error)
+            } else {
+                ToolExecution::error(format!("{error}\n\nDetails: {}", output.result))
+            }
+        };
+        if let Some(policy) = policy {
+            execution = execution.with_tool_policy(policy);
+        }
+        execution
+    }
+}
+
+#[async_trait]
+impl AgentTool for RegistryBackedToolFacade {
+    fn name(&self) -> &str {
+        &self.descriptor.name
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        let definition = ToolDefinition::function(
+            self.descriptor.name.clone(),
+            self.descriptor.description.clone(),
+            self.descriptor.input_schema.clone(),
+        );
+        match self.descriptor.output_schema.clone() {
+            Some(schema) => definition.with_output_schema(schema),
+            None => definition,
+        }
+    }
+
+    async fn execute(&self, input: ToolInput, context: ToolContext<'_>) -> ToolExecution {
+        let parameters = match input.decode_json::<serde_json::Value>() {
+            Ok(parameters) => parameters,
+            Err(error) => return ToolExecution::error(error.to_string()),
+        };
+        let call = ToolCall {
+            name: self.descriptor.name.clone(),
+            parameters,
+            call_id: context.call_id.to_owned(),
+            harness_run: None,
+            idempotency_key: None,
+        };
+        let result = if let Some(gateway) = self.company_gateway.clone() {
+            crate::company_os::model_gateway::with_company_llm_scope(gateway, async {
+                self.registry.lock().await.execute(call).await
+            })
+            .await
+        } else {
+            self.registry.lock().await.execute(call).await
+        };
+        Self::execution_from_output(result.output)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use hsm_agent_tools::Tools;
     use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use crate::tools::api_tools::{Base64Tool, JsonParseTool};
+    use crate::tools::{ToolOutput, ToolPermissionContext, ToolRegistry};
 
     fn facade(tool: impl RegistryTool + 'static) -> RegistryToolFacade {
         RegistryToolFacade::new(Arc::new(tool))
@@ -142,5 +260,61 @@ mod tests {
             .await;
         assert!(execution.success);
         assert_eq!(execution.output, "\"hi\"");
+    }
+
+    struct MustNotBypassRegistry {
+        executions: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl RegistryTool for MustNotBypassRegistry {
+        fn name(&self) -> &str {
+            "company_update_task"
+        }
+
+        fn description(&self) -> &str {
+            "Mutation used to prove the registry policy path cannot be bypassed."
+        }
+
+        fn parameters_schema(&self) -> serde_json::Value {
+            json!({
+                "type": "object",
+                "properties": {"company_id": {"type": "string"}},
+                "required": ["company_id"]
+            })
+        }
+
+        async fn execute(&self, _params: serde_json::Value) -> ToolOutput {
+            self.executions.fetch_add(1, Ordering::SeqCst);
+            ToolOutput::success("must not execute")
+        }
+    }
+
+    #[tokio::test]
+    async fn registry_backed_facade_cannot_bypass_principal_scope_policy() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        registry.set_principal_scope_enforcement(true);
+        registry.register(Arc::new(MustNotBypassRegistry {
+            executions: Arc::clone(&executions),
+        }));
+        let registry = Arc::new(tokio::sync::Mutex::new(registry));
+        let facade =
+            RegistryBackedToolFacade::from_registry(Arc::clone(&registry), "company_update_task")
+                .await
+                .expect("registered tool builds a facade");
+
+        let execution = facade
+            .execute(
+                ToolInput::function(&json!({
+                    "company_id": "00000000-0000-0000-0000-000000000001"
+                }))
+                .unwrap(),
+                context(),
+            )
+            .await;
+
+        assert!(!execution.success, "missing principal must be refused");
+        assert_eq!(executions.load(Ordering::SeqCst), 0, "inner tool ran");
     }
 }

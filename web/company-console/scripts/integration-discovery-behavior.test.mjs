@@ -37,7 +37,8 @@ test("seeded discovery returns a fully-shaped v1 document", () => {
     assert.ok(SURFACE_KINDS.has(surface.kind), `unknown surface kind ${surface.kind}`);
     assert.ok(surface.label.length > 0);
     assert.ok(BASIS_VALUES.has(surface.basis));
-    assert.ok(["ready", "candidate", "needs_config"].includes(surface.status));
+    assert.ok(["ready", "candidate", "needs_config", "unavailable"].includes(surface.status));
+    if (surface.status === "unavailable") assert.ok(surface.unavailableReason?.length > 0);
   }
 
   assert.ok(document.credentials.length > 0);
@@ -73,6 +74,31 @@ test("limit is honored and clamped; desired surfaces are respected", () => {
     openapiOnly[0].surfaces.some((surface) => surface.kind === "openapi"),
     "desiredSurfaces=openapi should surface an openapi lane on the top result",
   );
+});
+
+test("GraphQL discovery is not advertised as an OpenAPI installation", () => {
+  const [document] = discoverCompanyIntegrations({ query: "linear", desiredSurfaces: ["graphql"] });
+  assert.ok(document, "GraphQL discovery should remain available as integration intelligence");
+  const graphql = document.surfaces.find((surface) => surface.kind === "graphql");
+  assert.ok(graphql, "expected a discoverable GraphQL surface");
+  assert.equal(graphql.status, "unavailable");
+  assert.match(graphql.unavailableReason, /runtime/i);
+  assert.equal(
+    document.toolBlueprints.some((blueprint) => blueprint.surfaceKind === "graphql"),
+    false,
+    "an unavailable GraphQL runtime must not produce an executable tool candidate",
+  );
+  assert.equal(
+    document.toolBlueprints.some((blueprint) => blueprint.expectedReceipts.includes("tool_call_completed")),
+    false,
+    "GraphQL-only discovery must not promise execution receipts",
+  );
+  assert.equal(
+    document.installPlan.some((step) => step.step === "Run health check" || step.step === "Attach to agent"),
+    false,
+    "an unavailable GraphQL runtime must not produce executable setup steps",
+  );
+  assert.ok(document.receipts.some((receipt) => receipt.type === "integration_runtime_unavailable"));
 });
 
 test("unknown providers still produce a well-formed synthetic document", () => {

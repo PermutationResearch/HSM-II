@@ -2761,6 +2761,37 @@ async fn apply_runner_event_tx(
         }
     }
     let meta = mark_external_meta(run.meta.0.clone(), meta_patch);
+    // Append the receipt BEFORE the transition it records.
+    //
+    // When this event settles a linked bead the run moves to
+    // `settlement_pending`, and `ensure_append_allowed_tx` refuses every append
+    // on a run already in that state. Writing the receipt afterwards therefore
+    // made the settlement unable to record the very transition it was
+    // performing, and the whole linked-completion path failed with
+    // `run_events_settlement_pending`.
+    //
+    // Ordering the append first keeps that guard fully intact rather than
+    // carving an exception through it: the guard re-reads the run's *live*
+    // status under `FOR UPDATE`, so a runner event arriving at a run that was
+    // already `settlement_pending` is still refused. Both statements share this
+    // transaction, so the receipt and the status change remain atomic to every
+    // reader, and the task row was already locked above, preserving the
+    // task-before-run lock order.
+    let event_body = if has_linked_bead {
+        external_event_body(
+            "external_adapter_execution_settlement_pending",
+            "settlement_pending",
+            json!({
+                "runner_id":runner_id,
+                "status":"settlement_pending",
+                "external_close_required":true,
+                "result_withheld_until_settlement":true,
+            }),
+        )
+    } else {
+        external_event_body(event_type, phase, payload)
+    };
+    let receipt = append_external_event_tx(&mut *tx, &run, &event_body).await?;
     let updated = if finished {
         sqlx::query_as::<_, ExternalRunRow>(
             // `finished_at` is decided by `RunStatus::is_finished` and bound as
@@ -2806,21 +2837,6 @@ async fn apply_runner_event_tx(
     .ok_or(ExternalMutationError::Conflict(
         "external adapter run changed before runner event settlement",
     ))?;
-    let event_body = if has_linked_bead {
-        external_event_body(
-            "external_adapter_execution_settlement_pending",
-            "settlement_pending",
-            json!({
-                "runner_id":runner_id,
-                "status":"settlement_pending",
-                "external_close_required":true,
-                "result_withheld_until_settlement":true,
-            }),
-        )
-    } else {
-        external_event_body(event_type, phase, payload)
-    };
-    let receipt = append_external_event_tx(&mut *tx, &updated, &event_body).await?;
     if finished && status == "success" {
         stage_external_success_tx(&mut *tx, &updated).await?;
     } else if finished {

@@ -1,7 +1,10 @@
-//! hsm-daemon — Local agent execution daemon for Company OS.
+//! hsm-daemon — Presence-only compatibility daemon for Company OS.
 //!
-//! Polls Company OS for tasks assigned to this daemon's agent ref, checks them out,
-//! dispatches to a local AI CLI (claude, codex, etc.), and posts results back.
+//! Registers a machine/agent identity and maintains its heartbeat for the Runtime
+//! Dashboard. The former poll/checkout/local-process execution lane is retired:
+//! Company work must enter the canonical governed worker or external-adapter
+//! protocol so approval, sandbox, cancellation, and refusal receipts remain
+//! authoritative.
 //!
 //! This is the Rust equivalent of Statica's local daemon — it replaces the separate
 //! Go process with a native binary that integrates directly with the Company OS API.
@@ -13,10 +16,7 @@
 //! | `HSM_API_BASE`             | (required)       | e.g. `http://localhost:3847`             |
 //! | `HSM_COMPANY_ID`           | (required)       | UUID of the company to watch             |
 //! | `HSM_DAEMON_AGENT_REF`     | (required)       | The `owner_persona` to claim tasks for   |
-//! | `HSM_DAEMON_CLI`           | `claude`         | CLI binary: `claude`, `codex`, etc.      |
-//! | `HSM_DAEMON_POLL_INTERVAL` | `5`              | Seconds between polls                    |
-//! | `HSM_DAEMON_MAX_TASKS`     | `1`              | Max concurrent tasks (1 = sequential)    |
-//! | `HSM_DAEMON_DRY_RUN`       | `false`          | Poll + log but don't execute             |
+//! | `HSM_DAEMON_CREDENTIAL`    | (required)       | Company-bound daemon service credential  |
 //!
 //! # Usage
 //!
@@ -27,28 +27,19 @@
 //!   cargo run --bin hsm_daemon
 //! ```
 
-use std::process::Stdio;
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
 use hyper_stigmergy::company_os::daemon_auth::DAEMON_CREDENTIAL_HEADER;
 
-use hsm_api_contract::{
-    CheckoutTaskRequest, DeregisterDaemonRequest, HeartbeatDaemonRequest, PatchTaskStateRequest,
-    RegisterDaemonRequest, ReleaseTaskRequest, StigmergicNoteRequest,
-};
+use hsm_api_contract::{DeregisterDaemonRequest, HeartbeatDaemonRequest, RegisterDaemonRequest};
 use reqwest::Client;
-use serde::de::DeserializeOwned;
-use serde::Deserialize;
-use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
-use tracing::{debug, error, info, warn};
+use serde_json::json;
+use tracing::{info, warn};
 
 const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_API_RESPONSE_BYTES: usize = 1024 * 1024;
-const MAX_CLI_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
 fn with_api_auth(cfg: &Config, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     if let Some(ref token) = cfg.api_bearer {
@@ -79,19 +70,15 @@ fn with_daemon_auth(cfg: &Config, req: reqwest::RequestBuilder) -> reqwest::Requ
 #[derive(Clone)]
 struct Config {
     api_base: String,
-    /// Transport bearer for the governed Company OS task lanes (checkout / state
-    /// / release / health). NOT accepted for daemon registry lifecycle.
+    /// Transport bearer for the Company OS health and registry lanes. NOT
+    /// accepted as daemon identity.
     api_bearer: Option<String>,
     /// Company-bound daemon service credential, minted by `hsm_daemon_credential`.
     /// Required: the daemon cannot register without an identity to register as.
     daemon_credential: String,
     company_id: String,
     agent_ref: String,
-    cli: String,
-    poll_interval: Duration,
     heartbeat_interval: Duration,
-    max_concurrent: usize,
-    dry_run: bool,
     device_id: String,
     host: String,
     platform: String,
@@ -176,23 +163,10 @@ impl Config {
             std::env::var("HSM_COMPANY_ID").context("HSM_COMPANY_ID is required (UUID)")?;
         let agent_ref = std::env::var("HSM_DAEMON_AGENT_REF")
             .context("HSM_DAEMON_AGENT_REF is required (owner_persona to claim)")?;
-        let cli = std::env::var("HSM_DAEMON_CLI").unwrap_or_else(|_| "claude".into());
-        let poll_secs: u64 = std::env::var("HSM_DAEMON_POLL_INTERVAL")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(5);
         let heartbeat_secs: u64 = std::env::var("HSM_DAEMON_HEARTBEAT_INTERVAL")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(15);
-        let max_concurrent: usize = std::env::var("HSM_DAEMON_MAX_TASKS")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .filter(|n: &usize| *n > 0)
-            .unwrap_or(1);
-        let dry_run = std::env::var("HSM_DAEMON_DRY_RUN")
-            .map(|v| v == "true" || v == "1")
-            .unwrap_or(false);
         let device_id =
             std::env::var("HSM_DAEMON_DEVICE_ID").unwrap_or_else(|_| machine_device_id());
         let host = std::env::var("HSM_DAEMON_HOST").unwrap_or_else(|_| {
@@ -209,128 +183,13 @@ impl Config {
             daemon_credential,
             company_id,
             agent_ref,
-            cli,
-            poll_interval: Duration::from_secs(poll_secs),
             heartbeat_interval: Duration::from_secs(heartbeat_secs),
-            max_concurrent,
-            dry_run,
             device_id,
             host,
             platform: current_platform(),
             detected_clis,
         })
     }
-}
-
-// ── API types ─────────────────────────────────────────────────────────────────
-
-#[derive(Deserialize, Debug, Clone)]
-struct TaskRow {
-    id: String,
-    title: String,
-    state: String,
-    specification: Option<String>,
-    owner_persona: Option<String>,
-    checked_out_by: Option<String>,
-    display_number: Option<i64>,
-}
-
-// ── API client helpers ────────────────────────────────────────────────────────
-
-async fn list_open_tasks(client: &Client, cfg: &Config) -> Result<Vec<TaskRow>> {
-    let url = format!(
-        "{}/api/company/companies/{}/tasks",
-        cfg.api_base, cfg.company_id
-    );
-    let resp = with_api_auth(cfg, client.get(&url))
-        .send()
-        .await
-        .context("list_open_tasks: request failed")?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = response_text_limited(resp, MAX_API_RESPONSE_BYTES)
-            .await
-            .unwrap_or_default();
-        bail!("list_open_tasks: {} — {}", status, body);
-    }
-    let body: Value = response_json_limited(resp, MAX_API_RESPONSE_BYTES)
-        .await
-        .context("list_open_tasks: parse")?;
-    let rows: Vec<TaskRow> = serde_json::from_value(body["tasks"].clone())
-        .context("list_open_tasks: deserialize tasks")?;
-    Ok(rows)
-}
-
-async fn checkout_task(client: &Client, cfg: &Config, task_id: &str) -> Result<()> {
-    let url = format!("{}/api/company/tasks/{}/checkout", cfg.api_base, task_id);
-    let body = CheckoutTaskRequest {
-        agent_ref: cfg.agent_ref.clone(),
-        ttl_sec: 3600,
-    };
-    let resp = with_api_auth(cfg, client.post(&url).json(&body))
-        .send()
-        .await
-        .context("checkout_task: request")?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = response_text_limited(resp, MAX_API_RESPONSE_BYTES)
-            .await
-            .unwrap_or_default();
-        bail!("checkout_task {task_id}: {} — {body}", status);
-    }
-    Ok(())
-}
-
-async fn move_task_state(client: &Client, cfg: &Config, task_id: &str, state: &str) -> Result<()> {
-    let url = format!("{}/api/company/tasks/{}/state", cfg.api_base, task_id);
-    let body = PatchTaskStateRequest {
-        state: state.to_string(),
-        actor: cfg.agent_ref.clone(),
-        expected_version: None,
-    };
-    let resp = with_api_auth(cfg, client.patch(&url).json(&body))
-        .send()
-        .await
-        .context("move_task_state: request")?;
-    if !resp.status().is_success() {
-        let body = response_text_limited(resp, MAX_API_RESPONSE_BYTES)
-            .await
-            .unwrap_or_default();
-        warn!("move_task_state {task_id} → {state}: {body}");
-    }
-    Ok(())
-}
-
-async fn post_stigmergic_note(
-    client: &Client,
-    cfg: &Config,
-    task_id: &str,
-    note: &str,
-) -> Result<()> {
-    let url = format!(
-        "{}/api/company/tasks/{}/stigmergic-note",
-        cfg.api_base, task_id
-    );
-    let body = StigmergicNoteRequest {
-        text: note.to_string(),
-        actor: cfg.agent_ref.clone(),
-        meta: None,
-    };
-    let _ = with_api_auth(cfg, client.post(&url).json(&body))
-        .send()
-        .await;
-    Ok(())
-}
-
-async fn release_task(client: &Client, cfg: &Config, task_id: &str) -> Result<()> {
-    let url = format!("{}/api/company/tasks/{}/release", cfg.api_base, task_id);
-    let body = ReleaseTaskRequest {
-        actor: cfg.agent_ref.clone(),
-    };
-    let _ = with_api_auth(cfg, client.post(&url).json(&body))
-        .send()
-        .await;
-    Ok(())
 }
 
 // ── Daemon registration / heartbeat ───────────────────────────────────────────
@@ -353,20 +212,16 @@ async fn register_with_company_os(client: &Client, cfg: &Config) -> Result<()> {
         host: Some(cfg.host.clone()),
         platform: Some(cfg.platform.clone()),
         detected_clis: cfg.detected_clis.clone(),
-        poll_interval_secs: cfg.poll_interval.as_secs() as i64,
+        poll_interval_secs: cfg.heartbeat_interval.as_secs() as i64,
         daemon_version: Some(DAEMON_VERSION.to_string()),
         metadata: json!({
-            "cli": cfg.cli,
-            "max_concurrent": cfg.max_concurrent,
+            "mode": "presence_only",
+            "execution_retired": true,
             "mesh_role": mesh_role,
             "capabilities": { "gpu": gpu },
         }),
-        execution_backend: std::env::var("HSM_DAEMON_EXECUTION_BACKEND")
-            .ok()
-            .filter(|s| !s.is_empty()),
-        execution_endpoint: std::env::var("HSM_DAEMON_EXECUTION_ENDPOINT")
-            .ok()
-            .filter(|s| !s.is_empty()),
+        execution_backend: Some("retired".to_string()),
+        execution_endpoint: None,
     };
     let resp = with_daemon_auth(cfg, client.post(&url).json(&body))
         .send()
@@ -382,18 +237,31 @@ async fn register_with_company_os(client: &Client, cfg: &Config) -> Result<()> {
     Ok(())
 }
 
-async fn send_heartbeat(client: &Client, cfg: &Config, in_flight: usize) -> Result<()> {
+/// Outcome of one heartbeat attempt, so the main loop can tell "delivered"
+/// from "the registry no longer knows this daemon" and re-register instead of
+/// heartbeating into the void.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeartbeatOutcome {
+    Delivered,
+    Rejected,
+    RegistrationLost,
+}
+
+async fn send_heartbeat(client: &Client, cfg: &Config) -> Result<HeartbeatOutcome> {
     let url = format!(
         "{}/api/company/companies/{}/runtime/daemons/{}/heartbeat",
         cfg.api_base,
         cfg.company_id,
         urlencoding::encode(&cfg.device_id),
     );
-    let status = if in_flight > 0 { "online" } else { "idle" };
     let body = HeartbeatDaemonRequest {
         agent_ref: cfg.agent_ref.clone(),
-        status: Some(status.to_string()),
-        metadata: json!({ "in_flight": in_flight }),
+        status: Some("idle".to_string()),
+        metadata: json!({
+            "in_flight": 0,
+            "mode": "presence_only",
+            "execution_retired": true,
+        }),
     };
     // A rejected heartbeat used to be discarded, so a revoked or expired daemon
     // credential looked identical to a healthy daemon while the registry quietly
@@ -402,17 +270,24 @@ async fn send_heartbeat(client: &Client, cfg: &Config, in_flight: usize) -> Resu
         .send()
         .await
     {
-        Ok(resp) if resp.status().is_success() => {}
+        Ok(resp) if resp.status().is_success() => Ok(HeartbeatOutcome::Delivered),
         Ok(resp) => {
             let status = resp.status();
             let text = response_text_limited(resp, MAX_API_RESPONSE_BYTES)
                 .await
                 .unwrap_or_default();
             warn!(%status, "daemon heartbeat rejected: {text}");
+            if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+                Ok(HeartbeatOutcome::RegistrationLost)
+            } else {
+                Ok(HeartbeatOutcome::Rejected)
+            }
         }
-        Err(error) => warn!("daemon heartbeat failed to send: {error}"),
+        Err(error) => {
+            warn!("daemon heartbeat failed to send: {error}");
+            Ok(HeartbeatOutcome::Rejected)
+        }
     }
-    Ok(())
 }
 
 async fn deregister(client: &Client, cfg: &Config) {
@@ -437,229 +312,6 @@ async fn deregister(client: &Client, cfg: &Config) {
     }
 }
 
-// ── Task execution ────────────────────────────────────────────────────────────
-
-/// Build the prompt fed to the CLI agent.
-fn build_prompt(task: &TaskRow, agent_ref: &str) -> String {
-    let num = task
-        .display_number
-        .map(|n| format!("#{n} "))
-        .unwrap_or_default();
-    let spec = task
-        .specification
-        .as_deref()
-        .unwrap_or("(no specification)");
-    format!(
-        "You are acting as `{agent_ref}` in the Company OS.\n\
-         \n\
-         ## Task {num}— {title}\n\
-         \n\
-         {spec}\n\
-         \n\
-         Complete this task. When finished, summarise what you did in 2-3 sentences.",
-        agent_ref = agent_ref,
-        num = num,
-        title = task.title,
-        spec = spec,
-    )
-}
-
-/// CLI dispatch — sends the prompt to the configured CLI and streams output.
-/// Returns the final stdout as a string.
-async fn run_cli(cli: &str, prompt: &str) -> Result<String> {
-    // Build the command — different CLIs have different invocation patterns
-    let mut cmd = match cli {
-        "claude" => {
-            let mut c = Command::new("claude");
-            c.args(["--print", "--no-color", "-p", prompt]);
-            c
-        }
-        "codex" => {
-            let mut c = Command::new("codex");
-            c.args(["exec", "--prompt", prompt]);
-            c
-        }
-        other => {
-            // Generic: pass the prompt as the first argument
-            let mut c = Command::new(other);
-            c.arg(prompt);
-            c
-        }
-    };
-
-    cmd.stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let mut child = cmd.spawn().with_context(|| format!("spawn {cli}"))?;
-
-    let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
-    let stderr = child.stderr.take().ok_or_else(|| anyhow!("no stderr"))?;
-
-    let mut out_lines = BufReader::new(stdout).lines();
-    let mut err_lines = BufReader::new(stderr).lines();
-
-    let mut output = String::new();
-    let mut output_bytes = 0usize;
-
-    // Drain both streams concurrently
-    loop {
-        tokio::select! {
-            line = out_lines.next_line() => {
-                match line {
-                    Ok(Some(l)) => {
-                        println!("  [cli] {l}");
-                        output_bytes = output_bytes.saturating_add(l.len()).saturating_add(1);
-                        if output_bytes > MAX_CLI_OUTPUT_BYTES {
-                            let _ = child.kill().await;
-                            bail!("cli output exceeds {MAX_CLI_OUTPUT_BYTES} bytes");
-                        }
-                        output.push_str(&l);
-                        output.push('\n');
-                    }
-                    Ok(None) => break,
-                    Err(e) => { warn!("stdout read error: {e}"); break; }
-                }
-            }
-            line = err_lines.next_line() => {
-                if let Ok(Some(l)) = line {
-                    eprintln!("  [cli/err] {l}");
-                    output_bytes = output_bytes.saturating_add(l.len()).saturating_add(1);
-                    if output_bytes > MAX_CLI_OUTPUT_BYTES {
-                        let _ = child.kill().await;
-                        bail!("cli output exceeds {MAX_CLI_OUTPUT_BYTES} bytes");
-                    }
-                }
-            }
-        }
-    }
-
-    let status = child.wait().await.context("wait for cli")?;
-    if !status.success() {
-        bail!("cli exited with {:?}", status.code());
-    }
-
-    Ok(output.trim().to_string())
-}
-
-/// Execute a single task end-to-end:
-///   checkout → move to in_progress → run CLI → post result → move to done
-async fn execute_task(client: &Client, cfg: &Config, task: &TaskRow) -> Result<()> {
-    let num = task
-        .display_number
-        .map(|n| format!("#{n} "))
-        .unwrap_or_default();
-    info!("→ Executing task {num}{}", task.title);
-
-    // 1. Checkout
-    checkout_task(client, cfg, &task.id)
-        .await
-        .context("checkout")?;
-
-    // 2. Mark in_progress
-    move_task_state(client, cfg, &task.id, "in_progress").await?;
-
-    // 3. Build prompt and run CLI
-    let prompt = build_prompt(task, &cfg.agent_ref);
-
-    if cfg.dry_run {
-        info!(
-            "[dry_run] would run: {} -p \"{}...\"",
-            cfg.cli,
-            &prompt[..prompt.len().min(80)]
-        );
-        post_stigmergic_note(client, cfg, &task.id, "[dry_run] daemon picked up task").await?;
-        move_task_state(client, cfg, &task.id, "open").await?;
-        return Ok(());
-    }
-
-    let result = run_cli(&cfg.cli, &prompt).await;
-
-    match result {
-        Ok(output) => {
-            // 4a. Post result as stigmergic note
-            let note = format!(
-                "**Agent `{}` completed task via `{}`**\n\n{}",
-                cfg.agent_ref,
-                cfg.cli,
-                if output.is_empty() {
-                    "(no output)"
-                } else {
-                    &output
-                }
-            );
-            post_stigmergic_note(client, cfg, &task.id, &note).await?;
-
-            // 5a. Mark done
-            move_task_state(client, cfg, &task.id, "done").await?;
-            info!("✓ Task {num}{} done", task.title);
-        }
-        Err(e) => {
-            // 4b. Post error note
-            let note = format!(
-                "**Agent `{}` failed to complete task (CLI: `{}`)**\n\nError: {e}",
-                cfg.agent_ref, cfg.cli
-            );
-            post_stigmergic_note(client, cfg, &task.id, &note).await?;
-
-            // 5b. Release checkout, leave task open so it can be retried
-            release_task(client, cfg, &task.id).await?;
-            move_task_state(client, cfg, &task.id, "open").await?;
-            error!("✗ Task {num}{} failed: {e}", task.title);
-        }
-    }
-
-    Ok(())
-}
-
-// ── Poll loop ─────────────────────────────────────────────────────────────────
-
-async fn poll_once(
-    client: &Client,
-    cfg: &Config,
-    in_flight: &mut std::collections::HashSet<String>,
-    shared: std::sync::Arc<tokio::sync::Mutex<std::collections::HashSet<String>>>,
-) {
-    let tasks = match list_open_tasks(client, cfg).await {
-        Ok(t) => t,
-        Err(e) => {
-            warn!("poll: {e}");
-            return;
-        }
-    };
-
-    // Find tasks assigned to our agent_ref that are not yet being executed
-    let claimable: Vec<TaskRow> = tasks
-        .into_iter()
-        .filter(|t| {
-            t.state == "open"
-                && t.owner_persona.as_deref() == Some(cfg.agent_ref.as_str())
-                && t.checked_out_by.is_none()
-                && !in_flight.contains(&t.id)
-        })
-        .take(cfg.max_concurrent.saturating_sub(in_flight.len()))
-        .collect();
-
-    for task in claimable {
-        let tid = task.id.clone();
-        in_flight.insert(tid.clone());
-
-        let client2 = client.clone();
-        let cfg2 = cfg.clone();
-        let shared2 = shared.clone();
-
-        // Spawn a task per item so the poll loop isn't blocked. When the work
-        // finishes (success or failure) we remove the id from the shared set so
-        // future polls can claim new work without growing the set unboundedly.
-        tokio::spawn(async move {
-            if let Err(e) = execute_task(&client2, &cfg2, &task).await {
-                error!("execute_task {tid}: {e}");
-            }
-            shared2.lock().await.remove(&tid);
-        });
-    }
-}
-
 // ── Entry point ───────────────────────────────────────────────────────────────
 
 #[tokio::main]
@@ -672,13 +324,11 @@ async fn main() -> Result<()> {
     let cfg = Config::from_env()?;
 
     info!(
-        "hsm-daemon v{} starting — agent_ref={} company={} cli={} poll={}s dry_run={}",
-        DAEMON_VERSION,
-        cfg.agent_ref,
-        cfg.company_id,
-        cfg.cli,
-        cfg.poll_interval.as_secs(),
-        cfg.dry_run,
+        "hsm-daemon v{} starting in presence-only mode — agent_ref={} company={}",
+        DAEMON_VERSION, cfg.agent_ref, cfg.company_id,
+    );
+    warn!(
+        "remote task execution is retired; use Company OS execute-worker or a governed external adapter"
     );
     info!(
         "device_id={} platform={} detected_clis={:?}",
@@ -695,15 +345,20 @@ async fn main() -> Result<()> {
     match client.get(&health_url).send().await {
         Ok(r) if r.status().is_success() => info!("✓ Company OS reachable"),
         Ok(r) => warn!("health check returned {}", r.status()),
-        Err(e) => warn!("health check failed: {e} — will retry during poll"),
+        Err(e) => warn!("health check failed: {e} — will retry during heartbeat"),
     }
 
     // Register with Company OS so the Runtime Dashboard sees us
-    if let Err(e) = register_with_company_os(&client, &cfg).await {
-        warn!("daemon registration failed: {e} — will retry on next heartbeat");
-    } else {
-        info!("✓ Registered with Runtime Dashboard as {}", cfg.device_id);
-    }
+    let mut registered = match register_with_company_os(&client, &cfg).await {
+        Ok(()) => {
+            info!("✓ Registered with Runtime Dashboard as {}", cfg.device_id);
+            true
+        }
+        Err(e) => {
+            warn!("daemon registration failed: {e} — will retry on next heartbeat");
+            false
+        }
+    };
 
     // Graceful shutdown — deregister on SIGINT / SIGTERM
     let shutdown_cfg = cfg.clone();
@@ -715,35 +370,34 @@ async fn main() -> Result<()> {
         std::process::exit(0);
     });
 
-    let in_flight: std::sync::Arc<tokio::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::Arc::new(tokio::sync::Mutex::new(Default::default()));
-
-    let mut poll_int = tokio::time::interval(cfg.poll_interval);
     let mut heart_int = tokio::time::interval(cfg.heartbeat_interval);
 
     loop {
-        tokio::select! {
-            _ = poll_int.tick() => {
-                let mut guard = in_flight.lock().await;
-                poll_once(&client, &cfg, &mut guard, in_flight.clone()).await;
-                debug!("poll tick — {} in-flight", guard.len());
-            }
-            _ = heart_int.tick() => {
-                let n = in_flight.lock().await.len();
-                if let Err(e) = send_heartbeat(&client, &cfg, n).await {
-                    warn!("heartbeat failed: {e}");
+        heart_int.tick().await;
+        // Presence recovery: an unregistered daemon re-registers on the
+        // heartbeat cadence instead of heartbeating a row the registry does
+        // not hold (or has aged out).
+        if !registered {
+            match register_with_company_os(&client, &cfg).await {
+                Ok(()) => {
+                    info!("✓ Registered with Runtime Dashboard as {}", cfg.device_id);
+                    registered = true;
+                }
+                Err(e) => {
+                    warn!("daemon registration retry failed: {e}");
+                    continue;
                 }
             }
         }
+        match send_heartbeat(&client, &cfg).await {
+            Ok(HeartbeatOutcome::RegistrationLost) => {
+                warn!("registry no longer knows this daemon — re-registering on next heartbeat");
+                registered = false;
+            }
+            Ok(_) => {}
+            Err(e) => warn!("heartbeat failed: {e}"),
+        }
     }
-}
-
-async fn response_json_limited<T: DeserializeOwned>(
-    resp: reqwest::Response,
-    max_bytes: usize,
-) -> Result<T> {
-    let bytes = response_bytes_limited(resp, max_bytes).await?;
-    Ok(serde_json::from_slice(&bytes)?)
 }
 
 async fn response_text_limited(resp: reqwest::Response, max_bytes: usize) -> Result<String> {

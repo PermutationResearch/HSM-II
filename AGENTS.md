@@ -58,6 +58,27 @@ This root `AGENTS.md` is the canonical project instruction file for Codex, Claud
 
 Do not claim a command passed unless it was run in this session and its output supports that claim.
 
+## Test-Writing Rules
+
+Apply these rules whenever writing, reviewing, refactoring, or debugging tests.
+Adapted from [ryanshepps/dotagents — Writing Tests](https://github.com/ryanshepps/dotagents/blob/master/src/dot_agents/knowledge/code/writing-tests.md).
+
+- Test observable behavior through public seams. Treat the subject as a black box:
+  pass inputs, observe outputs or external requests, and do not assert private method
+  names, internal calls, or internal data structures.
+- Keep tests isolated and non-overlapping. Cover each behavior with exactly one
+  focused test so a regression produces one diagnostic failure.
+- Rewrite or refactor tests when doing so makes the suite more robust; existing test
+  structure is not sacred.
+- Prefer plain assertions with context-rich failure messages. Avoid fluent assertion
+  DSLs, mock frameworks, and Given/When/Then ceremony unless they add real signal.
+- Mock only genuinely external or nondeterministic seams such as the network, clock,
+  or randomness. If testing requires mocking the project's own logic, extract a pure
+  core and test that behavior directly.
+- Production APIs that start asynchronous work must expose a way for tests to await
+  completion. Test paths must not depend on fire-and-forget tasks; every spawned task
+  needs an owning scope that can be joined.
+
 ## External Skill Libraries
 
 1. **This repo - Remotion company ad template**
@@ -265,6 +286,20 @@ refusal site without a receipt is invisible to them.
 ## Execution Discipline
 
 Use these defaults for Company OS engineering work.
+
+### Luna execution + Sol reasoning
+
+- Default execution model: `gpt-5.6-luna`. Luna owns repository reading, search,
+  commands, edits, tests, and final verification.
+- Escalate architecture design, cross-module decisions, tricky bugs, and other
+  judgment-heavy work to `gpt-5.6-sol` before implementation.
+- Before a Sol handoff, Luna must compress only decision-relevant evidence into
+  a 1–3K-token Task Packet. Never send the full repository or accumulated chat
+  context. A later Sol follow-up contains only new evidence and the unresolved
+  decision.
+- Sol returns analysis and a structured plan; Luna retains execution ownership
+  and verifies the implementation. Follow the repo-local
+  `skills/luna-sol-dual-model/SKILL.md` contract.
 
 ### Runtime Consolidation (freeze lifted 2026-07-22)
 

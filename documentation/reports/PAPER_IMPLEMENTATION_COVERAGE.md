@@ -39,7 +39,7 @@ This maps major claims in `paper.tex` to concrete code paths in the current impl
 - HTTP API + websocket streaming: `src/main.rs` (`web_api_server`)
 - Chat streaming with thinking-token split (`<think>` parsing): `src/main.rs` (`ThinkingStreamParser`)
 - Real-time graph activity feed: `src/main.rs` + `viz/index.html`
-- Studio UI tabs and telemetry cards: `viz/index.html`
+- Historical Studio UI tabs and telemetry cards: retired; the inert notice remains at `web_interface/viz/index.html`, and supported operator views live in `web/company-console/`.
 
 ## Recent Alignment Fixes (completed)
 - Council mode now supports `auto` + explicit `llm` in runtime/UI.

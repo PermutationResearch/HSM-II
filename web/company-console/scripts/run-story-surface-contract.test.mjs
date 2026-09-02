@@ -83,3 +83,24 @@ test("the three-pane story stays keyboard-native and bounds raw evidence work", 
   assert.match(inspector, /frame\.isolation_key/);
   assert.match(inspector, /RunStoryFrameOperations/);
 });
+
+test("decision evidence is a bounded read-only progressive surface", () => {
+  const coordinator = read("app/components/console/VerifiedRunTimeline.tsx");
+  const client = read("app/lib/run-story.ts");
+  const cards = read("app/components/console/RunStoryDecisionCards.tsx");
+
+  assert.match(client, /RunStoryDecisionCard/);
+  assert.match(client, /decisions: RunStoryDecisionCard\[\]/);
+  assert.match(coordinator, /RunStoryDecisionCards/);
+  assert.match(coordinator, /decisions=\{story\.decisions\}/);
+  assert.match(cards, /Prediction is currently uncalibrated/);
+  assert.match(cards, /<details/);
+  assert.match(cards, /decisionCardView/);
+  assert.doesNotMatch(cards, /fetch\(|<button|method:\s*["']POST["']/);
+});
+
+test("authoritative decision cards use only the narrow read-only grant", () => {
+  const migration = read("../../migrations/20260831010000__trace_router_decision_readonly_grant.sql");
+  assert.match(migration, /GRANT SELECT ON TABLE public\.trace_router_decisions TO hsm_company_readonly/);
+  assert.doesNotMatch(migration, /INSERT|UPDATE|DELETE/);
+});

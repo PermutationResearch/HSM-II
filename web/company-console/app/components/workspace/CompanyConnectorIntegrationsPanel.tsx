@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Loader2, PlugZap, Search } from "lucide-react";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
@@ -28,9 +28,10 @@ import { isRecordValue, type JsonObject } from "@/app/lib/json-value";
 type Props = {
   apiBase: string;
   companyId: string;
+  focusConnector?: string;
 };
 
-export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props) {
+export function CompanyConnectorIntegrationsPanel({ apiBase, companyId, focusConnector }: Props) {
   const { data: catalog, isLoading: catLoading } = useConnectorCatalog(apiBase, companyId);
   const { data: accounts = [], isLoading: accLoading } = useConnectorAccounts(apiBase, companyId);
   const { data: sessions = [], isLoading: sessLoading } = useConnectorSessions(apiBase, companyId);
@@ -63,12 +64,31 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props)
   const [trWebhookSecret, setTrWebhookSecret] = useState("");
   const [trTitle, setTrTitle] = useState("Scheduled connector check");
 
-  const [acctProvider, setAcctProvider] = useState("baselayer");
+  const [acctProvider, setAcctProvider] = useState(focusConnector?.trim().toLowerCase() || "baselayer");
   const [acctRef, setAcctRef] = useState("local");
   const [acctAuthJson, setAcctAuthJson] = useState(
     '{\n  "api_base": "http://127.0.0.1:3000/v1",\n  "api_key": "",\n  "runtime_profile": "baselayer-firecracker-headless-shell"\n}',
   );
   const [acctRefresh, setAcctRefresh] = useState("");
+
+  const focusedTemplate = useMemo(() => {
+    const target = focusConnector?.trim().toLowerCase();
+    if (!target) return undefined;
+    return (catalog?.templates ?? []).find(
+      (template) => template.key.toLowerCase() === target || template.provider_key.toLowerCase() === target,
+    );
+  }, [catalog?.templates, focusConnector]);
+
+  useEffect(() => {
+    if (!focusedTemplate) return;
+    setAcctProvider(focusedTemplate.provider_key);
+    setTrConn(focusedTemplate.key);
+    setTrProv(focusedTemplate.provider_key);
+    document.getElementById("company-connector-account-setup")?.scrollIntoView({
+      behavior: "smooth",
+      block: "center",
+    });
+  }, [focusedTemplate]);
 
   const mcpUrl = catalog?.summary?.mcp_gateway_url;
 
@@ -159,6 +179,17 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props)
 
   return (
     <div className="space-y-8">
+      {focusedTemplate ? (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3 text-sm">
+          <div>
+            <p className="font-medium">Connection setup · {focusedTemplate.label}</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Provider fields are preselected. Credentials stay inside the governed Company OS service.
+            </p>
+          </div>
+          <Badge variant="outline">{focusedTemplate.provider_key}</Badge>
+        </div>
+      ) : null}
       {needsReconsent.length > 0 ? (
         <div className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm">
           <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
@@ -324,7 +355,7 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId }: Props)
             </table>
           </div>
 
-          <div className="space-y-2 rounded-xl border border-dashed p-4">
+          <div id="company-connector-account-setup" className="space-y-2 rounded-xl border border-dashed p-4">
             <p className="text-sm font-medium">Link / update account (PUT)</p>
             <div className="grid gap-3 sm:grid-cols-2">
               <div>

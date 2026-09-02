@@ -330,9 +330,110 @@ pub fn is_live(run_id: Uuid) -> bool {
 /// guidance an agent acted on is reconstructable after the fact.
 pub const STEER_RECEIPT_ACTION: &str = "run_steer_delivered";
 
+const MAX_STEER_FOCUS_BYTES: usize = 2 * 1024;
+const MAX_STEER_LIST_ITEMS: usize = 8;
+const MAX_STEER_LIST_ITEM_BYTES: usize = 512;
+
+#[derive(Debug, PartialEq, Eq)]
+enum SteerBriefError {
+    Empty,
+    FocusTooLong,
+    TooManyItems(&'static str),
+    ItemTooLong(&'static str),
+    BriefTooLong,
+}
+
+impl std::fmt::Display for SteerBriefError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => write!(f, "steer text or focus is required"),
+            Self::FocusTooLong => write!(
+                f,
+                "steer focus must be at most {MAX_STEER_FOCUS_BYTES} bytes"
+            ),
+            Self::TooManyItems(field) => write!(
+                f,
+                "steer {field} accepts at most {MAX_STEER_LIST_ITEMS} items"
+            ),
+            Self::ItemTooLong(field) => write!(
+                f,
+                "each steer {field} item must be at most {MAX_STEER_LIST_ITEM_BYTES} bytes"
+            ),
+            Self::BriefTooLong => write!(f, "the rendered steer brief is too large"),
+        }
+    }
+}
+
+impl std::error::Error for SteerBriefError {}
+
+/// Additive structured guidance for the live steer seam. `text` remains the
+/// legacy field; the optional fields make an operator's intended focus and
+/// exit conditions explicit without creating a second control authority.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SteerBody {
-    pub text: String,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub focus: Option<String>,
+    #[serde(default)]
+    pub constraints: Vec<String>,
+    #[serde(default)]
+    pub done_when: Vec<String>,
+}
+
+impl SteerBody {
+    fn render(&self) -> Result<String, SteerBriefError> {
+        let text = self.text.as_deref().map(str::trim).unwrap_or_default();
+        let focus = self.focus.as_deref().map(str::trim).unwrap_or_default();
+        if text.is_empty() && focus.is_empty() {
+            return Err(SteerBriefError::Empty);
+        }
+        if focus.len() > MAX_STEER_FOCUS_BYTES {
+            return Err(SteerBriefError::FocusTooLong);
+        }
+        validate_steer_items("constraints", &self.constraints)?;
+        validate_steer_items("done_when", &self.done_when)?;
+
+        let mut sections = Vec::new();
+        if !text.is_empty() {
+            sections.push(text.to_owned());
+        }
+        if !focus.is_empty() {
+            sections.push(format!("Focus:\n{focus}"));
+        }
+        append_steer_section(&mut sections, "Constraints", &self.constraints);
+        append_steer_section(&mut sections, "Done when", &self.done_when);
+        let rendered = sections.join("\n\n");
+        if rendered.len() > MAX_STEER_BYTES {
+            return Err(SteerBriefError::BriefTooLong);
+        }
+        Ok(rendered)
+    }
+}
+
+fn validate_steer_items(field: &'static str, items: &[String]) -> Result<(), SteerBriefError> {
+    if items.len() > MAX_STEER_LIST_ITEMS {
+        return Err(SteerBriefError::TooManyItems(field));
+    }
+    if items
+        .iter()
+        .any(|item| item.trim().len() > MAX_STEER_LIST_ITEM_BYTES)
+    {
+        return Err(SteerBriefError::ItemTooLong(field));
+    }
+    Ok(())
+}
+
+fn append_steer_section(sections: &mut Vec<String>, title: &str, items: &[String]) {
+    let items: Vec<String> = items
+        .iter()
+        .map(|item| format!("- {}", item.trim()))
+        .filter(|item| item != "- ")
+        .collect();
+    if !items.is_empty() {
+        sections.push(format!("{title}:\n{}", items.join("\n")));
+    }
 }
 
 fn api_error(status: StatusCode, message: impl Into<String>) -> (StatusCode, Json<Value>) {
@@ -416,7 +517,10 @@ async fn post_run_steer(
         ));
     }
 
-    deliver_while_ordered(run_id, &body.text).map_err(|error| {
+    let rendered = body
+        .render()
+        .map_err(|error| api_error(StatusCode::BAD_REQUEST, error.to_string()))?;
+    deliver_while_ordered(run_id, &rendered).map_err(|error| {
         let status = match error {
             SteerError::InvalidPayload => StatusCode::BAD_REQUEST,
             SteerError::Unsupported => StatusCode::NOT_IMPLEMENTED,
@@ -431,7 +535,7 @@ async fn post_run_steer(
     if let Some(task_id) = task_id {
         let payload = json!({
             "run_id": run_id,
-            "text": super::work_package_governance::redact_text(&body.text),
+            "text": super::work_package_governance::redact_text(&rendered),
         });
         let mut receipt_tx = pool
             .begin()
@@ -1043,6 +1147,51 @@ mod tests {
         assert_eq!(rx.recv().await.as_deref(), Some("second"));
     }
 
+    #[test]
+    fn structured_focus_renders_as_attributed_operator_guidance() {
+        let body: SteerBody = serde_json::from_value(json!({
+            "text": "Keep working in the current workspace",
+            "focus": "Fix the failing migration test",
+            "constraints": ["Do not change the public API"],
+            "done_when": ["The focused test passes"]
+        }))
+        .expect("valid focus brief wire shape");
+
+        assert_eq!(
+            body.render().expect("valid focus brief"),
+            "Keep working in the current workspace\n\nFocus:\nFix the failing migration test\n\nConstraints:\n- Do not change the public API\n\nDone when:\n- The focused test passes"
+        );
+    }
+
+    #[test]
+    fn empty_structured_focus_is_refused() {
+        let body = SteerBody {
+            text: None,
+            focus: Some("  ".into()),
+            constraints: Vec::new(),
+            done_when: Vec::new(),
+        };
+
+        assert_eq!(body.render(), Err(SteerBriefError::Empty));
+    }
+
+    #[test]
+    fn structured_focus_lists_are_bounded() {
+        let body = SteerBody {
+            text: None,
+            focus: Some("focus".into()),
+            constraints: (0..=MAX_STEER_LIST_ITEMS)
+                .map(|index| format!("constraint {index}"))
+                .collect(),
+            done_when: Vec::new(),
+        };
+
+        assert_eq!(
+            body.render(),
+            Err(SteerBriefError::TooManyItems("constraints"))
+        );
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn steering_an_unknown_run_is_refused_not_silently_dropped() {
         assert_eq!(
@@ -1183,7 +1332,9 @@ mod tests {
         assert_eq!(claimed.len(), 1);
         assert_eq!(claimed[0].id, nudge_id);
         assert_eq!(claimed[0].sender, "scm-observer");
-        assert!(claimed[0].as_worker_text().starts_with("[nudge from scm-observer via system]"));
+        assert!(claimed[0]
+            .as_worker_text()
+            .starts_with("[nudge from scm-observer via system]"));
 
         // Exactly once: a second drain sees nothing.
         let again = claim_pending_nudges(&pool, company_id, task_id, run_id)
@@ -1275,13 +1426,15 @@ mod tests {
         )
         .await
         .expect("accepted");
-        let stored: String =
-            sqlx::query_scalar("SELECT body FROM run_nudges WHERE company_id=$1")
-                .bind(company_id)
-                .fetch_one(&pool)
-                .await
-                .expect("body");
-        assert!(!stored.contains(secret), "secret reached the store: {stored}");
+        let stored: String = sqlx::query_scalar("SELECT body FROM run_nudges WHERE company_id=$1")
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .expect("body");
+        assert!(
+            !stored.contains(secret),
+            "secret reached the store: {stored}"
+        );
         assert!(stored.contains("rotate"), "prose destroyed: {stored}");
     }
 
@@ -1296,8 +1449,7 @@ mod tests {
         let mut viewer = attach_output(run).expect("run is publishing");
         // Only the completed line is visible; the partial stays buffered.
         assert_eq!(viewer.replay.len(), 1);
-        let first: Value =
-            serde_json::from_slice(&viewer.replay[0].bytes).expect("json line");
+        let first: Value = serde_json::from_slice(&viewer.replay[0].bytes).expect("json line");
         assert_eq!(first["s"], "assistant");
         assert_eq!(first["t"], "hello world");
 
@@ -1329,7 +1481,10 @@ mod tests {
 
         let viewer = attach_output(run).expect("run is publishing");
         let line = String::from_utf8_lossy(&viewer.replay[0].bytes).into_owned();
-        assert!(!line.contains(secret), "credential reached a viewer: {line}");
+        assert!(
+            !line.contains(secret),
+            "credential reached a viewer: {line}"
+        );
         assert!(line.contains("rotating"), "prose was destroyed: {line}");
     }
 
@@ -1500,7 +1655,10 @@ mod tests {
             headers.clone(),
             Extension(admission),
             Json(SteerBody {
-                text: "take the verified path".to_string(),
+                text: Some("take the verified path".to_string()),
+                focus: Some("repair the failing test".to_string()),
+                constraints: vec!["keep the public API unchanged".to_string()],
+                done_when: vec!["the focused test passes".to_string()],
             }),
         )
         .await
@@ -1508,7 +1666,7 @@ mod tests {
         assert_eq!(delivered.0["delivered"], true);
         assert_eq!(
             receiver.recv().await.as_deref(),
-            Some("take the verified path")
+            Some("take the verified path\n\nFocus:\nrepair the failing test\n\nConstraints:\n- keep the public API unchanged\n\nDone when:\n- the focused test passes")
         );
         let receipt_actor: String = sqlx::query_scalar(
             "SELECT actor FROM task_events WHERE task_id=$1 AND event_type=$2 ORDER BY seq DESC LIMIT 1",
@@ -1530,7 +1688,10 @@ mod tests {
                 platform_authority: false,
             }),
             Json(SteerBody {
-                text: "should not land".to_string(),
+                text: Some("should not land".to_string()),
+                focus: None,
+                constraints: Vec::new(),
+                done_when: Vec::new(),
             }),
         )
         .await

@@ -489,6 +489,26 @@ async fn validate_and_assume_capability(
             "capability role {capability_role} inherits unexpected authority: {capability_memberships:?}"
         )));
     }
+    let public_schema_create_revoked: bool = sqlx::query_scalar(
+        r#"SELECT NOT EXISTS (
+               SELECT 1
+                 FROM pg_namespace namespace
+                 CROSS JOIN LATERAL aclexplode(
+                   COALESCE(namespace.nspacl, acldefault('n', namespace.nspowner))
+                 ) AS grant_row
+                WHERE namespace.nspname='public'
+                  AND grant_row.grantee=0
+                  AND grant_row.privilege_type='CREATE'
+           )"#,
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if !public_schema_create_revoked {
+        return Err(sqlx::Error::Protocol(
+            "unsafe database schema grants: PUBLIC must not have CREATE on schema public; run the Company OS role bootstrap"
+                .into(),
+        ));
+    }
     if prepare_migration_owner {
         prepare_existing_company_objects(connection).await?;
     }

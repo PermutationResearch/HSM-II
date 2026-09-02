@@ -187,6 +187,33 @@ fn manifest_ids_coordinates_and_sensitive_classification_are_stable() {
 }
 
 #[test]
+fn infrastructure_and_schema_dsls_are_sensitive_before_they_enter_the_repo() {
+    for path in [
+        "CMakeLists.txt",
+        "build/rules.mk",
+        "build/Makefile.release",
+        "cmake/Sandbox.cmake",
+        "terraform/main.tf",
+        "infra/production.tfvars",
+        "infra/backend.hcl",
+        "charts/company-os/Chart.yaml",
+        "k8s/deployment.yaml",
+        "deploy/kustomization.yml",
+        "deploy/Kustomization",
+        "charts/company-os/values-production.yaml",
+        "schemas/company.graphql",
+        "schemas/company.graphqls",
+        "schemas/company.gql",
+    ] {
+        let reasons = sensitive_path_reasons(path);
+        assert!(
+            reasons.contains(&"build_release_or_configuration".to_string()),
+            "{path} was not classified as sensitive: {reasons:?}"
+        );
+    }
+}
+
+#[test]
 fn malformed_ranges_and_combined_diffs_fail_closed() {
     for malformed in [
         "--- a/x\n+++ b/x\n@@ -1 +1 @@\n+x\n",

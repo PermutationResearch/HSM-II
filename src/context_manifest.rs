@@ -25,6 +25,15 @@ pub struct ContextSectionStat {
     pub included: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest_sha256: Option<String>,
+    /// Why the section was left out or cut. `None` when `included && !truncated`.
+    /// Stable, machine-readable, e.g. `empty`, `disabled:HSM_X`, `no_agent_binding`,
+    /// `policy_discard`, `budget_cap`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omission_reason: Option<String>,
+    /// Where the content came from when that is not obvious from the key, e.g.
+    /// `hybrid_search` vs `recent_fallback` for memory sections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// Full snapshot for a single `assemble` call.
@@ -35,7 +44,57 @@ pub struct ContextManifest {
     pub total_emitted_bytes: usize,
 }
 
+/// One candidate section offered to the context compiler, before the
+/// include/omit decision is recorded.
+#[derive(Clone, Debug)]
+pub struct ContextSectionInput<'a> {
+    pub key: &'a str,
+    pub content: &'a str,
+    /// Set when the section was not produced at all (feature disabled, no
+    /// binding, policy discard). An empty `content` with no reason is
+    /// recorded as `empty`.
+    pub omission_reason: Option<String>,
+    pub source: Option<String>,
+}
+
+impl<'a> ContextSectionInput<'a> {
+    pub fn new(key: &'a str, content: &'a str) -> Self {
+        Self {
+            key,
+            content,
+            omission_reason: None,
+            source: None,
+        }
+    }
+
+    pub fn omitted(key: &'a str, reason: impl Into<String>) -> Self {
+        Self {
+            key,
+            content: "",
+            omission_reason: Some(reason.into()),
+            source: None,
+        }
+    }
+
+    pub fn with_source(mut self, source: impl Into<String>) -> Self {
+        self.source = Some(source.into());
+        self
+    }
+}
+
 impl ContextManifest {
+    pub fn included_count(&self) -> usize {
+        self.sections.iter().filter(|s| s.included).count()
+    }
+
+    pub fn omitted_count(&self) -> usize {
+        self.sections.iter().filter(|s| !s.included).count()
+    }
+
+    pub fn truncated_count(&self) -> usize {
+        self.sections.iter().filter(|s| s.truncated).count()
+    }
+
     pub fn summary_line(&self) -> String {
         let mut hot = 0usize;
         let mut warm = 0usize;
@@ -84,6 +143,8 @@ where
             truncated: false,
             included: true,
             digest_sha256: None,
+            omission_reason: None,
+            source: None,
         });
     }
     manifest
@@ -98,28 +159,103 @@ pub fn company_task_llm_context_manifest_with_content<F>(
 where
     F: Fn(&str) -> ContextTier,
 {
+    company_task_llm_context_manifest_with_sections(
+        chunks
+            .into_iter()
+            .map(|(key, content)| ContextSectionInput::new(key, content))
+            .collect(),
+        tier_for,
+    )
+}
+
+/// Content-bearing manifest that also records what was *not* given to the
+/// model and why. An omitted section still appears, with `included: false`,
+/// zero emitted bytes, and its reason, so a later reader can tell "the
+/// compiler chose to leave this out" from "nobody ever asked for it".
+pub fn company_task_llm_context_manifest_with_sections<F>(
+    sections: Vec<ContextSectionInput<'_>>,
+    tier_for: F,
+) -> ContextManifest
+where
+    F: Fn(&str) -> ContextTier,
+{
     let mut manifest = ContextManifest::default();
-    for (key, content) in chunks {
-        let bytes = content.len();
-        let tier = tier_for(key);
+    for section in sections {
+        let tier = tier_for(section.key);
+        let bytes = section.content.len();
+        let included = section.omission_reason.is_none() && bytes > 0;
+        let omission_reason = if included {
+            None
+        } else {
+            Some(
+                section
+                    .omission_reason
+                    .unwrap_or_else(|| "empty".to_string()),
+            )
+        };
         manifest.total_raw_bytes += bytes;
-        manifest.total_emitted_bytes += bytes;
+        if included {
+            manifest.total_emitted_bytes += bytes;
+        }
         manifest.sections.push(ContextSectionStat {
-            key: key.to_string(),
+            key: section.key.to_string(),
             tier,
             raw_bytes: bytes,
-            emitted_bytes: bytes,
+            emitted_bytes: if included { bytes } else { 0 },
             truncated: false,
-            included: true,
-            digest_sha256: Some(format!("sha256:{:x}", Sha256::digest(content.as_bytes()))),
+            included,
+            digest_sha256: included
+                .then(|| format!("sha256:{:x}", Sha256::digest(section.content.as_bytes()))),
+            omission_reason,
+            source: section.source,
         });
     }
     manifest
 }
 
+/// Digest of the exact rendered text handed to the model.
+pub fn rendered_digest(rendered: &str) -> String {
+    format!("sha256:{:x}", Sha256::digest(rendered.as_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn omitted_sections_are_recorded_with_a_reason_and_no_bytes() {
+        let manifest = company_task_llm_context_manifest_with_sections(
+            vec![
+                ContextSectionInput::new("task", "hello"),
+                ContextSectionInput::omitted("vision_alignment", "disabled:HSM_VISION"),
+                ContextSectionInput::new("agent_memory", ""),
+            ],
+            |_| ContextTier::Warm,
+        );
+        assert_eq!(manifest.included_count(), 1);
+        assert_eq!(manifest.omitted_count(), 2);
+        assert_eq!(manifest.total_emitted_bytes, 5);
+        let vision = &manifest.sections[1];
+        assert!(!vision.included);
+        assert_eq!(
+            vision.omission_reason.as_deref(),
+            Some("disabled:HSM_VISION")
+        );
+        assert_eq!(vision.digest_sha256, None);
+        let agent = &manifest.sections[2];
+        assert_eq!(agent.omission_reason.as_deref(), Some("empty"));
+    }
+
+    #[test]
+    fn omission_reason_is_absent_from_included_sections_on_the_wire() {
+        let manifest = company_task_llm_context_manifest_with_sections(
+            vec![ContextSectionInput::new("task", "x").with_source("inline")],
+            |_| ContextTier::Hot,
+        );
+        let json = serde_json::to_value(&manifest).unwrap();
+        assert!(json["sections"][0].get("omission_reason").is_none());
+        assert_eq!(json["sections"][0]["source"], "inline");
+    }
 
     #[test]
     fn content_manifest_digests_exact_emitted_sections() {

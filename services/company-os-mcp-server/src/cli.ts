@@ -94,6 +94,7 @@ export type CompanyOsCliCommand =
       watch: boolean;
       confirm: boolean;
       dryRun?: true;
+      idempotencyKey: string;
     }
   | { kind: "task_cancel"; companyId?: string; taskId: string; reason?: string; confirm: boolean; dryRun?: true }
   | {
@@ -504,7 +505,7 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
       };
     }
     if (subcommand === "run") {
-      const parsed = parseFlags(tokens, new Set(["company-id", "prompt", "skill", "risk", "backend", "worker-lane"]));
+      const parsed = parseFlags(tokens, new Set(["company-id", "prompt", "skill", "risk", "backend", "worker-lane", "idempotency-key"]));
       positionalCount(parsed.positionals, 1, "task run");
       return {
         kind: "task_run",
@@ -518,7 +519,8 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
         resumeIfStale: parsed.booleans.has("resume-if-stale"),
         watch: parsed.booleans.has("watch"),
         confirm: parsed.booleans.has("confirm"),
-      ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
+        ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
+        idempotencyKey: required(parsed.values, "idempotency-key"),
       };
     }
     if (subcommand === "cancel") {
@@ -890,6 +892,7 @@ async function dispatchCommand(command: CompanyOsCliCommand, tools: CompanyOsToo
         backend: command.backend,
         worker_lane: command.workerLane,
         resume_if_stale: command.resumeIfStale,
+        idempotency_key: command.idempotencyKey,
         confirm: command.confirm,
       });
     case "task_cancel":
@@ -1153,7 +1156,7 @@ Usage:
   company-os task assign TASK_ID --agent REF [--company-id ID] --confirm
   company-os task create --title TEXT [--specification TEXT] [--owner REF] [--priority N] [--idempotency-key KEY] [--company-id ID] [--confirm]
   company-os task events TASK_ID [--after-seq N] [--limit N] [--company-id ID]
-  company-os task run TASK_ID [--prompt TEXT] [--skill SLUG] [--risk LEVEL] [--backend NAME] [--worker-lane NAME] [--resume-if-stale] [--watch] [--company-id ID] [--confirm]
+  company-os task run TASK_ID [--prompt TEXT] [--skill SLUG] [--risk LEVEL] [--backend NAME] [--worker-lane NAME] --idempotency-key KEY [--resume-if-stale] [--watch] [--company-id ID] [--confirm]
   company-os task cancel TASK_ID [--reason TEXT] [--company-id ID] [--confirm]
   company-os events RUN_ID [--after-seq N] [--limit N] [--company-id ID] [--follow] [--poll-ms N]
   company-os run pause RUN_ID [--reason TEXT] [--for 2h] [--idempotency-key KEY] [--company-id ID] --confirm
@@ -1186,8 +1189,9 @@ settlement, and Gate checks; --confirm is not an approval by itself.
 Every mutating command accepts --dry-run: the real handler path runs
 (including authoritative pre-reads) but the mutation is printed as a
 planned request instead of being sent, and no --confirm is needed.
---idempotency-key is sent as the Idempotency-Key header; task create
-registers it server-side and refuses duplicates with 409.
+--idempotency-key is sent as the Idempotency-Key header. Task create accepts
+it optionally; task run requires it and binds exact retries to one normalized
+execution intent, refusing conflicting reuse with 409.
 --table renders list payloads as an aligned table and --quiet prints
 only primary ids (one per line); both are projections of the canonical
 JSON payload, which stays the default output.`;

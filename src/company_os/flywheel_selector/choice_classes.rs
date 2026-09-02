@@ -181,6 +181,24 @@ fn principal_token(headers: &HeaderMap) -> Result<&str, ApiError> {
 }
 
 fn db_error(error: sqlx::Error) -> ApiError {
+    // Every failure here collapses to one opaque string, so an unmapped
+    // SQLSTATE surfaces as a bare 500 with the real cause discarded -- which
+    // makes a schema defect indistinguishable from a policy refusal. Keep the
+    // response shape, but record what actually failed.
+    if let Some(db) = error.as_database_error() {
+        let code = db.code().map(|c| c.to_string()).unwrap_or_default();
+        if !matches!(
+            code.as_str(),
+            "22023" | "42501" | "23503" | "23505" | "23514"
+        ) {
+            tracing::warn!(
+                target: "hsm.company_os.choice_classes",
+                sqlstate = %code,
+                message = %db.message(),
+                "unmapped database error surfaced as choice-class refusal"
+            );
+        }
+    }
     let status = error
         .as_database_error()
         .and_then(|error| error.code())
@@ -193,6 +211,33 @@ fn db_error(error: sqlx::Error) -> ApiError {
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         })
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    // An unmapped SQLSTATE means a defect, not a policy decision. Carry the
+    // code (a classifier, never row data) on that path so the two are
+    // distinguishable from outside; mapped refusals keep their exact shape.
+    if status == StatusCode::INTERNAL_SERVER_ERROR {
+        if let Some(code) = error.as_database_error().and_then(|e| e.code()) {
+            return (
+                status,
+                Json(json!({
+                    "error": "choice-class policy request refused",
+                    "sqlstate": code.to_string(),
+                })),
+            );
+        }
+    }
+    // Mapped refusals are business decisions and their message is the whole
+    // point ("consequential choice policy requires selected run_fork evidence"
+    // and friends). Carry it as an additive `detail` so callers asserting on
+    // `error` are unaffected while the reason stops being invisible.
+    if let Some(db) = error.as_database_error() {
+        return (
+            status,
+            Json(json!({
+                "error": "choice-class policy request refused",
+                "detail": db.message(),
+            })),
+        );
+    }
     (
         status,
         Json(json!({"error":"choice-class policy request refused"})),
@@ -667,6 +712,16 @@ mod tests {
                 .execute(pool)
                 .await
                 .unwrap();
+            // The fork gate needs *run* settlement evidence, not just task
+            // settlement: it refuses a branch whose run is not `success` with a
+            // non-null `finished_at`. This must come *after* the task closes --
+            // `close_pending requires an exact settlement-pending run`, so
+            // settling the run first trips that guard instead.
+            sqlx::query("UPDATE agent_runs SET status='success',finished_at=now() WHERE id=$1")
+                .bind(run_id)
+                .execute(pool)
+                .await
+                .unwrap();
 
             let capability_hash = branch_id.simple().to_string().repeat(2);
             let mut capability_tx = pool.begin().await.unwrap();
@@ -1060,9 +1115,16 @@ mod tests {
         )
         .await
         .expect_err("unsettled child runs must fail closed");
+        // The fork gate now refuses unsettled branches earlier and more
+        // specifically, in `company_run_fork_*`: a branch whose run is not
+        // `success` with a non-null `finished_at` is rejected before the spend
+        // attribution and workspace-isolation guards are reached. That is the
+        // same fail-closed outcome this test exists to pin, just reported by the
+        // guard that now fires first, so accept its wording too.
         assert!(
             unsettled_error.contains("settled run spend attribution evidence")
-                || unsettled_error.contains("settlement or isolated workspace evidence"),
+                || unsettled_error.contains("settlement or isolated workspace evidence")
+                || unsettled_error.contains("lacks immutable successful settlement evidence"),
             "{unsettled_error}"
         );
 
@@ -1094,9 +1156,13 @@ mod tests {
         )
         .await
         .expect_err("cross-tenant child-run binding must fail closed");
+        // Same as the unsettled case above: the branch-run settlement guard now
+        // fires before the spend-attribution and workspace-isolation guards, so
+        // accept its wording for this fail-closed assertion too.
         assert!(
             foreign_error.contains("settled run spend attribution evidence")
-                || foreign_error.contains("settlement or isolated workspace evidence"),
+                || foreign_error.contains("settlement or isolated workspace evidence")
+                || foreign_error.contains("lacks immutable successful settlement evidence"),
             "{foreign_error}"
         );
 

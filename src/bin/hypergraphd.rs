@@ -51,7 +51,10 @@ type WorldState = (
 );
 
 #[derive(Parser, Debug)]
-#[command(name = "hypergraphd", about = "HSM-II Hypergraph Service")]
+#[command(
+    name = "hypergraphd",
+    about = "Legacy HSM-II hypergraph diagnostics service (no supported operator UI)"
+)]
 struct Args {
     #[arg(long, default_value = "127.0.0.1:8787")]
     bind: String,

@@ -10,7 +10,7 @@
 #
 # Options:
 #   --dir PATH        install directory (default: $HSMII_INSTALL_DIR or ~/.hsm-ii)
-#   --image REF       runtime image (default: $COMPANY_OS_IMAGE or the published latest)
+#   --image REF       runtime image (production persists an immutable digest)
 #   --profile NAME    companion (default), full, or dev
 #   --no-start        write configuration only
 #   --no-open         do not open a browser
@@ -24,6 +24,7 @@ RAW_BASE="${HSMII_RAW_BASE:-https://raw.githubusercontent.com/PermutationResearc
 
 INSTALL_DIR="${HSMII_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
 IMAGE="${COMPANY_OS_IMAGE:-$DEFAULT_IMAGE}"
+IMAGE_EXPLICIT=$([[ -n "${COMPANY_OS_IMAGE:-}" ]] && echo 1 || echo 0)
 PROFILE="companion"
 PROFILE_EXPLICIT=0
 START_STACK=1
@@ -55,7 +56,7 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dir) INSTALL_DIR="${2:?missing value for --dir}"; shift 2 ;;
-    --image) IMAGE="${2:?missing value for --image}"; shift 2 ;;
+    --image) IMAGE="${2:?missing value for --image}"; IMAGE_EXPLICIT=1; shift 2 ;;
     --profile) PROFILE="${2:?missing value for --profile}"; PROFILE_EXPLICIT=1; shift 2 ;;
     --no-start) START_STACK=0; shift ;;
     --no-open) OPEN_BROWSER=0; shift ;;
@@ -114,12 +115,56 @@ fetch_stack_files() {
   fi
 }
 
+is_immutable_image() {
+  [[ "$1" =~ ^[^[:space:]@]+@sha256:[0-9a-f]{64}$ ]]
+}
+
+# Production Compose files never retain a mutable tag. A started install may
+# use a tag only to discover the registry's current digest; --no-start cannot
+# perform that lookup and therefore requires the caller to supply the digest.
+govern_image_reference() {
+  local resolved
+  if [[ "$PROFILE" == "dev" ]]; then
+    return 0
+  fi
+  if is_immutable_image "$IMAGE"; then
+    return 0
+  fi
+  if [[ "$START_STACK" != "1" ]]; then
+    die "production --no-start requires an immutable image reference containing @sha256:<64 hex characters>"
+  fi
+
+  log "Resolving $IMAGE to an immutable registry digest"
+  docker pull --quiet "$IMAGE" >/dev/null
+  resolved="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE" 2>/dev/null || true)"
+  is_immutable_image "$resolved" \
+    || die "registry did not return an immutable sha256 digest for $IMAGE"
+  IMAGE="$resolved"
+}
+
+persist_image_reference() {
+  local env_file="$1" env_tmp
+  env_tmp="$(mktemp "$INSTALL_DIR/.env.image.XXXXXX")"
+  chmod 600 "$env_tmp"
+  awk -v image="$IMAGE" '
+    BEGIN { replaced = 0 }
+    /^COMPANY_OS_IMAGE=/ {
+      if (!replaced) print "COMPANY_OS_IMAGE=" image
+      replaced = 1
+      next
+    }
+    { print }
+    END { if (!replaced) print "COMPANY_OS_IMAGE=" image }
+  ' "$env_file" >"$env_tmp"
+  mv "$env_tmp" "$env_file"
+}
+
 # Credentials are generated once. Regenerating them on a second run would leave
 # the database holding the old passwords and every lane failing to authenticate,
 # so an existing .env is preserved as-is.
 write_env() {
   local env_file="$INSTALL_DIR/.env"
-  local credential mode owner key env_tmp existing_profile
+  local credential mode owner key env_tmp existing_profile existing_image
   if [[ -e "$env_file" || -L "$env_file" ]]; then
     [[ ! -L "$env_file" && -f "$env_file" ]] \
       || die "existing credential path must be a regular non-symlink file: $env_file"
@@ -148,10 +193,21 @@ write_env() {
       die "existing install uses profile '$existing_profile'; refusing to change it silently"
     fi
     PROFILE="$existing_profile"
+    existing_image="$(grep -E '^COMPANY_OS_IMAGE=.+$' "$env_file" | tail -n 1 | cut -d= -f2- || true)"
+    [[ -n "$existing_image" ]] || die "existing credential file is missing non-empty COMPANY_OS_IMAGE: $env_file"
+    if [[ "$IMAGE_EXPLICIT" != "1" ]]; then
+      IMAGE="$existing_image"
+    fi
+    govern_image_reference
+    if [[ "$IMAGE" != "$existing_image" ]]; then
+      persist_image_reference "$env_file"
+      log "Pinned the runtime image to $IMAGE"
+    fi
     log "Keeping existing credentials and $PROFILE profile in $env_file"
     return 0
   fi
 
+  govern_image_reference
   log "Generating credentials for this install"
   env_tmp="$(mktemp "$INSTALL_DIR/.env.tmp.XXXXXX")"
   trap '[[ -z "${env_tmp:-}" ]] || rm -f "$env_tmp"' EXIT
@@ -273,8 +329,8 @@ Company OS is running.
 
   Stop     docker compose -f $INSTALL_DIR/docker-compose.company-os.yml down
   Logs     docker compose -f $INSTALL_DIR/docker-compose.company-os.yml logs -f api
-  Update   docker compose -f $INSTALL_DIR/docker-compose.company-os.yml pull && \\
-           docker compose -f $INSTALL_DIR/docker-compose.company-os.yml up -d
+  Update   bash install.sh --dir $INSTALL_DIR \\
+             --image ghcr.io/permutationresearch/company-os:latest --no-open
 
 EOF
   if [[ "$profile" == "companion" ]]; then

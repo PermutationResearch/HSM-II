@@ -67,6 +67,12 @@ psql -v ON_ERROR_STOP=1 \
   -v readonly_pw="$COMPANY_OS_READONLY_PASSWORD" \
   -v vcs_broker_pw="$COMPANY_OS_VCS_BROKER_PASSWORD" <<'SQL'
 
+-- SECURITY DEFINER functions must never resolve attacker-created objects from
+-- the ambient public schema. PostgreSQL 15+ creates databases this way by
+-- default, but restored/upgraded/managed clusters can retain the older PUBLIC
+-- CREATE grant. Make the invariant explicit on every bootstrap run.
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+
 -- Capability roles. NOLOGIN: authority is assumed with SET ROLE, never connected to.
 DO $bootstrap$
 DECLARE

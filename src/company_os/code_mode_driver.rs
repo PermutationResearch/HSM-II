@@ -606,25 +606,16 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             return message;
         }
 
-        if name != TOOL_SEARCH_NAME && self.discovery.active_entry(name).is_none() {
-            if let Err(error) = self
-                .receipt(
-                    cell_id,
-                    call_id,
-                    name,
-                    &policy_decision,
-                    DispatchDecision::RefusedNotActivated,
-                )
-                .await
-            {
-                return evidence_failure(cell_id, call_id, &error);
-            }
-            return refusal_result_message(
-                cell_id,
-                call_id,
-                &format!("deferred tool {name} was not activated by tool_search"),
-            );
-        }
+        // NOTE: the deferred "must be activated by tool_search" contract is
+        // enforced for `mcp__` tools by the block directly below, which refuses
+        // an unactivated MCP tool with the same `RefusedNotActivated` decision.
+        // A copy of that check used to sit here without the `mcp__` guard, which
+        // meant it also swallowed in-process tools (`read` came back
+        // `RefusedNotActivated`, and the message called it a "deferred tool"),
+        // classified unknown names as not-activated instead of `UnknownTool`,
+        // and made the `mcp__` branch below unreachable for that case. Native
+        // tools are dispatched on their own admission path, so the contract is
+        // scoped to the deferred catalogue where it belongs.
 
         if name.starts_with("mcp__") {
             // Deferred contract: only a search-activated tool may be called.

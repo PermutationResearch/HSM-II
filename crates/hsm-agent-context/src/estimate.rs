@@ -238,10 +238,12 @@ mod tests {
         assert!(is_model_generated(&TranscriptItem::Message {
             role: MessageRole::Assistant,
             content: "hi".into(),
+            reasoning: Vec::new(),
         }));
         assert!(!is_model_generated(&TranscriptItem::Message {
             role: MessageRole::User,
             content: "hi".into(),
+            reasoning: Vec::new(),
         }));
         assert!(is_model_generated(&TranscriptItem::Compaction {
             summary: "s".into(),

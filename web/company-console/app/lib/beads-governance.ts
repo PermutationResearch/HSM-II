@@ -92,6 +92,14 @@ export async function resolveBeadsPrincipal(
   validate: SessionValidator,
 ): Promise<ResolvedPrincipal> {
   const session = principalSessionFromCookies(cookieHeader);
+  return resolveBeadsPrincipalSession(session, validate);
+}
+
+/** Resolve a session already authenticated by the server-side company broker. */
+export async function resolveBeadsPrincipalSession(
+  session: PrincipalSessionRef | null,
+  validate: SessionValidator,
+): Promise<ResolvedPrincipal> {
   if (!session) {
     return {
       ok: false,

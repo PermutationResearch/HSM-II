@@ -3,6 +3,7 @@ use super::http_ops::*;
 use super::http_worker::company_os_clarification_policy_markdown;
 use super::*;
 use axum::extract::Extension;
+use std::sync::Arc;
 
 pub(super) fn router() -> Router<ConsoleState> {
     Router::new()
@@ -382,6 +383,71 @@ mod governed_agent_chat_prompt_tests {
         assert!(
             apply_active_runtime_policy_to_agent_chat_request(&mut multipart, Some(&policy))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn canonical_agent_chat_route_uses_the_governed_provider_executor_lane() {
+        let source = include_str!("http_companies.rs");
+        let start = source
+            .rfind("async fn post_agent_chat(")
+            .expect("canonical AgentChat handler");
+        let end = source[start..]
+            .find("// ── AI news digest")
+            .map(|offset| start + offset)
+            .expect("AgentChat handler boundary");
+        let route = &source[start..end];
+
+        assert!(route.contains("ProviderTurnExecutor::new("));
+        assert!(route.contains("RuntimeSession::new("));
+        assert!(route.contains("RunScopeDispatchJournal::new(run_scope.clone())"));
+        assert!(route.contains("RunScopeToolExecutionJournal::new(run_scope)"));
+        assert!(route.contains("start_agent_chat_run("));
+        assert!(route.contains("settle_agent_chat_run("));
+        assert!(!route.contains("EnhancedPersonalAgent"));
+        assert!(!route.contains("run_native_worker_turn"));
+        assert!(!route.contains("/agent "));
+
+        let admission = route.find("agent_chat_admitted").unwrap();
+        let start_receipt = route.find("start_agent_chat_run(").unwrap();
+        let runtime = route.find("ProviderTurnExecutor::new(").unwrap();
+        assert!(admission < start_receipt && start_receipt < runtime);
+    }
+
+    #[test]
+    fn agent_chat_surface_is_bounded_and_excludes_nested_effect_meta_tools() {
+        let mut registry = crate::tools::ToolRegistry::new_with_permissions(
+            crate::tools::ToolPermissionContext::permissive(),
+        );
+        crate::tools::register_all_tools(&mut registry);
+        let selected = agent_chat_tool_names(&registry, "list tasks and inspect workspace files");
+
+        assert!(selected.len() <= crate::tools::MAX_MODEL_VISIBLE_TOOLS);
+        assert!(selected.iter().any(|name| name == "company_list_tasks"));
+        assert!(selected.iter().any(|name| name == "read"));
+        for denied in AGENT_CHAT_META_TOOLS {
+            assert!(!selected.iter().any(|name| name == denied));
+        }
+    }
+
+    #[test]
+    fn agent_chat_exposes_separate_enqueue_and_obtain_operations() {
+        let source = include_str!("http_companies.rs");
+        assert!(source.contains("operation=enqueue"));
+        assert!(source.contains("operation=obtain"));
+        assert!(source.contains("operation=respond"));
+        assert!(source.contains("agent_chat_queue::enqueue"));
+        assert!(source.contains("agent_chat_queue::claim"));
+        assert!(source.contains("agent_chat_queue::settle"));
+        let enqueue = source
+            .find("if operation == \"enqueue\"")
+            .expect("enqueue operation");
+        let runtime = source
+            .find("RuntimeSession::new(")
+            .expect("runtime session");
+        assert!(
+            enqueue < runtime,
+            "enqueue must return before the model runtime is constructed"
         );
     }
 }
@@ -2012,6 +2078,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/issue-labels", "summary": "Company catalog for task labels (capability_refs kind=label)" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/issue-labels/seed-defaults", "summary": "Idempotent starter label set for the company" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/agent-runs", "summary": "List / create agent execution runs (optional external_run_id idempotency)" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-chat", "summary": "AgentChat: operation=enqueue persists an input; operation=obtain responds to queued inputs; legacy messages remain immediate" },
         { "scope": "company", "methods": ["GET", "PATCH"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}", "summary": "Get run + feedback timeline; patch status/summary/meta" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/verify", "summary": "Verify the run projection against its immutable lifecycle replay" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/host-model-binding", "summary": "Authenticated first-wins handoff of the host-selected immutable model binding" },
@@ -2089,6 +2156,8 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "task", "methods": ["POST"], "path": "/api/company/tasks/{task_id}/run-telemetry", "summary": "Append run snapshot / log tail" },
         { "scope": "task", "methods": ["POST"], "path": "/api/company/tasks/{task_id}/stigmergic-note", "summary": "Append task handoff note (context_notes); shown in llm-context" },
         { "scope": "task", "methods": ["POST"], "path": "/api/company/tasks/{task_id}/harness-overlay", "summary": "Apply or clear reversible continual-harness overlay on context_notes (llm-context)" },
+        { "scope": "task", "methods": ["GET", "POST"], "path": "/api/company/tasks/{task_id}/context-packets", "summary": "Create or read the latest durable, digest-bound handoff context packet" },
+        { "scope": "task", "methods": ["POST"], "path": "/api/company/tasks/{task_id}/evidence-packets", "summary": "Record a typed verification/evidence packet in the governance ledger" },
         { "scope": "task", "methods": ["GET"], "path": "/api/company/tasks/{task_id}/company", "summary": "Minimal task-to-company ownership binding for authenticated server proxy decisions" },
         { "scope": "task", "methods": ["GET"], "path": "/api/company/tasks/{task_id}/llm-context", "summary": "LLM: company context + vision alignment (YC-Bench strategy snapshot) + shared memories + task spec/attachments + agent profile" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/promote/roodb-skills", "summary": "Promote RooDB skills into company_memory_entries with provenance audit" },
@@ -3807,8 +3876,21 @@ async fn import_company_bundle(
 
 #[derive(Deserialize)]
 struct AgentChatBody {
-    /// The user's natural-language message.
-    message: String,
+    /// The input content. Omit this only for operation=obtain, which obtains
+    /// the inputs already queued on thread_id.
+    #[serde(default)]
+    message: Option<String>,
+    /// Legacy defaults to respond, preserving the original request/response
+    /// AgentChat behavior. Use enqueue to persist without invoking the model,
+    /// or obtain to run a response over already queued inputs.
+    #[serde(default)]
+    operation: Option<String>,
+    /// Input kind used by the explicit enqueue operation.
+    #[serde(default)]
+    input_kind: Option<String>,
+    /// Caller-owned retry key for the explicit enqueue operation.
+    #[serde(default)]
+    idempotency_key: Option<String>,
     /// Legacy caller claim. Accepted for wire compatibility but never used as authority.
     #[serde(default, rename = "actor")]
     _actor: String,
@@ -4021,12 +4103,61 @@ async fn build_company_chat_context(pool: &PgPool, company_id: Uuid, actor: &str
          - `company_memory_append` — write to shared or private memory\n\
          - `company_task_requires_human` — escalate a task to the human inbox\n\
          - `company_tool_discover` / `company_tool_describe` / `company_tool_call` — tool catalog\n\
-         - `company_tools_batch` — fan out multiple independent company tool calls in one round-trip (parallel by default)\n\
-         - `execute_tools_batch` — fan out multiple registered tools (company + general) in one round-trip\n\
          - Plus 60+ general tools: bash, read_file, write_file, web_search, git_*, http_request, …\n\n",
     ));
 
     out
+}
+
+const AGENT_CHAT_META_TOOLS: &[&str] = &[
+    "execute_tools_batch",
+    "company_tools_batch",
+    "finalize_response",
+];
+
+/// Select a bounded deterministic native surface for one AgentChat turn.
+/// Meta-tools that fan out beneath the registry are deliberately absent: each
+/// provider-requested effect must retain its own outer durable journal claim.
+fn agent_chat_tool_names(registry: &crate::tools::ToolRegistry, prompt: &str) -> Vec<String> {
+    const PINNED: &[&str] = &[
+        "company_list_tasks",
+        "company_create_task",
+        "company_update_task",
+        "company_memory_search",
+        "company_memory_append",
+        "company_task_requires_human",
+        "company_tool_discover",
+        "company_tool_describe",
+        "company_tool_call",
+        "read",
+        "grep",
+        "find",
+        "bash",
+        "list_directory",
+        "search_files",
+    ];
+    let mut selected = Vec::new();
+    let mut admit = |name: &str| {
+        if selected.len() == crate::tools::MAX_MODEL_VISIBLE_TOOLS {
+            return;
+        }
+        if AGENT_CHAT_META_TOOLS.contains(&name)
+            || registry.get(name).is_none()
+            || selected.iter().any(|selected| selected == name)
+        {
+            return;
+        }
+        selected.push(name.to_owned());
+    };
+    for name in PINNED {
+        admit(name);
+    }
+    for tool in
+        crate::tools::rank_tools_for_prompt(registry, prompt, crate::tools::MAX_MODEL_VISIBLE_TOOLS)
+    {
+        admit(&tool.name);
+    }
+    selected
 }
 
 /// POST /api/company/companies/{company_id}/agent-chat
@@ -4045,11 +4176,41 @@ async fn post_agent_chat(
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<AgentChatBody>,
 ) -> impl IntoResponse {
-    let message = body.message.trim().to_string();
-    if message.is_empty() {
+    let operation = body
+        .operation
+        .as_deref()
+        .unwrap_or("respond")
+        .trim()
+        .to_ascii_lowercase();
+    if operation != "enqueue" && operation != "respond" && operation != "obtain" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "operation must be enqueue, obtain, or respond" })),
+        )
+            .into_response();
+    }
+    let mut message = body.message.as_deref().unwrap_or("").trim().to_string();
+    if operation == "enqueue" && message.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "message is required" })),
+        )
+            .into_response();
+    }
+    if operation == "obtain" && !message.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "obtain does not accept message; enqueue it first" })),
+        )
+            .into_response();
+    }
+    if (operation == "respond" || operation == "obtain")
+        && message.is_empty()
+        && body.thread_id.is_none()
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "thread_id is required when obtaining queued inputs" })),
         )
             .into_response();
     }
@@ -4230,6 +4391,60 @@ async fn post_agent_chat(
         }
     };
 
+    if operation == "enqueue" {
+        let Some(idempotency_key) = body.idempotency_key.as_deref() else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "idempotency_key is required for enqueue" })),
+            )
+                .into_response();
+        };
+        let outcome = match super::agent_chat_queue::enqueue(
+            pool,
+            company_id,
+            thread_id,
+            &actor,
+            body.input_kind.as_deref().unwrap_or("user"),
+            &message,
+            idempotency_key,
+        )
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let status = match &error {
+                    super::agent_chat_queue::QueueError::Database(_) => {
+                        StatusCode::INTERNAL_SERVER_ERROR
+                    }
+                    super::agent_chat_queue::QueueError::Conflict(_) => StatusCode::CONFLICT,
+                    super::agent_chat_queue::QueueError::Invalid(_) => StatusCode::BAD_REQUEST,
+                };
+                return (
+                    status,
+                    Json(json!({
+                        "error": error.to_string(),
+                        "thread_id": thread_id,
+                    })),
+                )
+                    .into_response();
+            }
+        };
+        return (
+            if outcome.created {
+                StatusCode::CREATED
+            } else {
+                StatusCode::OK
+            },
+            Json(json!({
+                "operation": "enqueue",
+                "input_id": outcome.input_id,
+                "idempotent_noop": !outcome.created,
+                "thread_id": thread_id,
+            })),
+        )
+            .into_response();
+    }
+
     // Load prior turns (last 20) as context
     #[derive(sqlx::FromRow)]
     struct ThreadMsg {
@@ -4250,16 +4465,49 @@ async fn post_agent_chat(
         .map(|message| (message.role.clone(), message.content.clone()))
         .collect();
 
-    // Store user message immediately (before agent runs, so it's always recorded)
-    let _ = sqlx::query(
-        r#"INSERT INTO chat_thread_messages (thread_id, role, content) VALUES ($1, 'user', $2)"#,
-    )
-    .bind(thread_id)
-    .bind(&message)
-    .execute(pool)
-    .await;
-
     let run_id = Uuid::new_v4();
+    let queued_inputs = if message.is_empty() {
+        match super::agent_chat_queue::claim(pool, company_id, thread_id, run_id).await {
+            Ok(inputs) => {
+                message = inputs
+                    .iter()
+                    .map(|input| format!("[{} input]\n{}", input.kind, input.content))
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                inputs
+            }
+            Err(error) => {
+                let status = match &error {
+                    super::agent_chat_queue::QueueError::Database(_) => {
+                        StatusCode::INTERNAL_SERVER_ERROR
+                    }
+                    super::agent_chat_queue::QueueError::Conflict(_) => StatusCode::CONFLICT,
+                    super::agent_chat_queue::QueueError::Invalid(_) => StatusCode::BAD_REQUEST,
+                };
+                return (
+                    status,
+                    Json(json!({
+                        "error": error.to_string(),
+                        "thread_id": thread_id,
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    // Legacy direct messages are projected immediately. Explicitly obtained
+    // inputs are projected only after their model run succeeds.
+    if !message.is_empty() && queued_inputs.is_empty() {
+        let _ = sqlx::query(
+            r#"INSERT INTO chat_thread_messages (thread_id, role, content) VALUES ($1, 'user', $2)"#,
+        )
+        .bind(thread_id)
+        .bind(&message)
+        .execute(pool)
+        .await;
+    }
     // This legacy Company Console route has no Codex/Claude/Zeron host
     // authority attached to its request.  Treat it as unattended Company OS
     // work and bind it explicitly to the parity-gated company model; never
@@ -4323,31 +4571,6 @@ async fn post_agent_chat(
                 .into_response();
         }
     };
-    let gateway = match self::model_gateway::enter_company_llm_scope(
-        pool,
-        st.company_db_executor.as_ref(),
-        company_id,
-        Some(thread_id),
-        None,
-        run_id,
-        bearer_sha,
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(json!({ "error": e, "thread_id": thread_id })),
-            )
-                .into_response();
-        }
-    };
-
     let trace_route =
         trace_router::route_worker_path(Some(pool), Some(company_id), &message, None, None).await;
     trace_router::log_decision(
@@ -4364,8 +4587,7 @@ async fn post_agent_chat(
     // Build rich company context prefix
     let context = build_company_chat_context(pool, company_id, &actor).await;
 
-    // Prefix with /agent so handle_message always fires the Agent Loop.
-    let prompt_raw = format!("/agent {context}\n---\n\n## Message from {actor}\n\n{message}");
+    let prompt_raw = format!("{context}\n---\n\n## Message from {actor}\n\n{message}");
     let (prompt, controller_stats) = apply_typed_combinator_controller(&prompt_raw);
     tracing::info!(
         target: "hsm_typed_controller",
@@ -4392,31 +4614,6 @@ async fn post_agent_chat(
     .await;
 
     let pool_clone = pool.clone();
-    let _init_permit = st.worker_init_sem.acquire().await.ok();
-    let mut agent = match EnhancedPersonalAgent::initialize(&st.home).await {
-        Ok(agent) => agent,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("agent init failed: {e}"), "thread_id": thread_id })),
-            )
-                .into_response();
-        }
-    };
-    drop(_init_permit);
-    let mut harness_context = crate::harness::HarnessRunEnvelope::lead_thread(format!(
-        "company-chat-{company_id}-{thread_id}"
-    ));
-    harness_context.principal = Some(turn_context.principal.clone());
-    agent
-        .tool_registry
-        .set_harness_context(Some(harness_context));
-    agent
-        .tool_registry
-        .set_principal_scope_enforcement(turn_context.enforce_scopes);
-    trace_router::apply_frontier_model_to_agent(&mut agent, &trace_route);
-    // Pre-seed real LLM conversation turns from the thread (skip system bookkeeping entries).
-    agent.chat_history = agent_history.clone();
     if let Err(error) = super::prompt_receipts::start_agent_chat_run(
         pool,
         company_id,
@@ -4429,6 +4626,9 @@ async fn post_agent_chat(
     )
     .await
     {
+        if !queued_inputs.is_empty() {
+            let _ = super::agent_chat_queue::release(pool, company_id, thread_id, run_id).await;
+        }
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({
@@ -4438,74 +4638,193 @@ async fn post_agent_chat(
         )
             .into_response();
     }
-    if let Err(error) = super::agent_transport_adapter::install_governed_spill_store(
-        &mut agent.tool_registry,
-        (*pool).clone(),
+    let gateway = match self::model_gateway::enter_company_llm_scope(
+        pool,
+        st.company_db_executor.as_ref(),
         company_id,
+        Some(thread_id),
+        None,
         run_id,
+        bearer_sha,
         None,
         None,
-        actor.clone(),
-        turn_context.governance.clone(),
-        format!("company-chat-{company_id}-{run_id}"),
-    ) {
-        tracing::error!(
-            target: "hsm_company_chat",
-            %company_id,
-            %run_id,
-            %error,
-            "governed tool-result spill configuration failed"
-        );
-        let _ =
-            super::prompt_receipts::settle_agent_chat_run(pool, company_id, run_id, "error").await;
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": "governed tool-result spill configuration failed",
-                "thread_id": thread_id,
-            })),
+        None,
+        None,
+    )
+    .await
+    {
+        Ok(gateway) => gateway,
+        Err(error) => {
+            if !queued_inputs.is_empty() {
+                let _ = super::agent_chat_queue::release(pool, company_id, thread_id, run_id).await;
+            }
+            if let Err(settlement_error) =
+                super::prompt_receipts::settle_agent_chat_run(pool, company_id, run_id, "error")
+                    .await
+            {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": format!(
+                            "agent chat gateway admission failed ({error}) and its terminal receipt failed: {settlement_error}"
+                        ),
+                        "thread_id": thread_id,
+                    })),
+                )
+                    .into_response();
+            }
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({ "error": error, "thread_id": thread_id })),
+            )
+                .into_response();
+        }
+    };
+    let session_id = format!("company-chat-{company_id}-{run_id}");
+    let result: Result<String, String> = async {
+        let transport_config =
+            super::agent_transport_adapter::ChatTransportConfig::from_company_gateway(
+                &gateway,
+                &host_model_binding,
+            )
+            .map_err(|error| error.to_string())?;
+
+        let mut registry = crate::tools::ToolRegistry::new();
+        registry.set_audit_trail(Some(crate::personal::task_trail::TaskTrail::from_home(
+            &st.home,
+        )));
+        crate::tools::register_all_tools(&mut registry);
+        let mut harness_context = crate::harness::HarnessRunEnvelope::lead_thread(format!(
+            "company-chat-{company_id}-{thread_id}"
+        ));
+        harness_context.principal = Some(turn_context.principal.clone());
+        registry.set_harness_context(Some(harness_context));
+        registry.set_principal_scope_enforcement(turn_context.enforce_scopes);
+
+        let selected = agent_chat_tool_names(&registry, &prompt);
+        let registry = Arc::new(tokio::sync::Mutex::new(registry));
+        let mut tools = hsm_agent_tools::Tools::builder().without_defaults();
+        for name in selected {
+            let facade = crate::tools::agent_tools_facade::RegistryBackedToolFacade::from_registry(
+                Arc::clone(&registry),
+                &name,
+            )
+            .await?
+            .with_company_gateway(gateway.clone());
+            tools = tools.tool(facade);
+        }
+        let tools = tools.build().map_err(|error| error.to_string())?;
+
+        let run_scope = super::tool_cycle_journal::ToolCycleJournalRunScope::new(
+            (*pool).clone(),
+            company_id,
+            None,
+            run_id,
+            session_id.clone(),
         )
-            .into_response();
-    }
-    let result: Result<String, String> = {
-        let msg = crate::personal::gateway::Message {
-            id: format!("chat-{}", uuid::Uuid::new_v4()),
-            platform: crate::personal::gateway::Platform::Web,
-            channel_id: format!("company-os-chat-{company_id}"),
-            channel_name: Some("company-os-chat".to_string()),
-            user_id: actor.clone(),
-            user_name: actor.clone(),
-            content: prompt,
-            timestamp: Utc::now(),
-            attachments: Vec::new(),
-            reply_to: None,
-            thread_workspace_root: None,
-        };
-        let agent_timeout_secs = operator_worker_timeout_secs();
+        .map_err(|error| error.to_string())?;
+        let dispatch_journal = Arc::new(
+            super::agent_transport_adapter::RunScopeDispatchJournal::new(run_scope.clone()),
+        );
+        let tool_journal = Arc::new(
+            super::agent_transport_adapter::RunScopeToolExecutionJournal::new(run_scope),
+        );
+        let spill_store: Arc<dyn hsm_agent_transport::SpillStore> = Arc::new(
+            super::agent_transport_adapter::CompanyOsSpillStore::new(
+                (*pool).clone(),
+                company_id,
+                run_id,
+                None,
+                None,
+                actor.clone(),
+                turn_context.governance.clone(),
+            )
+            .map_err(|error| error.to_string())?,
+        );
+        let transcript = agent_history
+            .iter()
+            .filter_map(|(role, content)| match role.as_str() {
+                "user" => Some(hsm_agent_context::TranscriptItem::user(content.clone())),
+                "assistant" => Some(hsm_agent_context::TranscriptItem::assistant(content.clone())),
+                _ => None,
+            })
+            .collect();
+        let guardrail_contract = gateway.guardrail_contract.clone();
+        let service = super::agent_transport_adapter::HttpChatService::with_company_gateway(
+            transport_config,
+            dispatch_journal,
+            gateway.clone(),
+        );
+        let executor = hsm_agent_transport::ProviderTurnExecutor::new(
+            service,
+            hsm_agent_transport::RecoveryCapability::ReconcileOnly,
+            hsm_agent_transport::DurableTurnCursor::fresh(),
+        )
+        .system_prompt(
+            "You are the governed Company OS AgentChat runtime. Use tool_search to activate only the tools needed for the request. Every effect must go through a registered tool; never claim an effect that did not return successfully.",
+        )
+        .context_config(gateway.context_config.clone())
+        .restored_transcript(transcript)
+        .tools(tools)
+        .tool_policy(move |name: &str, _arguments: &Value| {
+            super::effective_guardrails::tool_decision_from_contract(&guardrail_contract, name)
+        })
+        .tool_journal(tool_journal)
+        .spill_store(
+            spill_store,
+            super::agent_transport_adapter::governed_spill_preview_bytes(),
+        );
+
+        let timeout = std::time::Duration::from_secs(operator_worker_timeout_secs());
         self::model_gateway::with_company_llm_scope(
             gateway,
-            super::model_gateway::with_host_model_binding(
-                host_model_binding.clone(),
-                super::native_runtime_adapter::run_native_worker_turn(
-                    agent,
-                    super::native_runtime_adapter::NativeRuntimeTurnContext::new(
-                        hsm_agent_runtime::RuntimeSurface::Console,
-                        run_id.to_string(),
-                        format!("company-chat-{company_id}-{run_id}"),
-                        company_id.to_string(),
-                        thread_id.to_string(),
-                        std::time::Duration::from_secs(agent_timeout_secs),
-                    ),
-                    msg,
-                ),
-            ),
+            super::model_gateway::with_host_model_binding(host_model_binding.clone(), async move {
+                let mut runtime = hsm_agent_runtime::RuntimeSession::new(
+                    hsm_agent_runtime::RuntimeSurface::Console,
+                    &session_id,
+                    executor,
+                )
+                .map_err(|error| error.to_string())?;
+                match runtime
+                    .run_turn_with_cancel(
+                        prompt,
+                        |_| Ok(()),
+                        tokio::time::sleep(timeout),
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?
+                {
+                    hsm_agent_runtime::RuntimeTerminal::Completed(turn) => Ok(turn.final_message),
+                    hsm_agent_runtime::RuntimeTerminal::Failed(error) => Err(error.to_string()),
+                }
+            }),
         )
         .await
-        .map_err(|error| error.to_string())
-    };
+    }
+    .await;
 
     match result {
         Ok(reply) => {
+            if !queued_inputs.is_empty() {
+                if let Err(error) =
+                    super::agent_chat_queue::settle(pool, company_id, thread_id, run_id).await
+                {
+                    let _ =
+                        super::agent_chat_queue::release(pool, company_id, thread_id, run_id).await;
+                    let _ = super::prompt_receipts::settle_agent_chat_run(
+                        pool, company_id, run_id, "error",
+                    )
+                    .await;
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({
+                            "error": format!("agent chat input settlement failed: {error}"),
+                            "thread_id": thread_id,
+                        })),
+                    )
+                        .into_response();
+                }
+            }
             if let Err(error) =
                 super::prompt_receipts::settle_agent_chat_run(pool, company_id, run_id, "success")
                     .await
@@ -4534,6 +4853,8 @@ async fn post_agent_chat(
                 .await;
 
             Json(json!({
+                "operation": if queued_inputs.is_empty() { "respond" } else { "obtain" },
+                "obtained_input_count": queued_inputs.len(),
                 "reply": reply,
                 "actor": actor,
                 "company_id": company_id,
@@ -4552,6 +4873,9 @@ async fn post_agent_chat(
             .into_response()
         }
         Err(e) => {
+            if !queued_inputs.is_empty() {
+                let _ = super::agent_chat_queue::release(pool, company_id, thread_id, run_id).await;
+            }
             if let Err(error) =
                 super::prompt_receipts::settle_agent_chat_run(pool, company_id, run_id, "error")
                     .await
@@ -4785,12 +5109,13 @@ async fn run_news_digest(
             ));
         }
     }
-    let host_model_binding = HostModelBinding::company_adopted_fallback(&model).map_err(|error| {
-        (
-            StatusCode::CONFLICT,
-            Json(json!({ "error": format!("news digest model binding invalid: {error}") })),
-        )
-    })?;
+    let host_model_binding =
+        HostModelBinding::company_adopted_fallback(&model).map_err(|error| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": format!("news digest model binding invalid: {error}") })),
+            )
+        })?;
     // The synthesis is a first-class governed run: the guardrail contract,
     // spend attribution, and lifecycle all anchor to this row, sealed in the
     // same transaction that authorizes the fetch. It carries a real task
@@ -4808,7 +5133,9 @@ async fn run_news_digest(
     )
     .bind(company_id)
     .bind("AI news digest")
-    .bind(format!("On-demand AI news digest synthesis from {feed_url}"))
+    .bind(format!(
+        "On-demand AI news digest synthesis from {feed_url}"
+    ))
     .bind(display_number)
     .fetch_one(&mut *tx)
     .await
@@ -4893,9 +5220,7 @@ async fn run_news_digest(
             .map_err(|_| {
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
-                    Json(
-                        json!({ "error": "too many concurrent LLM gateway runs; retry shortly" }),
-                    ),
+                    Json(json!({ "error": "too many concurrent LLM gateway runs; retry shortly" })),
                 )
             })?;
         let gateway = self::model_gateway::enter_company_llm_scope(
@@ -4987,107 +5312,107 @@ async fn run_news_digest(
     // — a refused settlement, a lost race — cannot strand the run this
     // handler already committed as `running` in transaction A.
     let persisted: Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> = async {
-    let mut tx = pool.begin().await.map_err(db_err_json)?;
-    lock_mutation_authority_tx(
-        &mut tx,
-        company_id,
-        super::work_package_governance::SCOPE_POLICY,
-    )
-    .await?;
-    let (actor, _) = revalidate_mutation_admission_tx(
-        &mut tx,
-        &headers,
-        &admission,
-        super::work_package_governance::SCOPE_POLICY,
-    )
-    .await?;
-    let section_count = generated.proposal.sections.len();
-    let story_count: usize = generated
-        .proposal
-        .sections
-        .iter()
-        .map(|s| s.stories.len())
-        .sum();
-    let receipt_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO governance_events
+        let mut tx = pool.begin().await.map_err(db_err_json)?;
+        lock_mutation_authority_tx(
+            &mut tx,
+            company_id,
+            super::work_package_governance::SCOPE_POLICY,
+        )
+        .await?;
+        let (actor, _) = revalidate_mutation_admission_tx(
+            &mut tx,
+            &headers,
+            &admission,
+            super::work_package_governance::SCOPE_POLICY,
+        )
+        .await?;
+        let section_count = generated.proposal.sections.len();
+        let story_count: usize = generated
+            .proposal
+            .sections
+            .iter()
+            .map(|s| s.stories.len())
+            .sum();
+        let receipt_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO governance_events
              (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
            VALUES ($1, $2, 'news_digest_created', 'news_digest', $1::text, $3, 'info', 'system')
            RETURNING id"#,
-    )
-    .bind(company_id)
-    .bind(&actor)
-    .bind(SqlxJson(super::work_package_governance::redact_value(
-        &json!({
-            "schema": "company_os.news_digest_created.v1",
-            "source_url": feed_url,
-            "status": status,
-            "fetched_item_count": feed.items.len(),
-            "model_id": model,
-            "section_count": section_count,
-            "story_count": story_count,
-            "generation_receipt": generation_receipt,
-        }),
-    )))
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_err_json)?;
-    let row = super::news_digest::insert_digest_tx(
-        &mut tx,
-        super::news_digest::NewDigest {
-            company_id,
-            status,
-            source_url: &feed_url,
-            feed_title: feed.feed_title.as_deref(),
-            fetched_item_count: i32::try_from(feed.items.len()).unwrap_or(i32::MAX),
-            title: &generated.proposal.title,
-            lead_markdown: &generated.proposal.lead_markdown,
-            digest: &digest_body,
-            model_id: Some(&model),
-            generation_receipt: Some(&generation_receipt),
-            receipt_id,
-        },
-    )
-    .await
-    .map_err(db_err_json)?;
-    // Settle the governed run and its task in the same transaction as the
-    // digest row: the ledger's success and the stored deliverable commit or
-    // roll back as one. Settling the task also keeps it out of the automation
-    // dispatcher, which claims open daemon-owned tasks.
-    sqlx::query(
-        "UPDATE agent_runs SET status='success', finished_at=now()
+        )
+        .bind(company_id)
+        .bind(&actor)
+        .bind(SqlxJson(super::work_package_governance::redact_value(
+            &json!({
+                "schema": "company_os.news_digest_created.v1",
+                "source_url": feed_url,
+                "status": status,
+                "fetched_item_count": feed.items.len(),
+                "model_id": model,
+                "section_count": section_count,
+                "story_count": story_count,
+                "generation_receipt": generation_receipt,
+            }),
+        )))
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err_json)?;
+        let row = super::news_digest::insert_digest_tx(
+            &mut tx,
+            super::news_digest::NewDigest {
+                company_id,
+                status,
+                source_url: &feed_url,
+                feed_title: feed.feed_title.as_deref(),
+                fetched_item_count: i32::try_from(feed.items.len()).unwrap_or(i32::MAX),
+                title: &generated.proposal.title,
+                lead_markdown: &generated.proposal.lead_markdown,
+                digest: &digest_body,
+                model_id: Some(&model),
+                generation_receipt: Some(&generation_receipt),
+                receipt_id,
+            },
+        )
+        .await
+        .map_err(db_err_json)?;
+        // Settle the governed run and its task in the same transaction as the
+        // digest row: the ledger's success and the stored deliverable commit or
+        // roll back as one. Settling the task also keeps it out of the automation
+        // dispatcher, which claims open daemon-owned tasks.
+        sqlx::query(
+            "UPDATE agent_runs SET status='success', finished_at=now()
           WHERE company_id=$1 AND id=$2 AND status='running'",
-    )
-    .bind(company_id)
-    .bind(run_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(db_err_json)?;
-    // Terminal task states are fenced against raw runtime UPDATEs: go through
-    // the canonical settlement, which validates the run binding and writes the
-    // terminal receipt. A refusal is surfaced, never silently ignored.
-    match super::task_terminal_settlement::settle_task_terminal_tx(
-        &mut tx,
-        company_id,
-        task_id,
-        super::task_terminal_settlement::TerminalTaskState::Done,
-        Some(run_id),
-    )
-    .await
-    .map_err(db_err_json)?
-    {
-        Ok(_proof) => {}
-        Err(refusal) => {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "news digest task settlement refused",
-                    "refusal": refusal.code(),
-                })),
-            ))
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err_json)?;
+        // Terminal task states are fenced against raw runtime UPDATEs: go through
+        // the canonical settlement, which validates the run binding and writes the
+        // terminal receipt. A refusal is surfaced, never silently ignored.
+        match super::task_terminal_settlement::settle_task_terminal_tx(
+            &mut tx,
+            company_id,
+            task_id,
+            super::task_terminal_settlement::TerminalTaskState::Done,
+            Some(run_id),
+        )
+        .await
+        .map_err(db_err_json)?
+        {
+            Ok(_proof) => {}
+            Err(refusal) => {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "news digest task settlement refused",
+                        "refusal": refusal.code(),
+                    })),
+                ));
+            }
         }
-    }
-    tx.commit().await.map_err(db_err_json)?;
-    Ok((StatusCode::CREATED, Json(json!({ "digest": row }))))
+        tx.commit().await.map_err(db_err_json)?;
+        Ok((StatusCode::CREATED, Json(json!({ "digest": row }))))
     }
     .await;
     match persisted {

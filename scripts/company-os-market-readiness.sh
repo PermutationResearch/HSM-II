@@ -59,6 +59,23 @@ run_step() {
   fi
 }
 
+run_eval_release_matrix() {
+  local candidate="${HSM_EVAL_RELEASE_CANDIDATE:-}"
+  local baseline="${HSM_EVAL_RELEASE_BASELINE:-}"
+  if [[ -z "$candidate" || -z "$baseline" ]]; then
+    printf '%s\n' \
+      "error: release evidence is required; set HSM_EVAL_RELEASE_CANDIDATE and HSM_EVAL_RELEASE_BASELINE to hsm.eval_release_matrix.v1 artifacts" >&2
+    return 1
+  fi
+  . "$ROOT/scripts/meta-harness/ensure_venv.sh"
+  local python
+  python="$(meta_harness_python "$ROOT")"
+  "$python" "$ROOT/scripts/meta-harness/eval_release_gate.py" \
+    --candidate "$candidate" \
+    --baseline "$baseline" \
+    --json
+}
+
 run_step "Company OS status" \
   "$ROOT/scripts/company-os" --status
 
@@ -73,6 +90,9 @@ run_step "Rust library check" \
 
 run_step "Agent red squigglies" \
   "$ROOT/scripts/agent-red-squigglies.sh"
+
+run_step "Fixed-budget eval release matrix" \
+  run_eval_release_matrix
 
 run_step "AgentChat endpoint gate" \
   env \

@@ -27,19 +27,154 @@ fn linux_reflink_probe_degrades_only_for_unsupported_filesystems() {
     }
 }
 
+#[test]
+fn apple_clonefile_probe_degrades_only_for_unsupported_filesystems() {
+    for errno in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EXDEV] {
+        assert!(
+            super::apple_clonefile::apple_clonefile_errno_is_fallback(errno),
+            "errno {errno}"
+        );
+    }
+    for errno in [
+        libc::EIO,
+        libc::EPERM,
+        libc::ENOSPC,
+        libc::EROFS,
+        libc::EINVAL,
+    ] {
+        assert!(
+            !super::apple_clonefile::apple_clonefile_errno_is_fallback(errno),
+            "errno {errno}"
+        );
+    }
+}
+
+#[test]
+fn workspace_clone_capacity_policy_enforces_its_low_water_floor() {
+    use super::capacity::{ensure_workspace_clone_capacity, WorkspaceCloneCapacityPhase};
+
+    ensure_workspace_clone_capacity(
+        256 * 1024 * 1024,
+        256 * 1024 * 1024,
+        WorkspaceCloneCapacityPhase::BeforeMaterialization,
+    )
+    .unwrap();
+    let error = ensure_workspace_clone_capacity(
+        256 * 1024 * 1024 - 1,
+        256 * 1024 * 1024,
+        WorkspaceCloneCapacityPhase::BeforePublication,
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("workspace_clone_insufficient_space"),
+        "{error}"
+    );
+    assert!(error.contains("phase=before_publication"), "{error}");
+    assert!(error.contains("available_bytes=268435455"), "{error}");
+    assert!(error.contains("floor_bytes=268435456"), "{error}");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn atomic_clone_publication_is_exclusive_and_identity_preserving() {
+    use std::ffi::CString;
+
+    let root = tempfile::tempdir().unwrap();
+    let directory = std::fs::File::open(root.path()).unwrap();
+    let prepared = root.path().join("prepared");
+    std::fs::write(&prepared, "prepared").unwrap();
+    let prepared_identity = std::fs::metadata(&prepared).unwrap();
+    let prepared_name = CString::new("prepared").unwrap();
+    let final_name = CString::new("final").unwrap();
+
+    super::atomic_rename::rename_direct_child_exclusive(&directory, &prepared_name, &final_name)
+        .unwrap();
+    assert!(!prepared.exists());
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("final")).unwrap(),
+        "prepared"
+    );
+    let final_identity = std::fs::metadata(root.path().join("final")).unwrap();
+    assert_eq!(prepared_identity.dev(), final_identity.dev());
+    assert_eq!(prepared_identity.ino(), final_identity.ino());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn atomic_clone_publication_never_replaces_a_competing_target() {
+    use std::ffi::CString;
+
+    let root = tempfile::tempdir().unwrap();
+    let directory = std::fs::File::open(root.path()).unwrap();
+    std::fs::write(root.path().join("prepared"), "prepared").unwrap();
+    std::fs::write(root.path().join("final"), "winner").unwrap();
+    let error = super::atomic_rename::rename_direct_child_exclusive(
+        &directory,
+        &CString::new("prepared").unwrap(),
+        &CString::new("final").unwrap(),
+    )
+    .unwrap_err();
+
+    assert!(error.contains("conflict"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("prepared")).unwrap(),
+        "prepared"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("final")).unwrap(),
+        "winner"
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn atomic_reconciliation_exchange_swaps_both_children() {
+    use std::ffi::CString;
+
+    let root = tempfile::tempdir().unwrap();
+    let directory = std::fs::File::open(root.path()).unwrap();
+    std::fs::write(root.path().join("parent"), "old-parent").unwrap();
+    std::fs::write(root.path().join("staged"), "new-parent").unwrap();
+
+    super::atomic_rename::exchange_direct_children(
+        &directory,
+        &CString::new("parent").unwrap(),
+        &CString::new("staged").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("parent")).unwrap(),
+        "new-parent"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("staged")).unwrap(),
+        "old-parent"
+    );
+}
+
 #[cfg(not(target_os = "linux"))]
 #[test]
-fn linux_reflink_probe_cleans_up_after_hard_failure_on_this_host() {
+fn linux_reflink_probe_falls_back_and_leaves_no_partial_tree_on_this_host() {
     let root = tempfile::tempdir().unwrap();
     let (uid, gid) = effective_broker_identity();
     let source = broker_private_source_tree(root.path(), uid, gid);
     let destination = root.path().join("linux-probe");
-    let error = super::try_linux_reflink_workspace_clone(&source, &destination)
-        .expect_err("foreign ioctl is a hard failure on this host");
-    assert!(error.contains("FICLONE failed"), "{error}");
+    // A foreign host answers the Linux FICLONE ioctl with ENOTTY, which
+    // `linux_reflink_errno_is_fallback` deliberately classifies as "this
+    // filesystem cannot reflink" rather than as a hard failure -- so the probe
+    // reports `Ok(None)` and the caller drops back to the recursive copy. The
+    // hard-failure branch is only reachable on Linux. What still has to hold
+    // here, and what this test exists to pin, is that the abandoned probe
+    // cleans up after itself.
+    let outcome = super::try_linux_reflink_workspace_clone(&source, &destination)
+        .expect("a foreign ioctl is a soft fallback here, not a hard failure");
+    assert!(
+        outcome.is_none(),
+        "no reflink backend can be available on this host"
+    );
     assert!(
         !destination.exists(),
-        "hard failure must leave no partial tree"
+        "an abandoned probe must leave no partial tree"
     );
 }
 
@@ -55,6 +190,62 @@ fn broker_private_source_tree(root: &Path, uid: u32, gid: u32) -> PathBuf {
     std::fs::write(nested.join("b.txt"), "nested\n").unwrap();
     std::fs::set_permissions(nested.join("b.txt"), std::fs::Permissions::from_mode(0o600)).unwrap();
     source
+}
+
+#[test]
+fn workspace_clone_empty_tree_records_the_recursive_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    let (uid, gid) = effective_broker_identity();
+    let source = root.path().join("empty-source");
+    super::create_private_broker_directory(&source, uid, gid, "empty source").unwrap();
+    let clone = root.path().join("empty-clone");
+
+    let backend = super::clone_broker_content_tree_cow(&source, &clone, uid, gid, false).unwrap();
+    assert_eq!(backend, super::WorkspaceCloneBackend::RecursiveCopy);
+    assert!(!backend.is_copy_on_write());
+    assert!(clone.is_dir());
+}
+
+#[test]
+fn workspace_clone_native_probe_inherits_content_validation() {
+    let root = tempfile::tempdir().unwrap();
+    let (uid, gid) = effective_broker_identity();
+    let source = broker_private_source_tree(root.path(), uid, gid);
+    super::create_private_broker_directory(&source.join(".git"), uid, gid, "test forbidden")
+        .unwrap();
+    let clone = root.path().join("clone-forbidden-native");
+
+    let error = super::clone_broker_content_tree_cow(&source, &clone, uid, gid, false).unwrap_err();
+    assert!(error.contains("forbidden VCS metadata"), "{error}");
+    assert!(!clone.exists());
+}
+
+#[test]
+fn workspace_clone_breaks_source_hard_link_aliases_for_write_isolation() {
+    let root = tempfile::tempdir().unwrap();
+    let (uid, gid) = effective_broker_identity();
+    let source = broker_private_source_tree(root.path(), uid, gid);
+    std::fs::hard_link(source.join("a.txt"), source.join("alias.txt")).unwrap();
+    let clone = root.path().join("clone-hard-links");
+
+    super::clone_broker_content_tree_cow(&source, &clone, uid, gid, false).unwrap();
+    let cloned_primary = std::fs::metadata(clone.join("a.txt")).unwrap();
+    let cloned_alias = std::fs::metadata(clone.join("alias.txt")).unwrap();
+    assert_ne!(
+        cloned_primary.ino(),
+        cloned_alias.ino(),
+        "agent workspaces must not preserve hard-link write aliases"
+    );
+
+    std::fs::write(clone.join("a.txt"), "clone mutation\n").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(clone.join("alias.txt")).unwrap(),
+        "original\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(source.join("a.txt")).unwrap(),
+        "original\n"
+    );
 }
 
 #[cfg(target_os = "macos")]

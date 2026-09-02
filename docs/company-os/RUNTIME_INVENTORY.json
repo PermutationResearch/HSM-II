@@ -26,10 +26,10 @@
       },
       {
         "id": "acp-stdio-adapter",
-        "path": "crates/hsm-agent-cli/src/bin/hsm_acp.rs",
+        "path": "src/bin/hsm_acp.rs",
         "decision": "adapter",
-        "owner": "hsm-agent-cli",
-        "migration": "Authenticated-host ACP projection over RuntimeSession. It accepts host-verified tenant/principal/scopes, owns no Company ledger state, and cannot emit an independent terminal grammar."
+        "owner": "hyper-stigmergy",
+        "migration": "Authenticated-host ACP projection over RuntimeSession. It accepts host-verified tenant/principal/scopes and cannot emit an independent terminal grammar. The binary lives in the root crate so a verified handoff constructs the canonical PostgreSQL refusal recorder; refusal receipts are best-effort evidence detached from the JSON-RPC path."
       },
       {
         "id": "company-agent-runtime",

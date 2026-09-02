@@ -1666,7 +1666,7 @@ pub(crate) async fn bind_branch_execution_intent_tx(
 mod tests {
     use super::*;
     use crate::company_os::run_fork::{
-        bind_branch_run, fork_run, fork_run_with_successor_preparation_key, select_winner,
+        bind_branch_run, fork_run, fork_run_with_successor_preparation_key,
         valid_successor_preparation_key, ForkBranchSpec,
     };
 
@@ -2451,16 +2451,38 @@ mod tests {
         claim_branch_execution_for_worker(&pool, company_id, loser.branch_id, "runtime")
             .await
             .expect("claim");
-        select_winner(
-            &pool,
-            company_id,
-            fork.fork_id,
-            prepared.intents[1].branch_id,
-            "gate",
-            "the second branch has the stronger evidence",
+        // Record the Gate outcome directly rather than driving a real
+        // selection. Once a fork has prepared an execution intent, settlement is
+        // Gate-only (`company_run_fork_gate_only_transition_guard`), and the
+        // Gate additionally demands every branch executing plus definitive
+        // workspace and terminal evidence -- an end-to-end setup already covered
+        // by `prepared_branch_worker_route_clones_settles_and_binds_successor_lineage`.
+        // The subject *here* is narrower: a `dispatching` intent must not resume
+        // once a winner exists. Establish exactly that precondition through the
+        // schema's own `run_fork` projection-rebuild authorization, which is how
+        // the gate-only guard is meant to be satisfied outside the Gate.
+        let mut settle_tx = pool.begin().await.expect("begin gate settlement rebuild");
+        sqlx::query("SET LOCAL hsm.projection_rebuild_kind = 'run_fork'")
+            .execute(&mut *settle_tx)
+            .await
+            .expect("authorize run_fork projection rebuild");
+        sqlx::query(
+            "UPDATE company_os_run_forks
+                SET winner_branch_id=$3,
+                    selected_at=now(),
+                    selection_rationale='the second branch has the stronger evidence'
+              WHERE company_id=$1 AND id=$2",
         )
+        .bind(company_id)
+        .bind(fork.fork_id)
+        .bind(prepared.intents[1].branch_id)
+        .execute(&mut *settle_tx)
         .await
-        .expect("settle gate");
+        .expect("record gate winner");
+        settle_tx
+            .commit()
+            .await
+            .expect("commit gate settlement rebuild");
 
         let retry =
             claim_branch_execution_for_worker(&pool, company_id, loser.branch_id, "runtime")

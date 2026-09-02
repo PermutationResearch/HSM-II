@@ -1,0 +1,1520 @@
+//! Human company membership and device-bound Console authorization.
+//!
+//! Operator authentication remains a deployment boundary.  This module owns
+//! the narrower product identity: one global human/device, explicit company
+//! memberships, owner-approved device authorizations, and short-lived internal
+//! principal credentials.  Browser JavaScript never receives those credentials.
+
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    routing::{get, post},
+    Json, Router,
+};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use chrono::Utc;
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::{Postgres, Row, Transaction};
+use uuid::Uuid;
+
+use crate::console::ConsoleState;
+
+use super::work_package_governance::{
+    hash_principal_token, mint_principal_token, verify_principal_token_tx,
+};
+use super::{bad_request, db_err, no_db, verify_company};
+
+const DEVICE_ID_HEADER: &str = "x-hsm-device-id";
+const DEVICE_TIME_HEADER: &str = "x-hsm-device-timestamp";
+const DEVICE_NONCE_HEADER: &str = "x-hsm-device-nonce";
+const DEVICE_SIGNATURE_HEADER: &str = "x-hsm-device-signature";
+const PRINCIPAL_TOKEN_HEADER: &str = "x-hsm-principal-token";
+const DEVICE_PROOF_MAX_SKEW_SECONDS: i64 = 300;
+const HUMAN_TOKEN_MINUTES: i64 = 15;
+
+const PATH_MEMBERSHIPS: &str = "/api/company/human-access/memberships";
+const PATH_ACCESS_REQUESTS: &str = "/api/company/human-access/access-requests";
+const PATH_INVITATION_ACCEPT: &str = "/api/company/human-access/invitations/accept";
+
+#[derive(Clone, Debug)]
+struct DevicePrincipal {
+    device_id: Uuid,
+    human_identity_id: Uuid,
+    display_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegisterDeviceBody {
+    display_name: String,
+    device_name: String,
+    public_key_base64: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AccessRequestBody {
+    company_locator: String,
+    #[serde(default)]
+    requested_role: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+    idempotency_key: Uuid,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InvitationAcceptBody {
+    code: String,
+    idempotency_key: Uuid,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InvitationCreateBody {
+    #[serde(default)]
+    target_human_identity_id: Option<Uuid>,
+    #[serde(default)]
+    target_email: Option<String>,
+    #[serde(default)]
+    proposed_role: Option<String>,
+    #[serde(default)]
+    expires_in_hours: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProxyRefusalBody {
+    code: String,
+    requested_path: String,
+    #[serde(default)]
+    requested_company_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AccessDecisionBody {
+    decision: String,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+pub(super) fn router() -> Router<ConsoleState> {
+    Router::new()
+        .route(
+            "/api/company/human-access/devices/register",
+            post(register_device),
+        )
+        .route(
+            "/api/company/human-access/memberships",
+            get(list_memberships),
+        )
+        .route(
+            "/api/company/human-access/access-requests",
+            post(request_access),
+        )
+        .route(
+            "/api/company/human-access/invitations/accept",
+            post(accept_invitation),
+        )
+        .route(
+            "/api/company/companies/:company_id/human-access/principal-exchange",
+            post(exchange_principal),
+        )
+        .route(
+            "/api/company/companies/:company_id/human-access/adopt-owner-device",
+            post(adopt_owner_device),
+        )
+        .route(
+            "/api/company/companies/:company_id/human-access/proxy-refusals",
+            post(record_proxy_refusal),
+        )
+        .route(
+            "/api/company/companies/:company_id/human-access/invitations",
+            post(create_invitation),
+        )
+        .route(
+            "/api/company/companies/:company_id/human-access/requests",
+            get(list_access_requests),
+        )
+        .route(
+            "/api/company/companies/:company_id/human-access/requests/:request_id/decision",
+            post(decide_access_request),
+        )
+}
+
+fn error(
+    status: StatusCode,
+    code: &'static str,
+    message: &'static str,
+) -> (StatusCode, Json<Value>) {
+    (status, Json(json!({ "error": message, "code": code })))
+}
+
+fn body_digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn canonical_proof_body(domain: &str, fields: &[&str]) -> String {
+    let mut canonical = String::from(domain);
+    for field in fields {
+        canonical.push('\n');
+        canonical.push_str(&field.len().to_string());
+        canonical.push(':');
+        canonical.push_str(field);
+    }
+    canonical
+}
+
+fn header_text<'a>(
+    headers: &'a HeaderMap,
+    name: &'static str,
+) -> Result<&'a str, (StatusCode, Json<Value>)> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "device_proof_required",
+                "This device must sign in again",
+            )
+        })
+}
+
+fn canonical_device_proof(
+    device_id: Uuid,
+    timestamp: i64,
+    nonce: Uuid,
+    method: &str,
+    path: &str,
+    request_body_digest: &str,
+) -> String {
+    format!(
+        "hsm.company_os.device_request.v1\n{device_id}\n{timestamp}\n{nonce}\n{method}\n{path}\n{request_body_digest}"
+    )
+}
+
+async fn verify_device_request_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    headers: &HeaderMap,
+    method: &str,
+    path: &str,
+    request_body_digest: &str,
+) -> Result<DevicePrincipal, (StatusCode, Json<Value>)> {
+    let device_id = header_text(headers, DEVICE_ID_HEADER)?
+        .parse::<Uuid>()
+        .map_err(|_| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "device_proof_invalid",
+                "This device must sign in again",
+            )
+        })?;
+    let timestamp = header_text(headers, DEVICE_TIME_HEADER)?
+        .parse::<i64>()
+        .map_err(|_| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "device_proof_invalid",
+                "This device must sign in again",
+            )
+        })?;
+    let nonce = header_text(headers, DEVICE_NONCE_HEADER)?
+        .parse::<Uuid>()
+        .map_err(|_| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "device_proof_invalid",
+                "This device must sign in again",
+            )
+        })?;
+    let signature_bytes = BASE64
+        .decode(header_text(headers, DEVICE_SIGNATURE_HEADER)?)
+        .map_err(|_| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "device_proof_invalid",
+                "This device must sign in again",
+            )
+        })?;
+    if (Utc::now().timestamp() - timestamp).abs() > DEVICE_PROOF_MAX_SKEW_SECONDS {
+        return Err(error(
+            StatusCode::UNAUTHORIZED,
+            "device_proof_expired",
+            "This device must sign in again",
+        ));
+    }
+
+    let row = sqlx::query(
+        r#"SELECT device.human_identity_id,device.public_key_base64,identity.display_name
+             FROM human_devices device
+             JOIN human_identities identity ON identity.id=device.human_identity_id
+            WHERE device.id=$1 AND device.status='active' AND identity.status='active'
+            FOR UPDATE OF device"#,
+    )
+    .bind(device_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|db| db_err("human access device lookup", db))?
+    .ok_or_else(|| {
+        error(
+            StatusCode::UNAUTHORIZED,
+            "device_inactive",
+            "This device needs authorization",
+        )
+    })?;
+
+    let key_bytes = BASE64
+        .decode(row.get::<String, _>("public_key_base64"))
+        .map_err(|_| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "device_proof_invalid",
+                "This device must sign in again",
+            )
+        })?;
+    let key_array: [u8; 32] = key_bytes.try_into().map_err(|_| {
+        error(
+            StatusCode::UNAUTHORIZED,
+            "device_proof_invalid",
+            "This device must sign in again",
+        )
+    })?;
+    let verifying_key = VerifyingKey::from_bytes(&key_array).map_err(|_| {
+        error(
+            StatusCode::UNAUTHORIZED,
+            "device_proof_invalid",
+            "This device must sign in again",
+        )
+    })?;
+    let signature = Signature::from_slice(&signature_bytes).map_err(|_| {
+        error(
+            StatusCode::UNAUTHORIZED,
+            "device_proof_invalid",
+            "This device must sign in again",
+        )
+    })?;
+    let canonical = canonical_device_proof(
+        device_id,
+        timestamp,
+        nonce,
+        method,
+        path,
+        request_body_digest,
+    );
+    verifying_key
+        .verify(canonical.as_bytes(), &signature)
+        .map_err(|_| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "device_proof_invalid",
+                "This device must sign in again",
+            )
+        })?;
+
+    let nonce_insert = sqlx::query(
+        "INSERT INTO human_device_request_nonces(device_id,nonce,request_digest,issued_at) VALUES($1,$2,$3,to_timestamp($4))",
+    )
+    .bind(device_id)
+    .bind(nonce)
+    .bind(body_digest(canonical.as_bytes()))
+    .bind(timestamp as f64)
+    .execute(&mut **tx)
+    .await;
+    if let Err(sqlx::Error::Database(database)) = &nonce_insert {
+        if database.code().as_deref() == Some("23505") {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "device_proof_replayed",
+                "That device request was already used",
+            ));
+        }
+    }
+    nonce_insert.map_err(|db| db_err("human access nonce consume", db))?;
+    sqlx::query("UPDATE human_devices SET last_used_at=clock_timestamp() WHERE id=$1")
+        .bind(device_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|db| db_err("human access device use", db))?;
+    Ok(DevicePrincipal {
+        device_id,
+        human_identity_id: row.get("human_identity_id"),
+        display_name: row.get("display_name"),
+    })
+}
+
+async fn register_device(
+    State(st): State<ConsoleState>,
+    Json(body): Json<RegisterDeviceBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let display_name = body.display_name.trim();
+    let device_name = body.device_name.trim();
+    if display_name.is_empty()
+        || display_name.len() > 160
+        || device_name.is_empty()
+        || device_name.len() > 160
+    {
+        return Err(bad_request(
+            "displayName and deviceName are required and must be at most 160 characters",
+        ));
+    }
+    let public_key = BASE64
+        .decode(body.public_key_base64.trim())
+        .map_err(|_| bad_request("publicKeyBase64 must be a base64 Ed25519 public key"))?;
+    let public_key: [u8; 32] = public_key
+        .try_into()
+        .map_err(|_| bad_request("publicKeyBase64 must contain exactly 32 bytes"))?;
+    VerifyingKey::from_bytes(&public_key)
+        .map_err(|_| bad_request("publicKeyBase64 is not a valid Ed25519 public key"))?;
+    let key_thumbprint = body_digest(&public_key);
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|db| db_err("human access device register begin", db))?;
+    if let Some(existing) = sqlx::query(
+        "SELECT device.id,device.human_identity_id,identity.display_name FROM human_devices device JOIN human_identities identity ON identity.id=device.human_identity_id WHERE device.key_thumbprint=$1 AND device.status='active' AND identity.status='active'",
+    )
+    .bind(&key_thumbprint)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|db| db_err("human access device existing", db))?
+    {
+        tx.commit().await.map_err(|db| db_err("human access device register commit", db))?;
+        return Ok((StatusCode::OK, Json(json!({
+            "ok": true,
+            "identity": { "id": existing.get::<Uuid,_>("human_identity_id"), "displayName": existing.get::<String,_>("display_name") },
+            "device": { "id": existing.get::<Uuid,_>("id"), "displayName": device_name },
+        }))));
+    }
+    let human_identity_id: Uuid =
+        sqlx::query_scalar("INSERT INTO human_identities(display_name) VALUES($1) RETURNING id")
+            .bind(display_name)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|db| db_err("human access identity insert", db))?;
+    let device_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO human_devices(human_identity_id,display_name,public_key_base64,key_thumbprint) VALUES($1,$2,$3,$4) RETURNING id",
+    )
+    .bind(human_identity_id)
+    .bind(device_name)
+    .bind(BASE64.encode(public_key))
+    .bind(&key_thumbprint)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|db| db_err("human access device insert", db))?;
+    sqlx::query("INSERT INTO human_access_events(human_identity_id,device_id,action,reason_code,subject_type,subject_id) VALUES($1,$2,'device_registered','device_identity_created','human_device',$2::text)")
+        .bind(human_identity_id)
+        .bind(device_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|db| db_err("human access device receipt", db))?;
+    tx.commit()
+        .await
+        .map_err(|db| db_err("human access device register commit", db))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "ok": true,
+            "identity": { "id": human_identity_id, "displayName": display_name },
+            "device": { "id": device_id, "displayName": device_name },
+        })),
+    ))
+}
+
+async fn list_memberships(
+    State(st): State<ConsoleState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|db| db_err("human access memberships begin", db))?;
+    let device = verify_device_request_tx(
+        &mut tx,
+        &headers,
+        "GET",
+        PATH_MEMBERSHIPS,
+        &body_digest(b""),
+    )
+    .await?;
+    let rows = sqlx::query(
+        r#"SELECT company.id,company.slug,company.display_name,company.created_at::text,membership.role,
+                  device_authorization.id AS device_authorization_id
+             FROM company_human_memberships membership
+             JOIN companies company ON company.id=membership.company_id
+             JOIN company_device_authorizations device_authorization
+               ON device_authorization.company_id=membership.company_id
+              AND device_authorization.membership_id=membership.id
+              AND device_authorization.device_id=$2
+              AND device_authorization.status='active'
+              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())
+            WHERE membership.human_identity_id=$1 AND membership.status='active'
+            ORDER BY company.display_name,company.id"#,
+    )
+    .bind(device.human_identity_id)
+    .bind(device.device_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|db| db_err("human access memberships", db))?;
+    let pending = sqlx::query(
+        r#"SELECT request.id,request.company_id,company.display_name
+             FROM company_access_requests request
+             JOIN companies company ON company.id=request.company_id
+            WHERE request.human_identity_id=$1 AND request.device_id=$2 AND request.status='pending'
+            ORDER BY request.created_at DESC"#,
+    )
+    .bind(device.human_identity_id)
+    .bind(device.device_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|db| db_err("human access pending memberships", db))?;
+    let companies = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+            "id": row.get::<Uuid,_>("id"),
+            "slug": row.get::<String,_>("slug"),
+            "display_name": row.get::<String,_>("display_name"),
+            "created_at": row.get::<String,_>("created_at"),
+                    "role": row.get::<String,_>("role"),
+                    "state": "member",
+                })
+        })
+        .collect::<Vec<_>>();
+    let pending = pending
+        .into_iter()
+        .map(|row| {
+            json!({
+                "requestId": row.get::<Uuid,_>("id"),
+                "companyId": row.get::<Uuid,_>("company_id"),
+                "displayName": row.get::<String,_>("display_name"),
+                "state": "pending",
+            })
+        })
+        .collect::<Vec<_>>();
+    tx.commit()
+        .await
+        .map_err(|db| db_err("human access memberships commit", db))?;
+    Ok(Json(json!({
+        "ok": true,
+        "identity": { "id": device.human_identity_id, "displayName": device.display_name },
+        "device": { "id": device.device_id },
+        "companies": companies,
+        "pending": pending,
+    })))
+}
+
+async fn exchange_principal(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let path = format!("/api/company/companies/{company_id}/human-access/principal-exchange");
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|db| db_err("human access exchange begin", db))?;
+    let device =
+        verify_device_request_tx(&mut tx, &headers, "POST", &path, &body_digest(b"")).await?;
+    let authorization_id: Uuid = sqlx::query_scalar(
+        r#"SELECT device_authorization.id
+             FROM company_device_authorizations device_authorization
+             JOIN company_human_memberships membership
+               ON membership.id=device_authorization.membership_id
+              AND membership.company_id=device_authorization.company_id
+              AND membership.status='active'
+             JOIN human_identities identity
+               ON identity.id=membership.human_identity_id AND identity.status='active'
+            WHERE device_authorization.company_id=$1 AND device_authorization.device_id=$2
+              AND membership.human_identity_id=$3
+              AND device_authorization.status='active'
+              AND (device_authorization.expires_at IS NULL OR device_authorization.expires_at>clock_timestamp())
+            FOR UPDATE OF device_authorization,membership"#,
+    )
+    .bind(company_id)
+    .bind(device.device_id)
+    .bind(device.human_identity_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|db| db_err("human access exchange authorization", db))?
+    .ok_or_else(|| {
+        error(
+            StatusCode::FORBIDDEN,
+            "device_not_authorized",
+            "Request access to use this company on this device",
+        )
+    })?;
+    let credential = mint_principal_token();
+    let issued = sqlx::query(
+        "SELECT id,expires_at,principal,role FROM company_human_principal_token_issue($1,$2,$3,$4)",
+    )
+    .bind(company_id)
+    .bind(authorization_id)
+    .bind(hash_principal_token(&credential))
+    .bind(HUMAN_TOKEN_MINUTES)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|db| db_err("human access exchange issue", db))?;
+    let token_id = issued.get::<Uuid, _>("id");
+    sqlx::query(
+        "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,'human_device_principal_exchanged','principal_token',$3,$4,'system')",
+    )
+    .bind(company_id)
+    .bind(issued.get::<String,_>("principal"))
+    .bind(token_id.to_string())
+    .bind(sqlx::types::Json(json!({
+        "device_id": device.device_id,
+        "human_identity_id": device.human_identity_id,
+        "device_authorization_id": authorization_id,
+        "expires_at": issued.get::<Option<String>,_>("expires_at"),
+    })))
+    .execute(&mut *tx)
+    .await
+    .map_err(|db| db_err("human access exchange receipt", db))?;
+    tx.commit()
+        .await
+        .map_err(|db| db_err("human access exchange commit", db))?;
+    Ok(Json(json!({
+        "ok": true,
+        "company_id": company_id,
+        "principal": issued.get::<String,_>("principal"),
+        "role": issued.get::<String,_>("role"),
+        "expires_at": issued.get::<Option<String>,_>("expires_at"),
+        "credential": credential,
+    })))
+}
+
+/// Reason codes the Console proxy may ledger for a refused forward. A closed
+/// set: the proxy reports which known refusal fired, never free text.
+const PROXY_REFUSAL_CODES: [&str; 2] =
+    ["cross_company_scope_refused", "company_credential_refused"];
+
+/// Durable receipt for a Console-proxy refusal (hsm-refusal-receipts-g3ki: no
+/// silent ledger zeros). The Next proxy is the component that observes a
+/// cross-company scope mismatch or a failed device-credential exchange; it
+/// reports the refusal here under the reporting device's own signature so the
+/// selected company's ledger shows the denial. The receipt is an `external`
+/// claim bound to a registered device — it grants nothing, and requires no
+/// membership because the refusal being reported is often precisely that the
+/// device holds no authority.
+async fn record_proxy_refusal(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<ProxyRefusalBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let code = PROXY_REFUSAL_CODES
+        .iter()
+        .copied()
+        .find(|known| *known == body.code)
+        .ok_or_else(|| bad_request("unsupported console proxy refusal code"))?;
+    let requested_path = body.requested_path.trim();
+    if requested_path.is_empty()
+        || requested_path.len() > 512
+        || !requested_path.starts_with('/')
+        || requested_path.chars().any(char::is_control)
+    {
+        return Err(bad_request("console proxy refusal path is invalid"));
+    }
+    let requested_company_id = body.requested_company_id;
+    let proof_body = canonical_proof_body(
+        "hsm.company_os.console_proxy_refusal.v1",
+        &[
+            code,
+            requested_path,
+            requested_company_id
+                .map(|id| id.to_string())
+                .as_deref()
+                .unwrap_or(""),
+        ],
+    );
+    let path = format!("/api/company/companies/{company_id}/human-access/proxy-refusals");
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|db| db_err("console proxy refusal begin", db))?;
+    let device = verify_device_request_tx(
+        &mut tx,
+        &headers,
+        "POST",
+        &path,
+        &body_digest(proof_body.as_bytes()),
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO governance_events
+           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES($1,$2,'console_proxy_refused','console_proxy',$3,$4,'warning','external')"#,
+    )
+    .bind(company_id)
+    .bind(device.human_identity_id.to_string())
+    .bind(code)
+    .bind(sqlx::types::Json(json!({
+        "schema": "hsm.company_os.console_proxy_refusal.v1",
+        "code": code,
+        "reason": code,
+        "requested_path": requested_path,
+        "requested_company_id": requested_company_id,
+        "selected_company_id": company_id,
+        "device_id": device.device_id,
+        "human_identity_id": device.human_identity_id,
+        "runtime_surface": "console_proxy",
+    })))
+    .execute(&mut *tx)
+    .await
+    .map_err(|db| db_err("console proxy refusal receipt", db))?;
+    tx.commit()
+        .await
+        .map_err(|db| db_err("console proxy refusal commit", db))?;
+    Ok((StatusCode::CREATED, Json(json!({ "ok": true }))))
+}
+
+async fn request_access(
+    State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Json(body): Json<AccessRequestBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let idempotency_key = body.idempotency_key.to_string();
+    let proof_body = canonical_proof_body(
+        "hsm.company_os.access_request.v1",
+        &[
+            &body.company_locator,
+            body.requested_role.as_deref().unwrap_or(""),
+            body.note.as_deref().unwrap_or(""),
+            &idempotency_key,
+        ],
+    );
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|db| db_err("human access request begin", db))?;
+    let device = verify_device_request_tx(
+        &mut tx,
+        &headers,
+        "POST",
+        PATH_ACCESS_REQUESTS,
+        &body_digest(proof_body.as_bytes()),
+    )
+    .await?;
+    let role = body.requested_role.as_deref().unwrap_or("member");
+    if !matches!(role, "member" | "viewer") {
+        return Err(bad_request("requestedRole must be member or viewer"));
+    }
+    let note = body
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if note.is_some_and(|value| value.len() > 1000) {
+        return Err(bad_request("note must be at most 1000 characters"));
+    }
+    let company = if let Ok(id) = body.company_locator.trim().parse::<Uuid>() {
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM companies WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+    } else {
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM companies WHERE lower(slug)=lower($1)")
+            .bind(body.company_locator.trim())
+            .fetch_optional(&mut *tx)
+            .await
+    }
+    .map_err(|db| db_err("human access company locator", db))?;
+    if let Some(company_id) = company {
+        sqlx::query(
+            r#"INSERT INTO company_access_requests(company_id,human_identity_id,device_id,requested_role,note,idempotency_key)
+               VALUES($1,$2,$3,$4,$5,$6)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(company_id).bind(device.human_identity_id).bind(device.device_id)
+        .bind(role).bind(note).bind(body.idempotency_key)
+        .execute(&mut *tx).await.map_err(|db| db_err("human access request insert", db))?;
+    }
+    sqlx::query("INSERT INTO human_access_events(human_identity_id,device_id,company_id,action,reason_code,subject_type,subject_id) VALUES($1,$2,$3,'access_requested','request_pending','company',$4)")
+        .bind(device.human_identity_id).bind(device.device_id).bind(company)
+        .bind(body.idempotency_key.to_string()).execute(&mut *tx).await
+        .map_err(|db| db_err("human access request receipt", db))?;
+    tx.commit()
+        .await
+        .map_err(|db| db_err("human access request commit", db))?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({ "ok": true, "state": "pending" })),
+    ))
+}
+
+async fn adopt_owner_device(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let path = format!("/api/company/companies/{company_id}/human-access/adopt-owner-device");
+    let token = header_text(&headers, PRINCIPAL_TOKEN_HEADER)?.to_owned();
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|db| db_err("human access owner adoption begin", db))?;
+    let device =
+        verify_device_request_tx(&mut tx, &headers, "POST", &path, &body_digest(b"")).await?;
+    let (token_id, principal) = verify_principal_token_tx(&mut tx, company_id, &token)
+        .await
+        .map_err(|db| db_err("human access owner adoption authenticate", db))?
+        .ok_or_else(|| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "owner_credential_required",
+                "Owner approval is required",
+            )
+        })?;
+    let owner_id: Uuid = sqlx::query_scalar(
+        r#"SELECT agent.id FROM company_principal_tokens token
+             JOIN company_agents agent ON agent.company_id=token.company_id AND agent.id=token.principal_id
+            WHERE token.company_id=$1 AND token.id=$2 AND token.principal_kind='company_agent'
+              AND agent.status='active' AND lower(agent.role) IN ('owner','admin')"#,
+    ).bind(company_id).bind(token_id).fetch_optional(&mut *tx).await
+      .map_err(|db| db_err("human access owner adoption role", db))?
+      .ok_or_else(|| error(StatusCode::FORBIDDEN, "owner_approval_required", "An owner or administrator must approve this device"))?;
+    let membership_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_human_memberships(company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id)
+           VALUES($1,$2,'owner','company_agent',$3)
+           ON CONFLICT(company_id,human_identity_id) DO UPDATE SET status='active',role='owner',
+             authorization_version=company_human_memberships.authorization_version+1,
+             approved_by_principal_kind='company_agent',approved_by_principal_id=EXCLUDED.approved_by_principal_id,
+             approved_at=clock_timestamp(),revoked_at=NULL,revocation_reason=NULL,updated_at=clock_timestamp()
+           RETURNING id"#,
+    ).bind(company_id).bind(device.human_identity_id).bind(owner_id)
+      .fetch_one(&mut *tx).await.map_err(|db| db_err("human access owner membership", db))?;
+    let authorization_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_device_authorizations(company_id,membership_id,device_id,approved_by_principal_kind,approved_by_principal_id,approval_source)
+           VALUES($1,$2,$3,'company_agent',$4,'owner_recovery')
+           ON CONFLICT(membership_id,device_id) DO UPDATE SET status='active',
+             authorization_version=company_device_authorizations.authorization_version+1,
+             approved_by_principal_kind='company_agent',approved_by_principal_id=EXCLUDED.approved_by_principal_id,
+             approval_source='owner_recovery',approved_at=clock_timestamp(),revoked_at=NULL,revocation_reason=NULL
+           RETURNING id"#,
+    ).bind(company_id).bind(membership_id).bind(device.device_id).bind(owner_id)
+      .fetch_one(&mut *tx).await.map_err(|db| db_err("human access owner device authorization", db))?;
+    sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,'human_owner_device_adopted','device_authorization',$3,$4,'system')")
+        .bind(company_id).bind(principal).bind(authorization_id.to_string())
+        .bind(sqlx::types::Json(json!({"membership_id":membership_id,"device_id":device.device_id,"source":"owner_recovery"})))
+        .execute(&mut *tx).await.map_err(|db| db_err("human access owner adoption receipt", db))?;
+    tx.commit()
+        .await
+        .map_err(|db| db_err("human access owner adoption commit", db))?;
+    Ok(Json(
+        json!({"ok":true,"company_id":company_id,"membership_id":membership_id,"state":"member"}),
+    ))
+}
+
+async fn accept_invitation(
+    State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Json(body): Json<InvitationAcceptBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let code = body.code.trim();
+    if code.len() < 32 || code.len() > 512 {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "invite_invalid_or_expired",
+            "This invitation cannot be used",
+        ));
+    }
+    let idempotency_key = body.idempotency_key.to_string();
+    let proof_body = canonical_proof_body(
+        "hsm.company_os.invitation_accept.v1",
+        &[code, &idempotency_key],
+    );
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|db| db_err("human access invitation accept begin", db))?;
+    let device = verify_device_request_tx(
+        &mut tx,
+        &headers,
+        "POST",
+        PATH_INVITATION_ACCEPT,
+        &body_digest(proof_body.as_bytes()),
+    )
+    .await?;
+    let invitation = sqlx::query(
+        r#"SELECT invitation.id,invitation.company_id,invitation.proposed_role,
+                  invitation.created_by_principal_kind,invitation.created_by_principal_id
+             FROM company_membership_invitations invitation
+             JOIN human_identities human ON human.id=$2
+            WHERE invitation.invite_code_hash=$1
+              AND invitation.status='pending'
+              AND invitation.expires_at>clock_timestamp()
+              AND human.status='active'
+              AND (invitation.target_human_identity_id IS NULL
+                   OR invitation.target_human_identity_id=human.id)
+              AND (invitation.target_normalized_email IS NULL
+                   OR (invitation.target_normalized_email=human.normalized_email
+                       AND human.email_verified_at IS NOT NULL))
+            FOR UPDATE OF invitation,human"#,
+    )
+    .bind(hash_principal_token(code))
+    .bind(device.human_identity_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|db| db_err("human access invitation lookup", db))?
+    .ok_or_else(|| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "invite_invalid_or_expired",
+            "This invitation cannot be used",
+        )
+    })?;
+    let company_id = invitation.get::<Uuid, _>("company_id");
+    let role = invitation.get::<String, _>("proposed_role");
+    let approver_kind = invitation.get::<String, _>("created_by_principal_kind");
+    let approver_id = invitation.get::<Uuid, _>("created_by_principal_id");
+    let membership_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_human_memberships(company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id)
+           VALUES($1,$2,$3,$4,$5)
+           ON CONFLICT(company_id,human_identity_id) DO UPDATE SET status='active',role=EXCLUDED.role,
+             authorization_version=company_human_memberships.authorization_version+1,
+             approved_by_principal_kind=EXCLUDED.approved_by_principal_kind,approved_by_principal_id=EXCLUDED.approved_by_principal_id,
+             approved_at=clock_timestamp(),revoked_at=NULL,revocation_reason=NULL,updated_at=clock_timestamp()
+           RETURNING id"#,
+    ).bind(company_id).bind(device.human_identity_id).bind(&role).bind(&approver_kind).bind(approver_id)
+      .fetch_one(&mut *tx).await.map_err(|db| db_err("human access invitation membership", db))?;
+    let authorization_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO company_device_authorizations(company_id,membership_id,device_id,approved_by_principal_kind,approved_by_principal_id,approval_source)
+           VALUES($1,$2,$3,$4,$5,'invitation')
+           ON CONFLICT(membership_id,device_id) DO UPDATE SET status='active',authorization_version=company_device_authorizations.authorization_version+1,
+             approved_by_principal_kind=EXCLUDED.approved_by_principal_kind,approved_by_principal_id=EXCLUDED.approved_by_principal_id,
+             approval_source='invitation',approved_at=clock_timestamp(),revoked_at=NULL,revocation_reason=NULL
+           RETURNING id"#,
+    ).bind(company_id).bind(membership_id).bind(device.device_id).bind(&approver_kind).bind(approver_id)
+      .fetch_one(&mut *tx).await.map_err(|db| db_err("human access invitation authorization", db))?;
+    sqlx::query("UPDATE company_membership_invitations SET status='accepted',accepted_by_human_identity_id=$2,accepted_device_id=$3,accepted_at=clock_timestamp() WHERE id=$1")
+      .bind(invitation.get::<Uuid,_>("id")).bind(device.human_identity_id).bind(device.device_id)
+      .execute(&mut *tx).await.map_err(|db| db_err("human access invitation consume", db))?;
+    sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,'human_membership_invitation_accepted','device_authorization',$3,$4,'system')")
+      .bind(company_id).bind(format!("human-membership:{membership_id}")).bind(authorization_id.to_string())
+      .bind(sqlx::types::Json(json!({"membership_id":membership_id,"device_id":device.device_id})))
+      .execute(&mut *tx).await.map_err(|db| db_err("human access invitation receipt", db))?;
+    tx.commit()
+        .await
+        .map_err(|db| db_err("human access invitation commit", db))?;
+    Ok(Json(
+        json!({"ok":true,"company_id":company_id,"state":"member"}),
+    ))
+}
+
+async fn authenticated_company_admin(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<(String, String, Uuid), (StatusCode, Json<Value>)> {
+    let token = header_text(headers, PRINCIPAL_TOKEN_HEADER)?;
+    let (token_id, principal) = verify_principal_token_tx(tx, company_id, token)
+        .await
+        .map_err(|db| db_err("human access admin authenticate", db))?
+        .ok_or_else(|| {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "owner_credential_required",
+                "Owner approval is required",
+            )
+        })?;
+    if let Some(row) = sqlx::query(
+        r#"SELECT 'company_agent'::text kind,agent.id FROM company_principal_tokens token
+             JOIN company_agents agent ON agent.company_id=token.company_id AND agent.id=token.principal_id
+            WHERE token.company_id=$1 AND token.id=$2 AND token.principal_kind='company_agent'
+              AND agent.status='active' AND lower(agent.role) IN ('owner','admin')
+           UNION ALL
+           SELECT 'human_membership',membership.id FROM company_principal_tokens token
+             JOIN company_human_memberships membership ON membership.company_id=token.company_id AND membership.id=token.principal_id
+            WHERE token.company_id=$1 AND token.id=$2 AND token.principal_kind='human_membership'
+              AND membership.status='active' AND membership.role IN ('owner','admin')"#,
+    ).bind(company_id).bind(token_id).fetch_optional(&mut **tx).await
+      .map_err(|db| db_err("human access admin role",db))? {
+        return Ok((principal,row.get("kind"),row.get("id")));
+    }
+    Err(error(
+        StatusCode::FORBIDDEN,
+        "owner_approval_required",
+        "An owner or administrator must approve this action",
+    ))
+}
+
+async fn list_access_requests(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|db| db_err("human access request list begin", db))?;
+    authenticated_company_admin(&mut tx, company_id, &headers).await?;
+    let rows = sqlx::query(
+        r#"SELECT request.id,request.requested_role,request.note,request.created_at::text,
+                  identity.display_name,device.display_name AS device_name
+             FROM company_access_requests request
+             JOIN human_identities identity ON identity.id=request.human_identity_id
+             JOIN human_devices device ON device.id=request.device_id
+            WHERE request.company_id=$1 AND request.status='pending'
+            ORDER BY request.created_at,request.id"#,
+    )
+    .bind(company_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|db| db_err("human access request list", db))?;
+    let requests = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id": row.get::<Uuid,_>("id"),
+                "displayName": row.get::<String,_>("display_name"),
+                "deviceName": row.get::<String,_>("device_name"),
+                "requestedRole": row.get::<String,_>("requested_role"),
+                "note": row.get::<Option<String>,_>("note"),
+                "createdAt": row.get::<String,_>("created_at"),
+            })
+        })
+        .collect::<Vec<_>>();
+    tx.commit()
+        .await
+        .map_err(|db| db_err("human access request list commit", db))?;
+    Ok(Json(json!({ "ok": true, "requests": requests })))
+}
+
+async fn create_invitation(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<InvitationCreateBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let role = body.proposed_role.as_deref().unwrap_or("member");
+    if !matches!(role, "admin" | "member" | "viewer") {
+        return Err(bad_request("proposedRole must be admin, member, or viewer"));
+    }
+    let email = body
+        .target_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_lowercase);
+    if body.target_human_identity_id.is_none() && email.is_none() {
+        return Err(bad_request(
+            "an identity or verified email target is required",
+        ));
+    }
+    let hours = body.expires_in_hours.unwrap_or(72).clamp(1, 24 * 30);
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|db| db_err("human access invitation begin", db))?;
+    let (actor, kind, actor_id) =
+        authenticated_company_admin(&mut tx, company_id, &headers).await?;
+    let code = mint_principal_token().replacen("hsmp_", "hsmi_", 1);
+    let invitation_id:Uuid=sqlx::query_scalar(
+      "INSERT INTO company_membership_invitations(company_id,invite_code_hash,target_human_identity_id,target_normalized_email,proposed_role,created_by_principal_kind,created_by_principal_id,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+($8*interval '1 hour')) RETURNING id"
+    ).bind(company_id).bind(hash_principal_token(&code)).bind(body.target_human_identity_id).bind(email)
+      .bind(role).bind(&kind).bind(actor_id).bind(hours).fetch_one(&mut *tx).await
+      .map_err(|db|db_err("human access invitation insert",db))?;
+    sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,'human_membership_invitation_created','membership_invitation',$3,$4,'external')")
+      .bind(company_id).bind(actor).bind(invitation_id.to_string())
+      .bind(sqlx::types::Json(json!({"proposed_role":role,"expires_in_hours":hours})))
+      .execute(&mut *tx).await.map_err(|db|db_err("human access invitation created receipt",db))?;
+    tx.commit()
+        .await
+        .map_err(|db| db_err("human access invitation commit", db))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({"ok":true,"invitation_id":invitation_id,"code":code,"expires_in_hours":hours})),
+    ))
+}
+
+async fn decide_access_request(
+    State(st): State<ConsoleState>,
+    Path((company_id, request_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(body): Json<AccessDecisionBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    if !matches!(body.decision.as_str(), "approve" | "deny") {
+        return Err(bad_request("decision must be approve or deny"));
+    }
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|db| db_err("human access decision begin", db))?;
+    let (actor, kind, actor_id) =
+        authenticated_company_admin(&mut tx, company_id, &headers).await?;
+    let request=sqlx::query("SELECT human_identity_id,device_id,requested_role FROM company_access_requests WHERE id=$1 AND company_id=$2 AND status='pending' FOR UPDATE")
+      .bind(request_id).bind(company_id).fetch_optional(&mut *tx).await
+      .map_err(|db|db_err("human access decision request",db))?
+      .ok_or_else(|| error(StatusCode::CONFLICT,"access_request_not_pending","This access request is no longer pending"))?;
+    let requested_role = request.get::<String, _>("requested_role");
+    let role = body.role.as_deref().unwrap_or(&requested_role);
+    if !matches!(role, "admin" | "member" | "viewer") {
+        return Err(bad_request("role must be admin, member, or viewer"));
+    }
+    let human_id = request.get::<Uuid, _>("human_identity_id");
+    let device_id = request.get::<Uuid, _>("device_id");
+    let mut authorization_id = None;
+    if body.decision == "approve" {
+        let membership_id:Uuid=sqlx::query_scalar(
+        r#"INSERT INTO company_human_memberships(company_id,human_identity_id,role,approved_by_principal_kind,approved_by_principal_id)
+           VALUES($1,$2,$3,$4,$5)
+           ON CONFLICT(company_id,human_identity_id) DO UPDATE SET status='active',role=EXCLUDED.role,
+             authorization_version=company_human_memberships.authorization_version+1,
+             approved_by_principal_kind=EXCLUDED.approved_by_principal_kind,approved_by_principal_id=EXCLUDED.approved_by_principal_id,
+             approved_at=clock_timestamp(),revoked_at=NULL,revocation_reason=NULL,updated_at=clock_timestamp()
+           RETURNING id"#)
+        .bind(company_id).bind(human_id).bind(role).bind(&kind).bind(actor_id)
+        .fetch_one(&mut *tx).await.map_err(|db|db_err("human access decision membership",db))?;
+        authorization_id=Some(sqlx::query_scalar::<_,Uuid>(
+        r#"INSERT INTO company_device_authorizations(company_id,membership_id,device_id,approved_by_principal_kind,approved_by_principal_id,approval_source)
+           VALUES($1,$2,$3,$4,$5,'owner_approval')
+           ON CONFLICT(membership_id,device_id) DO UPDATE SET status='active',authorization_version=company_device_authorizations.authorization_version+1,
+             approved_by_principal_kind=EXCLUDED.approved_by_principal_kind,approved_by_principal_id=EXCLUDED.approved_by_principal_id,
+             approval_source='owner_approval',approved_at=clock_timestamp(),revoked_at=NULL,revocation_reason=NULL
+           RETURNING id"#)
+        .bind(company_id).bind(membership_id).bind(device_id).bind(&kind).bind(actor_id)
+        .fetch_one(&mut *tx).await.map_err(|db|db_err("human access decision authorization",db))?);
+    }
+    sqlx::query("UPDATE company_access_requests SET status=$3,decided_by_principal_kind=$4,decided_by_principal_id=$5,decision_reason=$6,decided_at=clock_timestamp() WHERE id=$1 AND company_id=$2")
+      .bind(request_id).bind(company_id).bind(if body.decision=="approve"{"approved"}else{"denied"})
+      .bind(&kind).bind(actor_id).bind(body.reason.as_deref().map(str::trim))
+      .execute(&mut *tx).await.map_err(|db|db_err("human access decision update",db))?;
+    sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,'human_access_request_decided','access_request',$3,$4,'external')")
+      .bind(company_id).bind(actor).bind(request_id.to_string())
+      .bind(sqlx::types::Json(json!({"decision":body.decision,"role":role,"device_authorization_id":authorization_id})))
+      .execute(&mut *tx).await.map_err(|db|db_err("human access decision receipt",db))?;
+    tx.commit()
+        .await
+        .map_err(|db| db_err("human access decision commit", db))?;
+    Ok(Json(
+        json!({"ok":true,"request_id":request_id,"state":if body.decision=="approve"{"member"}else{"denied"}}),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use ed25519_dalek::{Signer, SigningKey};
+    use tower::ServiceExt;
+
+    struct TestDevice {
+        human_identity_id: Uuid,
+        device_id: Uuid,
+        signing_key: SigningKey,
+    }
+
+    async fn seed_test_device(
+        pool: &sqlx::PgPool,
+        email: Option<&str>,
+        verified: bool,
+    ) -> TestDevice {
+        let human_identity_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO human_identities(display_name,normalized_email,email_verified_at)
+               VALUES('Invitation Test Human',$1,CASE WHEN $2 THEN clock_timestamp() END)
+               RETURNING id"#,
+        )
+        .bind(email)
+        .bind(verified)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let signing_key = SigningKey::from_bytes(&[7; 32]);
+        let public_key = signing_key.verifying_key().to_bytes();
+        let device_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO human_devices(
+                   human_identity_id,display_name,public_key_base64,key_thumbprint
+               ) VALUES($1,'Invitation Test Device',$2,$3)
+               RETURNING id"#,
+        )
+        .bind(human_identity_id)
+        .bind(BASE64.encode(public_key))
+        .bind(body_digest(&public_key))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        TestDevice {
+            human_identity_id,
+            device_id,
+            signing_key,
+        }
+    }
+
+    async fn seed_email_invitation(
+        pool: &sqlx::PgPool,
+        slug: &str,
+        target_email: &str,
+    ) -> (Uuid, Uuid, String) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,'Email Invite Binding') RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let code = format!("hsmi_{slug}_target_binding_12345678901234567890");
+        let invitation_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_membership_invitations(
+                   company_id,invite_code_hash,target_normalized_email,proposed_role,
+                   created_by_principal_kind,created_by_principal_id,expires_at
+               ) VALUES($1,$2,$3,'member','company_agent',$4,
+                        clock_timestamp()+interval '1 hour')
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(hash_principal_token(&code))
+        .bind(target_email)
+        .bind(Uuid::new_v4())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (company_id, invitation_id, code)
+    }
+
+    fn invitation_accept_request(
+        device: &TestDevice,
+        code: &str,
+        idempotency_key: Uuid,
+    ) -> Request<Body> {
+        let idempotency_key_text = idempotency_key.to_string();
+        let proof_body = canonical_proof_body(
+            "hsm.company_os.invitation_accept.v1",
+            &[code, &idempotency_key_text],
+        );
+        let timestamp = Utc::now().timestamp();
+        let nonce = Uuid::new_v4();
+        let canonical = canonical_device_proof(
+            device.device_id,
+            timestamp,
+            nonce,
+            "POST",
+            PATH_INVITATION_ACCEPT,
+            &body_digest(proof_body.as_bytes()),
+        );
+        let signature = device.signing_key.sign(canonical.as_bytes());
+        Request::builder()
+            .method("POST")
+            .uri(PATH_INVITATION_ACCEPT)
+            .header("content-type", "application/json")
+            .header(DEVICE_ID_HEADER, device.device_id.to_string())
+            .header(DEVICE_TIME_HEADER, timestamp.to_string())
+            .header(DEVICE_NONCE_HEADER, nonce.to_string())
+            .header(DEVICE_SIGNATURE_HEADER, BASE64.encode(signature.to_bytes()))
+            .body(Body::from(
+                json!({"code":code,"idempotencyKey":idempotency_key}).to_string(),
+            ))
+            .unwrap()
+    }
+
+    #[test]
+    fn device_proof_is_domain_path_company_and_body_bound() {
+        let device = Uuid::nil();
+        let nonce = Uuid::from_u128(1);
+        let left = canonical_device_proof(device, 10, nonce, "POST", "/a", &body_digest(b"one"));
+        let right = canonical_device_proof(device, 10, nonce, "POST", "/b", &body_digest(b"one"));
+        let changed_body =
+            canonical_device_proof(device, 10, nonce, "POST", "/a", &body_digest(b"two"));
+        assert_ne!(left, right);
+        assert_ne!(left, changed_body);
+        assert!(left.starts_with("hsm.company_os.device_request.v1\n"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn email_targeted_invitation_rejects_a_different_verified_identity(pool: sqlx::PgPool) {
+        let device = seed_test_device(&pool, Some("other@example.com"), true).await;
+        let (company_id, invitation_id, code) =
+            seed_email_invitation(&pool, "email-invite-binding", "invited@example.com").await;
+        let app = router().with_state(ConsoleState::new(
+            "/tmp/hsm-email-invite-binding".into(),
+            Some(pool.clone()),
+        ));
+
+        let response = app
+            .oneshot(invitation_accept_request(&device, &code, Uuid::new_v4()))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], "invite_invalid_or_expired");
+        assert_eq!(body["error"], "This invitation cannot be used");
+        assert!(!body.to_string().contains("invited@example.com"));
+
+        let invitation_state: (String, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+            "SELECT status,accepted_by_human_identity_id,accepted_device_id FROM company_membership_invitations WHERE id=$1",
+        )
+        .bind(invitation_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let membership_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_human_memberships WHERE company_id=$1 AND human_identity_id=$2",
+        )
+        .bind(company_id)
+        .bind(device.human_identity_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let accepted_receipt_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='human_membership_invitation_accepted'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(invitation_state, ("pending".into(), None, None));
+        assert_eq!(membership_count, 0);
+        assert_eq!(accepted_receipt_count, 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn email_targeted_invitation_rejects_an_unverified_matching_email(pool: sqlx::PgPool) {
+        let device = seed_test_device(&pool, Some("invited@example.com"), false).await;
+        let (company_id, invitation_id, code) =
+            seed_email_invitation(&pool, "email-invite-unverified", "invited@example.com").await;
+        let app = router().with_state(ConsoleState::new(
+            "/tmp/hsm-email-invite-unverified".into(),
+            Some(pool.clone()),
+        ));
+
+        let response = app
+            .oneshot(invitation_accept_request(&device, &code, Uuid::new_v4()))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], "invite_invalid_or_expired");
+        assert_eq!(body["error"], "This invitation cannot be used");
+        let invitation_state: String =
+            sqlx::query_scalar("SELECT status FROM company_membership_invitations WHERE id=$1")
+                .bind(invitation_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let membership_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_human_memberships WHERE company_id=$1 AND human_identity_id=$2",
+        )
+        .bind(company_id)
+        .bind(device.human_identity_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(invitation_state, "pending");
+        assert_eq!(membership_count, 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn email_targeted_invitation_accepts_the_verified_matching_identity(pool: sqlx::PgPool) {
+        let device = seed_test_device(&pool, Some("invited@example.com"), true).await;
+        let (company_id, invitation_id, code) =
+            seed_email_invitation(&pool, "email-invite-match", "invited@example.com").await;
+        let app = router().with_state(ConsoleState::new(
+            "/tmp/hsm-email-invite-match".into(),
+            Some(pool.clone()),
+        ));
+
+        let response = app
+            .oneshot(invitation_accept_request(&device, &code, Uuid::new_v4()))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let invitation_state: (String, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+            "SELECT status,accepted_by_human_identity_id,accepted_device_id FROM company_membership_invitations WHERE id=$1",
+        )
+        .bind(invitation_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let authorization_count: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM company_device_authorizations device_authorization
+               JOIN company_human_memberships membership ON membership.id=device_authorization.membership_id
+              WHERE device_authorization.company_id=$1
+                AND membership.human_identity_id=$2
+                AND device_authorization.device_id=$3
+                AND device_authorization.status='active'"#,
+        )
+        .bind(company_id)
+        .bind(device.human_identity_id)
+        .bind(device.device_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            invitation_state,
+            (
+                "accepted".into(),
+                Some(device.human_identity_id),
+                Some(device.device_id),
+            )
+        );
+        assert_eq!(authorization_count, 1);
+    }
+
+    fn proxy_refusal_request(
+        device: &TestDevice,
+        company_id: Uuid,
+        code: &str,
+        requested_path: &str,
+        requested_company_id: Option<Uuid>,
+    ) -> Request<Body> {
+        let requested_company_text = requested_company_id
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        let proof_body = canonical_proof_body(
+            "hsm.company_os.console_proxy_refusal.v1",
+            &[code, requested_path, &requested_company_text],
+        );
+        let path = format!("/api/company/companies/{company_id}/human-access/proxy-refusals");
+        let timestamp = Utc::now().timestamp();
+        let nonce = Uuid::new_v4();
+        let canonical = canonical_device_proof(
+            device.device_id,
+            timestamp,
+            nonce,
+            "POST",
+            &path,
+            &body_digest(proof_body.as_bytes()),
+        );
+        let signature = device.signing_key.sign(canonical.as_bytes());
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .header(DEVICE_ID_HEADER, device.device_id.to_string())
+            .header(DEVICE_TIME_HEADER, timestamp.to_string())
+            .header(DEVICE_NONCE_HEADER, nonce.to_string())
+            .header(DEVICE_SIGNATURE_HEADER, BASE64.encode(signature.to_bytes()))
+            .body(Body::from(
+                json!({
+                    "code": code,
+                    "requestedPath": requested_path,
+                    "requestedCompanyId": requested_company_id,
+                })
+                .to_string(),
+            ))
+            .unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn console_proxy_refusal_becomes_a_reason_coded_ledger_receipt(pool: sqlx::PgPool) {
+        let device = seed_test_device(&pool, None, false).await;
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('proxy-refusal-receipt','Proxy Refusal') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let other_company_id = Uuid::new_v4();
+        let app = router().with_state(ConsoleState::new(
+            "/tmp/hsm-proxy-refusal-receipt".into(),
+            Some(pool.clone()),
+        ));
+
+        let response = app
+            .clone()
+            .oneshot(proxy_refusal_request(
+                &device,
+                company_id,
+                "cross_company_scope_refused",
+                "/tasks/00000000-0000-0000-0000-000000000000",
+                Some(other_company_id),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let (actor, subject_id, origin, severity, payload): (
+            String,
+            String,
+            String,
+            String,
+            Value,
+        ) = sqlx::query_as(
+            r#"SELECT actor,subject_id,origin,severity,payload
+                     FROM governance_events
+                    WHERE company_id=$1 AND action='console_proxy_refused'"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(actor, device.human_identity_id.to_string());
+        assert_eq!(subject_id, "cross_company_scope_refused");
+        assert_eq!(origin, "external");
+        assert_eq!(severity, "warning");
+        assert_eq!(payload["schema"], "hsm.company_os.console_proxy_refusal.v1");
+        assert_eq!(payload["code"], "cross_company_scope_refused");
+        assert_eq!(
+            payload["requested_company_id"],
+            json!(other_company_id.to_string())
+        );
+        assert_eq!(payload["runtime_surface"], "console_proxy");
+
+        // Free-text codes never reach the ledger.
+        let rejected = app
+            .oneshot(proxy_refusal_request(
+                &device,
+                company_id,
+                "made_up_reason",
+                "/tasks",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='console_proxy_refused'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipts, 1);
+    }
+}

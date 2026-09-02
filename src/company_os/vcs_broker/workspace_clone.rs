@@ -13,6 +13,9 @@
 //! same invariants it did in the parent file.
 
 use super::*;
+mod apple_clonefile;
+mod atomic_rename;
+mod capacity;
 mod linux_reflink;
 
 /// Evidence of a materialized copy-on-write workspace clone: its governed slug,
@@ -104,7 +107,10 @@ impl VcsBrokerVault {
         force_fallback: bool,
     ) -> Result<VcsBrokerCloneReceipt, String> {
         let prepared = self.prepare_clone_content(parent_slug, clone_slug, force_fallback)?;
-        self.promote_prepared_clone(prepared)
+        let prepared_root = prepared.prepared_root.clone();
+        self.promote_prepared_clone(prepared).map_err(|error| {
+            cleanup_workspace_clone_staging(&prepared_root, error, "failed clone publication")
+        })
     }
 
     fn prepare_clone_content(
@@ -138,42 +144,62 @@ impl VcsBrokerVault {
         if std::fs::symlink_metadata(&prepared).is_ok() {
             return Err("VCS broker prepared clone already exists".to_string());
         }
-        // The primitive materializes `prepared` itself (clonefile requires a
-        // non-existent destination; the fallback creates it) and re-validates it
-        // as a private broker directory.
-        let backend = clone_broker_content_tree_cow(
-            &parent_root,
-            &prepared,
-            self.broker_uid,
-            self.broker_gid,
-            force_fallback,
-        )?;
-        // A clone must reproduce the parent snapshot exactly, or it is not a
-        // faithful isolated copy — tear it down rather than promote a drift.
-        let clone_digest = digest_broker_content_root(&prepared)?;
-        if clone_digest != parent_digest {
-            let _ = std::fs::remove_dir_all(&prepared);
-            return Err(format!(
-                "VCS broker clone content does not match its parent snapshot (parent {parent_digest}, clone {clone_digest})"
-            ));
-        }
-        sync_directory(&prepared)?;
-        let successor = std::fs::symlink_metadata(&prepared)
-            .map_err(|error| format!("VCS broker clone successor identity failed: {error}"))?;
         let publication_directory =
             open_broker_directory(&self.published, "clone publication parent")?;
-        let clone_name = direct_child_c_string(&clone_target, &self.published, "clone workspace")?;
-        let prepared_name = direct_child_c_string(&prepared, &self.published, "prepared clone")?;
-        Ok(VcsBrokerPreparedClone {
-            publication_directory,
-            prepared_root: prepared,
-            clone_name,
-            prepared_name,
-            clone_slug: clone_slug.to_string(),
-            backend,
-            content_digest: clone_digest,
-            successor_device: successor.dev(),
-            successor_inode: successor.ino(),
+        let capacity_floor = capacity::configured_workspace_clone_min_free_bytes()?;
+        capacity::enforce_workspace_clone_capacity(
+            &publication_directory,
+            capacity_floor,
+            capacity::WorkspaceCloneCapacityPhase::BeforeMaterialization,
+        )?;
+        let result = (|| {
+            // The primitive materializes `prepared` itself and re-validates it
+            // as a private broker directory.
+            let backend = clone_broker_content_tree_cow(
+                &parent_root,
+                &prepared,
+                self.broker_uid,
+                self.broker_gid,
+                force_fallback,
+            )?;
+            // A clone must reproduce the parent snapshot exactly, or it is not a
+            // faithful isolated copy. Recheck the source after staging so a
+            // concurrent mutation cannot publish a mixed-time snapshot.
+            let clone_digest = digest_broker_content_root(&prepared)?;
+            if clone_digest != parent_digest {
+                return Err(format!(
+                    "VCS broker clone content does not match its parent snapshot (parent {parent_digest}, clone {clone_digest})"
+                ));
+            }
+            if digest_broker_content_root(&parent_root)? != parent_digest {
+                return Err("VCS broker clone parent snapshot changed during staging".to_string());
+            }
+            sync_directory(&prepared)?;
+            capacity::enforce_workspace_clone_capacity(
+                &publication_directory,
+                capacity_floor,
+                capacity::WorkspaceCloneCapacityPhase::BeforePublication,
+            )?;
+            let successor = std::fs::symlink_metadata(&prepared)
+                .map_err(|error| format!("VCS broker clone successor identity failed: {error}"))?;
+            let clone_name =
+                direct_child_c_string(&clone_target, &self.published, "clone workspace")?;
+            let prepared_name =
+                direct_child_c_string(&prepared, &self.published, "prepared clone")?;
+            Ok(VcsBrokerPreparedClone {
+                publication_directory,
+                prepared_root: prepared.clone(),
+                clone_name,
+                prepared_name,
+                clone_slug: clone_slug.to_string(),
+                backend,
+                content_digest: clone_digest,
+                successor_device: successor.dev(),
+                successor_inode: successor.ino(),
+            })
+        })();
+        result.map_err(|error| {
+            cleanup_workspace_clone_staging(&prepared, error, "failed clone preparation")
         })
     }
 
@@ -211,24 +237,11 @@ impl VcsBrokerVault {
         if successor.dev() != successor_device || successor.ino() != successor_inode {
             return Err("VCS broker clone successor identity changed before rename".to_string());
         }
-        #[cfg(target_os = "macos")]
-        if unsafe {
-            libc::renameatx_np(
-                publication_directory.as_raw_fd(),
-                prepared_name.as_ptr(),
-                publication_directory.as_raw_fd(),
-                clone_name.as_ptr(),
-                libc::RENAME_EXCL,
-            )
-        } != 0
-        {
-            return Err(format!(
-                "VCS broker clone exclusive publication failed: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        #[cfg(not(target_os = "macos"))]
-        return Err("VCS broker clone publication requires macOS RENAME_EXCL".to_string());
+        atomic_rename::rename_direct_child_exclusive(
+            &publication_directory,
+            &prepared_name,
+            &clone_name,
+        )?;
         sync_directory(&self.published)?;
         validate_private_broker_directory(
             &clone_target,
@@ -326,6 +339,14 @@ impl VcsBrokerVault {
         if std::fs::symlink_metadata(&staged).is_ok() {
             return Err("VCS broker prepared reconciliation already exists".to_string());
         }
+        let publication_directory =
+            open_broker_directory(&self.published, "clone apply publication parent")?;
+        let capacity_floor = capacity::configured_workspace_clone_min_free_bytes()?;
+        capacity::enforce_workspace_clone_capacity(
+            &publication_directory,
+            capacity_floor,
+            capacity::WorkspaceCloneCapacityPhase::BeforeMaterialization,
+        )?;
         // Stage a copy of the CLONE rather than renaming the clone itself: the
         // clone stays a live published artifact with its own ledger row until it
         // is torn down, and the swap must not consume it.
@@ -336,7 +357,9 @@ impl VcsBrokerVault {
             self.broker_gid,
             force_fallback,
         )?;
-        let staged_digest = digest_broker_content_root(&staged)?;
+        let staged_digest = digest_broker_content_root(&staged).map_err(|error| {
+            cleanup_workspace_clone_staging(&staged, error, "failed reconciliation preparation")
+        })?;
         if staged_digest != expected_clone_digest {
             let _ = std::fs::remove_dir_all(&staged);
             return Err(format!(
@@ -344,19 +367,44 @@ impl VcsBrokerVault {
                  {expected_clone_digest}, staged {staged_digest})"
             ));
         }
-        sync_directory(&staged)?;
-
-        let publication_directory =
-            open_broker_directory(&self.published, "clone apply publication parent")?;
-        let parent_name =
-            direct_child_c_string(&parent_root, &self.published, "clone apply parent")?;
-        let staged_name =
-            direct_child_c_string(&staged, &self.published, "clone apply staged tree")?;
+        sync_directory(&staged).map_err(|error| {
+            cleanup_workspace_clone_staging(&staged, error, "failed reconciliation preparation")
+        })?;
+        capacity::enforce_workspace_clone_capacity(
+            &publication_directory,
+            capacity_floor,
+            capacity::WorkspaceCloneCapacityPhase::BeforePublication,
+        )
+        .map_err(|error| {
+            cleanup_workspace_clone_staging(&staged, error, "failed reconciliation preparation")
+        })?;
+        let parent_name = direct_child_c_string(
+            &parent_root,
+            &self.published,
+            "clone apply parent",
+        )
+        .map_err(|error| {
+            cleanup_workspace_clone_staging(&staged, error, "failed reconciliation preparation")
+        })?;
+        let staged_name = direct_child_c_string(
+            &staged,
+            &self.published,
+            "clone apply staged tree",
+        )
+        .map_err(|error| {
+            cleanup_workspace_clone_staging(&staged, error, "failed reconciliation preparation")
+        })?;
         let visible_parent = std::fs::symlink_metadata(&self.published)
-            .map_err(|error| format!("VCS broker clone apply parent recheck failed: {error}"))?;
+            .map_err(|error| format!("VCS broker clone apply parent recheck failed: {error}"))
+            .map_err(|error| {
+                cleanup_workspace_clone_staging(&staged, error, "failed reconciliation preparation")
+            })?;
         let retained_parent = publication_directory
             .metadata()
-            .map_err(|error| format!("VCS broker clone apply parent descriptor failed: {error}"))?;
+            .map_err(|error| format!("VCS broker clone apply parent descriptor failed: {error}"))
+            .map_err(|error| {
+                cleanup_workspace_clone_staging(&staged, error, "failed reconciliation preparation")
+            })?;
         if visible_parent.dev() != retained_parent.dev()
             || visible_parent.ino() != retained_parent.ino()
         {
@@ -365,7 +413,11 @@ impl VcsBrokerVault {
         }
         // Last-moment recheck: the digests were taken before staging, and staging
         // is not instantaneous.
-        if digest_broker_content_root(&parent_root)? != expected_parent_digest {
+        let parent_digest_before_swap =
+            digest_broker_content_root(&parent_root).map_err(|error| {
+                cleanup_workspace_clone_staging(&staged, error, "failed reconciliation preparation")
+            })?;
+        if parent_digest_before_swap != expected_parent_digest {
             let _ = std::fs::remove_dir_all(&staged);
             return Err(
                 "VCS broker clone apply refused: the parent snapshot changed during staging"
@@ -373,27 +425,16 @@ impl VcsBrokerVault {
             );
         }
 
-        #[cfg(target_os = "macos")]
-        if unsafe {
-            libc::renameatx_np(
-                publication_directory.as_raw_fd(),
-                parent_name.as_ptr(),
-                publication_directory.as_raw_fd(),
-                staged_name.as_ptr(),
-                libc::RENAME_SWAP,
-            )
-        } != 0
-        {
-            let error = std::io::Error::last_os_error();
-            let _ = std::fs::remove_dir_all(&staged);
-            return Err(format!(
-                "VCS broker clone apply atomic swap failed: {error}"
+        if let Err(error) = atomic_rename::exchange_direct_children(
+            &publication_directory,
+            &parent_name,
+            &staged_name,
+        ) {
+            return Err(cleanup_workspace_clone_staging(
+                &staged,
+                error,
+                "failed reconciliation publication",
             ));
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = std::fs::remove_dir_all(&staged);
-            return Err("VCS broker clone apply requires macOS RENAME_SWAP".to_string());
         }
 
         // After the swap the parent path holds the clone's tree and the staged
@@ -718,6 +759,23 @@ fn enumerate_broker_content_directory(
     Ok(())
 }
 
+fn cleanup_workspace_clone_staging(path: &Path, error: String, operation: &str) -> String {
+    match std::fs::symlink_metadata(path) {
+        Err(metadata_error) if metadata_error.kind() == std::io::ErrorKind::NotFound => error,
+        Err(metadata_error) => format!(
+            "{error}; VCS broker {operation} staging inspection failed at {}: {metadata_error}",
+            path.display()
+        ),
+        Ok(_) => match std::fs::remove_dir_all(path) {
+            Ok(()) => error,
+            Err(cleanup_error) => format!(
+                "{error}; VCS broker {operation} staging cleanup failed at {}: {cleanup_error}",
+                path.display()
+            ),
+        },
+    }
+}
+
 /// Whether `slug` is a governed workspace slug (`workspace-<32 lowercase hex>`,
 /// as produced by `WorkspaceIdentity::slug`). Clone provisioning accepts only
 /// governed slugs as parent/target, so a clone can never name an arbitrary
@@ -737,7 +795,7 @@ fn is_governed_workspace_slug(slug: &str) -> bool {
 /// This is the y5x "probe-and-degrade, never assume" contract made observable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspaceCloneBackend {
-    /// APFS `clonefile(2)`: a single-syscall, O(metadata) whole-tree clone.
+    /// macOS `fclonefileat(2)`: per-file CoW under the validated tree walk.
     AppleClonefile,
     /// Linux reflink (`FICLONE`): O(metadata) per regular file on filesystems
     /// that implement clone ioctls (including XFS and BTRFS; ext4 support is
@@ -770,7 +828,8 @@ impl WorkspaceCloneBackend {
 /// primitive and degrading to the validated recursive copy when none applies.
 ///
 /// Fixed probe order ("never assume"):
-///   1. APFS `clonefile(2)` on macOS — the whole tree in one syscall.
+///   1. macOS `fclonefileat(2)` — each regular file is cloned while the shared
+///      validated traversal recreates directories and contained symlinks.
 ///   2. Linux `FICLONE` reflink — each regular file is cloned while the shared
 ///      validated traversal recreates directories and contained symlinks.
 ///   3. Recursive copy — the universal fallback ([`copy_broker_content_tree`]),
@@ -783,11 +842,11 @@ impl WorkspaceCloneBackend {
 /// giving deterministic coverage of the degrade path on any filesystem
 /// (including APFS, where the native path would otherwise always win).
 ///
-/// `source` MUST be a broker-private, already-validated tree: the native clone
-/// reproduces it faithfully without re-walking, so no unvalidated content is
-/// introduced. `destination` MUST NOT exist and its parent MUST be broker-owned;
-/// the materialized clone is re-checked to be a private broker directory before
-/// it is returned.
+/// `source` MUST be a broker-private tree. Native backends and the fallback all
+/// use the same bounded traversal, symlink-containment rules, forbidden-metadata
+/// checks, and normalized broker modes. `destination` MUST NOT exist and its
+/// parent MUST be broker-owned; the materialized clone is re-checked to be a
+/// private broker directory before it is returned.
 pub fn clone_broker_content_tree_cow(
     source: &Path,
     destination: &Path,
@@ -837,21 +896,7 @@ fn try_native_workspace_clone(
     source: &Path,
     destination: &Path,
 ) -> Result<Option<WorkspaceCloneBackend>, String> {
-    let source_c = path_c_string(source, "workspace clone source")?;
-    let destination_c = path_c_string(destination, "workspace clone destination")?;
-    // flags 0: clone the tree as-is, preserving symlinks as symlinks and the
-    // source's broker-private owner and mode.
-    let result = unsafe { libc::clonefile(source_c.as_ptr(), destination_c.as_ptr(), 0) };
-    if result == 0 {
-        return Ok(Some(WorkspaceCloneBackend::AppleClonefile));
-    }
-    let error = std::io::Error::last_os_error();
-    match error.raw_os_error() {
-        // Non-CoW filesystem or a cross-device destination: degrade, don't fail.
-        // (On macOS EOPNOTSUPP == ENOTSUP, so ENOTSUP covers both.)
-        Some(libc::ENOTSUP) | Some(libc::EXDEV) => Ok(None),
-        _ => Err(format!("VCS broker workspace clonefile failed: {error}")),
-    }
+    apple_clonefile::try_apple_clonefile_workspace_clone(source, destination)
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -882,13 +927,6 @@ fn try_native_workspace_clone(
 ) -> Result<Option<WorkspaceCloneBackend>, String> {
     // Other Unix hosts use the universal recursive copy.
     Ok(None)
-}
-
-/// A `CString` of a full filesystem path for the raw clone syscalls, rejecting
-/// an interior NUL rather than silently truncating.
-fn path_c_string(path: &Path, label: &str) -> Result<std::ffi::CString, String> {
-    std::ffi::CString::new(path.as_os_str().as_encoded_bytes().to_owned())
-        .map_err(|error| format!("VCS broker {label} path is not valid: {error}"))
 }
 
 /// End-to-end governed clone provisioning: materializes an isolated copy-on-write

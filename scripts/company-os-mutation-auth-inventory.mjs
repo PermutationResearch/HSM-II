@@ -1277,6 +1277,11 @@ const guardBypassed = (path) =>
   // their own handler transaction from a keychain-held rotating token, so they never open a
   // guard transaction to hold.
   || path.startsWith('/api/company/cli-auth/')
+  // Human-access routes authenticate a server-held device key inside their own
+  // handler transaction (owner-only routes additionally verify a live company
+  // principal there), so they never open a guard transaction to hold.
+  || path.startsWith('/api/company/human-access/')
+  || path.includes('/human-access/')
   || path.startsWith('/api/company/webhooks/triggers/')
   || (path.includes('/runtime/daemons/')
       && (path.endsWith('/heartbeat') || path.endsWith('/deregister')))
@@ -1290,6 +1295,7 @@ const EXPECTED_BYPASS_LITERALS = [
   '/api/company/onboarding/apply',
   '/api/company/onboarding/draft', '/api/company/passports', '/api/company/passports/', '/evidence',
   '/api/company/task-handoffs/actions/verify', '/api/company/cli-auth/',
+  '/api/company/human-access/', '/human-access/',
   '/api/company/webhooks/triggers/',
   '/runtime/daemons/', '/heartbeat', '/deregister', '/runtime/daemons/register',
   '/beads/outbox/', '/begin', '/observe', '/reconcile',

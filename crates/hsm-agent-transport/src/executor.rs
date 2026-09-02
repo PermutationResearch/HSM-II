@@ -36,6 +36,7 @@ use tower::{retry::Retry, Service, ServiceExt};
 use crate::{
     attempt::{
         BoundaryOutcome, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
+        TraceContext,
         TransportError,
     },
     retry::{ProviderRetryPolicy, RecoveryCapability},
@@ -63,6 +64,25 @@ pub enum EventDetail {
     Compact,
     #[default]
     Full,
+}
+
+/// Deterministic byte fixture for the prompt material owned by the transport
+/// before provider-specific envelope fields are added.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct OverheadMeasurement {
+    pub system_prompt_bytes: usize,
+    pub tool_schema_bytes: usize,
+    pub tool_count: usize,
+    pub total_bytes: usize,
+}
+
+/// Complete transport-owned state required to continue a provider session.
+/// Host-owned workspace, principal, policy, effects, and artifact metadata
+/// belong in the surrounding `SessionCheckpoint`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderResumeState {
+    pub transcript: Vec<TranscriptItem>,
+    pub provider_turn_cursor: u64,
 }
 
 /// Durable high-water mark for provider model-call ids in one session.
@@ -99,11 +119,15 @@ pub enum ToolAdmission {
 /// in either method stops the model loop; an effect is never silently retried.
 #[async_trait::async_trait]
 pub trait ToolExecutionJournal: Send + Sync {
+    /// `trace` is the host identity the executor was built with. A journal
+    /// that already holds a run scope should refuse a mismatch rather than
+    /// trust the session id alone.
     async fn admit(
         &self,
         session_id: &str,
         turn: u64,
         call: &ProviderToolCall,
+        trace: &TraceContext,
     ) -> Result<ToolAdmission, String>;
 
     async fn complete(
@@ -112,6 +136,7 @@ pub trait ToolExecutionJournal: Send + Sync {
         turn: u64,
         call: &ProviderToolCall,
         result: &ToolExecution,
+        trace: &TraceContext,
     ) -> Result<(), String>;
 }
 
@@ -126,6 +151,15 @@ impl DurableTurnCursor {
     #[must_use]
     pub const fn from_last_allocated(last_allocated: u64) -> Self {
         Self { last_allocated }
+    }
+
+    /// Returns the durable provider-call high-water mark carried by this
+    /// cursor. Resume hosts use it to fail closed when checkpoint state is
+    /// ahead of the append-only provider journal and to avoid reusing turns
+    /// allocated after the most recent successful checkpoint.
+    #[must_use]
+    pub const fn last_allocated(self) -> u64 {
+        self.last_allocated
     }
 }
 
@@ -182,6 +216,7 @@ where
     tool_loop_policy: ToolLoopPolicy,
     recovery_capability: RecoveryCapability,
     event_detail: EventDetail,
+    trace: TraceContext,
 }
 
 impl<S> ProviderTurnExecutor<S>
@@ -231,6 +266,7 @@ where
             tool_loop_policy: ToolLoopPolicy::default(),
             recovery_capability: capability,
             event_detail: EventDetail::default(),
+            trace: TraceContext::none(),
         };
         executor.rebuild_deferred_catalog();
         executor
@@ -241,6 +277,21 @@ where
     pub fn event_detail(mut self, detail: EventDetail) -> Self {
         self.event_detail = detail;
         self
+    }
+
+    /// Binds the host identity every provider call and tool admission of this
+    /// executor will carry. Set once at construction by the host; a model or
+    /// tool argument can never change it.
+    #[must_use]
+    pub fn trace_context(mut self, trace: TraceContext) -> Self {
+        self.trace = trace;
+        self
+    }
+
+    /// The bound host identity.
+    #[must_use]
+    pub fn trace(&self) -> &TraceContext {
+        &self.trace
     }
 
     /// Applies bounded defaults intended for the single-binary constrained
@@ -265,6 +316,52 @@ where
     /// Read access to the managed transcript and its token accounting.
     pub fn context(&self) -> &ContextManager {
         &self.context
+    }
+
+    /// Exports the committed provider transcript and durable call cursor after
+    /// a terminal turn. Failed turns never append half-recorded transcript
+    /// items, but their allocated cursor remains part of recovery identity.
+    #[must_use]
+    pub fn resume_state(&self) -> ProviderResumeState {
+        ProviderResumeState {
+            transcript: self.context.items().to_vec(),
+            provider_turn_cursor: self.turn,
+        }
+    }
+
+    /// Restores a validated checkpoint transcript before the executor enters
+    /// the kernel driver. The durable turn cursor is supplied separately to
+    /// [`Self::new`], keeping provider idempotency and transcript restoration
+    /// explicit rather than inferred from each other.
+    #[must_use]
+    pub fn restored_transcript(mut self, items: Vec<TranscriptItem>) -> Self {
+        self.context.record_items(items);
+        self
+    }
+
+    /// Measures the exact system-prompt bytes and the JSON bytes of the tool
+    /// definitions visible on the next model request. Token conversion remains
+    /// a provider/tokenizer concern and is intentionally not guessed here.
+    #[must_use]
+    pub fn overhead_measurement(&self) -> OverheadMeasurement {
+        let definitions = self.model_visible_tool_definitions();
+        let system_prompt_bytes = self
+            .system_prompt
+            .as_deref()
+            .map_or(0, |prompt| prompt.len());
+        let tool_schema_bytes = if definitions.is_empty() {
+            0
+        } else {
+            serde_json::to_vec(&definitions)
+                .expect("validated tool definitions serialize")
+                .len()
+        };
+        OverheadMeasurement {
+            system_prompt_bytes,
+            tool_schema_bytes,
+            tool_count: definitions.len(),
+            total_bytes: system_prompt_bytes.saturating_add(tool_schema_bytes),
+        }
     }
 
     /// Records a projection fact established by trusted runtime evidence.
@@ -478,14 +575,25 @@ fn append_transcript_messages(messages: &mut Vec<ChatMessage>, items: &[Transcri
     let mut index = 0;
     while index < items.len() {
         match &items[index] {
-            TranscriptItem::Message { role, content } => messages.push(ChatMessage::text(
-                match role {
+            TranscriptItem::Message {
+                role,
+                content,
+                reasoning,
+            } => messages.push(ChatMessage {
+                role: match role {
                     MessageRole::System => ChatRole::System,
                     MessageRole::User => ChatRole::User,
                     MessageRole::Assistant => ChatRole::Assistant,
                 },
-                content,
-            )),
+                content: content.clone(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                reasoning: if *role == MessageRole::Assistant {
+                    reasoning.clone()
+                } else {
+                    Vec::new()
+                },
+            }),
             TranscriptItem::Compaction { summary } => messages.push(ChatMessage::text(
                 ChatRole::Assistant,
                 format!("[conversation summary] {summary}"),
@@ -588,11 +696,13 @@ where
                 attempt: 1,
                 max_attempts: self.max_attempts,
                 events: events.clone(),
+                trace: self.trace.clone(),
             };
             drop(events.emit_lazy(AgentEventKind::ModelCallStarted, || {
                 let mut model_started = serde_json::json!({
                     "turn": self.turn,
                     "model_call": model_call,
+                    "trace": self.trace.to_json(),
                     "max_attempts": self.max_attempts,
                     "event_detail": match self.event_detail {
                         EventDetail::Compact => "compact",
@@ -662,7 +772,10 @@ where
                         "provider returned neither assistant content nor tool calls".to_owned(),
                     ));
                 }
-                pending_transcript.push(TranscriptItem::assistant(response.message.clone()));
+                pending_transcript.push(TranscriptItem::assistant_with_reasoning(
+                    response.message.clone(),
+                    response.reasoning,
+                ));
                 // History advances only after a final response. Any provider or
                 // tool-loop failure leaves no half-recorded exchange behind.
                 self.context.record_items(pending_transcript);
@@ -681,12 +794,21 @@ where
             }
 
             let calls = response.tool_calls;
-            pending_messages.push(ChatMessage::assistant_tool_calls(
+            pending_messages.push(ChatMessage::assistant_response(
                 response.message.clone(),
                 calls.clone(),
+                response.reasoning.clone(),
             ));
             if !response.message.is_empty() {
-                pending_transcript.push(TranscriptItem::assistant(response.message));
+                pending_transcript.push(TranscriptItem::assistant_with_reasoning(
+                    response.message,
+                    response.reasoning,
+                ));
+            } else if !response.reasoning.is_empty() {
+                pending_transcript.push(TranscriptItem::assistant_with_reasoning(
+                    "",
+                    response.reasoning,
+                ));
             }
             for call in calls {
                 if cancellation.is_cancelled() {
@@ -801,7 +923,7 @@ where
                                     .tool_journal
                                     .as_ref()
                                     .expect("registered tools checked above")
-                                    .admit(events.session_id(), self.turn, &call)
+                                    .admit(events.session_id(), self.turn, &call, &self.trace)
                                     .await
                                     .map_err(|error| {
                                         AgentError::Turn(format!(
@@ -809,7 +931,7 @@ where
                                         ))
                                     })? {
                                     ToolAdmission::Execute => {
-                                        let result = tool
+                                        let mut result = tool
                                             .execute(
                                                 input,
                                                 ToolContext {
@@ -817,12 +939,27 @@ where
                                                     call_id: &call.id,
                                                 },
                                             )
-                                            .await
-                                            .with_tool_policy(decision.clone());
+                                            .await;
+                                        result.tool_policy =
+                                            Some(match result.tool_policy.take() {
+                                                Some(registry_decision) => {
+                                                    ToolPolicyDecision::compose([
+                                                        decision.clone(),
+                                                        registry_decision,
+                                                    ])
+                                                }
+                                                None => decision.clone(),
+                                            });
                                         self.tool_journal
                                         .as_ref()
                                         .expect("registered tools checked above")
-                                        .complete(events.session_id(), self.turn, &call, &result)
+                                        .complete(
+                                            events.session_id(),
+                                            self.turn,
+                                            &call,
+                                            &result,
+                                            &self.trace,
+                                        )
                                         .await
                                         .map_err(|error| {
                                             AgentError::ReconciliationRequired(format!(
