@@ -139,6 +139,74 @@ projections. The responses include `verified`, `has_drift`, `drift_kind`,
 aggregate versions, and redacted evidence for each checked projection; missing
 history or a replay failure is never reported as verified.
 
+## Grok Remote MCP bridge
+
+The package also includes a stateful Streamable HTTP MCP server for an xAI/Grok
+Remote MCP connector. It reuses the same Company OS handlers and operator
+contract as stdio; it is not a second agent runtime or policy engine.
+
+Start it after the Company OS API is available:
+
+```bash
+cd services/company-os-mcp-server
+npm run build
+HSM_COMPANY_API_BASE=https://company-os.internal \
+HSM_COMPANY_ID=<company-uuid> \
+HSM_COMPANY_PRINCIPAL_TOKEN=<server-held-principal-token> \
+HSM_COMPANY_PRINCIPAL_COMPANY_ID=<company-uuid> \
+HSM_COMPANY_OS_REMOTE_MCP_TOKEN=<strong-random-grok-token> \
+npm run start:http
+```
+
+The endpoint is `http://127.0.0.1:3850/mcp` by default and exposes an
+unauthenticated `GET /healthz`. Put it behind an HTTPS reverse proxy before
+giving the URL to Grok. The inbound Grok token is accepted only as a bearer
+header and is never forwarded to Company OS; the server adds only its own API
+and company principal credentials. Every session is bound to the configured
+company, and a request containing another `company_id` is refused.
+
+The default remote allowlist is read-only:
+
+```text
+company_os_health, company_os_list_companies, company_os_get_company,
+company_os_dashboard, company_os_list_tasks, company_os_get_task,
+company_os_search_memory, company_os_list_run_events,
+company_os_verify_task, company_os_verify_run
+```
+
+Override it explicitly with `HSM_COMPANY_OS_REMOTE_MCP_TOOLS`. Any tool outside
+the read-only admission set additionally requires
+`HSM_COMPANY_OS_REMOTE_MCP_ALLOW_MUTATIONS=1`; the existing Company OS
+confirmation, governance, approval, execution, verification, and receipt
+checks still apply. The remote boundary always uses strict confirmation even if
+the local stdio setting is permissive. A model-supplied `confirm=true` is not
+human approval.
+
+Conceptual xAI Remote MCP configuration:
+
+```json
+{
+  "type": "mcp",
+  "server_url": "https://company-os.example.com/mcp",
+  "server_label": "company_os",
+  "server_description": "Governed Company OS tasks, memory, runs, and verification",
+  "allowed_tools": [
+    "company_os_dashboard",
+    "company_os_list_tasks",
+    "company_os_get_task",
+    "company_os_search_memory",
+    "company_os_verify_task"
+  ],
+  "authorization": "<same-grok-token-as-HSM_COMPANY_OS_REMOTE_MCP_TOKEN>"
+}
+```
+
+Use `HSM_COMPANY_OS_REMOTE_MCP_HOST`, `..._PORT`, and `..._PATH` to change the
+listener. Non-loopback binds must also set
+`HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_HOSTS`; comma-separated origin allowlisting
+is available through `HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_ORIGINS`. The bridge
+also enforces bounded JSON bodies and a per-source fixed-window request limit.
+
 ## Environment
 
 - `HSM_COMPANY_API_BASE` or `HSM_COMPANY_API_URL`: Company OS API base. Defaults to `http://127.0.0.1:3847`.
@@ -151,6 +219,24 @@ history or a replay failure is never reported as verified.
 - `HSM_AI_CORPUS_INDEX`: optional absolute mode-0600 private Codex/Claude corpus index. A durable operator location is `$HOME/.hsmii/private-corpus/<name>.sqlite3`; expand it to an absolute path before launch. When absent, `company_os_private_corpus_search` reports `available=false`.
 - `HSM_AI_CORPUS_SEARCH_SCRIPT`: optional absolute path to the fixed local search adapter for packaged layouts.
 - `HSM_AI_CORPUS_PYTHON`: optional Python executable used with the fixed argument-only search adapter; defaults to `python3`.
+
+Remote Grok MCP bridge settings:
+
+- `HSM_COMPANY_OS_REMOTE_MCP_TOKEN`: required inbound bearer token issued to the Grok connector.
+- `HSM_COMPANY_OS_REMOTE_MCP_TOOLS`: optional comma-separated remote allowlist; absent means the ten-tool read-only default above.
+- `HSM_COMPANY_OS_REMOTE_MCP_ALLOW_MUTATIONS`: set to `1` only when intentionally adding non-read-only tools.
+- `HSM_COMPANY_OS_REMOTE_MCP_HOST`: listener host; defaults to `127.0.0.1`.
+- `HSM_COMPANY_OS_REMOTE_MCP_PORT`: listener port; defaults to `3850`.
+- `HSM_COMPANY_OS_REMOTE_MCP_PATH`: MCP path; defaults to `/mcp`.
+- `HSM_COMPANY_OS_REMOTE_MCP_MAX_BODY_BYTES`: maximum JSON request body; defaults to `1048576`.
+- `HSM_COMPANY_OS_REMOTE_MCP_MAX_REQUESTS_PER_MINUTE`: fixed-window request limit per source; defaults to `120`.
+- `HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_HOSTS`: optional exact Host header allowlist for DNS-rebinding protection.
+- `HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_ORIGINS`: optional exact Origin header allowlist.
+
+The HTTP bridge requires `HSM_COMPANY_ID`, `HSM_COMPANY_PRINCIPAL_TOKEN`, and
+the matching principal company binding even for its read-only default. It can
+load those server-held credentials from the normal private Company OS binding
+files described above.
 
 ## Lifecycle convergence proof
 

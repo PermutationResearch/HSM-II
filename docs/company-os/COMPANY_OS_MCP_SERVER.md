@@ -40,6 +40,40 @@ HSM_COMPANY_API_BASE=http://127.0.0.1:3847 HSM_COMPANY_ID=<company-uuid> npm run
 
 Set `HSM_COMPANY_API_BEARER` when the Company OS API requires bearer auth.
 
+## Grok Remote MCP bridge
+
+The same package includes a stateful Streamable HTTP endpoint for an xAI/Grok
+Remote MCP connector. It reuses the stdio server's Company OS handlers and
+operator contract. It requires a separate inbound connector token plus a
+server-held Company OS principal bound to exactly one `HSM_COMPANY_ID`:
+
+```bash
+cd services/company-os-mcp-server
+npm run build
+HSM_COMPANY_API_BASE=https://company-os.internal \
+HSM_COMPANY_ID=<company-uuid> \
+HSM_COMPANY_PRINCIPAL_TOKEN=<server-held-principal-token> \
+HSM_COMPANY_PRINCIPAL_COMPANY_ID=<company-uuid> \
+HSM_COMPANY_OS_REMOTE_MCP_TOKEN=<strong-random-grok-token> \
+npm run start:http
+```
+
+The default endpoint is `http://127.0.0.1:3850/mcp`; terminate TLS at a
+reverse proxy before exposing it to Grok. The remote default allowlist is
+read-only (health, company list/get, dashboard, task list/get, memory search,
+run events, and task/run verification). Set
+`HSM_COMPANY_OS_REMOTE_MCP_TOOLS` to an explicit alternate allowlist. Adding a
+non-read-only tool also requires `HSM_COMPANY_OS_REMOTE_MCP_ALLOW_MUTATIONS=1`,
+and does not bypass Company OS confirmation, approval, governance, verification,
+or receipt rules. The remote boundary always uses strict confirmation, even if
+the local stdio setting is permissive. The connector token is never sent to the
+Company OS API.
+
+The bridge enforces bearer authentication, exact tenant binding (including
+nested tool arguments), bounded JSON bodies, rate limits, and optional Host /
+Origin allowlists. See the package README for the full environment-variable
+reference and the xAI Remote MCP request shape.
+
 For unattended bidirectional Beads settlement, the normal launcher also starts
 `scripts/company-os-beads-outbox-worker.mjs` when `.env.br-bv.local` contains a
 company id, active company principal token, and the server-only

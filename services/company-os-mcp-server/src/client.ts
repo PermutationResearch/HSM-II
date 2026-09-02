@@ -42,6 +42,15 @@ export type McpClientReadinessObservation = {
   operation: string;
   idempotencyKey: string;
   observedAt?: string;
+  protocol?: "mcp_stdio" | "mcp_streamable_http";
+};
+
+export type RemoteMcpRefusalObservation = {
+  companyId: string;
+  requestId: string;
+  code: string;
+  status: number;
+  toolName?: string;
 };
 
 const MAX_RESPONSE_BODY_BYTES = Math.max(
@@ -226,9 +235,33 @@ export class CompanyOsMcpClient {
         observed_at: observation.observedAt ?? new Date().toISOString(),
         idempotency_key: observation.idempotencyKey,
         instance_id: observation.instanceId,
-        protocol: "mcp_stdio",
+        protocol: observation.protocol ?? "mcp_stdio",
         operation: observation.operation,
       },
+    );
+  }
+
+  /**
+   * Record an authenticated remote transport refusal without making the
+   * refusal depend on the receipt write succeeding.
+   */
+  async recordRemoteMcpRefusal(observation: RemoteMcpRefusalObservation): Promise<unknown> {
+    const companyId = this.requireCompanyId(observation.companyId);
+    return this.post(
+      `/api/company/companies/${encodeURIComponent(companyId)}/governance/events`,
+      {
+        actor: this.actor,
+        action: "tool_admission_refused",
+        subject_type: "remote_mcp",
+        subject_id: observation.requestId,
+        payload: {
+          code: observation.code,
+          http_status: observation.status,
+          tool: observation.toolName ?? null,
+          transport: "mcp_streamable_http",
+        },
+      },
+      { principalCompanyId: companyId },
     );
   }
 

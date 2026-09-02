@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -34,102 +37,137 @@ import {
 } from "./quality-pack.js";
 import { searchPrivateCorpus } from "./corpus-search.js";
 
-loadCompanyOsAuthFiles();
+export type CompanyOsMcpProtocol = "mcp_stdio" | "mcp_streamable_http";
 
-const server = new McpServer(
-  {
-    name: "company-os",
-    version: "0.1.0",
-  },
-  { instructions: COMPANY_OS_MCP_OPERATING_CONTRACT },
-);
+export type CompanyOsMcpServerOptions = {
+  /** Reuse a client, primarily for the HTTP adapter's server-held credentials. */
+  client?: CompanyOsMcpClient;
+  /** Explicit scope. Omit to preserve HSM_COMPANY_OS_MCP_TOOLS behavior. */
+  toolScope?: Set<string> | null;
+  /** Disable credential-file loading when the caller already supplied a client. */
+  loadAuthFiles?: boolean;
+  /** Override auth refresh, for example to keep an HTTP tenant binding immutable. */
+  reloadAuth?: () => void | Promise<void>;
+  protocol?: CompanyOsMcpProtocol;
+};
 
-const client = new CompanyOsMcpClient();
-const tools = createCompanyOsToolHandlers(client);
-const toolScope = parseCompanyOsMcpToolScope(process.env.HSM_COMPANY_OS_MCP_TOOLS);
-const registeredTools = new Set<string>();
-let authRefreshQueue: Promise<void> = Promise.resolve();
-const mcpProcessInstanceId = randomUUID();
+export type CompanyOsMcpServer = {
+  server: McpServer;
+  client: CompanyOsMcpClient;
+  toolScope: Set<string> | null;
+  registeredTools: Set<string>;
+};
 
-function withFreshClientAuth<T>(action: () => Promise<T> | T): Promise<T> {
-  const run = authRefreshQueue.then(async () => {
-    loadCompanyOsAuthFiles(process.env, { refreshHostBinding: true });
-    client.reloadAuthFromEnv();
-    return action();
-  });
-  authRefreshQueue = run.then(
-    () => undefined,
-    () => undefined,
+export function createCompanyOsMcpServer(
+  options: CompanyOsMcpServerOptions = {},
+): CompanyOsMcpServer {
+  if (options.loadAuthFiles !== false) loadCompanyOsAuthFiles();
+
+  const server = new McpServer(
+    {
+      name: "company-os",
+      version: "0.1.0",
+    },
+    { instructions: COMPANY_OS_MCP_OPERATING_CONTRACT },
   );
-  return run;
-}
 
-function result(value: unknown) {
-  return {
-    content: [
-      {
-        type: "text" as const,
-        text: typeof value === "string" ? value : JSON.stringify(value, null, 2),
-      },
-    ],
-  };
-}
+  const client = options.client ?? new CompanyOsMcpClient();
+  const tools = createCompanyOsToolHandlers(client);
+  const toolScope =
+    options.toolScope !== undefined
+      ? options.toolScope
+      : parseCompanyOsMcpToolScope(process.env.HSM_COMPANY_OS_MCP_TOOLS);
+  const registeredTools = new Set<string>();
+  let authRefreshQueue: Promise<void> = Promise.resolve();
+  const mcpProcessInstanceId = randomUUID();
+  const protocol = options.protocol ?? "mcp_stdio";
 
-function errorResult(error: unknown) {
-  const payload =
-    error instanceof ApprovalRequiredError
-      ? { error: "approval_required", message: error.message }
-      : error instanceof CompanyOsMcpApiError
-        ? { error: "company_os_api_error", status: error.status, message: error.message, body: error.body }
-        : { error: "company_os_mcp_error", message: error instanceof Error ? error.message : String(error) };
-  return {
-    content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
-    isError: true,
-  };
-}
-
-function tool<I extends z.ZodRawShape>(
-  name: string,
-  description: string,
-  schema: I,
-  handler: (input: any) => Promise<unknown> | unknown,
-) {
-  if (toolScope !== null && !toolScope.has(name)) return;
-  const callback = (async (input: unknown) => {
-    try {
-      return await withFreshClientAuth(async () => {
-        recordMcpCallAudit(name);
-        const roundTripsBefore = client.getSuccessfulCompanyOsRoundTripCount();
-        const value = await handler(input);
-        const completedCompanyOsRoundTrip =
-          client.getSuccessfulCompanyOsRoundTripCount() > roundTripsBefore;
-        if (completedCompanyOsRoundTrip) {
-          const requestedCompanyId =
-            input && typeof input === "object" && "company_id" in input && typeof input.company_id === "string"
-              ? input.company_id.trim()
-              : "";
-          const observationCompanyId = requestedCompanyId || client.defaultCompanyId;
-          if (observationCompanyId) {
-            await client.recordMcpClientReadinessObservation({
-              companyId: observationCompanyId,
-              instanceId: mcpProcessInstanceId,
-              operation: name,
-              idempotencyKey: `mcp-${randomUUID()}`,
-            }).catch((error: unknown) => {
-              const message = error instanceof Error ? error.message : String(error);
-              console.error(`[company-os-mcp] readiness observation failed after ${name}: ${message}`);
-            });
-          }
-        }
-        return result(value);
-      });
-    } catch (error) {
-      return errorResult(error);
+  const reloadAuth = options.reloadAuth ?? (() => {
+    if (options.loadAuthFiles !== false) {
+      loadCompanyOsAuthFiles(process.env, { refreshHostBinding: true });
     }
-  }) as never;
-  server.tool(name, description, schema, callback);
-  registeredTools.add(name);
-}
+    client.reloadAuthFromEnv();
+  });
+
+  function withFreshClientAuth<T>(action: () => Promise<T> | T): Promise<T> {
+    const run = authRefreshQueue.then(async () => {
+      await reloadAuth();
+      return action();
+    });
+    authRefreshQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  function result(value: unknown) {
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text: typeof value === "string" ? value : JSON.stringify(value, null, 2),
+        },
+      ],
+    };
+  }
+
+  function errorResult(error: unknown) {
+    const payload =
+      error instanceof ApprovalRequiredError
+        ? { error: "approval_required", message: error.message }
+        : error instanceof CompanyOsMcpApiError
+          ? { error: "company_os_api_error", status: error.status, message: error.message, body: error.body }
+          : { error: "company_os_mcp_error", message: error instanceof Error ? error.message : String(error) };
+    return {
+      content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
+      isError: true,
+    };
+  }
+
+  function tool<I extends z.ZodRawShape>(
+    name: string,
+    description: string,
+    schema: I,
+    handler: (input: any) => Promise<unknown> | unknown,
+  ) {
+    if (toolScope !== null && !toolScope.has(name)) return;
+    const callback = (async (input: unknown) => {
+      try {
+        return await withFreshClientAuth(async () => {
+          recordMcpCallAudit(name);
+          const roundTripsBefore = client.getSuccessfulCompanyOsRoundTripCount();
+          const value = await handler(input);
+          const completedCompanyOsRoundTrip =
+            client.getSuccessfulCompanyOsRoundTripCount() > roundTripsBefore;
+          if (completedCompanyOsRoundTrip) {
+            const requestedCompanyId =
+              input && typeof input === "object" && "company_id" in input && typeof input.company_id === "string"
+                ? input.company_id.trim()
+                : "";
+            const observationCompanyId = requestedCompanyId || client.defaultCompanyId;
+            if (observationCompanyId) {
+              await client.recordMcpClientReadinessObservation({
+                companyId: observationCompanyId,
+                instanceId: mcpProcessInstanceId,
+                operation: name,
+                idempotencyKey: `mcp-${randomUUID()}`,
+                protocol,
+              }).catch((error: unknown) => {
+                const message = error instanceof Error ? error.message : String(error);
+                console.error(`[company-os-mcp] readiness observation failed after ${name}: ${message}`);
+              });
+            }
+          }
+          return result(value);
+        });
+      } catch (error) {
+        return errorResult(error);
+      }
+    }) as never;
+    server.tool(name, description, schema, callback);
+    registeredTools.add(name);
+  }
 
 const companyId = z
   .string()
@@ -436,6 +474,85 @@ tool(
     offset: z.number().int().min(0).max(100_000).optional(),
   },
   (input) => tools.company_os_list_tasks(input),
+);
+
+tool(
+  "company_os_get_task",
+  "Get one Company OS task by task_id, including its current state and context.",
+  {
+    company_id: companyId,
+    task_id: z.string().uuid().describe("Task UUID."),
+  },
+  (input) => tools.company_os_get_task(input),
+);
+
+tool(
+  "company_os_verify_task",
+  "Verify a Company OS task against its immutable event trail and receipts. Read-only.",
+  {
+    company_id: companyId,
+    task_id: z.string().uuid().describe("Task UUID."),
+  },
+  (input) => tools.company_os_verify_task(input),
+);
+
+tool(
+  "company_os_verify_run",
+  "Verify an agent run against its immutable event trail and receipts. Read-only.",
+  {
+    company_id: companyId,
+    run_id: z.string().uuid().describe("Agent run UUID."),
+  },
+  (input) => tools.company_os_verify_run(input),
+);
+
+tool(
+  "company_os_list_approvals",
+  "List workflow approvals for a company with optional status filter and bounded pagination. Read-only.",
+  {
+    company_id: companyId,
+    status: z.string().optional(),
+    limit: z.number().int().min(1).max(500).optional(),
+    offset: z.number().int().min(0).max(100_000).optional(),
+  },
+  (input) => tools.company_os_list_approvals(input),
+);
+
+tool(
+  "company_os_show_approval",
+  "Show one workflow approval by approval_id. Read-only; deciding an approval is a separate governed operation.",
+  {
+    company_id: companyId,
+    approval_id: z.string().min(1).max(200),
+  },
+  (input) => tools.company_os_show_approval(input),
+);
+
+tool(
+  "company_os_list_receipts",
+  "List governed receipts for a company. Read-only.",
+  { company_id: companyId },
+  (input) => tools.company_os_list_receipts(input),
+);
+
+tool(
+  "company_os_show_receipt",
+  "Show one governed receipt by receipt_id. Read-only.",
+  {
+    company_id: companyId,
+    receipt_id: z.string().min(1).max(200),
+  },
+  (input) => tools.company_os_show_receipt(input),
+);
+
+tool(
+  "company_os_verify_receipt",
+  "Verify one governed receipt's signature and provenance by receipt_id. Read-only.",
+  {
+    company_id: companyId,
+    receipt_id: z.string().min(1).max(200),
+  },
+  (input) => tools.company_os_verify_receipt(input),
 );
 
 tool(
@@ -1037,6 +1154,26 @@ tool(
   (input) => tools.company_os_list_run_events(input),
 );
 
-assertCompanyOsMcpToolScopeSatisfied(toolScope, registeredTools);
-const transport = new StdioServerTransport();
-await server.connect(transport);
+  assertCompanyOsMcpToolScopeSatisfied(toolScope, registeredTools);
+  return { server, client, toolScope, registeredTools };
+}
+
+export async function startCompanyOsMcpStdio(
+  options: CompanyOsMcpServerOptions = {},
+): Promise<CompanyOsMcpServer> {
+  const runtime = createCompanyOsMcpServer(options);
+  const transport = new StdioServerTransport();
+  await runtime.server.connect(transport);
+  return runtime;
+}
+
+let isDirectExecution = false;
+if (process.argv[1] !== undefined) {
+  try {
+    isDirectExecution = realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
+  } catch {
+    isDirectExecution = fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+  }
+}
+
+if (isDirectExecution) await startCompanyOsMcpStdio();

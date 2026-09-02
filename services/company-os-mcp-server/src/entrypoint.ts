@@ -10,5 +10,6 @@ if (process.argv.length > 2) {
   const exitCode = await main();
   if (exitCode !== 0) process.exitCode = exitCode;
 } else {
-  await import("./mcp-server.js");
+  const { startCompanyOsMcpStdio } = await import("./mcp-server.js");
+  await startCompanyOsMcpStdio();
 }

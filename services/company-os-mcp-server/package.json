@@ -1,7 +1,7 @@
 {
   "name": "@hsm/company-os-mcp-server",
   "version": "0.1.0",
-  "description": "Dedicated stdio MCP server for Company OS API tools, approvals, memory, and tool catalog workflows",
+  "description": "Company OS MCP server with stdio and authenticated Streamable HTTP transports",
   "type": "module",
   "main": "dist/mcp-server.js",
   "files": [
@@ -13,6 +13,7 @@
   ],
   "bin": {
     "company-os-mcp-server": "dist/entrypoint.js",
+    "company-os-mcp-http": "dist/http-mcp-server.js",
     "company-os": "dist/company-os-cli.js",
     "companyos": "dist/company-os-cli.js"
   },
@@ -21,7 +22,9 @@
     "proof:five-loop": "node scripts/five-loop-proof.mjs",
     "smoke:companion-passport": "node scripts/companion-passport-smoke.mjs",
     "start": "node dist/mcp-server.js",
+    "start:http": "node dist/http-mcp-server.js",
     "dev": "node --import tsx/esm src/mcp-server.ts",
+    "dev:http": "node --import tsx/esm src/http-mcp-server.ts",
     "mcp": "node --import tsx/esm src/mcp-server.ts",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test \"dist/**/*.test.js\""
