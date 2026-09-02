@@ -461,6 +461,7 @@ impl ToolExecutionJournal for McpToolJournal {
         session_id: &str,
         turn: u64,
         call: &ProviderToolCall,
+        _trace: &hsm_agent_transport::TraceContext,
     ) -> Result<ToolAdmission, String> {
         let key = Self::call_key(session_id, turn, call);
         let mut in_flight = self.in_flight.lock().await;
@@ -490,6 +491,7 @@ impl ToolExecutionJournal for McpToolJournal {
         turn: u64,
         call: &ProviderToolCall,
         result: &ToolExecution,
+        _trace: &hsm_agent_transport::TraceContext,
     ) -> Result<(), String> {
         let key = Self::call_key(session_id, turn, call);
         self.in_flight.lock().await.remove(&key);

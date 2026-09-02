@@ -699,6 +699,23 @@ async fn post_receipt(
             .ok()
         })
         .flatten();
+    // An armed CCIR condition may act on this envelope (raise posture,
+    // receipted). Evidence, not control flow: a trip failure is logged and
+    // must not fail the receipt that already committed.
+    let ccir_trips = match &escalation {
+        Some(envelope) => super::ccir_registry::trip_if_armed(pool, company_id, envelope)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    target: "hsm.company_os.ccir",
+                    company_id = %company_id,
+                    %error,
+                    "CCIR trip evaluation failed after tool-receipt escalation"
+                );
+                Vec::new()
+            }),
+        None => Vec::new(),
+    };
     Ok(Json(json!({
         "recorded": true,
         "ack": AckLevel::from_hook_outcome(&body.outcome).map(AckLevel::slug),
@@ -711,6 +728,10 @@ async fn post_receipt(
             None
         },
         "escalation": escalation.map(|envelope| envelope.to_json()),
+        "ccir_trips": ccir_trips
+            .iter()
+            .map(super::ccir_registry::CcirTrip::to_json)
+            .collect::<Vec<_>>(),
         "context_recovery_path": if body.outcome == "failure" {
             Some(format!("/api/company/companies/{company_id}/ops/overview"))
         } else {

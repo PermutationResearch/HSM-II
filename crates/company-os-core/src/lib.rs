@@ -24,6 +24,7 @@ pub mod step_policy;
 pub mod subagent_close;
 pub mod task_admission;
 pub mod tenant;
+pub mod thin_status;
 pub mod wait_condition;
 pub mod workflow_definition;
 pub mod workflow_frame;

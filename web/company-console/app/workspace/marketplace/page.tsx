@@ -1,13 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Sparkles, Store, Wand2 } from "lucide-react";
+import { PackageCheck, Power, RefreshCw, ShieldCheck, Sparkles, Store, Upload, Wand2 } from "lucide-react";
 import { Button } from "@/app/components/ui/button";
+import { Input } from "@/app/components/ui/input";
+import { Label } from "@/app/components/ui/label";
+import { Textarea } from "@/app/components/ui/textarea";
 import { PackMarketplacePanel } from "@/app/components/PackMarketplacePanel";
 import { DshAdaptationCatalog } from "@/app/components/workspace/DshAdaptationCatalog";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { companyOsUrl } from "@/app/lib/company-api-url";
 import { createFromCatalogItem } from "@/app/lib/create-from-catalog";
+import { listWorkflowDefinitions, type WorkflowDefinitionSummary } from "@/app/lib/workflow-definitions";
 import { useCompaniesShCatalog, type CompaniesShItem } from "@/ui/src/hooks/useCompaniesShCatalog";
 import { isNumberValue, isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
 
@@ -27,6 +31,78 @@ type MarketplaceResponse = {
   install_count?: number;
 };
 
+type SharedPackageRow = {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  version: number;
+  manifestHash: string;
+  installed: boolean;
+  enabled: boolean;
+  installedBy?: string | null;
+};
+
+type PublishSkillRow = {
+  id: string;
+  slug: string;
+  name: string;
+  version: string;
+  lifecycle: string;
+  contentHash: string;
+  trusted: boolean;
+  enabled: boolean;
+};
+
+type PublishSharedPackagePayload = {
+  packageSlug: string;
+  name: string;
+  description: string;
+  skillSlug: string;
+  workflowDefinitionId?: string;
+  workflowVersionId?: string;
+};
+
+function parseSharedPackage(value: JsonValue): SharedPackageRow | null {
+  if (!isRecordValue(value)) return null;
+  if (
+    !isStringValue(value.id) ||
+    !isStringValue(value.slug) ||
+    !isStringValue(value.name) ||
+    !isStringValue(value.manifestHash) ||
+    !isNumberValue(value.version)
+  ) {
+    return null;
+  }
+  return {
+    id: value.id,
+    slug: value.slug,
+    name: value.name,
+    description: isStringValue(value.description) ? value.description : "",
+    version: value.version,
+    manifestHash: value.manifestHash,
+    installed: value.installed === true,
+    enabled: value.enabled === true,
+    installedBy: isStringValue(value.installedBy) ? value.installedBy : null,
+  };
+}
+
+function parsePublishSkill(value: JsonValue): PublishSkillRow | null {
+  if (!isRecordValue(value)) return null;
+  if (!isStringValue(value.id) || !isStringValue(value.slug) || !isStringValue(value.version)) return null;
+  const metadata = isRecordValue(value.metadata) ? value.metadata : {};
+  return {
+    id: value.id,
+    slug: value.slug,
+    name: isStringValue(value.name) ? value.name : value.slug,
+    version: value.version,
+    lifecycle: isStringValue(value.lifecycle) ? value.lifecycle : "unknown",
+    contentHash: isStringValue(value.content_sha256) ? value.content_sha256 : "",
+    trusted: metadata.trust_state === "trusted",
+    enabled: metadata.enabled !== false,
+  };
+}
+
 function isSkillStoreRow(value: JsonValue): value is SkillStoreRow {
   return isRecordValue(value) && isStringValue(value.slug);
 }
@@ -39,6 +115,276 @@ function parseMarketplaceResponse(value: JsonValue): MarketplaceResponse {
     attempted: isNumberValue(value.attempted) ? value.attempted : undefined,
     install_count: isNumberValue(value.install_count) ? value.install_count : undefined,
   };
+}
+
+function SharedCapabilityPanel({
+  apiBase,
+  companyId,
+  postgresConfigured,
+  setError,
+  setSuccess,
+}: {
+  apiBase: string;
+  companyId: string | null;
+  postgresConfigured: boolean;
+  setError: (message: string | null) => void;
+  setSuccess: (message: string | null) => void;
+}) {
+  const [packages, setPackages] = useState<SharedPackageRow[]>([]);
+  const [skills, setSkills] = useState<PublishSkillRow[]>([]);
+  const [workflows, setWorkflows] = useState<WorkflowDefinitionSummary[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [packageSlug, setPackageSlug] = useState("");
+  const [packageName, setPackageName] = useState("");
+  const [packageDescription, setPackageDescription] = useState("");
+  const [skillSlug, setSkillSlug] = useState("");
+  const [workflowKey, setWorkflowKey] = useState("");
+
+  const refresh = useCallback(async () => {
+    if (!companyId || !postgresConfigured) {
+      setPackages([]);
+      setSkills([]);
+      setWorkflows([]);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const [packagesResponse, skillsResponse, workflowRows] = await Promise.all([
+        fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/shared-packages`), {
+          cache: "no-store",
+        }),
+        fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/company-skills`), {
+          cache: "no-store",
+        }),
+        listWorkflowDefinitions(apiBase, companyId),
+      ]);
+      const packagesPayload: JsonValue = await packagesResponse.json().catch(() => ({}));
+      const skillsPayload: JsonValue = await skillsResponse.json().catch(() => ({}));
+      if (!packagesResponse.ok) {
+        const message = isRecordValue(packagesPayload) && isStringValue(packagesPayload.error)
+          ? packagesPayload.error
+          : `Shared package catalog failed (${packagesResponse.status}).`;
+        throw new Error(message);
+      }
+      if (!skillsResponse.ok) {
+        const message = isRecordValue(skillsPayload) && isStringValue(skillsPayload.error)
+          ? skillsPayload.error
+          : `Company skill catalog failed (${skillsResponse.status}).`;
+        throw new Error(message);
+      }
+      const packageRows = isRecordValue(packagesPayload) && Array.isArray(packagesPayload.packages)
+        ? packagesPayload.packages.map(parseSharedPackage).filter((row): row is SharedPackageRow => row !== null)
+        : [];
+      const skillRows = isRecordValue(skillsPayload) && Array.isArray(skillsPayload.skills)
+        ? skillsPayload.skills.map(parsePublishSkill).filter((row): row is PublishSkillRow => row !== null)
+        : [];
+      setPackages(packageRows);
+      setSkills(skillRows);
+      setWorkflows(workflowRows);
+      setSkillSlug((current) => current || skillRows.find((skill) => skill.lifecycle === "promoted" && skill.trusted && skill.enabled)?.slug || "");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLoading(false);
+    }
+  }, [apiBase, companyId, postgresConfigured, setError]);
+
+  useEffect(() => {
+    setPackageSlug("");
+    setPackageName("");
+    setPackageDescription("");
+    setSkillSlug("");
+    setWorkflowKey("");
+    void refresh();
+  }, [companyId, refresh]);
+
+  const publishableSkills = skills.filter(
+    (skill) => skill.lifecycle === "promoted" && skill.trusted && skill.enabled,
+  );
+  const publishableWorkflows = workflows.filter(
+    (workflow) => !workflow.archivedAt && workflow.promotionStatus === "promoted",
+  );
+  const activePackage = packages.find((pkg) => pkg.enabled);
+
+  const publish = useCallback(async () => {
+    if (!companyId) return setError("Select a company before publishing a shared capability.");
+    const slug = packageSlug.trim().toLowerCase();
+    const name = packageName.trim();
+    const selectedSkill = publishableSkills.find((skill) => skill.slug === skillSlug);
+    if (!slug || !name || !selectedSkill) {
+      return setError("Choose a lowercase package slug, name, and promoted trusted skill.");
+    }
+    const selectedWorkflow = publishableWorkflows.find((workflow) => `${workflow.id}:${workflow.latestVersionId}` === workflowKey);
+    setPublishing(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      let payload: PublishSharedPackagePayload = {
+        packageSlug: slug,
+        name,
+        description: packageDescription.trim(),
+        skillSlug: selectedSkill.slug,
+      };
+      if (selectedWorkflow) {
+        payload = {
+          ...payload,
+          workflowDefinitionId: selectedWorkflow.id,
+          workflowVersionId: selectedWorkflow.latestVersionId,
+        };
+      }
+      const response = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/shared-packages/publish`), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const body: JsonValue = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(isRecordValue(body) && isStringValue(body.error) ? body.error : `Publish failed (${response.status}).`);
+      }
+      setSuccess(`Published ${slug} as a pinned capability package. Install it below to roll it out to every active agent.`);
+      setPackageSlug("");
+      setPackageName("");
+      setPackageDescription("");
+      await refresh();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPublishing(false);
+    }
+  }, [apiBase, companyId, packageDescription, packageName, packageSlug, publishableSkills, publishableWorkflows, refresh, setError, setSuccess, skillSlug, workflowKey]);
+
+  const setEnabled = useCallback(async (packageId: string, enabled: boolean) => {
+    if (!companyId) return;
+    setUpdatingId(packageId);
+    setError(null);
+    setSuccess(null);
+    try {
+      const response = await fetch(companyOsUrl(apiBase, `/api/company/companies/${companyId}/shared-packages/${packageId}/install`), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      const body: JsonValue = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(isRecordValue(body) && isStringValue(body.error) ? body.error : `Package update failed (${response.status}).`);
+      }
+      setSuccess(enabled ? "Package installed for all active agents." : "Package disabled for new worker dispatches.");
+      await refresh();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setUpdatingId(null);
+    }
+  }, [apiBase, companyId, refresh, setError, setSuccess]);
+
+  return (
+    <section className="rounded-xl border border-admin-border bg-admin-card/70 p-4" aria-labelledby="shared-capability-title">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <PackageCheck className="size-4 text-[#79b8ff]" aria-hidden />
+            <h2 id="shared-capability-title" className="text-sm font-semibold text-foreground">Shared capability packages</h2>
+          </div>
+          <p className="mt-1 max-w-3xl text-xs leading-relaxed text-muted-foreground">
+            Publish one promoted, trusted skill with an optional promoted workflow version. Installing a package is a governed company-wide rollout: every active agent receives the same pinned package identity, while worker admission rechecks the source skill and workflow before execution.
+          </p>
+        </div>
+        <Button size="sm" variant="outline" onClick={() => void refresh()} disabled={loading || !companyId}>
+          <RefreshCw className={loading ? "mr-1.5 size-3.5 animate-spin" : "mr-1.5 size-3.5"} aria-hidden />
+          {loading ? "Refreshing..." : "Refresh"}
+        </Button>
+      </div>
+
+      {activePackage ? (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <ShieldCheck className="size-4 shrink-0 text-emerald-300" aria-hidden />
+            <div className="min-w-0">
+              <p className="truncate text-sm font-medium text-emerald-100">{activePackage.name} <span className="font-mono text-xs">v{activePackage.version}</span></p>
+              <p className="truncate text-xs text-emerald-100/70">Active for all agents · {activePackage.slug} · {activePackage.manifestHash.slice(0, 19)}…</p>
+            </div>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => void setEnabled(activePackage.id, false)} disabled={updatingId === activePackage.id}>
+            <Power className="mr-1.5 size-3.5" aria-hidden /> Disable rollout
+          </Button>
+        </div>
+      ) : (
+        <div className="mt-4 rounded-lg border border-dashed border-admin-border p-3 text-xs text-muted-foreground">
+          No package is installed yet. Publish or install one below to give every active agent a shared, reproducible capability.
+        </div>
+      )}
+
+      <div className="mt-4 grid gap-4 xl:grid-cols-[0.9fr_1.1fr]">
+        <div className="rounded-lg border border-admin-border bg-black/10 p-3">
+          <div className="flex items-center gap-2">
+            <Upload className="size-3.5 text-sky-300" aria-hidden />
+            <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-foreground">Publish package</h3>
+          </div>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <Label htmlFor="shared-package-slug">Package slug</Label>
+              <Input id="shared-package-slug" className="mt-1" placeholder="release-assurance" value={packageSlug} onChange={(event) => setPackageSlug(event.target.value)} />
+            </div>
+            <div>
+              <Label htmlFor="shared-package-name">Display name</Label>
+              <Input id="shared-package-name" className="mt-1" placeholder="Release assurance" value={packageName} onChange={(event) => setPackageName(event.target.value)} />
+            </div>
+          </div>
+          <div className="mt-3">
+            <Label htmlFor="shared-package-skill">Promoted trusted skill</Label>
+            <select id="shared-package-skill" className="mt-1 h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm text-foreground" value={skillSlug} onChange={(event) => setSkillSlug(event.target.value)}>
+              <option value="">Select a skill</option>
+              {publishableSkills.map((skill) => <option key={skill.id} value={skill.slug}>{skill.name} · {skill.slug} · {skill.version}</option>)}
+            </select>
+            {publishableSkills.length === 0 ? <p className="mt-1 text-[11px] text-amber-200/80">Promote and trust a Company Skill before publishing.</p> : null}
+          </div>
+          <div className="mt-3">
+            <Label htmlFor="shared-package-workflow">Optional promoted workflow</Label>
+            <select id="shared-package-workflow" className="mt-1 h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm text-foreground" value={workflowKey} onChange={(event) => setWorkflowKey(event.target.value)}>
+              <option value="">No workflow</option>
+              {publishableWorkflows.map((workflow) => <option key={workflow.id} value={`${workflow.id}:${workflow.latestVersionId}`}>{workflow.name} · v{workflow.latestVersion}</option>)}
+            </select>
+            {publishableWorkflows.length === 0 ? <p className="mt-1 text-[11px] text-muted-foreground">Only promoted, non-archived workflow versions can be attached.</p> : null}
+          </div>
+          <div className="mt-3">
+            <Label htmlFor="shared-package-description">Description</Label>
+            <Textarea id="shared-package-description" className="mt-1 min-h-16" placeholder="What this capability makes safe and repeatable" value={packageDescription} onChange={(event) => setPackageDescription(event.target.value)} />
+          </div>
+          <Button className="mt-3" size="sm" onClick={() => void publish()} disabled={publishing || !companyId || publishableSkills.length === 0}>
+            {publishing ? "Publishing..." : "Publish immutable version"}
+          </Button>
+        </div>
+
+        <div className="rounded-lg border border-admin-border bg-black/10 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-foreground">Company rollout catalog</h3>
+              <p className="mt-1 text-xs text-muted-foreground">Immutable versions stay available for audit and recovery; only one version can be enabled company-wide.</p>
+            </div>
+            <span className="rounded border border-admin-border px-2 py-0.5 font-mono text-[10px] text-muted-foreground">{packages.length}</span>
+          </div>
+          <div className="mt-3 space-y-2">
+            {packages.map((pkg) => (
+              <div key={pkg.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-admin-border p-3">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-foreground">{pkg.name} <span className="font-mono text-xs text-muted-foreground">v{pkg.version}</span></p>
+                  <p className="truncate text-xs text-muted-foreground">{pkg.slug} · {pkg.description || "No description"}</p>
+                  <p className="mt-1 truncate font-mono text-[10px] text-muted-foreground">{pkg.manifestHash}</p>
+                </div>
+                <Button size="sm" variant={pkg.enabled ? "outline" : "secondary"} onClick={() => void setEnabled(pkg.id, !pkg.enabled)} disabled={updatingId === pkg.id}>
+                  {pkg.enabled ? "Enabled" : "Install for all agents"}
+                </Button>
+              </div>
+            ))}
+            {!loading && packages.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">Publish the first shared capability package.</p> : null}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
 }
 
 export default function WorkspaceMarketplacePage() {
@@ -187,6 +533,13 @@ export default function WorkspaceMarketplacePage() {
           </div>
         </div>
       </div>
+      <SharedCapabilityPanel
+        apiBase={apiBase}
+        companyId={companyId}
+        postgresConfigured={postgresConfigured}
+        setError={setCoErr}
+        setSuccess={setPackOk}
+      />
       <section className="rounded-xl border border-admin-border bg-admin-card/70 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">

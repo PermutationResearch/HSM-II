@@ -396,15 +396,26 @@ async fn reconcile_existing_proposals(pool: &PgPool) -> Result<(), sqlx::Error> 
         if !matches!(proposal_state.as_str(), "done" | "closed" | "cancelled")
             && matches!(parent_state.as_str(), "done" | "closed" | "cancelled")
         {
+            let reason = format!("replanner:obsolete_parent_{parent_state}");
+            super::task_state::transition_tx(
+                &mut tx,
+                proposal_id,
+                company_id,
+                None,
+                super::task_state::TaskState::Cancelled,
+                "replanner",
+                &reason,
+            )
+            .await?;
             sqlx::query(
                 r#"UPDATE tasks
-                      SET state='cancelled', requires_human=false,
+                      SET requires_human=false,
                           checked_out_by=NULL, checked_out_until=NULL,
                           status_reason=$2, updated_at=now()
                     WHERE id=$1"#,
             )
             .bind(proposal_id)
-            .bind(format!("replanner:obsolete_parent_{parent_state}"))
+            .bind(&reason)
             .execute(&mut *tx)
             .await?;
             append_recovery_event_once_tx(
@@ -878,9 +889,19 @@ async fn apply_retry_tx(
     proposal_id: Uuid,
     failed_task_id: Uuid,
 ) -> Result<serde_json::Value, sqlx::Error> {
+    super::task_state::transition_tx(
+        tx,
+        failed_task_id,
+        company_id,
+        None,
+        super::task_state::TaskState::Open,
+        "replanner",
+        "replanner:approved_retry",
+    )
+    .await?;
     sqlx::query(
         r#"UPDATE tasks
-           SET state='open', checked_out_by=NULL, checked_out_until=NULL,
+           SET checked_out_by=NULL, checked_out_until=NULL,
                status_reason='replanner:approved_retry', updated_at=now()
            WHERE id=$1 AND company_id=$2"#,
     )
@@ -995,9 +1016,19 @@ async fn apply_redecompose_tx(
         .bind(failed_task_id)
         .execute(&mut **tx)
         .await?;
+    super::task_state::transition_tx(
+        tx,
+        failed_task_id,
+        company_id,
+        None,
+        super::task_state::TaskState::Cancelled,
+        "replanner",
+        "replanner:replaced_by_redecomposition",
+    )
+    .await?;
     sqlx::query(
         r#"UPDATE tasks
-           SET state='cancelled', checked_out_by=NULL, checked_out_until=NULL,
+           SET checked_out_by=NULL, checked_out_until=NULL,
                status_reason='replanner:replaced_by_redecomposition', updated_at=now()
            WHERE id=$1 AND company_id=$2"#,
     )

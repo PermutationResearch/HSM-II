@@ -103,6 +103,13 @@ pub enum AgentEventKind {
     ContextCompaction,
     #[serde(rename = "model.attempt.retrying")]
     ModelAttemptRetrying,
+    /// The executor parked at a boundary on a cooperative pause request. The
+    /// turn is still live; no history was committed.
+    #[serde(rename = "turn.paused")]
+    TurnPaused,
+    /// The executor left the parked state and continued the same turn.
+    #[serde(rename = "turn.resumed")]
+    TurnResumed,
 }
 
 impl AgentEventKind {

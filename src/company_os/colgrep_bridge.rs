@@ -1,15 +1,234 @@
-//! Optional [ColGREP](https://github.com/lightonai/next-plaid/tree/main/colgrep) integration:
-//! semantic + hybrid code search over a company's `hsmii_home` when the `colgrep` CLI is installed.
+//! Optional local workspace search integration.
 //!
-//! Enable with `HSM_COLGREP_ENABLED=1`. Binary path: `HSM_COLGREP_BIN` (default `colgrep`).
+//! The Company OS `workspace_colgrep` surface preserves its historical name while
+//! selecting between zvec-grep (`zg`) and ColGREP at runtime. Both execute on the
+//! console host against the tenant's `hsmii_home`; the Company OS route remains the
+//! tenant and authorization boundary.
+//!
+//! `HSM_WORKSPACE_SEARCH_BACKEND=auto` (the default) prefers zvec-grep when `zg` is
+//! available and falls back to ColGREP when `HSM_COLGREP_ENABLED=1` is set.
 
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::env_flags;
+
+const WORKSPACE_SEARCH_BACKEND_ENV: &str = "HSM_WORKSPACE_SEARCH_BACKEND";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceSearchBackend {
+    Auto,
+    Colgrep,
+    ZvecGrep,
+}
+
+impl WorkspaceSearchBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Colgrep => "colgrep",
+            Self::ZvecGrep => "zvec-grep",
+        }
+    }
+}
+
+fn parse_workspace_search_backend(raw: Option<&str>) -> Result<WorkspaceSearchBackend, String> {
+    match raw.unwrap_or("auto").trim().to_ascii_lowercase().as_str() {
+        "" | "auto" => Ok(WorkspaceSearchBackend::Auto),
+        "colgrep" => Ok(WorkspaceSearchBackend::Colgrep),
+        "zg" | "zvec" | "zvec-grep" => Ok(WorkspaceSearchBackend::ZvecGrep),
+        other => Err(format!(
+            "{WORKSPACE_SEARCH_BACKEND_ENV} must be auto, zg, or colgrep (got `{other}`)"
+        )),
+    }
+}
+
+pub fn configured_workspace_search_backend() -> Result<WorkspaceSearchBackend, String> {
+    parse_workspace_search_backend(std::env::var(WORKSPACE_SEARCH_BACKEND_ENV).ok().as_deref())
+}
+
+pub fn configured_workspace_search_backend_name() -> &'static str {
+    configured_workspace_search_backend()
+        .map(WorkspaceSearchBackend::as_str)
+        .unwrap_or("invalid")
+}
+
+/// zvec-grep is enabled by default because its presence on PATH is itself the
+/// operator's explicit installation choice. Set `HSM_ZVEC_GREP_ENABLED=0` to
+/// keep `auto` on the legacy backend even when `zg` is installed.
+pub fn zvec_grep_enabled() -> bool {
+    env_flags::env_truthy("HSM_ZVEC_GREP_ENABLED", true)
+}
+
+pub fn zvec_grep_bin() -> String {
+    std::env::var("HSM_ZVEC_GREP_BIN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| "zg".to_string())
+}
+
+pub fn zvec_grep_on_path() -> bool {
+    let bin = zvec_grep_bin();
+    std::process::Command::new(&bin)
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+pub fn zvec_grep_available() -> bool {
+    zvec_grep_enabled() && zvec_grep_on_path()
+}
+
+/// Resolve `auto` to a concrete backend without allowing an unavailable zvec
+/// installation to hide an explicitly enabled ColGREP fallback.
+pub fn selected_workspace_search_backend() -> Result<WorkspaceSearchBackend, String> {
+    let configured = configured_workspace_search_backend()?;
+    match configured {
+        WorkspaceSearchBackend::Auto => {
+            if zvec_grep_available() {
+                Ok(WorkspaceSearchBackend::ZvecGrep)
+            } else if colgrep_available() {
+                Ok(WorkspaceSearchBackend::Colgrep)
+            } else {
+                Err("no workspace search backend is available; install zg or enable and install ColGREP".to_string())
+            }
+        }
+        concrete => Ok(concrete),
+    }
+}
+
+pub fn workspace_search_backend_name() -> &'static str {
+    selected_workspace_search_backend()
+        .map(WorkspaceSearchBackend::as_str)
+        .unwrap_or("none")
+}
+
+pub fn workspace_search_enabled() -> bool {
+    match configured_workspace_search_backend() {
+        Ok(WorkspaceSearchBackend::Auto) => zvec_grep_enabled() || colgrep_enabled(),
+        Ok(WorkspaceSearchBackend::Colgrep) => colgrep_enabled(),
+        Ok(WorkspaceSearchBackend::ZvecGrep) => zvec_grep_enabled(),
+        Err(_) => false,
+    }
+}
+
+pub fn workspace_search_available() -> bool {
+    match selected_workspace_search_backend() {
+        Ok(WorkspaceSearchBackend::Colgrep) => colgrep_available(),
+        Ok(WorkspaceSearchBackend::ZvecGrep) => zvec_grep_available(),
+        Ok(WorkspaceSearchBackend::Auto) | Err(_) => false,
+    }
+}
+
+pub fn workspace_search_bin() -> String {
+    match selected_workspace_search_backend() {
+        Ok(WorkspaceSearchBackend::ZvecGrep) => zvec_grep_bin(),
+        Ok(WorkspaceSearchBackend::Colgrep) | Ok(WorkspaceSearchBackend::Auto) | Err(_) => {
+            colgrep_bin()
+        }
+    }
+}
+
+/// Stable status projection for the HTTP GET surface. It keeps the historical
+/// fields while making automatic selection and per-backend availability
+/// explicit to operators.
+pub fn workspace_search_status() -> Value {
+    let zvec_enabled = zvec_grep_enabled();
+    let zvec_available = zvec_enabled && zvec_grep_on_path();
+    let colgrep_is_enabled = colgrep_enabled();
+    let colgrep_is_available = colgrep_is_enabled && colgrep_on_path();
+    let configured = configured_workspace_search_backend();
+    let (configured_name, selected, selection_error) = match configured {
+        Ok(configured) => {
+            let selected = match configured {
+                WorkspaceSearchBackend::Auto if zvec_available => {
+                    Some(WorkspaceSearchBackend::ZvecGrep)
+                }
+                WorkspaceSearchBackend::Auto if colgrep_is_available => {
+                    Some(WorkspaceSearchBackend::Colgrep)
+                }
+                WorkspaceSearchBackend::Auto => None,
+                concrete => Some(concrete),
+            };
+            let selection_error = match selected {
+                None => Some(
+                    "no workspace search backend is available; install zg or enable and install ColGREP"
+                        .to_string(),
+                ),
+                Some(WorkspaceSearchBackend::ZvecGrep) if !zvec_enabled => {
+                    Some(workspace_backend_disabled_message(WorkspaceSearchBackend::ZvecGrep))
+                }
+                Some(WorkspaceSearchBackend::ZvecGrep) if !zvec_available => {
+                    Some(workspace_backend_missing_message(WorkspaceSearchBackend::ZvecGrep))
+                }
+                Some(WorkspaceSearchBackend::Colgrep) if !colgrep_is_enabled => {
+                    Some(workspace_backend_disabled_message(WorkspaceSearchBackend::Colgrep))
+                }
+                Some(WorkspaceSearchBackend::Colgrep) if !colgrep_is_available => {
+                    Some(workspace_backend_missing_message(WorkspaceSearchBackend::Colgrep))
+                }
+                Some(_) => None,
+            };
+            (configured.as_str(), selected, selection_error)
+        }
+        Err(error) => ("invalid", None, Some(error)),
+    };
+    let selected_available = match selected {
+        Some(WorkspaceSearchBackend::ZvecGrep) => zvec_available,
+        Some(WorkspaceSearchBackend::Colgrep) => colgrep_is_available,
+        Some(WorkspaceSearchBackend::Auto) | None => false,
+    };
+    let selected_name = selected
+        .map(WorkspaceSearchBackend::as_str)
+        .unwrap_or("none");
+    let selected_bin = selected.map(|backend| match backend {
+        WorkspaceSearchBackend::ZvecGrep => zvec_grep_bin(),
+        WorkspaceSearchBackend::Colgrep => colgrep_bin(),
+        WorkspaceSearchBackend::Auto => String::new(),
+    });
+    let status_bin = selected_bin
+        .clone()
+        .unwrap_or_else(|| match configured_name {
+            "colgrep" => colgrep_bin(),
+            _ => zvec_grep_bin(),
+        });
+    json!({
+        "enabled": match selected {
+            Some(WorkspaceSearchBackend::ZvecGrep) => zvec_enabled,
+            Some(WorkspaceSearchBackend::Colgrep) => colgrep_is_enabled,
+            Some(WorkspaceSearchBackend::Auto) | None => false,
+        },
+        "available": selected_available,
+        "bin": status_bin,
+        "backend": selected_name,
+        "configured_backend": configured_name,
+        "selected_backend": selected_name,
+        "selection_error": selection_error,
+        "backends": {
+            "zvec-grep": {
+                "enabled": zvec_enabled,
+                "available": zvec_available,
+                "bin": zvec_grep_bin(),
+            },
+            "colgrep": {
+                "enabled": colgrep_is_enabled,
+                "available": colgrep_is_available,
+                "bin": colgrep_bin(),
+            },
+        },
+    })
+}
 
 pub fn colgrep_enabled() -> bool {
     env_flags::env_truthy("HSM_COLGREP_ENABLED", false)
@@ -62,7 +281,10 @@ pub struct ColgrepRequest {
     pub path: String,
 }
 
-const MAX_COLGREP_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_WORKSPACE_SEARCH_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ZVEC_RESULTS: u32 = 50;
+
+static WORKSPACE_COMMAND_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
 
 fn default_action() -> String {
     "search".to_string()
@@ -72,20 +294,123 @@ fn default_k() -> u32 {
     15
 }
 
+/// Compatibility entry point retained for callers that still use the historical
+/// ColGREP name. The selected workspace backend is used underneath.
 pub fn run_colgrep_for_home(home: &Path, req: &ColgrepRequest) -> Result<Value, String> {
-    if !colgrep_enabled() {
-        return Err(
-            "ColGREP is disabled. Set HSM_COLGREP_ENABLED=1 and install colgrep (see docs/company-os/colgrep-workspace-search.md)."
-                .into(),
-        );
-    }
+    run_workspace_search_for_home(home, req)
+}
+
+/// Run the configured workspace search backend for one tenant home.
+///
+/// The lock is deliberately process-local and is held only for explicit index
+/// initialization. Searches use `--refresh off`, so they do not need to queue
+/// behind one another; zvec's own server remains an optional separate execution
+/// mode for operators who need cross-process coordination.
+pub fn run_workspace_search_for_home(home: &Path, req: &ColgrepRequest) -> Result<Value, String> {
     if !home.is_dir() {
         return Err(format!("hsmii_home is not a directory: {}", home.display()));
     }
-    if !colgrep_on_path() {
-        return Err(format!(
+    let home = home
+        .canonicalize()
+        .map_err(|e| format!("canonicalize hsmii_home: {e}"))?;
+    let backend = selected_workspace_search_backend()?;
+    if !workspace_backend_enabled(backend) {
+        return Err(workspace_backend_disabled_message(backend));
+    }
+    if !workspace_backend_available(backend) {
+        return Err(workspace_backend_missing_message(backend));
+    }
+
+    if req.action.trim().eq_ignore_ascii_case("init") {
+        let lock = workspace_command_lock(&home)?;
+        let _guard = lock
+            .lock()
+            .map_err(|_| "workspace search lock is poisoned".to_string())?;
+        return run_selected_workspace_backend(backend, &home, req);
+    }
+    run_selected_workspace_backend(backend, &home, req)
+}
+
+fn run_selected_workspace_backend(
+    backend: WorkspaceSearchBackend,
+    home: &Path,
+    req: &ColgrepRequest,
+) -> Result<Value, String> {
+    match backend {
+        WorkspaceSearchBackend::Colgrep => run_colgrep_backend_for_home(home, req),
+        WorkspaceSearchBackend::ZvecGrep => run_zvec_backend_for_home(home, req),
+        WorkspaceSearchBackend::Auto => {
+            Err("workspace search backend did not resolve from auto".to_string())
+        }
+    }
+}
+
+fn workspace_command_lock(home: &Path) -> Result<Arc<Mutex<()>>, String> {
+    let locks = WORKSPACE_COMMAND_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut locks = locks
+        .lock()
+        .map_err(|_| "workspace search lock registry is poisoned".to_string())?;
+    Ok(locks
+        .entry(home.to_path_buf())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone())
+}
+
+fn workspace_backend_enabled(backend: WorkspaceSearchBackend) -> bool {
+    match backend {
+        WorkspaceSearchBackend::Colgrep => colgrep_enabled(),
+        WorkspaceSearchBackend::ZvecGrep => zvec_grep_enabled(),
+        WorkspaceSearchBackend::Auto => false,
+    }
+}
+
+fn workspace_backend_available(backend: WorkspaceSearchBackend) -> bool {
+    match backend {
+        WorkspaceSearchBackend::Colgrep => colgrep_on_path(),
+        WorkspaceSearchBackend::ZvecGrep => zvec_grep_on_path(),
+        WorkspaceSearchBackend::Auto => false,
+    }
+}
+
+fn workspace_backend_disabled_message(backend: WorkspaceSearchBackend) -> String {
+    match backend {
+        WorkspaceSearchBackend::Colgrep => {
+            "ColGREP is disabled. Set HSM_COLGREP_ENABLED=1 and install colgrep (see docs/company-os/colgrep-workspace-search.md).".to_string()
+        }
+        WorkspaceSearchBackend::ZvecGrep => {
+            "zvec-grep is disabled. Set HSM_ZVEC_GREP_ENABLED=1 and install zg (see docs/company-os/colgrep-workspace-search.md).".to_string()
+        }
+        WorkspaceSearchBackend::Auto => {
+            "workspace search backend is not configured".to_string()
+        }
+    }
+}
+
+fn workspace_backend_missing_message(backend: WorkspaceSearchBackend) -> String {
+    match backend {
+        WorkspaceSearchBackend::Colgrep => format!(
             "colgrep binary not found (tried `{}`). Install: brew install lightonai/tap/colgrep",
             colgrep_bin()
+        ),
+        WorkspaceSearchBackend::ZvecGrep => format!(
+            "zvec-grep binary not found (tried `{}`). Install Node.js 22+ and run: npm install --global @zvec/zvec-grep@0.2.1",
+            zvec_grep_bin()
+        ),
+        WorkspaceSearchBackend::Auto => {
+            "workspace search backend is unavailable".to_string()
+        }
+    }
+}
+
+fn run_colgrep_backend_for_home(home: &Path, req: &ColgrepRequest) -> Result<Value, String> {
+    if !colgrep_enabled() {
+        return Err(workspace_backend_disabled_message(
+            WorkspaceSearchBackend::Colgrep,
+        ));
+    }
+    if !colgrep_on_path() {
+        return Err(workspace_backend_missing_message(
+            WorkspaceSearchBackend::Colgrep,
         ));
     }
 
@@ -95,7 +420,7 @@ pub fn run_colgrep_for_home(home: &Path, req: &ColgrepRequest) -> Result<Value, 
         "status" => run_status(home),
         "search" | "" => run_search(home, req),
         other => Err(format!(
-            "unknown colgrep action: {other} (use search|init|status)"
+            "unknown workspace search action: {other} (use search|init|status)"
         )),
     }
 }
@@ -113,6 +438,7 @@ fn run_init(home: &Path, req: &ColgrepRequest) -> Result<Value, String> {
     Ok(json!({
         "ok": code == 0,
         "action": "init",
+        "backend": "colgrep",
         "exit_code": code,
         "stdout": stdout,
         "stderr": stderr,
@@ -126,6 +452,7 @@ fn run_status(home: &Path) -> Result<Value, String> {
     Ok(json!({
         "ok": code == 0,
         "action": "status",
+        "backend": "colgrep",
         "exit_code": code,
         "stdout": stdout,
         "stderr": stderr,
@@ -175,6 +502,7 @@ fn run_search(home: &Path, req: &ColgrepRequest) -> Result<Value, String> {
     Ok(json!({
         "ok": code == 0,
         "action": "search",
+        "backend": "colgrep",
         "exit_code": code,
         "query": query,
         "pattern": req.pattern,
@@ -190,7 +518,210 @@ fn base_cmd(home: &Path) -> std::process::Command {
     cmd
 }
 
-/// Optional relative scope passed as final path arg (`.` or `src/...`).
+fn zvec_base_cmd(home: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new(zvec_grep_bin());
+    cmd.current_dir(home).env("NO_COLOR", "1");
+    cmd
+}
+
+fn run_zvec_backend_for_home(home: &Path, req: &ColgrepRequest) -> Result<Value, String> {
+    if !zvec_grep_enabled() {
+        return Err(workspace_backend_disabled_message(
+            WorkspaceSearchBackend::ZvecGrep,
+        ));
+    }
+    if !zvec_grep_on_path() {
+        return Err(workspace_backend_missing_message(
+            WorkspaceSearchBackend::ZvecGrep,
+        ));
+    }
+
+    let action = req.action.trim().to_ascii_lowercase();
+    match action.as_str() {
+        "init" => run_zvec_init(home, req),
+        "status" => run_zvec_status(home),
+        "search" | "" => run_zvec_search(home, req),
+        other => Err(format!(
+            "unknown workspace search action: {other} (use search|init|status)"
+        )),
+    }
+}
+
+fn zvec_init_command(home: &Path, req: &ColgrepRequest) -> Result<std::process::Command, String> {
+    let mut cmd = zvec_base_cmd(home);
+    cmd.arg("index").arg(home).arg("--mode").arg("direct");
+    append_zvec_globs(&mut cmd, home, &req.path, req.include.as_deref())?;
+    Ok(cmd)
+}
+
+fn zvec_status_command(home: &Path) -> std::process::Command {
+    let mut cmd = zvec_base_cmd(home);
+    cmd.arg("status").arg(home).arg("--mode").arg("direct");
+    cmd
+}
+
+fn zvec_search_command(home: &Path, req: &ColgrepRequest) -> Result<std::process::Command, String> {
+    if req
+        .pattern
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|pattern| !pattern.is_empty())
+    {
+        return Err(
+            "pattern is not supported by zvec-grep indexed search; use grep or select HSM_WORKSPACE_SEARCH_BACKEND=colgrep".to_string(),
+        );
+    }
+    if req.code_only {
+        return Err(
+            "code_only is not supported by zvec-grep indexed search; use include/path filters or select HSM_WORKSPACE_SEARCH_BACKEND=colgrep".to_string(),
+        );
+    }
+    let query = req
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "zvec-grep search requires non-empty query".to_string())?;
+
+    let mut cmd = zvec_base_cmd(home);
+    cmd.arg("query")
+        .arg("--mode")
+        .arg("direct")
+        .arg("--refresh")
+        .arg("off")
+        .arg("--preview")
+        .arg("short")
+        .arg("--trace");
+    if req.k > 0 {
+        cmd.arg("--limit")
+            .arg(req.k.min(MAX_ZVEC_RESULTS).to_string());
+    }
+    append_zvec_globs(&mut cmd, home, &req.path, req.include.as_deref())?;
+    if req.semantic_only {
+        cmd.arg("--vector");
+    }
+    cmd.arg(query);
+    Ok(cmd)
+}
+
+fn append_zvec_globs(
+    cmd: &mut std::process::Command,
+    home: &Path,
+    path: &str,
+    include: Option<&str>,
+) -> Result<(), String> {
+    for glob in zvec_globs(home, path, include)? {
+        cmd.arg("--glob").arg(glob);
+    }
+    Ok(())
+}
+
+/// Turn the legacy single include/path scope into zvec's ordered glob filters.
+/// A path-qualified include is kept intact; a bare filename pattern is made
+/// recursive; and every scoped request stays inside the tenant home.
+fn zvec_globs(home: &Path, path: &str, include: Option<&str>) -> Result<Vec<String>, String> {
+    let scope = scoped_path_arg(home, path)?;
+    let include = include
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(normalize_zvec_include)
+        .transpose()?;
+
+    match (scope, include) {
+        (None, None) => Ok(Vec::new()),
+        (None, Some(include)) => Ok(vec![include]),
+        (Some(scope), None) => Ok(vec![format!("{scope}/**")]),
+        (Some(scope), Some(include)) if include.starts_with('!') => Ok(vec![
+            format!("{scope}/**"),
+            scoped_zvec_include(&scope, &include),
+        ]),
+        (Some(scope), Some(include))
+            if include == scope || include.starts_with(&format!("{scope}/")) =>
+        {
+            Ok(vec![include])
+        }
+        (Some(scope), Some(include)) => Ok(vec![scoped_zvec_include(&scope, &include)]),
+    }
+}
+
+fn scoped_zvec_include(scope: &str, include: &str) -> String {
+    let (negated, pattern) = include
+        .strip_prefix('!')
+        .map(|value| ("!", value))
+        .unwrap_or(("", include));
+    let scoped = if pattern.contains('/') {
+        format!("{scope}/{pattern}")
+    } else {
+        format!("{scope}/**/{pattern}")
+    };
+    format!("{negated}{scoped}")
+}
+
+fn normalize_zvec_include(include: &str) -> Result<String, String> {
+    let include = include.replace('\\', "/");
+    let (negated, pattern) = include
+        .strip_prefix('!')
+        .map(|value| ("!", value))
+        .unwrap_or(("", include.as_str()));
+    if pattern.is_empty()
+        || pattern.starts_with('/')
+        || pattern.starts_with("~/")
+        || pattern.contains('\0')
+        || pattern.split('/').any(|part| part == "..")
+    {
+        return Err("include glob escapes workspace".into());
+    }
+    Ok(format!("{negated}{pattern}"))
+}
+
+fn run_zvec_init(home: &Path, req: &ColgrepRequest) -> Result<Value, String> {
+    let mut cmd = zvec_init_command(home, req)?;
+    let (stdout, stderr, code) = run_command(&mut cmd, zvec_index_timeout(), "zvec-grep index")?;
+    Ok(json!({
+        "ok": code == 0,
+        "action": "init",
+        "backend": "zvec-grep",
+        "exit_code": code,
+        "stdout": stdout,
+        "stderr": stderr,
+    }))
+}
+
+fn run_zvec_status(home: &Path) -> Result<Value, String> {
+    let mut cmd = zvec_status_command(home);
+    let (stdout, stderr, code) = run_command(&mut cmd, zvec_search_timeout(), "zvec-grep status")?;
+    Ok(json!({
+        "ok": code == 0,
+        "action": "status",
+        "backend": "zvec-grep",
+        "exit_code": code,
+        "stdout": stdout,
+        "stderr": stderr,
+    }))
+}
+
+fn run_zvec_search(home: &Path, req: &ColgrepRequest) -> Result<Value, String> {
+    let mut cmd = zvec_search_command(home, req)?;
+    let query = req.query.as_deref().map(str::trim).unwrap_or_default();
+    let (stdout, stderr, code) = run_command(&mut cmd, zvec_search_timeout(), "zvec-grep query")?;
+    let (results, parser_warning) = parse_zvec_results(&stdout);
+    Ok(json!({
+        "ok": code == 0,
+        "action": "search",
+        "backend": "zvec-grep",
+        "exit_code": code,
+        "query": query,
+        "pattern": req.pattern,
+        "results": results,
+        "stdout": Value::Null,
+        "raw_output": stdout,
+        "stderr": stderr,
+        "parser_warning": parser_warning,
+    }))
+}
+
+/// Validate an optional relative scope (`.` or `src/...`) before passing it to
+/// either backend's path/glob arguments.
 fn scoped_path_arg(home: &Path, rel: &str) -> Result<Option<String>, String> {
     let trimmed = rel.trim().replace('\\', "/");
     if trimmed.is_empty() || trimmed == "." {
@@ -216,40 +747,96 @@ fn scoped_path_arg(home: &Path, rel: &str) -> Result<Option<String>, String> {
 }
 
 fn run_sync(cmd: &mut std::process::Command) -> Result<(String, String, i32), String> {
+    run_command(cmd, colgrep_timeout(), "colgrep")
+}
+
+fn run_command(
+    cmd: &mut std::process::Command,
+    timeout: Duration,
+    label: &str,
+) -> Result<(String, String, i32), String> {
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("failed to run colgrep: {e}"))?;
-    let timeout = colgrep_timeout();
-    let started = Instant::now();
-    let output = loop {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                break child
-                    .wait_with_output()
-                    .map_err(|e| format!("colgrep wait: {e}"))?;
-            }
-            Ok(None) if started.elapsed() > timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("colgrep timed out after {}s", timeout.as_secs()));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => return Err(format!("colgrep wait: {e}")),
+        .map_err(|e| format!("failed to run {label}: {e}"))?;
+    let stdout = match child.stdout.take() {
+        Some(stdout) => stdout,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{label} did not provide stdout"));
         }
     };
-    if output.stdout.len() > MAX_COLGREP_OUTPUT_BYTES
-        || output.stderr.len() > MAX_COLGREP_OUTPUT_BYTES
-    {
+    let stderr = match child.stderr.take() {
+        Some(stderr) => stderr,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{label} did not provide stderr"));
+        }
+    };
+    let stdout_reader = std::thread::spawn(move || drain_output(stdout));
+    let stderr_reader = std::thread::spawn(move || drain_output(stderr));
+    let started = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() >= timeout => {
+                timed_out = true;
+                let _ = child.kill();
+                break child
+                    .wait()
+                    .map_err(|e| format!("{label} wait after timeout: {e}"))?;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(format!("{label} wait: {e}"));
+            }
+        }
+    };
+    let stdout = stdout_reader
+        .join()
+        .map_err(|_| format!("{label} stdout reader panicked"))??;
+    let stderr = stderr_reader
+        .join()
+        .map_err(|_| format!("{label} stderr reader panicked"))??;
+    if timed_out {
+        return Err(format!("{label} timed out after {}s", timeout.as_secs()));
+    }
+    if stdout.1 || stderr.1 {
         return Err(format!(
-            "colgrep output too large (max {MAX_COLGREP_OUTPUT_BYTES} bytes)"
+            "{label} output too large (max {MAX_WORKSPACE_SEARCH_OUTPUT_BYTES} bytes per stream)"
         ));
     }
-    let code = output.status.code().unwrap_or(-1);
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    Ok((stdout, stderr, code))
+    let stdout = String::from_utf8_lossy(&stdout.0).to_string();
+    let stderr = String::from_utf8_lossy(&stderr.0).to_string();
+    Ok((stdout, stderr, status.code().unwrap_or(-1)))
+}
+
+fn drain_output<R: Read>(mut reader: R) -> Result<(Vec<u8>, bool), String> {
+    let mut output = Vec::new();
+    let mut total = 0usize;
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|e| format!("read subprocess output: {e}"))?;
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read);
+        let remaining = MAX_WORKSPACE_SEARCH_OUTPUT_BYTES.saturating_sub(output.len());
+        if remaining > 0 {
+            output.extend_from_slice(&buffer[..read.min(remaining)]);
+        }
+    }
+    Ok((output, total > MAX_WORKSPACE_SEARCH_OUTPUT_BYTES))
 }
 
 fn colgrep_timeout() -> Duration {
@@ -258,6 +845,23 @@ fn colgrep_timeout() -> Duration {
         .and_then(|s| s.parse().ok())
         .unwrap_or(30)
         .clamp(2, 300);
+    Duration::from_secs(secs)
+}
+
+fn zvec_search_timeout() -> Duration {
+    timeout_from_env("HSM_ZVEC_GREP_TIMEOUT_SECS", 30, 2, 900)
+}
+
+fn zvec_index_timeout() -> Duration {
+    timeout_from_env("HSM_ZVEC_GREP_TIMEOUT_SECS", 300, 10, 900)
+}
+
+fn timeout_from_env(name: &str, default_secs: u64, min_secs: u64, max_secs: u64) -> Duration {
+    let secs = std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(default_secs)
+        .clamp(min_secs, max_secs);
     Duration::from_secs(secs)
 }
 
@@ -287,6 +891,95 @@ fn parse_json_results(stdout: &str) -> Value {
     }
 }
 
+fn zvec_hit_header_regex() -> &'static Regex {
+    static REGEX: OnceLock<Regex> = OnceLock::new();
+    REGEX.get_or_init(|| {
+        Regex::new(
+            r"(?m)^#(?P<rank>\d+)(?:\s+\[[^\r\n\]]+\])?\s+matchedBy=(?P<matched_by>\S+)(?:\s+score=(?P<score>\S+))?\s+(?P<file>.+):(?P<range>(?:\d+(?:-\d+)?|bytes:\d+-\d+|page:\d+|file))\s*$",
+        )
+        .expect("zvec hit header regex is valid")
+    })
+}
+
+fn parse_zvec_results(stdout: &str) -> (Value, Option<&'static str>) {
+    let headers: Vec<(usize, usize, u32, String, String, Option<f64>, String)> =
+        zvec_hit_header_regex()
+            .captures_iter(stdout)
+            .filter_map(|captures| {
+                let full = captures.get(0)?;
+                Some((
+                    full.start(),
+                    full.end(),
+                    captures.name("rank")?.as_str().parse().ok()?,
+                    captures.name("file")?.as_str().trim().to_string(),
+                    captures.name("range")?.as_str().to_string(),
+                    captures
+                        .name("score")
+                        .and_then(|score| score.as_str().parse::<f64>().ok()),
+                    captures.name("matched_by")?.as_str().to_string(),
+                ))
+            })
+            .collect();
+
+    let results = headers
+        .iter()
+        .enumerate()
+        .map(
+            |(index, (start, _header_end, rank, file, range, score, matched_by))| {
+                let end = headers
+                    .get(index + 1)
+                    .map(|header| header.0)
+                    .unwrap_or(stdout.len());
+                let raw = stdout[*start..end].trim_end().to_string();
+                json!({
+                    "rank": rank,
+                    "matched_by": matched_by,
+                    "score": score,
+                    "unit": {
+                        "file": file,
+                        "range": range,
+                    },
+                    "range": zvec_range_value(range),
+                    "raw": raw,
+                })
+            },
+        )
+        .collect::<Vec<_>>();
+    if !headers.is_empty() {
+        return (Value::Array(results), None);
+    }
+
+    let trimmed = stdout.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .lines()
+            .any(|line| matches!(line.trim(), "No matches." | "No searchable files."))
+    {
+        (Value::Array(results), None)
+    } else {
+        (
+            Value::Null,
+            Some("zvec-grep returned unrecognized agent Markdown; raw_output was preserved"),
+        )
+    }
+}
+
+fn zvec_range_value(range: &str) -> Value {
+    let Some((start, end)) = range
+        .split_once('-')
+        .map(|(start, end)| (start.parse::<u32>().ok(), end.parse::<u32>().ok()))
+        .and_then(|(start, end)| start.zip(end))
+        .or_else(|| range.parse::<u32>().ok().map(|line| (line, line)))
+    else {
+        return json!({ "label": range });
+    };
+    json!({
+        "label": range,
+        "start": start,
+        "end": end,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,5 +997,123 @@ mod tests {
         let req: ColgrepRequest = serde_json::from_value(json!({ "query": "auth" })).unwrap();
         assert_eq!(req.action, "search");
         assert_eq!(req.k, 15);
+    }
+
+    #[test]
+    fn backend_parser_accepts_explicit_aliases_and_rejects_unknown_values() {
+        assert_eq!(
+            parse_workspace_search_backend(Some("zg")),
+            Ok(WorkspaceSearchBackend::ZvecGrep)
+        );
+        assert_eq!(
+            parse_workspace_search_backend(Some("zvec-grep")),
+            Ok(WorkspaceSearchBackend::ZvecGrep)
+        );
+        assert_eq!(
+            parse_workspace_search_backend(Some(" colgrep ")),
+            Ok(WorkspaceSearchBackend::Colgrep)
+        );
+        assert!(parse_workspace_search_backend(Some("other")).is_err());
+    }
+
+    #[test]
+    fn zvec_search_command_maps_semantic_query_to_direct_cli_args() {
+        let req: ColgrepRequest = serde_json::from_value(json!({
+            "query": "retry policy",
+            "semantic_only": true,
+            "k": 12
+        }))
+        .unwrap();
+        let command = zvec_search_command(Path::new("/workspace"), &req).unwrap();
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            args,
+            vec![
+                "query",
+                "--mode",
+                "direct",
+                "--refresh",
+                "off",
+                "--preview",
+                "short",
+                "--trace",
+                "--limit",
+                "12",
+                "--vector",
+                "retry policy"
+            ]
+        );
+    }
+
+    #[test]
+    fn zvec_search_rejects_legacy_fields_without_changing_their_meaning() {
+        let pattern_req: ColgrepRequest = serde_json::from_value(json!({
+            "query": "retry",
+            "pattern": "async fn"
+        }))
+        .unwrap();
+        assert!(zvec_search_command(Path::new("/workspace"), &pattern_req)
+            .unwrap_err()
+            .contains("pattern is not supported"));
+
+        let code_req: ColgrepRequest = serde_json::from_value(json!({
+            "query": "retry",
+            "code_only": true
+        }))
+        .unwrap();
+        assert!(zvec_search_command(Path::new("/workspace"), &code_req)
+            .unwrap_err()
+            .contains("code_only is not supported"));
+    }
+
+    #[test]
+    fn zvec_globs_keep_a_scoped_include_inside_the_workspace() {
+        let root = std::env::temp_dir().join(format!("zvec-glob-test-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let globs = zvec_globs(&root, "src", Some("*.rs")).unwrap();
+        assert_eq!(globs, vec!["src/**/*.rs"]);
+        assert_eq!(
+            zvec_globs(&root, "src", Some("!*.rs")).unwrap(),
+            vec!["src/**", "!src/**/*.rs"]
+        );
+        assert!(zvec_globs(&root, "src", Some("../outside/**")).is_err());
+        assert!(zvec_globs(&root, "src", Some("!../outside/**")).is_err());
+        assert!(scoped_path_arg(&root, "../outside").is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn parse_zvec_agent_markdown_normalizes_ranked_hits_and_preserves_raw_blocks() {
+        let markdown = concat!(
+            "freshness: fresh\n\n",
+            "#1 matchedBy=hybrid score=0.91 src/lib.rs:12-36\n",
+            "metadata: kind=code\n",
+            "source:\n",
+            "  12 fn retry() {}\n\n",
+            "#2 [global_fill] matchedBy=vector README.md:4\n",
+            "source:\n",
+            "  4 retry policy\n",
+        );
+        let (results, warning) = parse_zvec_results(markdown);
+        assert!(warning.is_none());
+        assert_eq!(results.as_array().map(Vec::len), Some(2));
+        assert_eq!(results[0]["rank"], 1);
+        assert_eq!(results[0]["matched_by"], "hybrid");
+        assert_eq!(results[0]["unit"]["file"], "src/lib.rs");
+        assert_eq!(results[0]["unit"]["range"], "12-36");
+        assert_eq!(results[0]["raw"], "#1 matchedBy=hybrid score=0.91 src/lib.rs:12-36\nmetadata: kind=code\nsource:\n  12 fn retry() {}");
+        assert_eq!(results[1]["unit"]["file"], "README.md");
+        assert_eq!(results[1]["unit"]["range"], "4");
+        assert_eq!(results[1]["range"]["start"], 4);
+    }
+
+    #[test]
+    fn unrecognized_zvec_output_is_not_reported_as_no_matches() {
+        let (results, warning) = parse_zvec_results("future format\n");
+        assert!(results.is_null());
+        assert!(warning.is_some());
     }
 }

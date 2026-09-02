@@ -1,0 +1,976 @@
+<!doctype html><html><head><!-- frame-runtime --><script>window.__FRAME_PREAMBLE={"v":1,"capabilities":{"artifact":"artifact.0kpk9vgi.js","assets":"assets.8Gk803W0.js","comments":"comments.vw5vQdGA.js","db":"db.h-3sndFg.js","downloads":"downloads.C3GSvEDP.js","embed":"embed.CxGAyc-v.js","mcp":"mcp.Bvma3qD7.js","network":"network.B5UA9Su4.js","notifications":"notifications.ssU4jy7G.js","permissions":"permissions.BNySkLV5.js","room":"room.VSdFwTE9.js","sample":"sample.BW2Uysoh.js","self":"artifact.0kpk9vgi.js","user":"user.BpKav-Rf.js"},"transforms":"_transforms.DSB5x63f.js","comments":"_comments.C6E0cR5g.js","translate":"_translate.5HCW4BJh.js"}</script><script>(function(){"use strict";var te=["light","dark","system"],re=/^[A-Za-z0-9_-]{1,64}$/,$=/^[a-zA-Z_:][a-zA-Z0-9_:.-]{0,127}$/,ne=new Set(["class","hidden","value","checked","style","title","alt","placeholder","lang","dir","role","tabindex","disabled","readonly","contenteditable","open","colspan","rowspan"]);function oe(e){const t=e.toLowerCase();return t.startsWith("data-")||t.startsWith("aria-")||ne.has(t)}var Be="http://www.w3.org/1999/xhtml",se="http://www.w3.org/2000/svg",ae=new Set(["script","style","iframe","noscript","noframes","noembed","xmp","plaintext","template","title","textarea","object","embed"]),ie=new Set(["script","style"]);function ce(e){const t=e.localName.toLowerCase();return e.namespaceURI==="http://www.w3.org/1999/xhtml"?!ae.has(t):e.namespaceURI===se?!ie.has(t):!1}function M(e,t){return e===t||(e===160||e===32)&&(t===160||t===32)}function le(e,t){const r=e.length,n=t.length;let s=0;for(;s<r&&s<n&&M(e.charCodeAt(s),t.charCodeAt(s));)s++;let o=0;for(;o<r-s&&o<n-s&&M(e.charCodeAt(r-1-o),t.charCodeAt(n-1-o));)o++;return{p:s,s:o}}function ue(e,t){const r=e.firstChild;if(e.childNodes.length!==1||r===null||r.nodeType!==Node.TEXT_NODE){e.textContent=t;return}const n=r.data,s=n.length,o=t.length,{p:i,s:c}=le(n,t);i===s&&c===0&&s===o||r.replaceData(i,s-i-c,t.slice(i,o-c));const h=r.data,p=e.ownerDocument.getSelection?.()??null,w=p!==null&&p.rangeCount>0&&(p.anchorNode===r||p.focusNode===r)?{anchor:p.anchorNode,anchorOffset:p.anchorOffset,focus:p.focusNode,focusOffset:p.focusOffset}:null;let m=-1,g=-1;for(let f=0;f<h.length&&f<t.length;f++){const v=h.charCodeAt(f),b=t.charCodeAt(f);v!==b&&M(v,b)&&(m<0&&(m=f),g=f)}const a=m>=0;if(a&&r.replaceData(m,g-m+1,t.slice(m,g+1)),a&&w!==null&&w.anchor!==null&&w.focus!==null)try{p.setBaseAndExtent(w.anchor,w.anchorOffset,w.focus,w.focusOffset)}catch{}}var fe=new Set(["html","head","body","frameset"]);function de(e){return e.namespaceURI==="http://www.w3.org/1999/xhtml"&&fe.has(e.localName)}function pe(e){if(e===null||typeof e!="object")return!1;const t=e;if(typeof t.target!="string"||!re.test(t.target)||t.text!==void 0&&typeof t.text!="string")return!1;if(t.attrsSet!==void 0){if(t.attrsSet===null||typeof t.attrsSet!="object")return!1;for(const[r,n]of Object.entries(t.attrsSet))if(!$.test(r)||typeof n!="string")return!1}if(t.attrsRemoved!==void 0){if(!Array.isArray(t.attrsRemoved))return!1;for(const r of t.attrsRemoved)if(typeof r!="string"||!$.test(r))return!1}return!0}function me(e,t){if(e===null||typeof e!="object")return!1;const{seq:r,elements:n}=e;if(typeof r!="number"||!Number.isSafeInteger(r)||!Array.isArray(n)||n.length===0||n.length>64)return!1;for(let s=0;s<n.length;s++)if(!t(n[s]))return!1;return!0}function he(e){return e===null||typeof e!="object"?!1:me(e.__frame_patch,pe)}function _e(e){if(e===null||typeof e!="object")return!1;const t=e.__frame_init;return t!==null&&typeof t=="object"}function ve(e){return e!==null&&typeof e=="object"&&e.__frame_size_poke===!0}function ye(e){if(e===null||typeof e!="object")return!1;const t=e.__frame_theme;if(t===null||typeof t!="object")return!1;const r=t.theme;return typeof r=="string"&&te.includes(r)}var A=/^[\w.-]+\.js$/;function we(e,t,r){return r?"inert":typeof t=="string"&&A.test(t)?e?[t]:"inert":e?"inert":"framed"}function ge(){return{post(e,t){parent.postMessage(e,t)},on(e){const t=r=>{r.source===parent&&e(r.data,r.origin,r.isTrusted)};return addEventListener("message",t),()=>removeEventListener("message",t)}}}function be(){return{post:()=>{},on:()=>()=>{}}}var j="__frame_scroll",Ee=150,Ae=310,Se=160,Te=3e4;function ke(){let e=0,t=!1,r=!1,n=!1,s=0,o=null;const i=l=>{try{sessionStorage.setItem(j,JSON.stringify({y:l}))}catch{}},c=()=>{if(clearTimeout(e),o===null)return;const l=o;o=null,i(l)},h=()=>{if(t){t=!1;return}r=!0,o=scrollY,clearTimeout(e),e=setTimeout(c,Ee)};try{addEventListener("scroll",h,{passive:!0}),addEventListener("pagehide",c)}catch{}const p=()=>{let l;try{l=sessionStorage.getItem(j)}catch{return null}if(l===null)return null;let _;try{_=JSON.parse(l)}catch{_=null}const d=_?.y;if(!(typeof d=="number"&&Number.isFinite(d)&&d>=0)){try{sessionStorage.removeItem(j)}catch{}return null}return d};let w=!1;const m=l=>{try{const _=scrollY;scrollTo({top:l,left:0,behavior:"instant"}),s=l,n=!0,clearTimeout(e),o=null,i(l);const d=scrollY;d!==_&&(t=!0),d!==l&&!w&&(w=!0,addEventListener("load",()=>{try{if(scrollY===d){const T=p();m(T!==null?T:s)}}catch{}},{once:!0}))}catch{}},g=()=>{try{return!!location.hash}catch{return!0}};let a=!1;const f=()=>{try{if(a||innerWidth>Ae||innerHeight>Se)return;a=!0;const l=Date.now(),_=()=>{try{removeEventListener("resize",_)}catch{}if(Date.now()-l>Te||r||g())return;const d=p();m(d!==null?d:s)};addEventListener("resize",_)}catch{}};let v=!1,b=!1;return{restore(){if(v||(v=!0,g()))return;const l=p();l!==null&&(m(l),f())},promoted(){if(b||(b=!0,g()))return;const l=p();l!==null?(m(l),f()):n&&m(s)}}}function Re(e,t,r,n){let s=null;try{s=window.trustedTypes?.createPolicy("frame-runtime",{createScriptURL:h=>h})??null}catch{}const o=window.Worker,i=o?.prototype,c=Object.freeze({Worker:o,workerOn:i?.addEventListener,workerPost:i?.postMessage,workerTerminate:i?.terminate,fetch:window.fetch.bind(window),preventDefault:Event.prototype.preventDefault,policy:s,origins:t});r(e).then(h=>h?.bootTopLevel?h.bootTopLevel(c,n):n.settle()).catch(()=>n.settle())}var De="modulepreload",Ie=function(e){return"/"+e},Ue={},Le=function(t,r,n){let s=Promise.resolve();function o(i){const c=new Event("vite:preloadError",{cancelable:!0});if(c.payload=i,window.dispatchEvent(c),!c.defaultPrevented)throw i}return s.then(i=>{for(const c of i||[])c.status==="rejected"&&o(c.reason);return t().catch(o)})},Oe=window===top,q=Object.getOwnPropertyDescriptor(window,"claude"),k=we(Oe,window.__FRAME_PREAMBLE?.topLevel,q?.writable===!1),N=typeof k=="object"&&k[0],y=N?be():ge();(function(){const e=Object.defineProperty,t=globalThis,r=["RTCPeerConnection","webkitRTCPeerConnection","RTCDataChannel","RTCIceCandidate","RTCSessionDescription","RTCRtpSender","RTCRtpReceiver"];let n=0;for(let s=0;s<r.length;s++){const o=r[s];try{e(t,o,{value:void 0,writable:!1,configurable:!1})}catch{try{delete t[o]}catch{}try{e(t,o,{value:void 0,writable:!1,configurable:!0})}catch{}}typeof t[o]=="function"&&n++}if(n&&k==="framed")try{y.post({__frame_rtc_lockdown_failed:n},"*")}catch{}})();var Pe=1e4,Y=Object.freeze([...window.__FRAME_PREAMBLE?.origins??["https://claude.ai","https://preview.claude.ai"]]);function X(e){for(const t of Y)if(t.endsWith(":*"))try{const r=new URL(e);if(`${r.protocol}//${r.hostname}:*`===t)return!0}catch{}else if(e===t)return!0;return!1}var R=Object.freeze({...window.__FRAME_PREAMBLE?.capabilities}),B=window.__FRAME_PREAMBLE?.transforms,D=window.__FRAME_PREAMBLE?.comments,I=window.__FRAME_PREAMBLE?.translate;function S(e){return Le(()=>import("/_runtime/"+e),void 0)}function G(e,t){return{contract:e.contract,changes:new Set(e.changes??[]),flags:new Set(e.flags??[]),capabilities:e.capabilities??{},capBudgets:e.capBudgets??{},transforms:new Map,shellOrigin:t,mount:x,hooks:O,pipe:()=>({wrap:(r,n)=>(...s)=>{try{return n(...s)}catch(o){return Promise.reject(o)}}})}}var L=null,E=null;function V(e,t,r){try{Object.defineProperty(e,t,{value:r,writable:!1,configurable:!1,enumerable:!0})}catch{try{Object.defineProperty(e,t,{value:r,writable:!1,configurable:!0,enumerable:!0})}catch{}}}var U=!1,O={editBefore:null,edit:null};function Ce(e,t,r=!1){const n=[];let s;if(r)try{O.editBefore?.(e)}catch{}for(const o of e.elements){const i=document.querySelector(`[data-id="${o.target}"]`);if(!i){s=o.target;break}if([...Object.keys(o.attrsSet??{}),...o.attrsRemoved??[]].some(c=>!oe(c))){s=o.target;break}if(o.text!==void 0&&(!ce(i)||de(i))){s=o.target;break}for(const[c,h]of Object.entries(o.attrsSet??{}))if(!J(i,c)){try{i.setAttribute(c,h)}catch{}Z(i,c,h)}for(const c of o.attrsRemoved??[])J(i,c)||(i.removeAttribute(c),Z(i,c,null));typeof o.text=="string"&&ue(i,o.text),n.push(o.target)}if(r)try{O.edit?.(e.seq,n,s)}catch{}if(s!==void 0){y.post({__frame_patch_miss:{seq:e.seq}},t);return}try{document.dispatchEvent(new CustomEvent("claude:edit",{detail:{seq:e.seq,targets:n}}))}catch{}}function Z(e,t,r){if(!(e instanceof HTMLInputElement))return;const n=t.toLowerCase();n==="checked"?e.checked=r!==null:n==="value"&&e.type!=="file"&&(e.value=r??"")}function J(e,t){const r=t.toLowerCase(),n=e;return r==="data-id"||(r==="value"||r==="checked")&&(n.__artifactSecret===!0||/^(password|hidden|file)$/.test(n.type??"")||/(^|\s)(cc-|one-time-code|current-password|new-password)/i.test(`${e.getAttribute("autocomplete")??""} ${n.autocomplete??""}`))}function Q(e){const t=document.documentElement;e==="light"||e==="dark"?(t.dataset.theme=e,t.style.colorScheme=e,U=!0):U&&(delete t.dataset.theme,t.style.colorScheme="",U=!1)}var P=new Map;function Me(){let e;const t={u:new Promise(r=>{e=r}),r:r=>{t.done=!0,e(r)},done:!1,nulled:!1};return t}function F(){for(const e of P.values())e.done||(e.nulled=!0,e.r(null))}var je=Object.freeze(Object.assign(Object.create(null),{call:Function.prototype.call,apply:Function.prototype.apply,bind:Function.prototype.bind})),x=(e,t)=>{const r=P.get(e);if(!r||r.done){r?.nulled&&E&&y.post({__frame_cap_telemetry:{kind:"cap-load-error",cap:e}},E);return}const n=typeof t=="function"?Object.setPrototypeOf(t,je):Object.assign(Object.create(null),t);typeof n.then=="function"&&delete n.then,r.r(Object.freeze(n))};function ee(){const e=q?.value??{};V(window,"claude",e);for(const t of Object.keys(R)){if(e[t]!==void 0){V(e,t,e[t]);continue}P.set(t,Me())}if(e.use===void 0){const t=r=>{if(typeof r!="string"||!Object.hasOwn(R,r))return Promise.resolve(null);const n=P.get(r);return n?n.u:Promise.resolve(e[r]??null)};try{Object.defineProperty(e,"use",{value:t,writable:!0,configurable:!0,enumerable:!1})}catch{}}}if(k==="framed"){const e=B&&A.test(B)?S(B).catch(()=>{}):Promise.resolve(void 0),t=a=>{if(a.type==="auxclick"&&a.button!==1)return;const f=a.target,v=f&&f.closest?f.closest("a[href],area[href]"):null;if(!v)return;const b=v.getAttribute("href");if(!b)return;let l;try{l=new URL(b,document.baseURI)}catch{return}if((l.protocol==="http:"||l.protocol==="https:")&&l.origin!==location.origin){a.preventDefault();const _=(v.getAttribute("target")??"").toLowerCase(),d=a.type==="auxclick"||a.metaKey||a.ctrlKey||a.shiftKey||a.altKey||!["","_self","_top","_parent"].includes(_);y.post({__frame_nav:!0,url:l.href,newTab:d},"*")}};addEventListener("click",t,!0),addEventListener("auxclick",t,!0);const r={},n=a=>{a.isTrusted&&(r.pointer=!0)},s=a=>{a.isTrusted&&(r.click=!0)};addEventListener("pointermove",n,{capture:!0,passive:!0}),addEventListener("click",s,{capture:!0,passive:!0}),e.then(a=>{a?.wireNav&&(a.wireNav(),removeEventListener("click",t,!0),removeEventListener("auxclick",t,!0),removeEventListener("pointermove",n,!0),removeEventListener("click",s,!0),a.wireEngagement?.(r))});let o=null;try{o=ke()}catch{}ee();let i=null,c=null,h=0;const p=y.on((a,f)=>{X(f)&&_e(a)&&(i=a.__frame_init,E=f,p(),clearTimeout(h),c?.())});y.post({__frame_connect:!0},"*");const w=new Promise(a=>{c=a,h=setTimeout(()=>{p(),a()},Pe)}),m=document.readyState==="loading"?new Promise(a=>document.addEventListener("DOMContentLoaded",()=>a(),{once:!0})):Promise.resolve();m.then(()=>{try{o?.restore()}catch{}});const g={cb:null};y.on((a,f)=>{if(X(f)&&ve(a)){try{o?.promoted()}catch{}g.cb?.()}}),w.then(async()=>{if(!i||!E){F();return}Q(i.theme);const a=E;let f=!1,v=!1;y.on((u,z,C)=>{if(z!==a)return;ye(u)&&Q(u.__frame_theme.theme),he(u)&&Ce(u.__frame_patch,a,C);const H=u?.__fc_mode;H&&typeof H=="object"&&!f&&D&&A.test(D)&&(f=!0,S(D).then(K=>K.install?.(a,H.on===!0)).catch(()=>{}));const W=u?.__ft_cmd;W&&typeof W=="object"&&!v&&I&&A.test(I)&&(v=!0,S(I).then(K=>K.install?.(a,W)).catch(()=>{}))});const b=Object.keys(i.capabilities??{}).filter(u=>Object.hasOwn(R,u)).map(u=>[u,R[u]]).filter(u=>typeof u[1]=="string"&&A.test(u[1])),l=await Promise.allSettled(b.map(([,u])=>S(u))),_=await e,d=E;if(_?.buildBoot||y.post({__frame_cap_telemetry:{kind:"cap-load-error",cap:"_transforms"}},d),_?.buildBoot)try{L=_.buildBoot(i,_.TRANSFORMS??{},{shellOrigin:d,mount:x,hooks:O},u=>y.post({__frame_cap_telemetry:u},d))}catch{y.post({__frame_cap_telemetry:{kind:"cap-load-error",cap:"_transforms"}},d),L=G(i,d)}else L=G(i,d);const T=u=>y.post({__frame_cap_telemetry:{kind:"cap-load-error",cap:u}},d),Ne=L;l.forEach((u,z)=>{const C=b[z][0];if(u.status!=="fulfilled"){T(C);return}try{u.value?.install?.(Ne)}catch{T(C)}}),F(),await m,y.post({__frame_ready:!0},E),e.then(u=>u?.installSizeReporter?.(d,g))})}else N&&(ee(),Re(N,Y,S,{settle:F,mount:x}))})();</script><!-- /frame-runtime --><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1"><style>:root{color-scheme:light}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#faf9f5;color:#141413}img{max-width:100%}</style></head><body>
+<title>Company OS on AWS</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=Instrument+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+  /* Single committed dark theme  -  every color painted explicitly. */
+  :root{
+    --ink:#0D1319;
+    --panel:#151D26;
+    --panel2:#1B2531;
+    --line:#2A3644;
+    --line-soft:#1F2937;
+    --text:#E8EDF2;
+    --muted:#93A1B0;
+    --faint:#66757F;
+    --amber:#EFA028;
+    --amber-dim:#8A5E1B;
+    --teal:#4FC6B5;
+    --teal-dim:#2A5E57;
+    --green:#6FBF73;
+    --red:#E4695E;
+    --display:"Archivo","Instrument Sans","Helvetica Neue",Arial,sans-serif;
+    --body:"Instrument Sans","Helvetica Neue",Arial,sans-serif;
+    --mono:"IBM Plex Mono","SF Mono",Menlo,Consolas,monospace;
+  }
+  /* Recovered light presentation theme */
+  :root{
+    --ink:#FFFFFF;
+    --panel:#FFFFFF;
+    --panel2:#FAFAFA;
+    --line:#EAEAEA;
+    --line-soft:#F0F0F0;
+    --text:#0A0A0A;
+    --muted:#666666;
+    --faint:#999999;
+    --amber:#0070F3;
+    --amber-dim:#CFE6FF;
+    --teal:#0F7A3D;
+    --teal-dim:#CDEDD6;
+    --green:#0F7A3D;
+    --red:#CB2A2F;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-snap-type:y proximity;scroll-behavior:smooth}
+  @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+  body{
+    background:var(--ink);color:var(--text);
+    font-family:var(--body);font-size:17px;line-height:1.55;
+    -webkit-font-smoothing:antialiased;
+  }
+  ::selection{background:var(--amber);color:#10161F}
+  button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+  :focus-visible{outline:2px solid var(--teal);outline-offset:2px;border-radius:3px}
+
+  .slide{
+    min-height:100vh;min-height:100svh;
+    scroll-snap-align:start;
+    display:flex;align-items:center;justify-content:center;
+    padding:72px 56px 96px;
+    border-bottom:1px solid var(--line-soft);
+    position:relative;
+  }
+  .wrap{width:100%;max-width:1060px}
+  .wrap.wide{max-width:1280px}
+
+  /* entrance reveal */
+  .wrap{opacity:1;transform:none}
+  @media (prefers-reduced-motion:no-preference){
+    .reveal .wrap{opacity:0;transform:translateY(14px);transition:opacity .45s ease-out,transform .45s ease-out}
+    .reveal.in .wrap{opacity:1;transform:none}
+  }
+
+  .eyebrow{
+    display:flex;align-items:baseline;gap:14px;
+    font-family:var(--mono);font-size:12px;letter-spacing:.14em;
+    text-transform:uppercase;color:var(--amber);margin-bottom:22px;
+  }
+  .eyebrow .no{color:var(--faint)}
+  .eyebrow.teal{color:var(--teal)}
+  .eyebrow.red{color:var(--red)}
+
+  h1,h2{font-family:var(--display);text-wrap:balance;letter-spacing:-0.015em}
+  h1{font-size:clamp(40px,6vw,72px);line-height:1.04;font-weight:700}
+  h2{font-size:clamp(28px,3.6vw,42px);line-height:1.12;font-weight:600;margin-bottom:18px}
+  h3{font-family:var(--display);font-size:18px;font-weight:600;letter-spacing:-.01em}
+  .lede{font-size:clamp(18px,1.9vw,22px);color:var(--muted);max-width:62ch;margin-top:16px}
+  .lede strong,.body strong{color:var(--text);font-weight:600}
+  p.body{color:var(--muted);max-width:66ch;margin-top:10px}
+
+  /* cards & grids */
+  .grid{display:grid;gap:14px;margin-top:26px}
+  .g2{grid-template-columns:repeat(2,1fr)}
+  .g3{grid-template-columns:repeat(3,1fr)}
+  .card{
+    background:var(--panel);border:1px solid var(--line);border-radius:6px;
+    padding:18px 18px 16px;transition:border-color .2s ease,transform .2s ease;
+  }
+  .card:hover{border-color:#3A4A5C}
+  .card h3{margin-bottom:6px}
+  .card p{font-size:14.5px;color:var(--muted)}
+  .card .tag{font-family:var(--mono);font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--amber);display:block;margin-bottom:8px}
+  .card.hi{border-color:var(--amber-dim);background:linear-gradient(180deg,#1C2129 0%,#151D26 100%)}
+  .card.hi:hover{border-color:var(--amber)}
+
+  /* tables */
+  .tblwrap{overflow-x:auto;margin-top:26px;border:1px solid var(--line);border-radius:6px}
+  table{border-collapse:collapse;width:100%;min-width:640px;font-size:15px}
+  th{
+    font-family:var(--mono);font-size:11.5px;letter-spacing:.12em;text-transform:uppercase;
+    color:var(--faint);text-align:left;font-weight:500;
+    padding:12px 18px;background:var(--panel2);border-bottom:1px solid var(--line);
+  }
+  td{padding:12px 18px;border-bottom:1px solid var(--line-soft);vertical-align:top;color:var(--muted)}
+  tr:last-child td{border-bottom:none}
+  td:first-child{color:var(--text)}
+  td .m{font-family:var(--mono);font-size:13.5px;color:var(--teal)}
+  tbody tr:nth-child(odd) td{background:var(--panel)}
+  tbody tr:nth-child(even) td{background:#131A22}
+
+  /* vertical flow diagram */
+  .flow{display:flex;flex-direction:column;align-items:stretch;gap:0;margin-top:26px;font-family:var(--mono)}
+  .fnode{
+    background:var(--panel);border:1px solid var(--line);border-radius:6px;
+    padding:13px 20px;font-size:14.5px;display:flex;justify-content:space-between;gap:16px;align-items:baseline;
+  }
+  .fnode .note{font-family:var(--body);font-size:13px;color:var(--faint);text-align:right}
+  .fnode.core{border-color:var(--amber-dim);background:#1E2128}
+  .fnode.core b{color:var(--amber);font-weight:600}
+  .farrow{align-self:center;color:var(--faint);font-size:13px;padding:4px 0;line-height:1}
+  .fbranch{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:10px}
+  .fbranch .fnode{font-size:13px;flex-direction:column;gap:4px;align-items:flex-start}
+  .fbranch .fnode b{color:var(--teal);font-weight:600}
+  .fbranch .fnode span{font-family:var(--body);color:var(--faint);font-size:12.5px}
+
+  /* numbered steps */
+  .steps{margin-top:26px;display:flex;flex-direction:column;gap:0}
+  .step{
+    display:grid;grid-template-columns:56px 1fr auto;gap:18px;align-items:baseline;
+    padding:13px 6px;border-bottom:1px solid var(--line-soft);border-radius:4px;
+    transition:background .2s ease;
+  }
+  .step:hover{background:#131A22}
+  .step:last-child{border-bottom:none}
+  .step .n{font-family:var(--mono);color:var(--amber);font-size:15px}
+  .step .t{color:var(--text);font-weight:500}
+  .step .t small{display:block;font-weight:400;color:var(--muted);font-size:14px;margin-top:2px}
+  .step .d{font-family:var(--mono);font-size:12.5px;color:var(--faint);white-space:nowrap}
+
+  /* chain (beads) */
+  .chain{display:flex;flex-direction:column;gap:0;margin-top:22px;font-family:var(--mono);font-size:14px}
+  .chain .link{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--teal);border-radius:4px;padding:10px 16px;color:var(--text)}
+  .chain .link.blocked{border-left-color:var(--red);color:var(--muted)}
+  .chain .down{color:var(--faint);padding:3px 0 3px 22px;font-size:12px}
+
+  ul.tick{list-style:none;margin-top:18px;display:flex;flex-direction:column;gap:9px}
+  ul.tick li{padding-left:24px;position:relative;color:var(--muted);font-size:15.5px}
+  ul.tick li::before{content:"\2014";position:absolute;left:0;color:var(--amber);font-family:var(--mono)}
+  ul.tick.teal li::before{color:var(--teal)}
+  ul.tick li b{color:var(--text);font-weight:600}
+  ul.tick.no li::before{content:"\2715";color:var(--red);font-size:12px;top:3px}
+
+  .quote{
+    border-left:3px solid var(--amber);padding:6px 0 6px 22px;margin-top:26px;
+    font-size:clamp(19px,2.2vw,25px);font-family:var(--display);font-weight:500;
+    color:var(--text);max-width:56ch;text-wrap:balance;
+  }
+  .quote small{display:block;font-family:var(--mono);font-size:12px;color:var(--faint);margin-top:10px;letter-spacing:.1em;text-transform:uppercase}
+
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:8px;align-items:start}
+  .footer-note{margin-top:30px;font-family:var(--mono);font-size:12.5px;color:var(--faint)}
+
+  /* ============ INTERACTIVE ARCHITECTURE MAP ============ */
+  .maplayout{display:grid;grid-template-columns:1fr 300px;gap:20px;margin-top:22px;align-items:start}
+  .maparea{position:relative;border:1px solid var(--line);border-radius:8px;background:#10171F;padding:14px 14px 10px;overflow:hidden}
+  .maparea svg.edges{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3}
+  .layer{position:relative;z-index:2;display:grid;grid-template-columns:104px 1fr;gap:10px;align-items:start;padding:9px 4px;border-bottom:1px dashed var(--line-soft)}
+  .layer:last-child{border-bottom:none}
+  .layer .lname{font-family:var(--mono);font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);padding-top:7px;line-height:1.5}
+  .layer .lname b{display:block;color:var(--muted);font-weight:500}
+  .layer.gated .lname b{color:var(--red)}
+  .chips{display:flex;flex-wrap:wrap;gap:6px}
+  .chip{
+    font-family:var(--mono);font-size:11.5px;line-height:1.35;
+    background:var(--panel2);border:1px solid var(--line);border-radius:4px;
+    padding:5px 9px;color:var(--text);text-align:left;
+    transition:opacity .18s ease,border-color .18s ease,background .18s ease;
+    cursor:pointer;
+  }
+  .chip small{display:block;font-family:var(--body);font-size:10.5px;color:var(--faint)}
+  .chip:hover{border-color:#3E4F62}
+  .chip.gated{border-style:dashed;color:var(--muted)}
+  .chip.store{border-color:var(--teal-dim)}
+  .map-has-sel .chip{opacity:.28}
+  .map-has-sel .chip.sel{opacity:1;border-color:var(--amber);background:#241F14;color:var(--amber)}
+  .map-has-sel .chip.sel small{color:var(--amber-dim)}
+  .map-has-sel .chip.rel{opacity:1;border-color:var(--teal);background:#12211F}
+  .maplegend{position:relative;z-index:2;display:flex;flex-wrap:wrap;gap:6px 20px;padding:10px 4px 2px;font-family:var(--mono);font-size:11px;color:var(--faint)}
+  .maplegend .sw{display:inline-block;width:16px;height:0;border-top:2px solid var(--faint);vertical-align:middle;margin-right:6px}
+  .maplegend .sw.out{border-color:var(--amber)}
+  .maplegend .sw.inn{border-color:var(--teal)}
+  .maplegend .sw.dash{border-top-style:dashed}
+  .mappanel{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:16px;position:sticky;top:20px;min-height:280px}
+  .mappanel .ptag{font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--faint);margin-bottom:6px}
+  .mappanel h3{font-family:var(--mono);font-size:15px;color:var(--amber);font-weight:600}
+  .mappanel .psub{font-family:var(--body);font-size:12.5px;color:var(--faint);margin:2px 0 10px}
+  .mappanel .pdesc{font-size:13.5px;color:var(--muted);margin-bottom:14px}
+  .mappanel .conns{display:flex;flex-direction:column;gap:4px;max-height:300px;overflow-y:auto}
+  .mappanel .conn{
+    display:grid;grid-template-columns:16px 1fr;gap:8px;align-items:baseline;
+    font-family:var(--mono);font-size:11.5px;color:var(--muted);
+    padding:5px 7px;border-radius:4px;text-align:left;width:100%;
+    transition:background .15s ease;
+  }
+  .mappanel .conn:hover{background:var(--panel2);color:var(--text)}
+  .mappanel .conn .dir{color:var(--amber)}
+  .mappanel .conn.in .dir{color:var(--teal)}
+  .mappanel .conn em{font-style:normal;color:var(--faint)}
+  .mappanel .stats{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:12px 0 14px}
+  .mappanel .stat{background:var(--panel2);border:1px solid var(--line-soft);border-radius:5px;padding:8px 10px}
+  .mappanel .stat b{display:block;font-family:var(--mono);font-size:18px;color:var(--text);font-variant-numeric:tabular-nums}
+  .mappanel .stat span{font-family:var(--mono);font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
+  .mappanel .clearbtn{margin-top:12px;font-family:var(--mono);font-size:11px;color:var(--faint);border:1px solid var(--line);border-radius:4px;padding:5px 10px}
+  .mappanel .clearbtn:hover{color:var(--text);border-color:#3E4F62}
+
+  /* Light presentation surfaces */
+  .slide{background:var(--ink);}
+  .card{background:var(--panel);}
+  .card.hi{border-color:var(--amber-dim);background:var(--panel)}
+  .fnode{background:var(--panel);}
+  .fnode.core{background:var(--panel2)}
+  .fnode.core b{color:var(--amber)}
+  .step:hover{background:var(--panel2)}
+  tbody tr:nth-child(odd) td{background:var(--panel)}
+  tbody tr:nth-child(even) td{background:var(--panel2)}
+  .maparea{background:var(--panel2)}
+  .chip{background:var(--panel);}
+  .map-has-sel .chip.sel{background:#EBF5FF}
+  .map-has-sel .chip.rel{background:#F2FBF4}
+  .mappanel{background:var(--panel)}
+  .mappanel .stat{background:var(--panel2)}
+  .mappanel .conn:hover{background:var(--panel2)}
+
+  /* nav dots */
+  nav.dots{
+    position:fixed;right:16px;top:50%;transform:translateY(-50%);
+    display:flex;flex-direction:column;gap:2px;z-index:10;
+  }
+  nav.dots a{padding:5px;display:block;border-radius:50%}
+  nav.dots a i{display:block;width:7px;height:7px;border-radius:50%;background:var(--line);transition:background .2s,transform .2s}
+  nav.dots a.on i{background:var(--amber);transform:scale(1.35)}
+  nav.dots a:hover i{background:var(--muted)}
+
+  .counter{
+    position:fixed;left:56px;bottom:26px;z-index:10;
+    font-family:var(--mono);font-size:12px;color:var(--faint);letter-spacing:.1em;
+    font-variant-numeric:tabular-nums;
+  }
+  .navctl{
+    position:fixed;right:56px;bottom:20px;z-index:10;display:flex;gap:8px;align-items:center;
+    font-family:var(--mono);font-size:12px;color:var(--faint);
+  }
+  .navctl button{
+    border:1px solid var(--line);border-radius:5px;background:var(--panel);
+    width:34px;height:30px;font-family:var(--mono);font-size:13px;color:var(--muted);
+    transition:border-color .15s ease,color .15s ease;
+  }
+  .navctl button:hover{border-color:var(--amber);color:var(--amber)}
+
+  /* title slide */
+  .title-slide{
+    background-image:none;
+  }
+  .title-mark{font-family:var(--mono);font-size:13px;color:var(--teal);letter-spacing:.18em;text-transform:uppercase;margin-bottom:26px}
+  .title-meta{display:flex;gap:34px;margin-top:44px;font-family:var(--mono);font-size:13px;color:var(--faint);flex-wrap:wrap}
+  .title-meta b{display:block;color:var(--muted);font-weight:500;margin-bottom:3px;letter-spacing:.08em;text-transform:uppercase;font-size:11px}
+
+  @media (max-width:960px){
+    .maplayout{grid-template-columns:1fr}
+    .mappanel{position:static}
+  }
+  @media (max-width:860px){
+    .slide{padding:56px 22px 84px}
+    .g2,.g3,.split,.fbranch{grid-template-columns:1fr}
+    nav.dots{display:none}
+    .counter{left:22px}
+    .navctl{right:22px}
+    .step{grid-template-columns:40px 1fr}
+    .step .d{display:none}
+    .layer{grid-template-columns:1fr}
+    .layer .lname{padding-top:0}
+  }
+</style>
+
+<!-- 01 - TITLE -->
+<section class="slide title-slide reveal" id="s1">
+  <div class="wrap">
+    <div class="title-mark">AgentChat &#xB7; Company OS</div>
+    <h1>An AI control room<br>for a company.</h1>
+    <p class="lede">A user describes work in plain language. Instead of returning only a chat answer, the system creates tasks, consults company context, assigns agents, enforces approval rules, executes tools, and preserves evidence of what happened.</p>
+    <div class="title-meta">
+      <div><b>Audience</b>AWS architecture review</div>
+      <div><b>Shape of the ask</b>Hosting &amp; operations migration  -  not a rewrite</div>
+      <div><b>Ledger</b>PostgreSQL, unchanged</div>
+    </div>
+  </div>
+</section>
+
+<!-- 02 - WHAT IT IS -->
+<section class="slide reveal" id="s2">
+  <div class="wrap">
+    <div class="eyebrow"><span class="no">02</span><span>Product</span></div>
+    <h2>Two layers: the conversation, and the operating record underneath it.</h2>
+    <div class="grid g2">
+      <div class="card">
+        <span class="tag">AgentChat</span>
+        <h3>The natural-language front door</h3>
+        <p>One instruction becomes structured, trackable work: tasks are created, company data is consulted, work is routed to agents and tools, and risky actions pause for a human.</p>
+      </div>
+      <div class="card">
+        <span class="tag">Company OS</span>
+        <h3>The durable control plane</h3>
+        <p>Company memory, tasks, permissions, policies, agent runs, approvals, costs, and audit history  -  server-owned state that outlives any single conversation or model session.</p>
+      </div>
+    </div>
+    <div class="quote">Normal chat produces an answer. This produces organized, trackable work.</div>
+  </div>
+</section>
+
+<!-- 03 - WALKTHROUGH AGENDA -->
+<section class="slide reveal" id="s3">
+  <div class="wrap">
+    <div class="eyebrow"><span class="no">03</span><span>Product &#xB7; live walkthrough</span></div>
+    <h2>Twelve minutes in the Company Console.</h2>
+    <p class="body">The demo starts at <span style="font-family:var(--mono);font-size:14px;color:var(--teal)">/workspace/start</span> and stays in the product until the value is clear  -  the infrastructure discussion comes last.</p>
+    <div class="steps">
+      <div class="step"><span class="n">1</span><span class="t">Create the company<small>Operational boundary: agents, memory, tasks, policies, credentials, history. Sandbox and production stay separate.</small></span><span class="d">1 min</span></div>
+      <div class="step"><span class="n">2</span><span class="t">Give it a real business instruction<small>&#x201C;Review yesterday&#x2019;s complaints, flag the urgent ones, draft responses, ask me before anything is sent.&#x201D;</small></span><span class="d">2 min</span></div>
+      <div class="step"><span class="n">3</span><span class="t">Watch an agent perform the work<small>Owner, status, tool activity, sources, cost  -  and the ability to cancel or recover a run.</small></span><span class="d">2 min</span></div>
+      <div class="step"><span class="n">4</span><span class="t">Demonstrate human control<small>A sensitive action stops at a policy boundary and waits for an authorized person. Decision receipts result.</small></span><span class="d">2 min</span></div>
+      <div class="step"><span class="n">5</span><span class="t">Show the durable operating record<small>Requests, tasks, runs, approvals, evidence, memory with provenance. Close the browser  -  the company doesn&#x2019;t forget.</small></span><span class="d">2 min</span></div>
+      <div class="step"><span class="n">6</span><span class="t">Show how the system compounds<small>Request &#x2192; task &#x2192; run &#x2192; approval &#x2192; outcome &#x2192; evidence &#x2192; reusable memory or skill. Changes stay reviewable.</small></span><span class="d">1 min</span></div>
+      <div class="step"><span class="n">7</span><span class="t">Connect the product to AWS<small>Only after the user value is understood.</small></span><span class="d">2 min</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- 04 - ONE INSTRUCTION -->
+<section class="slide reveal" id="s4">
+  <div class="wrap">
+    <div class="eyebrow"><span class="no">04</span><span>Product &#xB7; what one instruction becomes</span></div>
+    <h2>&#x201C;Complaints doubled after yesterday&#x2019;s release. Find the cause, draft a response, and ask me before anything is sent.&#x201D;</h2>
+    <div class="tblwrap"><table>
+      <thead><tr><th style="width:130px">Stage</th><th>User experience</th><th>Company OS capability</th></tr></thead>
+      <tbody>
+        <tr><td>Intent</td><td>One typed or spoken instruction</td><td>AgentChat converts it into a structured plan</td></tr>
+        <tr><td>Organize</td><td>A parent task appears with dependent subtasks</td><td>Beads task graph  -  owners, blockers, acceptance criteria</td></tr>
+        <tr><td>Execute</td><td>Agents investigate, draft, test, report progress</td><td>Workers, tools, skills, isolated workspaces</td></tr>
+        <tr><td>Govern</td><td>Sending the customer email pauses for approval</td><td>Policy, permissions, budget, human approval gates</td></tr>
+        <tr><td>Verify</td><td>Proposed response, test results, changed files, sources</td><td>Evidence, tool receipts, independent verification</td></tr>
+        <tr><td>Remember</td><td>The accepted fix becomes reusable knowledge</td><td>Company memory and governed skill promotion</td></tr>
+      </tbody>
+    </table></div>
+    <p class="footer-note">The user never needs to understand agents, APIs, or databases. A request becomes visible work; they review the result.</p>
+  </div>
+</section>
+
+<!-- 05 - DURABLE RECORD -->
+<section class="slide reveal" id="s5">
+  <div class="wrap">
+    <div class="eyebrow"><span class="no">05</span><span>Product &#xB7; why it holds</span></div>
+    <div class="split">
+      <div>
+        <h2>Durable work, not disposable conversations.</h2>
+        <p class="body">A plain chat session lives inside one context window. When it fills, restarts, or another agent takes over, operational state must be reconstructed. Company OS stores the state itself, so a different agent  -  or a later session  -  continues from the task, not from an ambiguous transcript.</p>
+        <div class="quote">PostgreSQL  -  not the model&#x2019;s conversation window  -  is the source of truth.</div>
+      </div>
+      <div>
+        <ul class="tick teal">
+          <li><b>The original request</b> and the tasks it produced</li>
+          <li><b>Ownership</b>  -  which person or agent holds each task</li>
+          <li><b>Context and evidence</b> used along the way</li>
+          <li><b>What ran</b>  -  tools, runs, terminal outcomes</li>
+          <li><b>What succeeded, failed, or is blocked</b></li>
+          <li><b>Which decisions required human approval</b></li>
+          <li><b>What the company should remember</b>, with provenance</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 06 - ARCHITECTURE STACK -->
+<section class="slide reveal" id="s6">
+  <div class="wrap">
+    <div class="eyebrow"><span class="no">06</span><span>Platform</span></div>
+    <h2>Intelligence is supplied; the operating layer is owned.</h2>
+    <p class="body">Claude, Codex, or a custom harness brings the model. Company OS brings company state, the work ledger, permissions, approvals, execution records, and evidence.</p>
+    <div class="flow">
+      <div class="fnode">Human<span class="note">describes the work</span></div>
+      <div class="farrow">&#x2193;</div>
+      <div class="fnode">Claude &#xB7; Codex &#xB7; AgentChat &#xB7; custom harness<span class="note">via MCP, HTTP API, or SDK</span></div>
+      <div class="farrow">&#x2193;</div>
+      <div class="fnode core"><b>Company OS</b><span class="note">identity &#xB7; tasks &amp; Beads &#xB7; memory &#xB7; policies &amp; approvals &#xB7; runs &amp; tools &#xB7; spend &#xB7; evidence &amp; receipts</span></div>
+      <div class="farrow">&#x2193;</div>
+      <div class="fnode">Governed workers, tools, connectors, external systems<span class="note">server-enforced authority</span></div>
+    </div>
+    <div class="quote">The model may change; the company&#x2019;s tasks, memory, policy, evidence, and history remain stable.<small>Model-independent continuity</small></div>
+  </div>
+</section>
+
+<!-- 07 - INTERACTIVE ARCHITECTURE MAP -->
+<section class="slide reveal" id="s7">
+  <div class="wrap wide">
+    <div class="eyebrow"><span class="no">07</span><span>Platform &#xB7; interactive architecture map</span></div>
+    <h2>The whole machine, one map.</h2>
+    <p class="body">Every client surface funnels through one Axum API into the authority layer, the embeddable agent runtime, an append-only Postgres ledger, and a quality loop that promotes what worked back into the system. <strong>Hover a component to preview its wiring; click to pin it.</strong></p>
+    <div class="maplayout">
+      <div class="maparea" id="maparea" role="application" aria-label="Interactive architecture map of HSM-II Company OS. Select a component to list its connections.">
+        <svg class="edges" id="mapedges" aria-hidden="true">
+          <defs>
+            <marker id="ah-out" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" fill="#EFA028"></path></marker>
+            <marker id="ah-in" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" fill="#4FC6B5"></path></marker>
+          </defs>
+        </svg>
+        <div id="maplayers"></div>
+        <div class="maplegend">
+          <span><span class="sw out"></span>outgoing</span>
+          <span><span class="sw inn"></span>incoming</span>
+          <span><span class="sw dash"></span>feedback / gated opt-in</span>
+          <span style="margin-left:auto">Esc clears</span>
+        </div>
+      </div>
+      <aside class="mappanel" id="mappanel" aria-live="polite"></aside>
+    </div>
+    <p class="footer-note">Source: crate and service inventory from <span style="color:var(--muted)">crates/</span>, <span style="color:var(--muted)">services/</span>, and COMPLETE_COMPANY_OS.md  -  snapshot 2026-08-12.</p>
+  </div>
+</section>
+
+<!-- 08 - BEADS -->
+<section class="slide reveal" id="s8">
+  <div class="wrap">
+    <div class="eyebrow"><span class="no">08</span><span>Platform &#xB7; Beads</span></div>
+    <div class="split">
+      <div>
+        <h2>The task dependency ledger.</h2>
+        <p class="body">A Bead is a durable unit of work: stable ID, acceptance criteria, owner, priority, dependencies, and verification evidence. The graph  -  not a flat to-do list  -  answers what is ready, what is blocked, and why.</p>
+        <ul class="tick">
+          <li>Work does not disappear into chat history</li>
+          <li>Agents coordinate through explicit dependencies</li>
+          <li>Handoffs carry stable context</li>
+          <li>&#x201C;Done&#x201D; can require acceptance evidence</li>
+          <li>Mutations are governed: no cycles, no stale divergence, no closing without gates</li>
+        </ul>
+      </div>
+      <div>
+        <div class="chain" aria-label="Example dependency chain">
+          <div class="link">Provision staging database</div>
+          <div class="down">&#x2193; unblocks</div>
+          <div class="link">Prove roles, RLS, and extensions</div>
+          <div class="down">&#x2193; unblocks</div>
+          <div class="link">Run migrations</div>
+          <div class="down">&#x2193; unblocks</div>
+          <div class="link">Exercise failover and restore</div>
+          <div class="down">&#x2193; gates</div>
+          <div class="link blocked">Approve production cutover  -  blocked until restore proof closes</div>
+        </div>
+        <p class="footer-note">An agent cannot truthfully treat &#x201C;production cutover&#x201D; as ready while the restore proof remains open.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 09 - NEUTRALITY -->
+<section class="slide reveal" id="s9">
+  <div class="wrap">
+    <div class="eyebrow"><span class="no">09</span><span>Platform &#xB7; model &amp; harness neutrality</span></div>
+    <h2>Complementary to Claude and Codex  -  it doesn&#x2019;t replace them.</h2>
+    <p class="body">Hosts connect through the Company OS MCP server, HTTP APIs, SDKs, or ACP. A Company Passport flow commissions each agent with a verified company identity, bounded scopes, and explicitly approved authority.</p>
+    <div class="tblwrap"><table>
+      <thead><tr><th>Harness responsibility</th><th>Company OS responsibility</th></tr></thead>
+      <tbody>
+        <tr><td>Select or invoke the model</td><td>Preserve the company-approved model binding</td></tr>
+        <tr><td>Generate reasoning and proposed actions</td><td>Enforce task, identity, and policy boundaries</td></tr>
+        <tr><td>Call exposed tools</td><td>Record tool execution and evidence</td></tr>
+        <tr><td>Stream model output</td><td>Maintain the canonical run lifecycle</td></tr>
+        <tr><td>Produce an answer</td><td>Determine the authoritative task outcome</td></tr>
+        <tr><td>Local session state</td><td>Durable task, memory, and recovery context</td></tr>
+      </tbody>
+    </table></div>
+    <p class="footer-note">A harness must never infer task success because the model emitted a final answer  -  settlement and terminal receipts are server-owned.</p>
+  </div>
+</section>
+
+<!-- 10 - SYSTEM PROPERTIES -->
+<section class="slide reveal" id="s10">
+  <div class="wrap">
+    <div class="eyebrow"><span class="no">10</span><span>Platform &#xB7; system properties</span></div>
+    <h2>The strongest capabilities are properties, not dashboards.</h2>
+    <div class="grid g3">
+      <div class="card hi"><span class="tag">&#x2605; Durable execution</span><p>Runs are business processes: leases, heartbeats, cancellation, terminal outcomes, recovery receipts. A crash never silently becomes lost work or false success.</p></div>
+      <div class="card hi"><span class="tag">&#x2605; Identity &amp; approvals</span><p>Company Passport, bounded scopes, hierarchical delegation that cannot widen authority, and human review as a first-class execution state.</p></div>
+      <div class="card hi"><span class="tag">&#x2605; Model-neutral integration</span><p>Claude, Codex, OpenRouter, Ollama, and future runtimes over ACP / MCP / HTTP / SDK  -  the operating record survives a vendor switch.</p></div>
+      <div class="card hi"><span class="tag">&#x2605; Evidence &amp; drift checks</span><p>Receipts for tools, refusals, and approvals; projections verified against immutable lifecycle history. The UI&#x2019;s claims can be checked against the record.</p></div>
+      <div class="card hi"><span class="tag">&#x2605; Governed self-improvement</span><p>Repeated outcomes become proposals that are replayed, evaluated on held-out cases, independently verified, promoted  -  and rolled back when they don&#x2019;t help.</p></div>
+      <div class="card"><span class="tag">Also on board</span><p>Refusal receipts (no silent denials) &#xB7; provenance-aware scoped memory &#xB7; governed tool plane (discover &#x2192; dry-run &#x2192; authorize &#x2192; execute &#x2192; verify) &#xB7; cost per verified outcome.</p></div>
+    </div>
+    <div class="quote">Company OS turns powerful but ephemeral AI agents into durable, governed, observable participants in a company.</div>
+  </div>
+</section>
+
+<!-- 11 - SUBSTRATE -->
+<section class="slide reveal" id="s11">
+  <div class="wrap">
+    <div class="eyebrow"><span class="no">11</span><span>Platform &#xB7; execution substrate</span></div>
+    <h2>Four pieces, four different problems.</h2>
+    <div class="grid g2">
+      <div class="card"><span class="tag">ACP</span><h3>Agents are interchangeable</h3><p>A JSON-RPC protocol between clients and agent runtimes: sessions, prompts, streamed updates, cancellation, terminal outcomes. Company OS wraps it with verified identity, scopes, and per-tool authorization  -  ACP carries the interaction; Company OS decides what it may do.</p></div>
+      <div class="card"><span class="tag">Copy-on-write workspaces</span><h3>Work is isolated</h3><p>Fast writable clones via APFS clonefile or Linux reflink, with a verified recursive-copy fallback  -  the broker records which strategy actually ran. Reconciliation is explicit, digest-checked, compare-and-swap; divergence is preserved for review, never auto-merged.</p></div>
+      <div class="card"><span class="tag">Evidence</span><h3>Claims are trustworthy</h3><p>Typed receipts across task events, run events, tool calls, approvals, traces, and artifacts. It distinguishes the model saying &#x201C;done&#x201D;, a tool returning success, the authoritative state actually changing, and independent verification that it did.</p></div>
+      <div class="card"><span class="tag">Self-improvement</span><h3>Success compounds</h3><p>Trace &#x2192; classify &#x2192; inert proposal &#x2192; replay on reproducible snapshots &#x2192; held-out evaluation &#x2192; independent verifier &#x2192; promotion, with effectiveness scoring and rollback. Never credentials, permissions, ledger truth, or live policy.</p></div>
+    </div>
+    <p class="footer-note">On AWS, APFS can&#x2019;t be assumed and Btrfs may be absent  -  the capability probe + recursive-copy fallback is load-bearing. Workspaces stay disposable; the ledger does not.</p>
+  </div>
+</section>
+
+<!-- 12 - WHY AWS / MAPPING -->
+<section class="slide reveal" id="s12">
+  <div class="wrap">
+    <div class="eyebrow teal"><span class="no">12</span><span>AWS &#xB7; the transition</span></div>
+    <h2>A hosting and operations migration  -  not an application rewrite.</h2>
+    <div class="tblwrap"><table>
+      <thead><tr><th>Today / current model</th><th>AWS target</th></tr></thead>
+      <tbody>
+        <tr><td>Local or hosted PostgreSQL</td><td><span class="m">RDS PostgreSQL Multi-AZ</span></td></tr>
+        <tr><td>Combined application processes</td><td><span class="m">Separate ECS/Fargate lanes</span>  -  API, worker, settlement, reconciliation, read-only</td></tr>
+        <tr><td>Large artifacts near the application</td><td><span class="m">S3</span>, with PostgreSQL retaining pointers and digests</td></tr>
+        <tr><td>Environment-managed credentials</td><td><span class="m">Secrets Manager + KMS</span></td></tr>
+        <tr><td>Local Prometheus / OTLP observability</td><td><span class="m">CloudWatch + OTLP</span></td></tr>
+        <tr><td>SQLx and the PostgreSQL ledger</td><td><span class="m">Unchanged</span></td></tr>
+      </tbody>
+    </table></div>
+    <p class="footer-note">The migration buys high availability for the ledger, independent lane scaling, durable encrypted artifacts, credential separation, and real staging/production isolation.</p>
+  </div>
+</section>
+
+<!-- 13 - TARGET ARCHITECTURE -->
+<section class="slide reveal" id="s13">
+  <div class="wrap">
+    <div class="eyebrow teal"><span class="no">13</span><span>AWS &#xB7; target architecture</span></div>
+    <h2>Ephemeral compute around an authoritative ledger.</h2>
+    <div class="flow">
+      <div class="fnode">Users<span class="note">operators, approvers, agents</span></div>
+      <div class="farrow">&#x2193;</div>
+      <div class="fnode">AgentChat / Company Console</div>
+      <div class="farrow">&#x2193;</div>
+      <div class="fnode">ECS/Fargate API and execution services<span class="note">scaled by queue age, DB-pool pressure, latency  -  not HTTP volume alone</span></div>
+      <div class="farrow">&#x2193;</div>
+      <div class="fnode core"><b>RDS PostgreSQL Multi-AZ</b><span class="note">authoritative company ledger</span></div>
+      <div class="fbranch">
+        <div class="fnode"><b>S3</b><span>large artifacts and traces; ledger keeps pointers + digests</span></div>
+        <div class="fnode"><b>Secrets Manager + KMS</b><span>credentials and encryption</span></div>
+        <div class="fnode"><b>CloudWatch + OTLP</b><span>logs, metrics, traces</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 14 - LEDGER DECISION -->
+<section class="slide reveal" id="s14">
+  <div class="wrap">
+    <div class="eyebrow teal"><span class="no">14</span><span>AWS &#xB7; the load-bearing decision</span></div>
+    <div class="split">
+      <div>
+        <h2>PostgreSQL stays the authoritative ledger.</h2>
+        <p class="body">Transactions, authorization, queues, analytics, migrations, and the entire test surface are built on it. The migration moves where it runs  -  it does not renegotiate what it is.</p>
+        <div class="quote">Aurora becomes an option only if measured RDS performance or recovery evidence justifies it.</div>
+      </div>
+      <div>
+        <ul class="tick no">
+          <li><b>DynamoDB is explicitly not the ledger replacement.</b> It would require rebuilding transactions, authorization, queues, analytics, migrations, and tests.</li>
+          <li><b>Aurora PostgreSQL is not the default.</b> An option gated on evidence, not a starting assumption.</li>
+          <li><b>No application rewrite is bundled into the move.</b> SQLx and the ledger schema carry over unchanged.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 15 - ROLLOUT -->
+<section class="slide reveal" id="s15">
+  <div class="wrap">
+    <div class="eyebrow teal"><span class="no">15</span><span>AWS &#xB7; staged rollout</span></div>
+    <h2>Each stage is a proof the next one depends on.</h2>
+    <div class="steps">
+      <div class="step"><span class="n">1</span><span class="t">Provision an isolated staging environment</span><span class="d">staging</span></div>
+      <div class="step"><span class="n">2</span><span class="t">Prove RDS compatibility<small>Roles, row-level security, extensions, migrations, locks, settlement behavior.</small></span><span class="d">compat</span></div>
+      <div class="step"><span class="n">3</span><span class="t">Run migrations through a dedicated migration job</span><span class="d">schema</span></div>
+      <div class="step"><span class="n">4</span><span class="t">Test representative load, Multi-AZ failover, backups, point-in-time restore</span><span class="d">resilience</span></div>
+      <div class="step"><span class="n">5</span><span class="t">Deploy production<small>Separate databases, secrets, KMS keys, buckets, and ECS services.</small></span><span class="d">cutover</span></div>
+      <div class="step"><span class="n">6</span><span class="t">Scale each worker lane independently<small>Signals: queue age, database-pool pressure, and latency  -  not merely HTTP request volume.</small></span><span class="d">operate</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- 16 - STATUS -->
+<section class="slide reveal" id="s16">
+  <div class="wrap">
+    <div class="eyebrow red"><span class="no">16</span><span>Status &#xB7; stated plainly</span></div>
+    <h2>Where this actually stands today.</h2>
+    <div class="grid g2">
+      <div class="card">
+        <span class="tag" style="color:var(--green)">Working now</span>
+        <p>The Company Console <span style="font-family:var(--mono);font-size:13px;color:var(--teal)">/workspace/start</span> journey; Company OS control-plane capabilities and the first MCP-server slice; tasks/Beads, memory, governance, execution, and evidence.</p>
+      </div>
+      <div class="card">
+        <span class="tag" style="color:var(--red)">Preparation only</span>
+        <p>No AWS resources, credentials, DNS, or production deployment currently exist. No live compatibility, failover, restore, or load test has been completed. The plan is uncommitted workspace material, not repository history.</p>
+      </div>
+      <div class="card">
+        <span class="tag" style="color:var(--red)">Productization path</span>
+        <p>The customer desktop release gate is currently blocked with several &#x201C;must port&#x201D; capabilities. Connector OAuth polish, the public marketplace, and some dynamic workflows remain productization work.</p>
+      </div>
+      <div class="card">
+        <span class="tag" style="color:var(--green)">What we claim</span>
+        <p>The AWS architecture is a preparation contract with a staged proof plan  -  presented as the deployment path, not as completed infrastructure. Self-improvement never means unchecked autonomous mutation.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 17 - CLOSE -->
+<section class="slide reveal" id="s17">
+  <div class="wrap">
+    <div class="eyebrow"><span class="no">17</span><span>Close</span></div>
+    <h2>If you remember five things:</h2>
+    <div class="steps">
+      <div class="step"><span class="n">1</span><span class="t">Durable agent lifecycle and crash recovery</span><span class="d"></span></div>
+      <div class="step"><span class="n">2</span><span class="t">Company identity, permissions, and approval gates</span><span class="d"></span></div>
+      <div class="step"><span class="n">3</span><span class="t">Model-neutral integration through ACP / MCP</span><span class="d"></span></div>
+      <div class="step"><span class="n">4</span><span class="t">Evidence, receipts, and drift verification</span><span class="d"></span></div>
+      <div class="step"><span class="n">5</span><span class="t">Governed self-improvement with evaluation and rollback</span><span class="d"></span></div>
+    </div>
+    <div class="quote">Company OS turns AI from something people chat with into something a company can delegate work to, supervise, verify, and improve  -  and AWS is where that control plane becomes highly available.</div>
+    <p class="footer-note">References: AWS_DEPLOYMENT_ARCHITECTURE.md &#xB7; company-os-scale-forecasting-study-2026-08-30.md &#xB7; company_os_architecture_diagrams.html &#xB7; TASK_OS_SYSTEM_MAP.md &#xB7; CANONICAL_PRODUCT_PATH.md &#xB7; HSM_II_COMPANY_OS_OPERATOR_GUIDE.md</p>
+  </div>
+</section>
+
+<nav class="dots" aria-label="Slide navigation"></nav>
+<div class="counter" aria-hidden="true">01 / 17</div>
+<div class="navctl">
+  <button id="prevbtn" aria-label="Previous slide">&#x2190;</button>
+  <button id="nextbtn" aria-label="Next slide">&#x2192;</button>
+</div>
+
+<script>
+(function(){
+  'use strict';
+
+  /* ---------- deck navigation ---------- */
+  var slides=[].slice.call(document.querySelectorAll('.slide'));
+  var dotsNav=document.querySelector('nav.dots');
+  var counter=document.querySelector('.counter');
+  var pad=function(n){return (n<10?'0':'')+n};
+  var reduced=false;
+  try{reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches}catch(e){}
+
+  slides.forEach(function(s,i){
+    var a=document.createElement('a');
+    a.href='#'+s.id;
+    a.setAttribute('aria-label','Slide '+(i+1));
+    a.innerHTML='<i></i>';
+    dotsNav.appendChild(a);
+  });
+  var dots=[].slice.call(dotsNav.children);
+
+  var current=0;
+  function setActive(i){
+    current=i;
+    dots.forEach(function(d,j){d.classList.toggle('on',j===i)});
+    counter.textContent=pad(i+1)+' / '+pad(slides.length);
+  }
+  setActive(0);
+
+  var io=new IntersectionObserver(function(entries){
+    entries.forEach(function(e){
+      if(e.isIntersecting&&e.intersectionRatio>=0.5){
+        setActive(slides.indexOf(e.target));
+      }
+      if(e.isIntersecting&&e.intersectionRatio>=0.2){
+        e.target.classList.add('in');
+      }
+    });
+  },{threshold:[0.2,0.5]});
+  slides.forEach(function(s){io.observe(s)});
+
+  function go(i){
+    if(i<0||i>=slides.length)return;
+    slides[i].scrollIntoView({behavior:reduced?'auto':'smooth'});
+  }
+  document.getElementById('prevbtn').addEventListener('click',function(){go(current-1)});
+  document.getElementById('nextbtn').addEventListener('click',function(){go(current+1)});
+  document.addEventListener('keydown',function(e){
+    if(e.metaKey||e.ctrlKey||e.altKey)return;
+    var t=e.target;
+    if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'))return;
+    switch(e.key){
+      case 'ArrowRight': case 'PageDown':
+        e.preventDefault(); go(current+1); break;
+      case 'ArrowLeft': case 'PageUp':
+        e.preventDefault(); go(current-1); break;
+      case 'Home': e.preventDefault(); go(0); break;
+      case 'End': e.preventDefault(); go(slides.length-1); break;
+    }
+  });
+
+  /* ---------- interactive architecture map ---------- */
+  var LAYERS=[
+    {id:'surfaces', name:'Client surfaces', sub:'every entry point'},
+    {id:'edge', name:'API edge', sub:'one front door'},
+    {id:'gov', name:'Authority & governance', sub:'company-os-core'},
+    {id:'dispatch', name:'Dispatch & planning', sub:'ready-frontier'},
+    {id:'exec', name:'Execution runtime', sub:'embeddable agent'},
+    {id:'vendor', name:'Vendor lanes', sub:'gated opt-in', gated:true},
+    {id:'state', name:'Durable state', sub:'source of truth'},
+    {id:'quality', name:'Quality loop', sub:'self-improvement'}
+  ];
+
+  var NODES=[
+    {id:'console', l:'surfaces', n:'Company Console', s:'Next.js \u00b7 web/', d:'The operator UI: work views, approvals, dashboards, live run streams.'},
+    {id:'mcps', l:'surfaces', n:'MCP Server', s:'services/company-os-mcp-server', d:'Lets Claude, Codex, and other MCP hosts operate Company OS tools under commissioned identity.'},
+    {id:'gateway', l:'surfaces', n:'Gateway Transports', s:'Telegram \u00b7 Slack \u00b7 Discord \u00b7 Email', d:'Chat-channel entry points that funnel into the same governed API.'},
+    {id:'cli', l:'surfaces', n:'hsm-agent-cli', s:'headless streaming JSON \u00b7 ACP', d:'Headless client and ACP endpoint for editors and desktop apps.'},
+    {id:'sdks', l:'surfaces', n:'Client SDKs', s:'Python \u00b7 TypeScript \u00b7 OpenAPI', d:'Typed programmatic access for existing harnesses and services.'},
+
+    {id:'api', l:'edge', n:'hsm_console', s:'Axum REST \u00b7 :3847', d:'The single API edge. Every surface converges here before anything durable happens.'},
+    {id:'contract', l:'edge', n:'hsm-api-contract', s:'shared request/response types', d:'Shared typed contracts that keep clients and server honest.'},
+
+    {id:'identity', l:'gov', n:'Identity & Tenancy', s:'canonical company_id', d:'Resolves who is acting and for which company; tenancy is canonical, not inferred.'},
+    {id:'taskos', l:'gov', n:'TaskOS', s:'companies \u00b7 goals \u00b7 tasks \u00b7 DRIs', d:'The company work model: goals, tasks, owners, acceptance criteria.'},
+    {id:'deleg', l:'gov', n:'Delegation Policy', s:'enforce_delegation \u00b7 expiry', d:'Authority can be delegated down a subtree but never widened; grants expire and revoke.'},
+    {id:'admit', l:'gov', n:'Mutation Admission', s:'handler-owned', d:'Every mutation is admitted by its handler against policy before execution.'},
+    {id:'hitl', l:'gov', n:'HITL Gates', s:'pause \u00b7 approve \u00b7 override', d:'Protected actions pause as a first-class state until an authorized human decides.'},
+    {id:'receipts', l:'gov', n:'Receipts & Provenance', s:'', d:'Admissions, refusals, and decisions all leave reason-coded receipts.'},
+    {id:'sig', l:'gov', n:'Ed25519 Signatures', s:'signer registry', d:'Events are signed at record time; validity is judged when recorded.'},
+    {id:'modelgov', l:'gov', n:'Model Governance', s:'swap-parity gate \u00b7 cost selector', d:'Which model may serve which lane, with parity gates and cost selection.'},
+
+    {id:'atg', l:'dispatch', n:'ATG Task Graph', s:'goal_graph \u00b7 replanner \u00b7 frontier', d:'Plans goals into a dependency graph and exposes the ready frontier.'},
+    {id:'daemon', l:'dispatch', n:'hsm_daemon', s:'task polling', d:'Polls the ready frontier for dispatchable work.'},
+    {id:'outer', l:'dispatch', n:'hsm_outer_loop', s:'worker dispatch', d:'Dispatches admitted work into the execution lane.'},
+
+    {id:'lane', l:'exec', n:'Worker Lane', s:'company-os-api', d:'The governed execution lane a run lives in.'},
+    {id:'runtime', l:'exec', n:'TurnRouter \u2192 RuntimeSession', s:'hsm-agent-runtime', d:'Routes turns into a runtime session with lifecycle semantics.'},
+    {id:'kernel', l:'exec', n:'AgentKernel', s:'hsm-agent-core', d:'The kernel that hosts the agent loop.'},
+    {id:'worker', l:'exec', n:'NativeWorker', s:'ReAct loop', d:'The ReAct worker: reason, call tools, observe, repeat  -  emitting events throughout.'},
+    {id:'ctx', l:'exec', n:'Context Composer', s:'hsm-agent-context', d:'Budgets and composes memory, skills, and workspace state into the prompt.'},
+    {id:'tools', l:'exec', n:'Tool Registry', s:'hsm-agent-tools \u00b7 tool macro', d:'Discover, describe, dry-run, authorize, execute  -  the governed tool plane.'},
+    {id:'transport', l:'exec', n:'Tower Transport', s:'hsm-agent-transport', d:'Retry, spill, and replay semantics around model calls.'},
+    {id:'hashline', l:'exec', n:'Governed Edits', s:'hsm-hashline', d:'File edits go through hashline so changes are provenance-bound.'},
+    {id:'sandbox', l:'exec', n:'Sandbox', s:'Docker \u00b7 SRT', d:'Contained command execution.'},
+    {id:'wasi', l:'exec', n:'WASI Extensions', s:'wasi-runtime + SDK', d:'Sandboxed extension surface for custom capabilities.'},
+    {id:'vcsb', l:'exec', n:'VCS Broker', s:'CoW workspace clones', d:'Copy-on-write workspace clones; records which clone strategy actually ran.'},
+    {id:'mux', l:'exec', n:'Live Sessions', s:'hsm-session-mux', d:'Multiplexes live run streams back to watching surfaces.'},
+
+    {id:'providers', l:'vendor', n:'Model Providers', s:'OpenRouter \u00b7 Ollama \u00b7 OpenAI-compat', g:1, d:'The intelligence supply. Swappable; the operating record survives the swap.'},
+    {id:'executor', l:'vendor', n:'Executor Sidecar', s:'RLM REPL \u00b7 code-mode', g:1, d:'Opt-in code-mode execution sidecar.'},
+    {id:'shim', l:'vendor', n:'vendor-cli-shim', s:'Codex \u00b7 Claude Code \u00b7 Gemini', g:1, d:'Runs vendor CLIs inside a read-only-clone containment boundary.'},
+    {id:'claudeh', l:'vendor', n:'claude-harness', s:'vendor-backed execution', g:1, d:'Protocol/eval tooling; explicitly not authorized to settle canonical tasks.'},
+
+    {id:'pg', l:'state', n:'Postgres', s:'5 lane URLs \u00b7 340+ migrations', st:1, d:'The authoritative ledger. On AWS this becomes RDS PostgreSQL Multi-AZ  -  unchanged in role.'},
+    {id:'events', l:'state', n:'Event Ledgers', s:'append-only', st:1, d:'Everything durable is an appended event before any projection sees it.'},
+    {id:'proj', l:'state', n:'Projections', s:'read-optimized', st:1, d:'Read models derived from the ledger; drift against history is detectable.'},
+    {id:'beads', l:'state', n:'Beads Projection', s:'.beads issue ledger', st:1, d:'The task dependency ledger projected from Company OS state.'},
+    {id:'memory', l:'state', n:'Durable Memory', s:'hybrid retrieval', st:1, d:'Scoped, provenance-aware company memory.'},
+    {id:'skills', l:'state', n:'Skills', s:'on-disk SKILL.md', st:1, d:'Promoted procedures agents can load; only governed promotion writes here.'},
+    {id:'blob', l:'state', n:'Artifacts / Blob Store', s:'S3 on AWS', st:1, d:'Large artifacts and traces; the ledger keeps pointers and digests.'},
+
+    {id:'telem', l:'quality', n:'Telemetry', s:'run events', d:'Run outcomes and costs feed the improvement loop.'},
+    {id:'evalp', l:'quality', n:'Eval Packs', s:'hsm_eval \u00b7 GEPA', d:'Reproducible evaluation against held-out cases.'},
+    {id:'ratchet', l:'quality', n:'Quality Ratchet', s:'high-water mark', d:'Quality only ratchets up; regressions cannot silently pass.'},
+    {id:'promote', l:'quality', n:'Promotion Gates', s:'', d:'Evidence-backed release process between experiment and live behavior.'},
+    {id:'si', l:'quality', n:'Self-Improvement Loop', s:'generate \u2192 replay \u2192 apply \u2192 measure \u2192 rollback', d:'Closes the loop: what worked becomes a reviewable proposal, never a silent mutation.'}
+  ];
+
+  /* type: s = spine (solid), f = feedback/gated (dashed) */
+  var EDGES=[
+    ['console','api','REST','s'],['mcps','api','MCP','s'],['gateway','api','webhooks','s'],
+    ['cli','api','ACP','s'],['sdks','api','typed calls','s'],['contract','api','typed contracts','f'],
+    ['api','identity','authn + company_id','s'],['identity','taskos','tenant scope','s'],
+    ['taskos','admit','mutations','s'],['admit','deleg','delegation check','s'],
+    ['admit','hitl','pause on protected','s'],['admit','receipts','receipt','s'],
+    ['receipts','sig','sign','s'],
+    ['taskos','atg','goal graph','s'],['atg','daemon','ready frontier','s'],
+    ['daemon','outer','poll','s'],['outer','lane','dispatch run','s'],
+    ['lane','runtime','turn','s'],['runtime','kernel','session','s'],['kernel','worker','ReAct loop','s'],
+    ['ctx','worker','composed context','s'],['memory','ctx','retrieval','s'],['skills','ctx','skill load','s'],
+    ['worker','tools','tool calls','s'],
+    ['tools','hashline','governed edits','s'],['tools','sandbox','exec','s'],
+    ['tools','wasi','extensions','s'],['tools','vcsb','CoW clone','s'],
+    ['worker','transport','model turn','s'],['transport','providers','model calls','s'],
+    ['modelgov','transport','model choice','f'],
+    ['worker','mux','stream','s'],['mux','console','live stream','f'],
+    ['lane','executor','opt-in','f'],['lane','shim','opt-in','f'],['lane','claudeh','opt-in','f'],
+    ['worker','events','append run events','s'],['sig','events','signed events','s'],
+    ['events','pg','append-only','s'],['pg','proj','project','s'],['proj','beads','beads sync','s'],
+    ['proj','console','dashboards','f'],['worker','blob','artifacts','s'],
+    ['events','telem','telemetry','s'],['telem','evalp','eval packs','s'],
+    ['evalp','ratchet','scores','s'],['ratchet','promote','gates','s'],['promote','si','apply','s'],
+    ['si','skills','skill injection','f'],['promote','admit','policy deltas','f']
+  ];
+
+  var byId={};
+  NODES.forEach(function(n){byId[n.id]=n});
+
+  var area=document.getElementById('maparea');
+  var layersEl=document.getElementById('maplayers');
+  var svg=document.getElementById('mapedges');
+  var panel=document.getElementById('mappanel');
+  var chipEls={};
+  var pinned=null;
+
+  LAYERS.forEach(function(L){
+    var row=document.createElement('div');
+    row.className='layer'+(L.gated?' gated':'');
+    var name=document.createElement('div');
+    name.className='lname';
+    name.innerHTML='<b>'+L.name+'</b>'+L.sub;
+    var chips=document.createElement('div');
+    chips.className='chips';
+    NODES.filter(function(n){return n.l===L.id}).forEach(function(n){
+      var b=document.createElement('button');
+      b.className='chip'+(n.g?' gated':'')+(n.st?' store':'');
+      b.type='button';
+      b.dataset.id=n.id;
+      b.innerHTML=n.n+(n.s?'<small>'+n.s+'</small>':'');
+      b.setAttribute('aria-label',n.n+'. '+n.d);
+      b.addEventListener('click',function(ev){
+        ev.stopPropagation();
+        if(pinned===n.id){clearSel()}else{pinned=n.id;select(n.id)}
+      });
+      b.addEventListener('mouseenter',function(){if(!pinned)select(n.id)});
+      b.addEventListener('mouseleave',function(){if(!pinned)clearSel()});
+      b.addEventListener('focus',function(){if(!pinned)select(n.id)});
+      chips.appendChild(b);
+      chipEls[n.id]=b;
+    });
+    row.appendChild(name);row.appendChild(chips);
+    layersEl.appendChild(row);
+  });
+
+  area.addEventListener('click',function(){clearSel()});
+  document.addEventListener('keydown',function(e){
+    if(e.key==='Escape'){clearSel()}
+  });
+
+  function edgesOf(id){
+    return EDGES.filter(function(e){return e[0]===id||e[1]===id});
+  }
+
+  function chipAnchor(el,toward){
+    var a=area.getBoundingClientRect();
+    var r=el.getBoundingClientRect();
+    var x=r.left-a.left+r.width/2;
+    var y=(toward==='down')?(r.bottom-a.top):(r.top-a.top);
+    return {x:x,y:y,cx:x,cy:r.top-a.top+r.height/2};
+  }
+
+  function drawEdges(id){
+    while(svg.lastChild&&svg.lastChild.tagName!=='defs'){svg.removeChild(svg.lastChild)}
+    if(!id)return;
+    var a=area.getBoundingClientRect();
+    svg.setAttribute('viewBox','0 0 '+a.width+' '+a.height);
+    edgesOf(id).forEach(function(e){
+      var out=(e[0]===id);
+      var sEl=chipEls[e[0]], tEl=chipEls[e[1]];
+      if(!sEl||!tEl)return;
+      var sr=sEl.getBoundingClientRect(), tr=tEl.getBoundingClientRect();
+      var downward=(tr.top>=sr.top);
+      var p1=chipAnchor(sEl,downward?'down':'up');
+      var p2=chipAnchor(tEl,downward?'up':'down');
+      var dy=Math.max(24,Math.abs(p2.y-p1.y)/2.6);
+      var path=document.createElementNS('http://www.w3.org/2000/svg','path');
+      var d='M'+p1.x.toFixed(1)+','+p1.y.toFixed(1)
+        +' C'+p1.x.toFixed(1)+','+(p1.y+(downward?dy:-dy)).toFixed(1)
+        +' '+p2.x.toFixed(1)+','+(p2.y-(downward?dy:-dy)).toFixed(1)
+        +' '+p2.x.toFixed(1)+','+p2.y.toFixed(1);
+      path.setAttribute('d',d);
+      path.setAttribute('fill','none');
+      path.setAttribute('stroke',out?'#EFA028':'#4FC6B5');
+      path.setAttribute('stroke-width','1.6');
+      path.setAttribute('opacity','0.9');
+      if(e[3]==='f')path.setAttribute('stroke-dasharray','5 4');
+      path.setAttribute('marker-end',out?'url(#ah-out)':'url(#ah-in)');
+      svg.appendChild(path);
+    });
+  }
+
+  function select(id){
+    area.classList.add('map-has-sel');
+    var rel={};
+    edgesOf(id).forEach(function(e){rel[e[0]]=1;rel[e[1]]=1});
+    Object.keys(chipEls).forEach(function(k){
+      chipEls[k].classList.toggle('sel',k===id);
+      chipEls[k].classList.toggle('rel',k!==id&&!!rel[k]);
+    });
+    drawEdges(id);
+    renderPanel(id);
+  }
+
+  function clearSel(){
+    pinned=null;
+    area.classList.remove('map-has-sel');
+    Object.keys(chipEls).forEach(function(k){
+      chipEls[k].classList.remove('sel');chipEls[k].classList.remove('rel');
+    });
+    drawEdges(null);
+    renderPanel(null);
+  }
+
+  function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;')}
+
+  function renderPanel(id){
+    if(!id){
+      panel.innerHTML=
+        '<div class="ptag">HSM-II Company OS</div>'
+        +'<h3 style="color:#E8EDF2">Architecture inspector</h3>'
+        +'<div class="stats">'
+        +'<div class="stat"><b>'+NODES.length+'</b><span>components</span></div>'
+        +'<div class="stat"><b>'+LAYERS.length+'</b><span>layers</span></div>'
+        +'<div class="stat"><b>'+EDGES.length+'</b><span>edges</span></div>'
+        +'</div>'
+        +'<p class="pdesc">Hover a component to preview its wiring. Click to pin it and inspect every connection  -  amber edges flow out of it, teal edges flow into it. Dashed edges are feedback or gated opt-in lanes.</p>'
+        +'<p class="pdesc" style="color:#66757F">Try <b style="color:#93A1B0">NativeWorker</b> (the ReAct loop), <b style="color:#93A1B0">Postgres</b> (the future RDS ledger), or <b style="color:#93A1B0">Promotion Gates</b>.</p>';
+      return;
+    }
+    var n=byId[id];
+    var conns=edgesOf(id);
+    var outs=conns.filter(function(e){return e[0]===id});
+    var ins=conns.filter(function(e){return e[1]===id});
+    var h='<div class="ptag">'+esc(LAYERS.filter(function(L){return L.id===n.l})[0].name)+'</div>'
+      +'<h3>'+esc(n.n)+'</h3>'
+      +(n.s?'<div class="psub">'+esc(n.s)+'</div>':'')
+      +'<p class="pdesc">'+esc(n.d)+'</p>'
+      +'<div class="conns">';
+    outs.forEach(function(e){
+      h+='<button class="conn" data-go="'+e[1]+'"><span class="dir">\u2192</span><span>'+esc(byId[e[1]].n)+' <em>\u00b7 '+esc(e[2])+'</em></span></button>';
+    });
+    ins.forEach(function(e){
+      h+='<button class="conn in" data-go="'+e[0]+'"><span class="dir">\u2190</span><span>'+esc(byId[e[0]].n)+' <em>\u00b7 '+esc(e[2])+'</em></span></button>';
+    });
+    h+='</div><button class="clearbtn" id="pclear">Clear selection (Esc)</button>';
+    panel.innerHTML=h;
+    [].slice.call(panel.querySelectorAll('.conn')).forEach(function(b){
+      b.addEventListener('click',function(ev){
+        ev.stopPropagation();
+        pinned=b.dataset.go;select(b.dataset.go);
+        chipEls[b.dataset.go].scrollIntoView({block:'nearest',behavior:reduced?'auto':'smooth'});
+      });
+    });
+    var pc=document.getElementById('pclear');
+    if(pc)pc.addEventListener('click',function(ev){ev.stopPropagation();clearSel()});
+  }
+
+  renderPanel(null);
+
+  var rto=null;
+  window.addEventListener('resize',function(){
+    clearTimeout(rto);
+    rto=setTimeout(function(){
+      var sel=pinned;
+      if(sel)drawEdges(sel);
+    },120);
+  });
+})();
+</script>
+
+</body></html>

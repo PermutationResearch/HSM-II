@@ -136,6 +136,9 @@ pub struct AdmissionProvenance {
     pub writer_id: Option<String>,
     pub writer_policy_version: Option<String>,
     pub source_authority: Option<SourceAuthority>,
+    /// The agent run whose write produced this candidate, when there is one.
+    /// Copied onto the receipt so memory admission joins the run's "why" view.
+    pub run_id: Option<String>,
 }
 
 impl AdmissionProvenance {
@@ -152,7 +155,14 @@ impl AdmissionProvenance {
             writer_id: Some(writer_id.into()),
             writer_policy_version: Some(writer_policy_version.into()),
             source_authority: Some(source_authority),
+            run_id: None,
         }
+    }
+
+    #[must_use]
+    pub fn run(mut self, run_id: Option<impl Into<String>>) -> Self {
+        self.run_id = run_id.map(Into::into);
+        self
     }
 }
 
@@ -288,6 +298,9 @@ pub struct AdmissionReceipt {
     pub evaluated_candidate_ids: Vec<MemoryId>,
     pub ignored_foreign_candidates: usize,
     pub consolidation_lineage: Option<ConsolidationLineage>,
+    /// The run that asked, from the request provenance. `None` for operator
+    /// and import writes.
+    pub run_id: Option<String>,
 }
 
 /// Evaluate a candidate against a bounded set of duplicate/conflict candidates.
@@ -467,6 +480,7 @@ fn base_receipt(policy: &AdmissionPolicy, request: &AdmissionRequest) -> Admissi
         evaluated_candidate_ids: Vec::new(),
         ignored_foreign_candidates: 0,
         consolidation_lineage: None,
+        run_id: request.provenance.run_id.clone(),
     }
 }
 

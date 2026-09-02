@@ -20,7 +20,9 @@ enum RunOrigin {
         turn_context: VerifiedTurnContext,
         execution_intent: Option<NormalizedExecutionIntent>,
     },
-    Scheduler,
+    Scheduler {
+        execution_intent: Option<NormalizedExecutionIntent>,
+    },
     Native,
     Branch {
         dispatch: BranchExecutionDispatch,
@@ -78,12 +80,24 @@ impl RunAuthority {
     }
 
     pub(crate) fn scheduler(company_id: Uuid, task_id: Uuid, body: ExecuteTaskWorkerBody) -> Self {
+        Self::scheduler_with_intent(company_id, task_id, body, None)
+    }
+
+    /// Scheduler dispatch carrying a server-attested execution intent
+    /// (`EntryOrigin::Scheduler`), so the run it starts records who scheduled
+    /// it and under which lineage.
+    pub(crate) fn scheduler_with_intent(
+        company_id: Uuid,
+        task_id: Uuid,
+        body: ExecuteTaskWorkerBody,
+        execution_intent: Option<NormalizedExecutionIntent>,
+    ) -> Self {
         Self {
             company_id,
             task_id,
             body,
             runtime_surface: RuntimeSurface::Console,
-            origin: RunOrigin::Scheduler,
+            origin: RunOrigin::Scheduler { execution_intent },
         }
     }
 
@@ -148,6 +162,9 @@ impl RunAuthority {
             RunOrigin::Console {
                 execution_intent: Some(intent),
                 ..
+            }
+            | RunOrigin::Scheduler {
+                execution_intent: Some(intent),
             } => Some(intent.refusal_projection()),
             _ => None,
         }
@@ -160,7 +177,7 @@ impl RunAuthority {
         match &self.origin {
             RunOrigin::Branch { dispatch, .. } => Some(dispatch.actor.clone()),
             RunOrigin::Subagent { dispatch, .. } => Some(dispatch.actor.clone()),
-            RunOrigin::Console { .. } | RunOrigin::Scheduler | RunOrigin::Native => self
+            RunOrigin::Console { .. } | RunOrigin::Scheduler { .. } | RunOrigin::Native => self
                 .body
                 .actor
                 .as_deref()
@@ -176,7 +193,8 @@ impl RunAuthority {
                 turn_context,
                 execution_intent,
             } => (None, None, Some(turn_context), execution_intent),
-            RunOrigin::Scheduler | RunOrigin::Native => (None, None, None, None),
+            RunOrigin::Scheduler { execution_intent } => (None, None, None, execution_intent),
+            RunOrigin::Native => (None, None, None, None),
             RunOrigin::Branch {
                 dispatch,
                 turn_context,

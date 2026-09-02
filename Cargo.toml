@@ -115,6 +115,7 @@ rust-s3 = { version = "0.37.2", default-features = false, features = ["tokio-rus
 
 # Utilities
 anyhow = "1.0"
+thiserror = "1.0"
 libc = "0.2"
 hsm-session-mux = { path = "crates/hsm-session-mux" }
 dotenvy = "0.15"

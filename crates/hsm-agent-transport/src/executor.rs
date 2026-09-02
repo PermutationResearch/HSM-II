@@ -36,8 +36,7 @@ use tower::{retry::Retry, Service, ServiceExt};
 use crate::{
     attempt::{
         BoundaryOutcome, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
-        TraceContext,
-        TransportError,
+        TraceContext, TransportError,
     },
     retry::{ProviderRetryPolicy, RecoveryCapability},
     spill::{spill_tool_result, SpillStore},
@@ -270,6 +269,45 @@ where
         };
         executor.rebuild_deferred_catalog();
         executor
+    }
+
+    /// The cooperative pause boundary. Called before every model call and
+    /// every tool call: if a pause is requested the executor parks here with
+    /// its pending state on the stack, emits `turn.paused`, and continues
+    /// (emitting `turn.resumed`) when the pause is lifted. Cancellation while
+    /// parked returns `Cancelled`, exactly as at any other boundary.
+    ///
+    /// Takes the executor's identity by value so no `&self` borrow lives
+    /// across the park: `S` is not required to be `Sync`.
+    fn park_if_paused<'a>(
+        &self,
+        events: &'a EventSink,
+        cancellation: &'a TurnCancellation,
+        boundary: &'static str,
+    ) -> impl std::future::Future<Output = Result<(), AgentError>> + Send + 'a {
+        let turn = self.turn;
+        let trace = self.trace.to_json();
+        async move {
+            if !cancellation.is_paused() {
+                return Ok(());
+            }
+            drop(events.emit_lazy(AgentEventKind::TurnPaused, || {
+                serde_json::json!({
+                    "turn": turn,
+                    "boundary": boundary,
+                    "trace": trace.clone(),
+                })
+            }));
+            cancellation.wait_while_paused().await?;
+            drop(events.emit_lazy(AgentEventKind::TurnResumed, || {
+                serde_json::json!({
+                    "turn": turn,
+                    "boundary": boundary,
+                    "trace": trace,
+                })
+            }));
+            Ok(())
+        }
     }
 
     /// Selects the payload detail copied into lifecycle events.
@@ -667,6 +705,8 @@ where
             if cancellation.is_cancelled() {
                 return Err(AgentError::Cancelled);
             }
+            self.park_if_paused(events, &cancellation, "model_call")
+                .await?;
             self.turn += 1;
             if self.context.active_context_tokens() >= self.context.config().context_window_tokens {
                 self.drive_deferred(events, "pre_call", true);
@@ -814,6 +854,8 @@ where
                 if cancellation.is_cancelled() {
                     return Err(AgentError::Cancelled);
                 }
+                self.park_if_paused(events, &cancellation, "tool_call")
+                    .await?;
                 drop(events.emit_lazy(AgentEventKind::ToolCall, || {
                     let mut tool_call = serde_json::json!({
                         "call_id": call.id,

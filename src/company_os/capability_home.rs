@@ -204,6 +204,10 @@ async fn get_capability_home(
             }))
         })
         .collect::<Vec<_>>();
+    // Live coverage and freshness: what Company OS knows, which connector or
+    // source last synchronized, and what cannot be performed right now. An
+    // additive sibling key; consumers destructure the existing keys by name.
+    let coverage = super::company_navigator::coverage_map(pool, company_id).await?;
 
     Ok(Json(json!({
         "schema": CAPABILITY_HOME_SCHEMA_V1,
@@ -223,6 +227,7 @@ async fn get_capability_home(
             "sources": &contract.sources,
         },
         "capabilities": capabilities,
+        "coverage": coverage,
     })))
 }
 

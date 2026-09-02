@@ -1,5 +1,76 @@
 # Task Plan Board
 
+## PREFLIGHT — compiler-warning and local-console startup cleanup (2026-09-02)
+
+Goal: reduce the reported `hyper-stigmergy` dead-code warnings without hiding unfinished behavior, and diagnose the `hsm_console` startup refusal without mutating a shared database unexpectedly.
+Risk 1: warnings belong to concurrent shared-tree features -> attribute each symbol first and make only narrow, behavior-preserving edits.
+Risk 2: suppressing warnings hides an unconnected authority path -> wire real consumers where the contract already exists; use scoped allowances only for deliberate staged contracts.
+Risk 3: accepting unpublished migrations mutates shared database state -> use a no-migration diagnostic path first and require explicit confirmation before private migration authorization.
+Abort if: a warning fix requires deleting or reverting another session's feature, or startup requires applying unpublished migrations without a confirmed private database.
+
+- [ ] Attribute every warning to a current call site or staged contract.
+- [ ] Apply minimal warning fixes and verify the Rust build/test signal.
+- [ ] Diagnose/start the console without unauthorized database migration.
+
+## PREFLIGHT — zvec-grep workspace-search spike (2026-09-02)
+
+Goal: produce an evidence-backed zvec-grep spike for this repository and, only if justified, add a minimal reversible integration seam.
+Risk 1: package installation or native model runtime fails -> capture the failure and fall back to static contract analysis.
+Risk 2: indexing the shared checkout creates noise or accidental state -> use an isolated temporary copy and never write `.zvec-grep` into the repo.
+Risk 3: search quality is not comparable to the existing backend -> evaluate mixed code/docs/config queries and preserve the current backend as the default.
+Abort if: installation requires an unexpected privileged/destructive action, or the tool cannot run without exposing workspace data remotely.
+
+- [x] Install and run zvec-grep in an isolated temporary workspace.
+- [x] Compare representative search routes and output contracts with workspace_colgrep.
+- [x] Add a reversible adapter only if the spike clears the quality/privacy/runtime bar.
+
+Outcome: zvec-grep v0.2.0 indexed an isolated 1,682-file mixed corpus (35,239 entities,
+0 failures) with local/potion-code-16m-v2 in 35s. Semantic probes found relevant refusal,
+shared-memory, and evidence-persistence passages; exact managed-rg probes returned the
+expected exhaustive path/line hits. The loopback server started and served a server-mode
+query successfully, then stopped cleanly. The current HSM bridge cannot be switched by
+binary-path replacement: zvec-grep uses `zg index` / `zg query` and has no `--json` CLI
+output, while `colgrep_bridge` expects ColGREP JSON. `colgrep` is not installed in this
+shell, so no quality comparison against ColGREP was claimed. The adapter now dispatches the
+existing workspace_colgrep route/tool through an explicit zvec-grep command adapter with
+ColGREP fallback, bounded subprocess I/O, per-home init serialization, and Markdown hit
+normalization. The post-edit focused Rust suite passed 8/8 after correcting scoped bare-file
+globs (`path=src, include=*.rs` → `src/**/*.rs`) and rejecting traversal-bearing include
+patterns. `rustfmt --check` and `git diff --check` passed; shared-tree doctor reported 0 fatal
+issues and 3 unrelated untracked-migration warnings. The harness constitution still reports
+unrelated frozen instruction drift in `AGENTS.md` and `skills/company-os-closed-loops/SKILL.md`.
+Real post-edit zvec execution remains unverified because `zg` is not installed in this shell;
+the npm registry confirms the documented `@zvec/zvec-grep@0.2.1` release exists.
+
+## PREFLIGHT — governed shared capability packages (2026-09-02)
+
+Goal: make one promoted Company Skill plus an optional promoted workflow publishable, installable, and reproducibly executable by every active company agent through the Console marketplace and native worker admission.
+Risk 1: the shared tree has concurrent edits in Rust, migrations, and Console files -> if this happens: preserve unrelated changes, inspect scoped diffs, and avoid staging or reverting other work.
+Risk 2: package resolution can race lifecycle or rollout changes -> if this happens: resolve before dispatch, re-check inside the tenant admission transaction, and fail closed with a reason-coded refusal receipt.
+Risk 3: the existing Console API/build has unrelated failures -> if this happens: run focused package checks first and report each failing command without broadening scope.
+Abort if: implementation would create a second plugin runtime, bypass mutation admission/governance receipts, or require destructive database/worktree operations.
+
+- [x] Fix shared-package compile blocker and verify Rust module.
+- [x] Freeze/validate active package identity in native worker envelopes and admission.
+- [x] Add Marketplace publish/install/disable UI and active package state.
+- [x] Run focused Rust, Console build/tests, red-squiggles, and shared-tree verification.
+
+## PREFLIGHT — Company Navigator program, slices 2-7 (2026-09-02)
+
+Goal: finish the seven-item agent program on top of the committed catalogue (6068ec45): cross-domain entity context, universal action lifecycle (explain→plan→preview→approve→execute→verify) with one envelope, coverage/freshness map on Capability Home, capability gaps as deduplicated Radar work, existing signals (connectors, CRM sources, mail queue, navigator actions, gaps) as Outcome Radar proposals, and the property-operations pack lowering through that lifecycle.
+Risk 1: the shared tree has another live lane (ccir_registry, http_api.rs, http_ops.rs, mod.rs) -> if this happens: touch only company_navigator/*, outcome_radar.rs, capability_home.rs; no migration, no new table.
+Risk 2: property/deal/visit/document/case have no canonical store -> if this happens: bind them by reference, report the store gap truthfully in coverage, never invent a parallel database.
+Risk 3: the committed catalogue does not compile (two-arg db_err used as a one-arg closure) -> if this happens: fix inside the module rewrite and prove with the lib test.
+Abort if: any step would bypass mutation admission, SCOPE_TASKS authority, create_task_tx, or governance receipts.
+
+- [ ] Catalogue fix + lifecycle metadata + navigator read capabilities.
+- [ ] Entity context resolver over canonical tables.
+- [ ] Action lifecycle as governance receipts keyed by action digest; execute lowers via create_task_tx.
+- [ ] Coverage/freshness map; embedded in capability-home.
+- [ ] Capability gaps recorded, deduplicated by fingerprint, surfaced in Radar.
+- [ ] Radar sources: connector, source, mail, navigator, gap; accept executes the governed path.
+- [ ] Compile + focused tests; report exactly what ran.
+
 ## PREFLIGHT — make AWS architecture map legible (2026-09-01)
 
 Goal: make slide 7 communicate one canonical request flow with explicit ownership, control/data planes, feedback loops, source-of-truth direction, vendor boundaries, guarantees, and lifecycle states.
@@ -21611,3 +21682,190 @@ Abort if: a source requires credential capture, bypassing access controls, paid 
 - [ ] Add fixtures and behavior-focused tests for every new automatic source family and restricted-source fallback.
 - [ ] Update funding radar documentation and skill guidance with coverage and manual-access boundaries.
 - [ ] Run focused/full verification, scan the new live sources, and publish only the scoped funding changes.
+
+## PREFLIGHT — Stencil harness playbook comparison (2026-09-02)
+
+Goal: produce an evidence-backed capability matrix comparing Stencil's harness playbook with Company OS, separating live, partial, documented-only, and missing capabilities.
+Risk 1: marketing language obscures concrete requirements -> reduce each article section to testable capabilities and preserve direct citations.
+Risk 2: repository docs overstate runtime wiring -> require code, tests, scripts, or canonical live-path documentation as evidence.
+Risk 3: shared-tree work overlaps the research note -> make only a scoped note edit, inspect its diff, and do not alter product code.
+Abort if: the article cannot be retrieved faithfully enough to identify its claims.
+
+- [x] Extract Stencil's harness model and concrete practices with source citations.
+- [x] Map each practice to current Company OS implementation evidence.
+- [x] Identify capability advantages, gaps, and the highest-leverage next steps.
+- [x] Save the evidence-backed comparison note and inspect the scoped diff.
+
+Outcome: completed the comparison in `docs/company-os/STENCIL_HARNESS_PLAYBOOK_COMPARISON.md`.
+The review found Company OS stronger on tenant-scoped operational truth, governance,
+receipts, evidence, evaluation, promotion, and workspace isolation; Stencil's playbook
+is stronger on the single-session kernel abstractions (one materialized session state,
+generic Directors, unified cancellable jobs, provider compatibility registry, and typed
+transcript/rendering protocol). `shared-tree-doctor --attribute` passed with 0 fatal
+issues and 2 warnings; `node scripts/runtime-inventory-contract.mjs` failed because
+`hsm_inbox_ingest.rs` and `hsm_workspace_clone_bench.rs` are missing from the catalog.
+
+## PREFLIGHT — Stencil-inspired session-kernel contracts (2026-09-02)
+
+Goal: implement a provider-neutral, replayable session-kernel seam covering one session aggregate, bounded jobs and cancellation/kill, replayable Directors, provider capability resolution, structured tool lifecycles, and typed transcript projections without creating a second Company OS authority.
+Risk 1: existing runtime/dialogue/tool contracts overlap this work -> reuse their public seams and add adapters/projections instead of changing existing ledger semantics.
+Risk 2: a broad contract change breaks unrelated shared-tree work -> isolate implementation to the runtime crate plus one explicit Company OS re-export, and run focused package tests before wider checks.
+Risk 3: cancellation or transcript replay silently permits impossible terminal states -> make transitions explicit, fail closed, and test refusal/duplicate/ordering paths through public interfaces.
+Abort if: the implementation requires a schema migration, provider credential access, or destructive changes outside the runtime/session seam.
+
+- [x] Add the replayable session aggregate and journal-derived snapshot/branch API.
+- [x] Add one bounded job lifecycle with cooperative cancel and hard-kill semantics.
+- [x] Add generic replayable Director/continuation stack and central provider capability registry.
+- [x] Add universal structured tool lifecycle plus typed projections/transcript invariants.
+- [x] Run focused tests, formatting, shared-tree health, and drift checks; record exact outcomes.
+
+Outcome: the focused runtime kernel suite passes 32 tests, the full
+`hsm-agent-runtime` library suite passes 42 tests, and the eight-test executor
+conformance suite passes. `cargo fmt -p hsm-agent-core -p hsm-agent-runtime -- --check`,
+the scoped `git diff --check`, and the root `cargo check --lib` (including the
+Company OS adapter) pass; the check emits unrelated existing dead-code
+warnings. `cargo clippy -p hsm-agent-runtime --all-targets -- -D warnings`
+remains red on the pre-existing `clippy::excessive_nesting` in
+`crates/hsm-agent-core/src/agent.rs`, outside this kernel slice. The required
+`agent-red-squigglies` guard reports one existing public-front-door warning
+from another session's onboarding edit. `shared-tree-doctor --attribute`
+reports 0 fatal issues and 3 untracked-migration warnings. The root
+`cargo test --lib company_os::session_kernel` attempt was killed by the
+environment during linking/execution; the adapter itself is covered by the
+successful root library check and its focused source test remains unexecuted
+in the root binary.
+
+## PREFLIGHT — Claude conversation continuation audit (2026-09-02)
+
+Goal: verify the three named Claude conversations, identify their concrete outputs and unfinished work, and reconcile that handoff with the current repository state so work can continue safely.
+Risk 1: similarly named conversations are misidentified -> match exact titles and preserve conversation provenance in the audit.
+Risk 2: conversation claims are stale or unsupported -> verify claimed files, diffs, tests, and task state in the current checkout before accepting them.
+Risk 3: the shared working tree contains unrelated changes -> inspect attribution and avoid modifying implementation files during the audit.
+Abort if: the conversations are inaccessible or their identity cannot be resolved unambiguously.
+
+Continuation checkpoint: the conversations and their current-tree claims are resolved. The next bounded action is to audit the `ready` task-state failure reported by the evidence run; no unrelated files will be changed until that state vocabulary is reconciled.
+
+- [ ] Read the three exact-title conversations and extract outcomes, evidence, and open work.
+- [ ] Reconcile their claims with current git/task/repository state.
+- [ ] Produce a continuation brief and begin the next safe in-scope step if the handoff is unambiguous.
+
+## PREFLIGHT — Shared agent plugin/workflow distribution inspired by grok-build (2026-09-02)
+
+Goal: deliver a focused vertical slice that lets Company Console / Company OS Desktop users select or publish one governed plugin/workflow definition and have participating agents resolve the same version through the canonical runtime.
+Risk 1: grok-build's mechanism may be framework-specific -> extract its portable contract and map it onto existing Company OS skill/plugin ownership instead of copying implementation details.
+Risk 2: shared-tree work already overlaps capability and skill-version seams -> attribute changes, reuse compatible work, and keep edits surgical rather than reverting or duplicating it.
+Risk 3: a UI-only feature would imply distribution without runtime effect -> require a tested API/runtime resolution seam plus an operator-visible Console path.
+Abort if: canonical authority for plugin admission, tenant scoping, or version resolution remains ambiguous enough that implementation would create a second plugin system.
+
+- [x] Inspect grok-build's sharing/workflow model and identify the portable contract.
+- [x] Map existing Company OS skill, plugin, agent, governance, and Console seams.
+- [x] Choose the deepest compatible interface with a Sol architecture review.
+- [x] Implement one end-to-end publish/select/resolve workflow without overwriting shared work.
+- [x] Run focused tests, Console build/test, drift guard, and shared-tree doctor; report exact evidence.
+
+Outcome: added immutable tenant-scoped Shared Capability Packages composed from one
+promoted/trusted/enabled Company Skill plus an optional promoted Workflow Definition
+version. Company Console Marketplace can publish, list, install, and disable a package;
+the same Next UI is used by the internal desktop shell. Fresh, resumed, subagent, and
+forked worker paths freeze and revalidate the exact package snapshot, workflow refs,
+member hashes, lifecycle, trust, and tenant identity. Branch inheritance was completed
+on 2026-09-02. An isolated `cargo check --bin hsm_console` passed and
+`cargo test --lib shared_packages` passed 3/3; `tsc --noEmit`, the Marketplace page
+oxlint check, Rust formatting, `git diff --check`, and `shared-tree-doctor --attribute`
+also passed (doctor reports three existing untracked-migration warnings). The latest
+`agent-red-squigglies` run reports one unrelated front-door warning because another
+session changed `FirstRunOnboarding.tsx` and the required browser-smoke evidence is
+stale; the feature files add no warning. The Console production build compiled and
+passed TypeScript but failed during the pre-existing `/workspace/hire`
+`useSearchParams()` Suspense prerender gate. Full Console lint retains pre-existing
+anti-slop errors; the Marketplace page itself is clean.
+
+## PREFLIGHT — verify adaptive Company OS value claim (2026-09-02)
+
+Goal: determine from repository evidence whether Company OS currently adapts its usefulness/workflow to the user's chosen objective during use, and separate implemented behavior from aspiration or positioning.
+Risk 1: product docs overstate runtime behavior -> if this happens: trace claims to executable user-facing paths and label unsupported claims explicitly.
+Risk 2: the phrase “what people want to do” spans multiple surfaces -> if this happens: inspect the canonical AgentChat/task/capability path and state the exact scope verified.
+Risk 3: shared-tree changes contaminate evidence -> if this happens: use read-only inspection, attribute uncommitted work, and avoid implementation edits.
+Abort if: the claim cannot be mapped to a concrete observable behavior without inventing a definition of “this.”
+
+- [ ] Locate the canonical product narrative and capability/intent model.
+- [ ] Trace user intent through discovery, planning, execution, and feedback paths.
+- [ ] Report the claim as true, partial, or unsupported with file-specific evidence and limits.
+
+## PREFLIGHT — Grok-facing Company OS plugin design (2026-09-02)
+
+Goal: produce a repo-specific implementation path for a Grok-facing Company OS plugin, including the boundary, tools, auth, and verification needed for an MVP.
+Risk 1: “Grok bot” may mean an xAI/API integration or an X custom bot -> distinguish the transport and state the assumption.
+Risk 2: exposing Company OS actions could bypass policy or the ledger -> keep Grok behind the existing authenticated API/tool boundary and require refusal receipts.
+Risk 3: current repo endpoints may differ from memory -> inspect canonical Company OS and AgentChat docs before naming interfaces.
+Abort if: the repository has no stable external boundary to anchor the design; then provide an adapter contract instead of inventing endpoints.
+
+- [x] Inspect the canonical external-boundary, AgentChat, auth, skill/plugin, and refusal-receipt contracts.
+- [x] Produce the MVP architecture, build sequence, security constraints, and verification checklist.
+
+Outcome: the recommended MVP is a remote HTTPS MCP adapter for Grok, backed by
+the existing Company OS MCP handlers/API. The current package is stdio-only;
+Grok's documented Remote MCP path requires streaming HTTP or SSE. Company OS
+AgentChat and the OpenAI-compatible LLM endpoint remain separate options.
+
+## PREFLIGHT — Implement Grok Company OS bridge (2026-09-02)
+
+Goal: add a deployable remote MCP transport for Company OS, with tenant-bound authentication, explicit tool scoping, safe lifecycle handling, and tests that prove read-only access plus refusal of unsafe configuration.
+Risk 1: the MCP SDK transport API differs from assumptions -> inspect installed types/source and implement against the pinned dependency.
+Risk 2: HTTP exposure could bypass Company OS principal/governance checks -> forward only server-held credentials, bind one external token to one company, and reject unbound/cross-company requests.
+Risk 3: shared-tree edits or existing service tests are contaminated -> run the shared-tree doctor, inspect scoped diffs, and report unrelated failures without reverting them.
+Abort if: the pinned MCP SDK cannot support streaming HTTP/SSE without a broad dependency or protocol rewrite; then stop at a tested transport adapter boundary and report the exact blocker.
+
+- [x] Inspect the shared tree, MCP SDK transport API, and existing service tests.
+- [x] Implement the authenticated HTTP/SSE MCP bridge and focused tests.
+- [x] Run focused verification, inspect the scoped diff, and report exact outcomes.
+
+Outcome: added a reusable Company OS MCP server factory plus a separate
+stateful Streamable HTTP entrypoint at `services/company-os-mcp-server/src/http-mcp-server.ts`.
+The bridge requires a dedicated Grok bearer token and a server-held principal
+bound to one company, defaults to ten read-only tools, rejects cross-company
+arguments, enforces body/rate/Host/Origin controls, preserves the existing
+stdio path, and records authenticated transport refusals as fire-and-forget
+`tool_admission_refused` governance events. Remote mutations require explicit
+allowlist opt-in and the remote boundary always forces strict confirmation.
+Package metadata, `.env.example`, and Company OS MCP docs now include the
+`start:http`/`company-os-mcp-http` entrypoint and xAI configuration shape.
+
+Verification: `npm test` in `services/company-os-mcp-server` passed 116/116
+with loopback permission; `npm run typecheck`, `git diff --check`, and
+`npm pack --dry-run --cache /private/tmp/company-os-mcp-npm-cache --json` passed
+(the package contains `dist/http-mcp-server.js` and `dist/remote-mcp-config.js`).
+An initial sandbox-only HTTP test run reported `listen EPERM: operation not
+permitted 127.0.0.1`; the permitted rerun passed. `shared-tree-doctor --attribute`
+reported 0 fatal issues and 3 pre-existing untracked-migration warnings.
+`agent-red-squigglies` reported one pre-existing front-door warning requiring
+browser smoke because another session changed onboarding; no bridge warning was
+reported. The first pack dry-run also hit the pre-existing root-owned npm cache;
+the isolated cache rerun passed.
+
+## OUTCOME — first-use Company OS wedge finder (2026-09-02)
+
+- [x] Add a deterministic recommendation model that maps company type, costly recurring workflow, and desired outcome to one bounded Company OS wedge.
+- [x] Add before/after framing, relevant capabilities, a one-week proof metric, and a generated request to the existing AgentChat path.
+- [x] Keep recommendation input local and require an explicit operator action before task creation or execution.
+- [x] Add focused model and UI contract tests.
+
+Verification: `npm run test:company-wedge` passed 7/7; targeted oxlint passed; Console
+build compiled and passed TypeScript but failed at the existing `/workspace/hire`
+`useSearchParams()` Suspense prerender error. The public-front-door harness could
+not become healthy because the shared Cargo artifact lock remained held after the
+initial sandbox signing-key permission failure. Red-squiggles reported that smoke
+requirement; shared-tree doctor reported 0 fatal issues and 3 unrelated migration
+warnings.
+
+## OUTCOME — Eve simplicity architecture comparison (2026-09-02)
+
+Preflight: goal=compare Eve's getting-started architecture with this repository's actual canonical layers and entry points; risks=linked docs may be inaccessible (use direct fetch plus local docs), parallel/legacy paths may blur the canonical shape (separate canonical from experimental paths), simplicity may mean developer ergonomics or runtime internals (assess both); abort if=canonical architecture cannot be identified from repository docs and entry points.
+
+## PREFLIGHT — shared integration commit (2026-09-02)
+
+Goal: stage and commit the current shared integration snapshot while preserving all intended repository deliverables and excluding embedded worktree metadata.
+Risk 1: another session changes files during staging -> freeze active agents, inspect the staged path list, and abort before commit if the snapshot changes unexpectedly.
+Risk 2: secrets or private runtime artifacts enter the commit -> scan staged paths and exclude credentials, caches, and `.codex-worktrees/`.
+Risk 3: the mixed snapshot contains an unbuildable cross-session seam -> run `git diff --check` and rely on the recorded compile/test evidence; report any unverified or failing checks explicitly.
+Abort if: Git reports a lock/conflict or the staged diff includes an unreviewed private/generated artifact.

@@ -746,7 +746,7 @@ mod tests {
 
     async fn task(pool: &PgPool, company_id: Uuid) -> Uuid {
         sqlx::query_scalar(
-            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Economics chat','ready',1) RETURNING id",
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Economics chat','open',1) RETURNING id",
         )
         .bind(company_id)
         .fetch_one(pool)

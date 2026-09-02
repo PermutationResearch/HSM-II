@@ -135,12 +135,6 @@ append-only `company_context_manifests` table (trigger-enforced, lane grants).
   to `http_worker.rs` using unimported `Transaction`/`Postgres`, which broke
   the build mid-run; the two types were fully qualified so the tree compiles.
 
-## Not done here (Tier 2/3 from the audit)
+## Tier 2/3
 
-- Promote `NormalizedExecutionIntent` to the shared envelope and route the
-  Slack gateway through it; add causation/correlation to `governance_events`.
-- Decide whether telemetry and the quality ratchet are projections; if so,
-  make them rebuildable from events.
-- Skill versioning with promotion history; a pause verb on the session
-  executor; identifiers as typed parameters in the provider and tool crates.
-- Migrate the 51 remaining raw task-state writers.
+Continued in `EXECUTION_FABRIC_TIER2_2026-09-02.md` (rows 1, 2, 5, 6, 7, 9, 10).

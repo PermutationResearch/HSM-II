@@ -201,6 +201,26 @@ impl std::fmt::Display for TransitionError {
 
 impl std::error::Error for TransitionError {}
 
+impl TransitionError {
+    /// For callers whose contract is `sqlx::Error`: a refusal becomes a
+    /// protocol error naming the refused transition, so it surfaces instead
+    /// of being swallowed as "0 rows affected".
+    pub fn into_sqlx(self) -> sqlx::Error {
+        match self {
+            Self::Database(error) => error,
+            Self::Refused(refusal) => {
+                sqlx::Error::Protocol(format!("task transition refused: {refusal}"))
+            }
+        }
+    }
+}
+
+impl From<TransitionError> for sqlx::Error {
+    fn from(error: TransitionError) -> Self {
+        error.into_sqlx()
+    }
+}
+
 /// The applied transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppliedTransition {

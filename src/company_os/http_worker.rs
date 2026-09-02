@@ -31,6 +31,7 @@ const EXECUTION_INTENT_TERMINAL_REPLAY_PROTOCOL: &str =
     "normalized execution intent already belongs to a terminal run";
 const EXECUTION_INTENT_REPLAY_EVIDENCE_INVALID_PROTOCOL: &str =
     "normalized execution intent replay evidence is invalid";
+const SHARED_PACKAGE_ADMISSION_REFUSAL_PREFIX: &str = "shared_package_admission_refused:";
 
 const NATIVE_WORKER_TASK_LOCK_SQL: &str = r#"SELECT state, requires_human, capability_refs
        FROM tasks
@@ -53,6 +54,167 @@ fn native_worker_admission_row_not_found(
         "native worker admission refused before execution_start"
     );
     sqlx::Error::RowNotFound
+}
+
+fn shared_package_resolution_http_error(
+    error: super::shared_packages::SharedPackageResolutionError,
+) -> (StatusCode, Json<Value>) {
+    let code = error.code();
+    let database_failure = code == "shared_package_lookup_failed";
+    (
+        if database_failure {
+            StatusCode::INTERNAL_SERVER_ERROR
+        } else {
+            StatusCode::CONFLICT
+        },
+        Json(json!({
+            "error": if database_failure {
+                "shared_package_resolution_failed".to_string()
+            } else {
+                error.to_string()
+            },
+            "code": code,
+        })),
+    )
+}
+
+fn shared_package_admission_protocol(
+    error: super::shared_packages::SharedPackageResolutionError,
+) -> sqlx::Error {
+    sqlx::Error::Protocol(format!(
+        "{SHARED_PACKAGE_ADMISSION_REFUSAL_PREFIX}{}|{}",
+        error.code(),
+        error
+    ))
+}
+
+fn shared_package_admission_protocol_code(code: &'static str, message: &str) -> sqlx::Error {
+    sqlx::Error::Protocol(format!(
+        "{SHARED_PACKAGE_ADMISSION_REFUSAL_PREFIX}{code}|{message}"
+    ))
+}
+
+fn shared_package_admission_http_error(error: &sqlx::Error) -> Option<(StatusCode, Json<Value>)> {
+    let sqlx::Error::Protocol(message) = error else {
+        return None;
+    };
+    let payload = message.strip_prefix(SHARED_PACKAGE_ADMISSION_REFUSAL_PREFIX)?;
+    let (code, detail) = payload
+        .split_once('|')
+        .unwrap_or((payload, "shared package admission refused"));
+    let database_failure = code == "shared_package_lookup_failed";
+    Some((
+        if database_failure {
+            StatusCode::INTERNAL_SERVER_ERROR
+        } else {
+            StatusCode::CONFLICT
+        },
+        Json(json!({
+            "error": if database_failure {
+                "shared_package_resolution_failed"
+            } else {
+                detail
+            },
+            "code": code,
+        })),
+    ))
+}
+
+fn merge_shared_package_workflow_ref(
+    refs: &mut Vec<super::workflow_definitions::WorkflowDefinitionExecutionRef>,
+    package: Option<&super::shared_packages::ResolvedSharedPackage>,
+) -> Result<(), String> {
+    let Some(package_ref) = package.and_then(|package| package.workflow_execution_ref()) else {
+        refs.sort();
+        return Ok(());
+    };
+    if let Some(existing) = refs.iter().find(|existing| {
+        existing.workflow_definition_id == package_ref.workflow_definition_id
+    }) {
+        if existing != &package_ref {
+            return Err(
+                "shared package workflow conflicts with the task workflow capability ref".into(),
+            );
+        }
+    } else {
+        refs.push(package_ref);
+    }
+    refs.sort();
+    Ok(())
+}
+
+#[cfg(test)]
+mod shared_package_merge_tests {
+    use super::*;
+
+    fn package_with_workflow(
+        definition_id: Uuid,
+        version_id: Uuid,
+        version: i32,
+    ) -> super::super::shared_packages::ResolvedSharedPackage {
+        let manifest = super::super::shared_packages::SharedPackageManifest {
+            schema: super::super::shared_packages::SHARED_PACKAGE_SCHEMA.into(),
+            package_slug: "release-assurance".into(),
+            name: "Release assurance".into(),
+            description: String::new(),
+            version: 1,
+            skill: super::super::shared_packages::SharedSkillRef {
+                id: Uuid::from_u128(1),
+                slug: "release-audit".into(),
+                declared_version: "1.0.0".into(),
+                content_hash: "a".repeat(64),
+            },
+            workflow: Some(super::super::shared_packages::SharedWorkflowRef {
+                definition_id,
+                version_id,
+                slug: "release-flow".into(),
+                version,
+                content_hash: "b".repeat(64),
+            }),
+        };
+        super::super::shared_packages::ResolvedSharedPackage {
+            package_id: Uuid::from_u128(2),
+            company_id: Uuid::from_u128(3),
+            manifest_hash: "sha256:".to_owned() + &"c".repeat(64),
+            manifest,
+        }
+    }
+
+    fn workflow_ref(
+        definition_id: Uuid,
+        version_id: Uuid,
+        version: i32,
+    ) -> super::super::workflow_definitions::WorkflowDefinitionExecutionRef {
+        super::super::workflow_definitions::WorkflowDefinitionExecutionRef {
+            workflow_definition_id: definition_id,
+            workflow_definition_version_id: version_id,
+            slug: "release-flow".into(),
+            version,
+            content_hash: "b".repeat(64),
+            required: true,
+        }
+    }
+
+    #[test]
+    fn same_workflow_definition_cannot_merge_a_different_version() {
+        let definition_id = Uuid::from_u128(10);
+        let existing_version_id = Uuid::from_u128(11);
+        let package_version_id = Uuid::from_u128(12);
+        let mut refs = vec![workflow_ref(definition_id, existing_version_id, 1)];
+
+        let error = merge_shared_package_workflow_ref(
+            &mut refs,
+            Some(&package_with_workflow(
+                definition_id,
+                package_version_id,
+                2,
+            )),
+        )
+        .expect_err("different versions of one workflow definition must conflict");
+
+        assert!(error.contains("conflicts"));
+        assert_eq!(refs.len(), 1);
+    }
 }
 
 #[cfg(test)]
@@ -448,6 +610,11 @@ struct NativeWorkerExecutionEnvelope {
     actor: String,
     base_task: String,
     skill_slug: String,
+    /// Exact company-wide capability package selected before dispatch. The
+    /// snapshot makes retries/recovery reproducible while admission rechecks
+    /// the immutable package and its governed members.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shared_package: Option<super::shared_packages::ResolvedSharedPackage>,
     ralph_iterations: u8,
     risk_level: Option<String>,
     worker_lane: String,
@@ -975,6 +1142,7 @@ fn test_native_worker_execution_envelope(
         actor: actor.into(),
         base_task: "test native dispatch".into(),
         skill_slug: "operator-chat".into(),
+        shared_package: None,
         ralph_iterations: 0,
         risk_level: None,
         worker_lane: worker_lane.as_str().into(),
@@ -1281,12 +1449,73 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
             task_id,
         ));
     }
-    let workflow_definition_refs = super::workflow_definitions::resolve_execution_refs_tx(
+    if let Some(inherited) = branch.and_then(|dispatch| dispatch.shared_package.as_ref()) {
+        if candidate_envelope.shared_package.as_ref() != Some(inherited) {
+            return Err(shared_package_admission_protocol_code(
+                "shared_package_inheritance_mismatch",
+                "the branch worker envelope does not carry the parent run's shared package",
+            ));
+        }
+    }
+    if let Some(inherited) = subagent.and_then(|dispatch| dispatch.shared_package.as_ref()) {
+        if candidate_envelope.shared_package.as_ref() != Some(inherited) {
+            return Err(shared_package_admission_protocol_code(
+                "shared_package_inheritance_mismatch",
+                "the child worker envelope does not carry the parent run's shared package",
+            ));
+        }
+    }
+    let admitted_shared_package = if resume_if_stale || branch.is_some() || subagent.is_some() {
+        // v1 envelopes predate shared packages. Do not let a package installed
+        // after such a run started change the authority of its recovery path.
+        match candidate_envelope.shared_package.as_ref() {
+            Some(snapshot) => Some(
+                super::shared_packages::resolve_package_for_execution_tx(
+                    &mut tx,
+                    company_id,
+                    snapshot.package_id,
+                )
+                .await
+                .map_err(shared_package_admission_protocol)?,
+            ),
+            None => None,
+        }
+    } else {
+        // Fresh dispatches must still be bound to the package that is active
+        // when the admission transaction obtains its row locks. Resolving only
+        // the immutable package row would allow an install/disable committed
+        // between the preflight lookup and run insertion to be missed.
+        super::shared_packages::resolve_active_for_execution_tx(&mut tx, company_id)
+            .await
+            .map_err(shared_package_admission_protocol)?
+    };
+    if admitted_shared_package != candidate_envelope.shared_package {
+        return Err(shared_package_admission_protocol_code(
+            "shared_package_changed_during_admission",
+            "the company-wide shared package changed before worker admission completed",
+        ));
+    }
+    if let Some(package) = admitted_shared_package.as_ref() {
+        if candidate_envelope.skill_slug != package.primary_skill_slug() {
+            return Err(shared_package_admission_protocol_code(
+                "shared_package_skill_conflict",
+                "the worker skill does not match the active shared package primary skill",
+            ));
+        }
+    }
+    let mut workflow_definition_refs = super::workflow_definitions::resolve_execution_refs_tx(
         &mut tx,
         company_id,
         &capability_refs.0,
     )
     .await?;
+    merge_shared_package_workflow_ref(
+        &mut workflow_definition_refs,
+        admitted_shared_package.as_ref(),
+    )
+    .map_err(|message| {
+        shared_package_admission_protocol_code("shared_package_workflow_ref_conflict", &message)
+    })?;
     if workflow_definition_refs != candidate_envelope.workflow_definition_refs {
         return Err(sqlx::Error::Protocol(
             "workflow definition execution refs changed during admission".into(),
@@ -1660,26 +1889,25 @@ async fn lock_execution_intent_reservation_tx(
         .bind(intent.intent_id())
         .execute(&mut **tx)
         .await?;
-    let existing: Option<(Uuid, String, Option<SqlxJson<Value>>, Option<String>)> =
-        sqlx::query_as(
-            r#"SELECT task_id,status,meta->'execution_envelope',meta->>'execution_envelope_digest'
+    let existing: Option<(Uuid, String, Option<SqlxJson<Value>>, Option<String>)> = sqlx::query_as(
+        r#"SELECT task_id,status,meta->'execution_envelope',meta->>'execution_envelope_digest'
                  FROM agent_runs_stored
                 WHERE company_id=$1 AND external_system='hsm'
                   AND meta->'execution_envelope'->'execution_intent'->>'intent_id'=$2
                 ORDER BY started_at DESC,id DESC
                 LIMIT 1"#,
-        )
-        .bind(company_id)
-        .bind(intent.intent_id())
-        .fetch_optional(&mut **tx)
-        .await?;
+    )
+    .bind(company_id)
+    .bind(intent.intent_id())
+    .fetch_optional(&mut **tx)
+    .await?;
     let Some((stored_task_id, status, Some(SqlxJson(envelope_value)), Some(envelope_digest))) =
         existing
     else {
         return Ok(());
     };
-    let envelope: NativeWorkerExecutionEnvelope = serde_json::from_value(envelope_value)
-        .map_err(|_| {
+    let envelope: NativeWorkerExecutionEnvelope =
+        serde_json::from_value(envelope_value).map_err(|_| {
             sqlx::Error::Protocol(EXECUTION_INTENT_REPLAY_EVIDENCE_INVALID_PROTOCOL.into())
         })?;
     envelope.validate(&envelope_digest).map_err(|_| {
@@ -3917,7 +4145,7 @@ async fn execute_worker_inner_for_surface_timed(
             })),
         ));
     }
-    let workflow_definition_refs = super::workflow_definitions::resolve_execution_refs(
+    let mut workflow_definition_refs = super::workflow_definitions::resolve_execution_refs(
         pool,
         task.company_id,
         &task.capability_refs,
@@ -3997,13 +4225,63 @@ async fn execute_worker_inner_for_surface_timed(
         })
         .unwrap_or_else(|| "worker-agent-loop".to_string());
 
-    let skill_slug = effective_body
+    // A fresh top-level request resolves the mutable company rollout before
+    // any dispatch adapter can run. Recovery and delegated/forked requests
+    // keep the package snapshot from their persisted parent/envelope — an
+    // inherited `None` is authoritative too, so a later company rollout cannot
+    // silently add a package to an already-running execution tree.
+    let shared_package = if let Some(envelope) = resumed_envelope.as_ref() {
+        envelope.shared_package.clone()
+    } else if branch.is_some() {
+        branch
+            .as_ref()
+            .and_then(|dispatch| dispatch.shared_package.clone())
+    } else if subagent.is_some() {
+        subagent
+            .as_ref()
+            .and_then(|dispatch| dispatch.shared_package.clone())
+    } else {
+        super::shared_packages::resolve_active_for_execution(pool, task.company_id, Uuid::nil())
+            .await
+            .map_err(shared_package_resolution_http_error)?
+    };
+    merge_shared_package_workflow_ref(&mut workflow_definition_refs, shared_package.as_ref())
+        .map_err(|message| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "shared_package_workflow_ref_conflict",
+                    "message": message,
+                    "code": "shared_package_workflow_ref_conflict",
+                })),
+            )
+        })?;
+    let requested_skill_slug = effective_body
         .skill_slug
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| "operator-chat".to_string());
+        .filter(|s| !s.is_empty());
+    let skill_slug = if let Some(package) = shared_package.as_ref() {
+        let package_skill = package.primary_skill_slug();
+        if requested_skill_slug.is_some_and(|requested| {
+            !requested.eq_ignore_ascii_case("operator-chat")
+                && !requested.eq_ignore_ascii_case(package_skill)
+        }) {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "shared_package_skill_conflict",
+                    "message": "the requested worker skill conflicts with the company-wide shared package",
+                    "code": "shared_package_skill_conflict",
+                    "packageSkill": package_skill,
+                    "requestedSkill": requested_skill_slug,
+                })),
+            ));
+        }
+        package_skill.to_string()
+    } else {
+        requested_skill_slug.unwrap_or("operator-chat").to_string()
+    };
 
     // An expired native run must re-enter its persisted native backend/session;
     // reassignment metadata cannot divert recovery into the external lane.
@@ -4013,7 +4291,11 @@ async fn execute_worker_inner_for_surface_timed(
     // Subagent dispatches likewise stay in the canonical native path: the
     // spawn ledger's exact run/generation bind requires the canonical worker
     // identity, which the external adapter lane does not carry.
-    if branch.is_none() && subagent.is_none() && !effective_body.resume_if_stale {
+    if branch.is_none()
+        && subagent.is_none()
+        && !effective_body.resume_if_stale
+        && shared_package.is_none()
+    {
         if let Some(response) = external_dispatch::try_dispatch(
             pool,
             task_id,
@@ -4320,6 +4602,7 @@ async fn execute_worker_inner_for_surface_timed(
                 actor: actor.clone(),
                 base_task: base_task.clone(),
                 skill_slug: skill_slug.clone(),
+                shared_package: shared_package.clone(),
                 ralph_iterations: ralph_max,
                 risk_level: effective_body.risk_level.clone(),
                 worker_lane: worker_lane.as_str().into(),
@@ -4385,54 +4668,58 @@ async fn execute_worker_inner_for_surface_timed(
     let dispatch_admission = match dispatch_result {
         Ok(admission) => admission,
         Err(error) => {
-        tracing::error!(
-            target: "hsm_worker_receipts",
-            task_id = %task_id,
-            company_id = %task.company_id,
-            run_id = %candidate_identity.run_id,
-            dispatch_generation = %candidate_identity.dispatch_generation,
-            error = %error,
-            "native worker dispatch rejected because execution_start receipt did not commit"
-        );
-        if matches!(
-            &error,
-            sqlx::Error::Protocol(message)
-                if message.as_str() == EXECUTION_INTENT_TERMINAL_REPLAY_PROTOCOL
-        ) {
-            if let Some(intent) = execution_intent.as_ref() {
-                if let Some(replayed) =
-                    replay_existing_execution_intent(pool, task.company_id, task_id, intent).await?
-                {
-                    return Ok(replayed);
+            tracing::error!(
+                target: "hsm_worker_receipts",
+                task_id = %task_id,
+                company_id = %task.company_id,
+                run_id = %candidate_identity.run_id,
+                dispatch_generation = %candidate_identity.dispatch_generation,
+                error = %error,
+                "native worker dispatch rejected because execution_start receipt did not commit"
+            );
+            if matches!(
+                &error,
+                sqlx::Error::Protocol(message)
+                    if message.as_str() == EXECUTION_INTENT_TERMINAL_REPLAY_PROTOCOL
+            ) {
+                if let Some(intent) = execution_intent.as_ref() {
+                    if let Some(replayed) =
+                        replay_existing_execution_intent(pool, task.company_id, task_id, intent)
+                            .await?
+                    {
+                        return Ok(replayed);
+                    }
                 }
+                return Err(execution_intent_replay_evidence_invalid());
             }
-            return Err(execution_intent_replay_evidence_invalid());
-        }
-        if matches!(
-            &error,
-            sqlx::Error::Protocol(message)
-                if message.as_str() == EXECUTION_INTENT_REPLAY_CONFLICT_PROTOCOL
-        ) {
+            if matches!(
+                &error,
+                sqlx::Error::Protocol(message)
+                    if message.as_str() == EXECUTION_INTENT_REPLAY_CONFLICT_PROTOCOL
+            ) {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "execution_intent_replay_conflict",
+                        "code": "execution_intent_replay_conflict",
+                        "message": "the idempotency key is bound to a different normalized execution intent",
+                    })),
+                ));
+            }
+            if matches!(
+                &error,
+                sqlx::Error::Protocol(message)
+                    if message.as_str() == EXECUTION_INTENT_REPLAY_EVIDENCE_INVALID_PROTOCOL
+            ) {
+                return Err(execution_intent_replay_evidence_invalid());
+            }
+            if let Some(refusal) = shared_package_admission_http_error(&error) {
+                return Err(refusal);
+            }
             return Err((
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "execution_intent_replay_conflict",
-                    "code": "execution_intent_replay_conflict",
-                    "message": "the idempotency key is bound to a different normalized execution intent",
-                })),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "failed to persist worker dispatch receipt" })),
             ));
-        }
-        if matches!(
-            &error,
-            sqlx::Error::Protocol(message)
-                if message.as_str() == EXECUTION_INTENT_REPLAY_EVIDENCE_INVALID_PROTOCOL
-        ) {
-            return Err(execution_intent_replay_evidence_invalid());
-        }
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "failed to persist worker dispatch receipt" })),
-        ));
         }
     };
     let admitted_identity = dispatch_admission.identity();
@@ -4505,6 +4792,12 @@ async fn execute_worker_inner_for_surface_timed(
             ),
             "actor": actor,
             "skill_slug": skill_slug,
+            "shared_package": shared_package.as_ref().map(|package| json!({
+                "id": package.package_id,
+                "slug": package.manifest.package_slug,
+                "version": package.manifest.version,
+                "manifest_hash": package.manifest_hash,
+            })),
         })));
     }
     let dispatch_identity = admitted_identity;
@@ -6480,13 +6773,16 @@ async fn execute_worker_inner_for_surface_timed(
                         if crate::company_os::memory_arbitrator::task_memory_auto_promote_enabled()
                         {
                             let mem_title = format!("Task completed: {}", task_title_for_memory);
-                            let req = crate::company_os::memory_arbitrator::MemoryWriteRequest::shared_task_completion(
+                            let mut req = crate::company_os::memory_arbitrator::MemoryWriteRequest::shared_task_completion(
                         task_company_id,
                         task_id,
                         mem_title,
                         summary,
                         actor.clone(),
                     );
+                            // Bind the projection to the run that produced it so
+                            // the admission receipt joins the run's why view.
+                            req.provenance.run_id = Some(run_id);
                             if let Err(error) =
                                 crate::company_os::memory_arbitrator::write_memory(&pool_bg, req)
                                     .await
@@ -6643,6 +6939,12 @@ async fn execute_worker_inner_for_surface_timed(
         "execution_envelope_digest": execution_envelope_digest,
         "actor": actor_for_response,
         "skill_slug": skill_slug_for_response,
+        "shared_package": shared_package.as_ref().map(|package| json!({
+            "id": package.package_id,
+            "slug": package.manifest.package_slug,
+            "version": package.manifest.version,
+            "manifest_hash": package.manifest_hash,
+        })),
         "run_capability_grant": child_run_capability_grant,
         "workspace_isolation": subagent_workspace_lease.as_ref().map(|lease| json!({
             "workspace_slug": lease.workspace_slug,
@@ -7080,17 +7382,13 @@ fn execute_worker_intent_payload(body: &ExecuteTaskWorkerBody) -> Value {
 fn attested_execution_authority_refs(governance: &Value) -> Option<(String, Option<String>)> {
     let identity = governance.get("identity")?;
     let subject_ref = match identity.get("actor_kind").and_then(Value::as_str)? {
-        "registered_agent" => format!(
-            "company_agent:{}",
-            identity.get("agent_id")?.as_str()?
-        ),
-        "agent_binding" => format!(
-            "agent_binding:{}",
-            identity.get("binding_id")?.as_str()?
-        ),
+        "registered_agent" => format!("company_agent:{}", identity.get("agent_id")?.as_str()?),
+        "agent_binding" => format!("agent_binding:{}", identity.get("binding_id")?.as_str()?),
         _ => return None,
     };
-    let delegated = governance.pointer("/delegation/mode").and_then(Value::as_str)
+    let delegated = governance
+        .pointer("/delegation/mode")
+        .and_then(Value::as_str)
         == Some("delegated");
     let delegation_ref = governance
         .pointer("/delegation/delegation_id")
@@ -7168,17 +7466,19 @@ async fn admitted_task_company_context_inner(
                 .as_deref()
                 .expect("is_keyed guarantees a retry key");
             let principal = &turn_context.principal;
-            let (principal_subject_ref, delegation_ref) =
-                attested_execution_authority_refs(&turn_context.governance).ok_or_else(|| {
-                    (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({
-                            "error": "execution_intent_invalid_attestation",
-                            "code": "execution_intent_invalid_attestation",
-                            "message": "the authenticated principal lacks immutable execution identity",
-                        })),
-                    )
-                })?;
+            let (principal_subject_ref, delegation_ref) = attested_execution_authority_refs(
+                &turn_context.governance,
+            )
+            .ok_or_else(|| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": "execution_intent_invalid_attestation",
+                        "code": "execution_intent_invalid_attestation",
+                        "message": "the authenticated principal lacks immutable execution identity",
+                    })),
+                )
+            })?;
             let semantic_payload = execute_worker_intent_payload(body);
             Some(
                 super::execution_intent::ExecutionIntents

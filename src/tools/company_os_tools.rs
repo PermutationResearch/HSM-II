@@ -4096,7 +4096,7 @@ impl Tool for CompanyMemoryListArtifactsTool {
 
 // ── ColGREP workspace code search ─────────────────────────────────────────────
 
-/// Semantic / hybrid code search over the company repo via ColGREP CLI (optional).
+/// Semantic / hybrid workspace search over the company repo via the selected local backend.
 pub struct WorkspaceColgrepTool {
     client: Client,
 }
@@ -4122,11 +4122,13 @@ impl Tool for WorkspaceColgrepTool {
     }
 
     fn description(&self) -> &str {
-        "Semantic and hybrid code search over the company's hsmii_home workspace using ColGREP \
-         (tree-sitter units + ColBERT + FTS5 RRF). Prefer this over plain grep when you need \
-         'where is X implemented' or cross-file behavior by meaning. Requires HSM_COLGREP_ENABLED=1 \
-         and `colgrep` on PATH. Actions: search (default), init (build index), status. \
-         Use company_memory_search for ingested docs/PDFs; use grep for exact literal matches only."
+        "Semantic and hybrid workspace search over the company's hsmii_home using the local \
+         backend selected by HSM_WORKSPACE_SEARCH_BACKEND (auto prefers zvec-grep/zg and can \
+         fall back to ColGREP). Prefer this over plain grep when you need 'where is X implemented' \
+         or cross-file behavior by meaning. Actions: search (default), init (build index), status. \
+         zvec-grep supports semantic_only, include, path, and k; pattern and code_only require \
+         the ColGREP backend. Use company_memory_search for ingested docs/PDFs; use grep for exact \
+         literal matches only."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -4136,7 +4138,7 @@ impl Tool for WorkspaceColgrepTool {
                 "company_id": { "type": "string" },
                 "task_id": { "type": "string" },
                 "query": { "type": "string", "description": "Natural-language search (required for search)." },
-                "pattern": { "type": "string", "description": "Optional regex pre-filter (colgrep -e)." },
+                "pattern": { "type": "string", "description": "Optional regex pre-filter (ColGREP only; zvec-grep rejects it explicitly)." },
                 "action": {
                     "type": "string",
                     "enum": ["search", "init", "status"],
@@ -4145,7 +4147,7 @@ impl Tool for WorkspaceColgrepTool {
                 "k": { "type": "integer", "description": "Max results (default 15)." },
                 "include": { "type": "string", "description": "Glob filter e.g. *.rs or src/**/*.ts." },
                 "semantic_only": { "type": "boolean" },
-                "code_only": { "type": "boolean" },
+                "code_only": { "type": "boolean", "description": "ColGREP-only code filter; zvec-grep rejects it explicitly." },
                 "path": { "type": "string", "description": "Relative subdir under workspace to scope search." }
             },
             "required": []

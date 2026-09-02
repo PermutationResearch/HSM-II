@@ -675,3 +675,8 @@ a held drag beyond the visible window edge against a long rendered response.
 - Evidence: the canonical-product ADR names GPUiX as the target customer renderer, but the checked-in GPUiX app still labels itself a feasibility build and exposes only Start, Outcome Radar, Runs, and Evidence. Launching it as “the Company OS desktop app” surprised the operator, who expected the substantially richer installed Zeron application. Its first screen also surfaced a raw API connection error while the Company OS stack was still starting.
 - Guardrail: distinguish target architecture from current product maturity. When asked to open the Company OS desktop during the GPUiX migration, open the installed `Company OS.app`/Zeron experience unless the user explicitly asks to preview or test GPUiX. Never describe a migration feasibility shell as the mature desktop solely because an ADR calls it canonical.
 - Verification rule: before presenting a desktop, identify the exact bundle/executable, confirm whether it is release-supported or a migration preview, wait for its required runtime health, and name that status truthfully to the operator.
+
+## 2026-09-02 — Never hand off a stale temporary artifact path
+
+- Evidence: the architecture deck was edited under `/private/tmp/claude-501/.../scratchpad/`; that temporary file was later cleaned up, and opening the previously reported path produced `ERR_FILE_NOT_FOUND`.
+- Guardrail: before opening or handing off any local artifact, verify the exact path exists. Treat `/private/tmp` scratchpad paths as ephemeral; copy deliverables to a stable repository location before presenting them as openable.

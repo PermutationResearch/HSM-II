@@ -117,6 +117,123 @@ struct GoalSourceRow {
     updated_at: String,
 }
 
+// Existing operational signals projected as Radar proposals instead of
+// another dashboard: connector health, business-source freshness, mail
+// waiting for a reply, approved-but-unexecuted navigator actions, and
+// deduplicated capability gaps. Each is a live read over its canonical table.
+
+#[derive(Debug, FromRow)]
+struct ConnectorSourceRow {
+    id: Uuid,
+    connector_key: String,
+    label: String,
+    status: String,
+    last_error: Option<String>,
+    last_success_at: Option<String>,
+    last_failure_at: Option<String>,
+    updated_at: String,
+}
+
+#[derive(Debug, FromRow)]
+struct BusinessSourceRow {
+    id: Uuid,
+    source_kind: String,
+    name: String,
+    status: String,
+    last_sync_at: Option<String>,
+    updated_at: String,
+}
+
+#[derive(Debug, FromRow)]
+struct MailSourceRow {
+    id: Uuid,
+    mailbox: String,
+    from_address: String,
+    subject: String,
+    status: String,
+    created_at: String,
+}
+
+#[derive(Debug, FromRow)]
+struct NavigatorSourceRow {
+    planned_id: Uuid,
+    action_id: String,
+    payload: sqlx::types::Json<Value>,
+    approver: String,
+    approved_at: String,
+}
+
+#[derive(Debug, FromRow)]
+struct GapSourceRow {
+    first_receipt_id: Uuid,
+    fingerprint: String,
+    frequency: i64,
+    last_seen: String,
+    payload: sqlx::types::Json<Value>,
+    /// Newest non-null value across the fingerprint's receipts, so a later
+    /// retry without context does not erase what an earlier attempt recorded.
+    business_impact: Option<String>,
+    dri: Option<String>,
+}
+
+const CONNECTOR_COLUMNS: &str = "id, connector_key, label, status, last_error, last_success_at::text AS last_success_at, last_failure_at::text AS last_failure_at, updated_at::text AS updated_at";
+const CONNECTOR_UNHEALTHY: &str = "(status IN ('error','degraded') OR (last_failure_at IS NOT NULL AND (last_success_at IS NULL OR last_failure_at > last_success_at)))";
+const SOURCE_COLUMNS: &str =
+    "id, source_kind, name, status, last_sync_at::text AS last_sync_at, updated_at::text AS updated_at";
+const SOURCE_STALE: &str = "(status IN ('degraded','error') OR (sync_mode <> 'manual' AND (last_sync_at IS NULL OR last_sync_at < now() - interval '7 days')))";
+const MAIL_COLUMNS: &str =
+    "id, mailbox, from_address, subject, status, created_at::text AS created_at";
+const MAIL_WAITING: &str = "(status LIKE 'pending%' AND created_at < now() - interval '24 hours')";
+
+/// Planned navigator actions with an approval receipt and neither an
+/// executed nor a rejected receipt. `$1` is the company; `where_extra` may
+/// reference `$2`.
+fn navigator_sql(where_extra: &str, order_limit: &str) -> String {
+    format!(
+        r#"SELECT p.id AS planned_id, p.subject_id AS action_id, p.payload,
+                  a.actor AS approver, a.created_at::text AS approved_at
+           FROM governance_events p
+           JOIN LATERAL (
+               SELECT actor, created_at FROM governance_events a
+               WHERE a.company_id = p.company_id AND a.subject_type = p.subject_type
+                 AND a.subject_id = p.subject_id AND a.action = '{approved}'
+               ORDER BY a.created_at, a.id LIMIT 1
+           ) a ON TRUE
+           WHERE p.company_id = $1 AND p.action = '{planned}' AND p.subject_type = '{subject}'
+             AND NOT EXISTS (
+               SELECT 1 FROM governance_events e
+               WHERE e.company_id = p.company_id AND e.subject_type = p.subject_type
+                 AND e.subject_id = p.subject_id AND e.action IN ('{executed}','{rejected}')
+             ) {where_extra} {order_limit}"#,
+        approved = super::company_navigator::RECEIPT_APPROVED,
+        planned = super::company_navigator::RECEIPT_PLANNED,
+        subject = super::company_navigator::SUBJECT_ACTION,
+        executed = super::company_navigator::RECEIPT_EXECUTED,
+        rejected = super::company_navigator::RECEIPT_REJECTED,
+    )
+}
+
+/// Capability gaps grouped by fingerprint; the first receipt id is the stable
+/// Radar source id. `$1` is the company; `having_extra` may reference `$2`.
+fn gap_sql(having_extra: &str, order_limit: &str) -> String {
+    format!(
+        r#"SELECT (array_agg(g.id ORDER BY g.created_at, g.id))[1] AS first_receipt_id,
+                  g.subject_id AS fingerprint,
+                  count(*)::bigint AS frequency,
+                  max(g.created_at)::text AS last_seen,
+                  (array_agg(g.payload ORDER BY g.created_at DESC, g.id DESC))[1] AS payload,
+                  (array_agg(g.payload ->> 'business_impact' ORDER BY g.created_at DESC, g.id DESC)
+                     FILTER (WHERE g.payload ->> 'business_impact' IS NOT NULL))[1] AS business_impact,
+                  (array_agg(g.payload ->> 'dri' ORDER BY g.created_at DESC, g.id DESC)
+                     FILTER (WHERE g.payload ->> 'dri' IS NOT NULL))[1] AS dri
+           FROM governance_events g
+           WHERE g.company_id = $1 AND g.action = '{gap}' AND g.subject_type = '{subject}'
+           GROUP BY g.subject_id {having_extra} {order_limit}"#,
+        gap = super::company_navigator::RECEIPT_GAP,
+        subject = super::company_navigator::SUBJECT_GAP,
+    )
+}
+
 fn clamp_unit(value: f64) -> f64 {
     if value.is_finite() {
         value.clamp(0.0, 1.0)
@@ -296,6 +413,187 @@ fn goal_opportunity(row: GoalSourceRow) -> Opportunity {
     }
 }
 
+fn connector_opportunity(row: ConnectorSourceRow) -> Opportunity {
+    let never_synced = row.last_success_at.is_none();
+    let detail = row
+        .last_error
+        .clone()
+        .unwrap_or_else(|| "no error recorded".into());
+    Opportunity {
+        id: format!("connector:{}", row.id),
+        kind: "connector_health".into(),
+        title: format!("Repair connector: {}", shorten(&row.label, 84)),
+        summary: format!(
+            "Connector `{}` is {}{}; last error: {}.",
+            row.connector_key,
+            row.status,
+            if never_synced {
+                " and has never synchronized"
+            } else {
+                ""
+            },
+            shorten(&detail, 160)
+        ),
+        source: "company_connectors".into(),
+        evidence_refs: vec![format!("company_connector:{}", row.id)],
+        owner_persona: Some("operator".into()),
+        priority: if never_synced { 60 } else { 74 },
+        next_action: "Re-authorize or repair the connector, then confirm a fresh success receipt"
+            .into(),
+        requires_human: true,
+        ranking_factors: factors(0.7, if never_synced { 0.5 } else { 0.8 }, 0.9, 0.35, 0.2),
+        created_at: row.last_failure_at.clone().unwrap_or(row.updated_at),
+    }
+}
+
+fn source_opportunity(row: BusinessSourceRow) -> Opportunity {
+    let never_synced = row.last_sync_at.is_none();
+    let summary = match &row.last_sync_at {
+        Some(at) => format!(
+            "Source `{}` ({}) is {}; last successful sync {at}.",
+            row.name, row.source_kind, row.status
+        ),
+        None => format!(
+            "Source `{}` ({}) is {} and has never synchronized.",
+            row.name, row.source_kind, row.status
+        ),
+    };
+    Opportunity {
+        id: format!("source:{}", row.id),
+        kind: "source_freshness".into(),
+        title: format!(
+            "Refresh {} source: {}",
+            humanize(&row.source_kind),
+            shorten(&row.name, 72)
+        ),
+        summary,
+        source: "company_business_sources".into(),
+        evidence_refs: vec![format!("company_business_source:{}", row.id)],
+        owner_persona: Some("operator".into()),
+        priority: 58,
+        next_action: "Run or repair the sync so CRM and sales decisions rest on fresh evidence"
+            .into(),
+        requires_human: true,
+        ranking_factors: factors(0.6, if never_synced { 0.45 } else { 0.62 }, 0.85, 0.3, 0.15),
+        created_at: row.updated_at,
+    }
+}
+
+fn mail_opportunity(row: MailSourceRow) -> Opportunity {
+    Opportunity {
+        id: format!("mail:{}", row.id),
+        kind: "mailops_waiting_reply".into(),
+        title: format!("Answer waiting email: {}", shorten(&row.subject, 84)),
+        summary: format!(
+            "From {} in mailbox {} has waited since {} ({}).",
+            row.from_address,
+            row.mailbox,
+            row.created_at,
+            humanize(&row.status)
+        ),
+        source: "company_email_operator_queue".into(),
+        evidence_refs: vec![format!("company_email_operator_queue:{}", row.id)],
+        owner_persona: Some("operator".into()),
+        priority: 56,
+        next_action: "Review the suggested reply and decide; sending stays approval-only".into(),
+        requires_human: true,
+        ranking_factors: factors(0.55, 0.72, 0.9, 0.25, 0.2),
+        created_at: row.created_at,
+    }
+}
+
+fn navigator_opportunity(row: NavigatorSourceRow) -> Opportunity {
+    let plan = &row.payload.0;
+    let preview = &plan["task_preview"];
+    let title = preview["title"].as_str().unwrap_or("navigator action");
+    let capability_id = plan["capability_id"].as_str().unwrap_or("unknown");
+    let mut evidence_refs = vec![
+        format!("navigator_action:{}", row.action_id),
+        format!("governance_event:{}", row.planned_id),
+    ];
+    if let Some(bindings) = plan["entity_bindings"].as_array() {
+        evidence_refs.extend(
+            bindings
+                .iter()
+                .filter_map(|binding| binding["canonical_ref"].as_str())
+                .map(|reference| format!("entity:{reference}")),
+        );
+    }
+    Opportunity {
+        id: format!("navigator:{}", row.planned_id),
+        kind: "navigator_approved_action".into(),
+        title: format!("Execute approved action: {}", shorten(title, 80)),
+        summary: format!(
+            "`{capability_id}` was approved by {}; accepting executes the governed task creation through the navigator lifecycle.",
+            row.approver
+        ),
+        source: "company_navigator".into(),
+        evidence_refs,
+        owner_persona: preview["owner_persona"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| Some("operator".into())),
+        priority: preview["priority"]
+            .as_i64()
+            .map(|p| p as i32)
+            .unwrap_or(65),
+        next_action:
+            "Accept to execute: one canonical task, receipted and deduplicated by the action digest"
+                .into(),
+        requires_human: true,
+        ranking_factors: factors(0.75, 0.7, 0.95, 0.2, 0.15),
+        created_at: row.approved_at,
+    }
+}
+
+fn gap_opportunity(row: GapSourceRow) -> Opportunity {
+    let payload = &row.payload.0;
+    let frequency = row.frequency.max(1) as f64;
+    let intent = payload["intent"].as_str().unwrap_or("");
+    let missing = payload["missing"]["detail"]
+        .as_str()
+        .unwrap_or("capability not available");
+    let label = payload["requested_capability_id"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| shorten(intent, 72));
+    let impact = row
+        .business_impact
+        .as_deref()
+        .map(|impact| format!(" Impact: {}.", shorten(impact, 160)))
+        .unwrap_or_default();
+    Opportunity {
+        id: format!("gap:{}", row.first_receipt_id),
+        kind: "capability_gap".into(),
+        title: format!("Close capability gap: {label}"),
+        summary: format!(
+            "Attempted {}× since first seen; {missing}. Latest intent: {}.{impact}",
+            row.frequency,
+            shorten(intent, 160)
+        ),
+        source: "company_navigator".into(),
+        evidence_refs: vec![
+            format!("governance_event:{}", row.first_receipt_id),
+            format!("capability_gap:{}", row.fingerprint),
+        ],
+        owner_persona: row
+            .dri
+            .clone()
+            .or_else(|| Some("operator".into())),
+        priority: (40.0 + 10.0 * frequency).min(95.0) as i32,
+        next_action: "Accept to create the deduplicated missing-capability task carrying intent, missing tool/data, frequency, impact, and DRI".into(),
+        requires_human: true,
+        ranking_factors: factors(
+            0.6 + (0.05 * frequency).min(0.3),
+            0.45 + (0.08 * frequency).min(0.4),
+            0.8,
+            0.5,
+            0.2,
+        ),
+        created_at: row.last_seen,
+    }
+}
+
 async fn decision_subjects(
     pool: &PgPool,
     company_id: Uuid,
@@ -373,6 +671,63 @@ async fn opportunity_for_update_tx(
         .fetch_optional(&mut **tx)
         .await
         .map(|row| row.map(goal_opportunity)),
+        "connector" => {
+            let sql = format!(
+                "SELECT {CONNECTOR_COLUMNS} FROM company_connectors WHERE id=$1 AND company_id=$2 AND {CONNECTOR_UNHEALTHY} FOR UPDATE"
+            );
+            sqlx::query_as::<_, ConnectorSourceRow>(&sql)
+                .bind(source_id)
+                .bind(company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map(|row| row.map(connector_opportunity))
+        }
+        "source" => {
+            let sql = format!(
+                "SELECT {SOURCE_COLUMNS} FROM company_business_sources WHERE id=$1 AND company_id=$2 AND {SOURCE_STALE} FOR UPDATE"
+            );
+            sqlx::query_as::<_, BusinessSourceRow>(&sql)
+                .bind(source_id)
+                .bind(company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map(|row| row.map(source_opportunity))
+        }
+        "mail" => {
+            let sql = format!(
+                "SELECT {MAIL_COLUMNS} FROM company_email_operator_queue WHERE id=$1 AND company_id=$2 AND {MAIL_WAITING} FOR UPDATE"
+            );
+            sqlx::query_as::<_, MailSourceRow>(&sql)
+                .bind(source_id)
+                .bind(company_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map(|row| row.map(mail_opportunity))
+        }
+        // Receipts are append-only; the per-opportunity advisory lock held by
+        // the caller is the concurrency guard, and navigator execution is
+        // itself idempotent by action digest.
+        "navigator" => {
+            let sql = navigator_sql("AND p.id = $2", "LIMIT 1");
+            sqlx::query_as::<_, NavigatorSourceRow>(&sql)
+                .bind(company_id)
+                .bind(source_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map(|row| row.map(navigator_opportunity))
+        }
+        "gap" => {
+            let sql = gap_sql(
+                "HAVING (array_agg(g.id ORDER BY g.created_at, g.id))[1] = $2",
+                "LIMIT 1",
+            );
+            sqlx::query_as::<_, GapSourceRow>(&sql)
+                .bind(company_id)
+                .bind(source_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map(|row| row.map(gap_opportunity))
+        }
         _ => Ok(None),
     }
 }
@@ -449,6 +804,52 @@ async fn get_radar(
     .map_err(db_err)?;
     opportunities.extend(goals.into_iter().map(goal_opportunity));
 
+    let connectors_sql = format!(
+        "SELECT {CONNECTOR_COLUMNS} FROM company_connectors WHERE company_id = $1 AND {CONNECTOR_UNHEALTHY} ORDER BY updated_at DESC LIMIT 40"
+    );
+    let connectors = sqlx::query_as::<_, ConnectorSourceRow>(&connectors_sql)
+        .bind(company_id)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err)?;
+    opportunities.extend(connectors.into_iter().map(connector_opportunity));
+
+    let sources_sql = format!(
+        "SELECT {SOURCE_COLUMNS} FROM company_business_sources WHERE company_id = $1 AND {SOURCE_STALE} ORDER BY updated_at DESC LIMIT 40"
+    );
+    let sources = sqlx::query_as::<_, BusinessSourceRow>(&sources_sql)
+        .bind(company_id)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err)?;
+    opportunities.extend(sources.into_iter().map(source_opportunity));
+
+    let mail_sql = format!(
+        "SELECT {MAIL_COLUMNS} FROM company_email_operator_queue WHERE company_id = $1 AND {MAIL_WAITING} ORDER BY created_at ASC LIMIT 40"
+    );
+    let mail = sqlx::query_as::<_, MailSourceRow>(&mail_sql)
+        .bind(company_id)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err)?;
+    opportunities.extend(mail.into_iter().map(mail_opportunity));
+
+    let navigator_sql = navigator_sql("", "ORDER BY a.created_at DESC LIMIT 40");
+    let navigator = sqlx::query_as::<_, NavigatorSourceRow>(&navigator_sql)
+        .bind(company_id)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err)?;
+    opportunities.extend(navigator.into_iter().map(navigator_opportunity));
+
+    let gaps_sql = gap_sql("", "ORDER BY frequency DESC, last_seen DESC LIMIT 40");
+    let gaps = sqlx::query_as::<_, GapSourceRow>(&gaps_sql)
+        .bind(company_id)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err)?;
+    opportunities.extend(gaps.into_iter().map(gap_opportunity));
+
     opportunities.retain(|opportunity| !decided.contains(&opportunity.id));
     let ranked = rank_opportunities(opportunities, limit);
     Ok(Json(json!({
@@ -458,7 +859,11 @@ async fn get_radar(
         "summary": {
             "count": ranked.len(),
             "proposal_only": true,
-            "source_families": ["intelligence_signals", "company_analytics_signals", "company_data_quality_checks", "goals"],
+            "source_families": [
+                "intelligence_signals", "company_analytics_signals", "company_data_quality_checks", "goals",
+                "company_connectors", "company_business_sources", "company_email_operator_queue",
+                "company_navigator_actions", "capability_gaps"
+            ],
         },
         "generated_at": chrono::Utc::now().to_rfc3339(),
     })))
@@ -488,7 +893,18 @@ async fn decide_radar(
             Json(json!({ "error": "invalid outcome radar opportunity id" })),
         ));
     };
-    if !matches!(prefix, "signal" | "analytics" | "quality" | "goal") {
+    if !matches!(
+        prefix,
+        "signal"
+            | "analytics"
+            | "quality"
+            | "goal"
+            | "connector"
+            | "source"
+            | "mail"
+            | "navigator"
+            | "gap"
+    ) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "invalid outcome radar opportunity id" })),
@@ -568,12 +984,55 @@ async fn decide_radar(
         ));
     };
 
-    let task_id = if matches!(body.decision, RadarDecision::Accept) {
+    let mut navigator_execution: Option<Value> = None;
+    let task_id = if matches!(body.decision, RadarDecision::Accept) && prefix == "navigator" {
+        // An approved navigator action executes through the navigator's own
+        // path so both surfaces share one execution: one canonical task,
+        // receipted, deduplicated by the action digest.
+        let Some(action_id) = opportunity
+            .evidence_refs
+            .iter()
+            .find_map(|reference| reference.strip_prefix("navigator_action:"))
+        else {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "navigator opportunity lacks its action id" })),
+            ));
+        };
+        let outcome = super::company_navigator::execute_action_tx(
+            &mut tx,
+            company_id,
+            &actor,
+            &governance,
+            action_id,
+        )
+        .await?;
+        navigator_execution = Some(json!({
+            "action_id": outcome.action_id,
+            "task_display_number": outcome.task_display_number,
+            "executed_receipt_id": outcome.executed_receipt_id,
+            "idempotent": outcome.idempotent,
+        }));
+        Some(outcome.task_id)
+    } else if matches!(body.decision, RadarDecision::Accept) {
         let specification = format!(
             "{}\n\nOutcome Radar recommendation:\n{}",
             opportunity.summary, opportunity.next_action
         );
         let source_ref = format!("outcome-radar:{opportunity_id}");
+        let mut dedupe_keys = vec![source_ref.clone()];
+        if let Some(fingerprint) = opportunity
+            .evidence_refs
+            .iter()
+            .find_map(|reference| reference.strip_prefix("capability_gap:"))
+        {
+            // Repeated failures of the same intent collapse into one task.
+            dedupe_keys.push(format!("capability-gap:{fingerprint}"));
+        }
+        let mut tags = vec!["outcome-radar".to_string(), format!("radar:{prefix}")];
+        if prefix == "gap" {
+            tags.push("capability-gap".into());
+        }
         let created = super::http_tasks::create_task_tx(
             &mut tx,
             company_id,
@@ -591,8 +1050,8 @@ async fn decide_radar(
                 source_ref: Some(source_ref.clone()),
                 intent: Some("outcome_radar.accept".into()),
                 evidence_refs: Some(opportunity.evidence_refs.clone()),
-                dedupe_keys: Some(vec![source_ref]),
-                tags: Some(vec!["outcome-radar".into()]),
+                dedupe_keys: Some(dedupe_keys),
+                tags: Some(tags),
                 primary_goal_id: (prefix == "goal").then_some(source_id),
                 owner_persona: opportunity.owner_persona.clone(),
                 priority: Some(opportunity.priority),
@@ -640,6 +1099,7 @@ async fn decide_radar(
             "task_id": task_id,
             "note": note,
             "opportunity": opportunity,
+            "navigator_execution": navigator_execution,
         })),
         &governance,
     )

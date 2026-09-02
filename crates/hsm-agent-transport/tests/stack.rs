@@ -1130,3 +1130,95 @@ async fn deferred_compaction_lane_installs_and_emits_receipt_event() {
         vec!["planned".to_owned(), "installed".to_owned()]
     );
 }
+
+/// A pause requested before the executor reaches its first boundary parks it
+/// there with no provider call made; resume continues the same turn and it
+/// completes normally, with the pause and resume visible in the event stream.
+#[tokio::test]
+async fn pause_parks_at_the_next_boundary_and_resume_continues_the_same_turn() {
+    use hsm_agent_core::{EventSink, Prompt, TurnCancellation, TurnExecutor};
+    let provider = ScriptedProvider::new(vec![
+        tool_call("call-1", "double", r#"{"value":21}"#),
+        ok("done"),
+    ]);
+    let tools = Tools::builder().tool(double).build().unwrap();
+    let journal = Arc::new(RecordingToolJournal::default());
+    let mut executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
+        .tools(tools)
+        .tool_journal(journal);
+    let (events, mut stream) = EventSink::channel("pause-session".into());
+    let cancellation = TurnCancellation::new();
+    assert!(
+        cancellation.pause(),
+        "first pause request transitions to paused"
+    );
+    assert!(!cancellation.pause(), "a repeat pause is not a transition");
+
+    let control = cancellation.clone();
+    let turn = tokio::spawn(async move {
+        executor
+            .execute(Prompt::from("go"), &events, cancellation)
+            .await
+    });
+    // Let the executor reach the boundary and park.
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert!(provider.seen().is_empty(), "no provider call while parked");
+    assert!(control.is_paused());
+
+    assert!(control.resume());
+    let result = turn.await.unwrap().unwrap();
+    assert_eq!(result, "done");
+    assert_eq!(
+        provider.seen().len(),
+        2,
+        "the parked turn ran to completion"
+    );
+
+    let mut kinds = Vec::new();
+    while let Ok(Some(event)) =
+        tokio::time::timeout(std::time::Duration::from_millis(50), stream.recv()).await
+    {
+        kinds.push(event.kind);
+    }
+    let paused = kinds
+        .iter()
+        .position(|kind| *kind == AgentEventKind::TurnPaused)
+        .expect("turn.paused emitted");
+    let resumed = kinds
+        .iter()
+        .position(|kind| *kind == AgentEventKind::TurnResumed)
+        .expect("turn.resumed emitted");
+    let first_model_call = kinds
+        .iter()
+        .position(|kind| *kind == AgentEventKind::ModelCallStarted)
+        .expect("model call after resume");
+    assert!(paused < resumed && resumed < first_model_call);
+}
+
+/// Cancellation wins over a pause: a parked turn ends as `Cancelled` with no
+/// provider call and nothing committed.
+#[tokio::test]
+async fn cancel_while_paused_ends_the_parked_turn_without_a_provider_call() {
+    use hsm_agent_core::{EventSink, Prompt, TurnCancellation, TurnExecutor};
+    let provider = ScriptedProvider::new(vec![ok("never")]);
+    let mut executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly);
+    let (events, _stream) = EventSink::channel("pause-cancel-session".into());
+    let cancellation = TurnCancellation::new();
+    assert!(cancellation.pause());
+    let control = cancellation.clone();
+    let turn = tokio::spawn(async move {
+        executor
+            .execute(Prompt::from("go"), &events, cancellation)
+            .await
+    });
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert!(control.cancel());
+    let result = turn.await.unwrap();
+    assert!(matches!(result, Err(AgentError::Cancelled)), "{result:?}");
+    assert!(provider.seen().is_empty());
+    assert!(!control.pause(), "a cancelled turn cannot be paused");
+}

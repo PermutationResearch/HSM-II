@@ -412,6 +412,10 @@ pub(crate) struct BranchExecutionDispatch {
     pub(crate) run_id: Uuid,
     pub(crate) dispatch_generation: Uuid,
     pub(crate) actor: String,
+    /// Exact package snapshot inherited from the parent run, when the fork
+    /// was created from a package-backed execution. Branch workers stay on the
+    /// same package even if the company rollout changes while the fork runs.
+    pub(crate) shared_package: Option<super::shared_packages::ResolvedSharedPackage>,
 }
 
 /// The branch workspace handoff is intentionally a small composition result:
@@ -1253,6 +1257,28 @@ pub(crate) async fn claim_branch_execution_for_worker(
     let intent = load_intent_tx(&mut tx, company_id, branch_id)
         .await?
         .ok_or("branch execution intent is not prepared")?;
+    let parent_package_value: Option<SqlxJson<Value>> = sqlx::query_scalar(
+        r#"SELECT CASE
+                    WHEN jsonb_typeof(meta->'execution_envelope'->'shared_package') = 'object'
+                    THEN meta->'execution_envelope'->'shared_package'
+                    ELSE NULL
+                END
+             FROM agent_runs_stored
+            WHERE company_id=$1 AND id=$2"#,
+    )
+    .bind(company_id)
+    .bind(intent.parent_run_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| format!("branch parent package lookup failed: {error}"))?;
+    let shared_package: Option<super::shared_packages::ResolvedSharedPackage> =
+        parent_package_value
+            .map(|SqlxJson(value)| {
+                serde_json::from_value(value).map_err(|error| {
+                    format!("branch parent package snapshot is malformed: {error}")
+                })
+            })
+            .transpose()?;
     let (workspace_slug, budget_scope, branch_state, winner_branch_id): (
         String,
         String,
@@ -1372,6 +1398,7 @@ pub(crate) async fn claim_branch_execution_for_worker(
         run_id,
         dispatch_generation,
         actor,
+        shared_package,
     })
 }
 
@@ -1743,6 +1770,7 @@ mod tests {
             run_id: Uuid::new_v4(),
             dispatch_generation: Uuid::new_v4(),
             actor: "runtime".into(),
+            shared_package: None,
         };
         let error = ensure_branch_workspace_for_worker(
             &pool,
@@ -1779,6 +1807,7 @@ mod tests {
             run_id,
             dispatch_generation: generation,
             actor: "runtime".into(),
+            shared_package: None,
         };
         let error = ensure_branch_workspace_for_worker(&pool, &dispatch, run_id, generation)
             .await

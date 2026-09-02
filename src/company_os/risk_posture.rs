@@ -74,9 +74,9 @@ impl RiskPosture {
 /// `level` this build cannot parse → `Lockdown` (fail closed, see module
 /// docs). Unknown company → `Normal`, because admission guards own 404s.
 pub async fn company_posture(pool: &PgPool, company_id: Uuid) -> Result<RiskPosture, sqlx::Error> {
-    let level: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT metadata->'risk_posture'->>'level' FROM companies WHERE id = $1",
-    )
+    let level: Option<Option<String>> = sqlx::query_scalar(&format!(
+        "SELECT metadata->'{POSTURE_METADATA_KEY}'->>'level' FROM companies WHERE id = $1"
+    ))
     .bind(company_id)
     .fetch_optional(pool)
     .await?;
@@ -84,6 +84,52 @@ pub async fn company_posture(pool: &PgPool, company_id: Uuid) -> Result<RiskPost
         None => RiskPosture::Normal,
         Some(raw) => RiskPosture::parse(&raw).unwrap_or(RiskPosture::Lockdown),
     })
+}
+
+/// Raise (never lower) a company's posture inside the caller's transaction.
+///
+/// Returns `Some((from, to))` when the posture actually rose and `None` when
+/// it was already at or above the target. The caller owns the receipt — this
+/// helper only moves the dial, and only upward: automated raisers (a tripped
+/// CCIR — bead hsm-doctrine-ccir-halt-registry-scm3) get monotonic authority,
+/// while lowering stays a human act on the governed endpoint.
+pub async fn raise_posture_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    target: RiskPosture,
+    changed_by: &str,
+    reason: &str,
+) -> Result<Option<(RiskPosture, RiskPosture)>, sqlx::Error> {
+    let level: Option<Option<String>> = sqlx::query_scalar(&format!(
+        "SELECT metadata->'{POSTURE_METADATA_KEY}'->>'level' FROM companies WHERE id = $1 FOR UPDATE"
+    ))
+    .bind(company_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let current = match level.flatten() {
+        None => RiskPosture::Normal,
+        Some(raw) => RiskPosture::parse(&raw).unwrap_or(RiskPosture::Lockdown),
+    };
+    if current >= target {
+        return Ok(None);
+    }
+    let document = json!({
+        "level": target.slug(),
+        "reason": reason,
+        "changed_by": changed_by,
+        "changed_at": chrono::Utc::now().to_rfc3339(),
+        "previous_level": current.slug(),
+    });
+    sqlx::query(
+        &format!(
+            "UPDATE companies SET metadata = jsonb_set(COALESCE(metadata,'{{}}'::jsonb), '{{{POSTURE_METADATA_KEY}}}', $2::jsonb, true) WHERE id = $1"
+        ),
+    )
+    .bind(company_id)
+    .bind(SqlxJson(document))
+    .execute(&mut **tx)
+    .await?;
+    Ok(Some((current, target)))
 }
 
 /// Apply the posture floor to a resolved HITL decision.
@@ -146,12 +192,13 @@ async fn get_posture(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let doc: Option<Option<SqlxJson<Value>>> =
-        sqlx::query_scalar("SELECT metadata->'risk_posture' FROM companies WHERE id = $1")
-            .bind(company_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(db_err)?;
+    let doc: Option<Option<SqlxJson<Value>>> = sqlx::query_scalar(&format!(
+        "SELECT metadata->'{POSTURE_METADATA_KEY}' FROM companies WHERE id = $1"
+    ))
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
     let Some(doc) = doc else {
         return Err((
             StatusCode::NOT_FOUND,
@@ -217,9 +264,9 @@ async fn put_posture(
         "previous_level": previous.slug(),
     });
     let updated = sqlx::query(
-        r#"UPDATE companies
-           SET metadata = jsonb_set(COALESCE(metadata,'{}'::jsonb), '{risk_posture}', $2::jsonb, true)
-           WHERE id = $1"#,
+        &format!(
+            "UPDATE companies SET metadata = jsonb_set(COALESCE(metadata,'{{}}'::jsonb), '{{{POSTURE_METADATA_KEY}}}', $2::jsonb, true) WHERE id = $1"
+        ),
     )
     .bind(company_id)
     .bind(SqlxJson(document.clone()))

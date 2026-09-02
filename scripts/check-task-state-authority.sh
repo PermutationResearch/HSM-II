@@ -17,7 +17,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-HIGH_WATER_MARK=51
+HIGH_WATER_MARK=47
 ALLOW="src/company_os/task_state.rs"
 STATES="open|in_progress|blocked|waiting_admin|close_pending|done|closed|cancelled"
 

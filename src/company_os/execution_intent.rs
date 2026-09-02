@@ -22,16 +22,20 @@ const MAX_PAYLOAD_BYTES: usize = 256 * 1_024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EffectClass {
+    #[cfg_attr(not(test), allow(dead_code))]
     ReadOnly,
     Mutation,
     Execution,
+    #[cfg_attr(not(test), allow(dead_code))]
     ExternalEffect,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TargetRequirement {
+    #[cfg_attr(not(test), allow(dead_code))]
     Company,
     Work,
+    #[cfg_attr(not(test), allow(dead_code))]
     Run,
     CompanyOrExternal,
 }
@@ -40,6 +44,7 @@ pub(crate) enum TargetRequirement {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BudgetPolicy {
     NoSpend,
+    #[cfg_attr(not(test), allow(dead_code))]
     GovernedDefault,
     Narrowable,
 }
@@ -65,13 +70,27 @@ pub(crate) const EXECUTE_WORKER_OPERATION: OperationSpec = OperationSpec {
     requires_idempotency: true,
 };
 
+/// An inbound connector message (Slack, Discord, email) admitted through the
+/// gateway. It mutates company state (creates or extends a thread and task)
+/// and spends nothing itself; the run it may trigger has its own intent.
+pub(crate) const GATEWAY_INBOUND_OPERATION: OperationSpec = OperationSpec {
+    key: "gateway_inbound",
+    authority_scope: "company_os:tasks",
+    effect: EffectClass::Mutation,
+    target: TargetRequirement::CompanyOrExternal,
+    budget: BudgetPolicy::NoSpend,
+    requires_idempotency: true,
+};
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum IntentTarget {
+    #[cfg_attr(not(test), allow(dead_code))]
     Company,
     Work {
         work_id: Uuid,
     },
+    #[cfg_attr(not(test), allow(dead_code))]
     Run {
         work_id: Uuid,
         run_id: Uuid,
@@ -92,12 +111,15 @@ pub(crate) enum EntryOrigin {
     Scheduler {
         scheduler_ref: String,
     },
+    #[cfg_attr(not(test), allow(dead_code))]
     Native {
         caller_ref: String,
     },
+    #[cfg_attr(not(test), allow(dead_code))]
     Branch {
         parent_run_id: Uuid,
     },
+    #[cfg_attr(not(test), allow(dead_code))]
     Subagent {
         parent_run_id: Uuid,
         grant_ref: String,
@@ -163,6 +185,7 @@ impl AttestedEntry {
 pub(crate) enum BudgetRequest {
     NoSpend,
     GovernedDefault,
+    #[cfg_attr(not(test), allow(dead_code))]
     AtMost {
         #[serde(skip_serializing_if = "Option::is_none")]
         spend_cents: Option<u64>,
@@ -299,10 +322,10 @@ impl NormalizedExecutionIntent {
         json!({
             "schema": self.schema,
             "intent_id": self.intent_id,
-            "company_id": self.company_id,
-            "operation": self.operation,
+            "company_id": self.company_id(),
+            "operation": self.operation(),
             "effect": self.effect,
-            "target": self.target,
+            "target": self.target(),
             "origin": self.origin,
             "authority": {
                 "principal_subject_ref": self.authority.principal_subject_ref,
@@ -312,11 +335,12 @@ impl NormalizedExecutionIntent {
             },
             "budget": self.budget,
             "idempotency_key_digest": sha256(self.lineage.idempotency_key.as_bytes()),
-            "payload_digest": self.payload_digest,
+            "payload_digest": self.payload_digest(),
             "request_fingerprint": self.request_fingerprint,
         })
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn replay_relation(&self, other: &Self) -> ReplayRelation {
         if self.intent_id != other.intent_id {
             ReplayRelation::Unrelated
@@ -363,6 +387,7 @@ impl NormalizedExecutionIntent {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ReplayRelation {
     Exact,

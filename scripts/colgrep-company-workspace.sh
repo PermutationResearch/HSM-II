@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# ColGREP helpers for a Company OS workspace (hsmii_home).
+# Company OS workspace-search helpers for a tenant workspace (hsmii_home).
+# The API selects zvec-grep or ColGREP using HSM_WORKSPACE_SEARCH_BACKEND.
 # Usage:
 #   bash scripts/colgrep-company-workspace.sh status <company_id>
 #   bash scripts/colgrep-company-workspace.sh init <company_id>

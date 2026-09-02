@@ -260,13 +260,62 @@ async fn post_inbound(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+    let envelope = super::http_ops::revalidate_mutation_admission_envelope_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
+    // The gateway is an entry point like the console: its inbound message
+    // becomes a server-attested execution intent (origin = this connector,
+    // acting under the authenticated connector principal), keyed by the same
+    // dedup key the gateway already uses, with the identity admission
+    // installed. The receipt projection lands on the governance event so the
+    // task this message creates is attributable end to end.
+    let execution_intent = {
+        use super::execution_intent::{
+            BudgetRequest, EntryOrigin, ExecutionIntents, IntentProposal, IntentTarget,
+            GATEWAY_INBOUND_OPERATION,
+        };
+        let intent_payload = json!({
+            "platform": platform.as_str(),
+            "external_workspace_id": workspace_id,
+            "external_thread_id": thread_external_id,
+            "external_message_id": message_external_id,
+            "text_sha256": format!("{:x}", sha2::Sha256::digest(text.as_bytes())),
+        });
+        ExecutionIntents
+            .normalize(
+                envelope.attested_entry(EntryOrigin::Gateway {
+                    connector_ref: format!("{}:{workspace_id}", platform.as_str()),
+                }),
+                IntentProposal {
+                    operation: &GATEWAY_INBOUND_OPERATION,
+                    target: IntentTarget::External {
+                        namespace: platform.as_str().to_owned(),
+                        stable_id: format!("{workspace_id}:{message_external_id}"),
+                    },
+                    idempotency_key: Some(&idempotency_key),
+                    correlation: envelope.correlation_hints(),
+                    actor_claim: None,
+                    budget: BudgetRequest::NoSpend,
+                    payload: &intent_payload,
+                },
+            )
+            .map_err(|error| {
+                let code = error.code();
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": code,
+                        "code": code,
+                        "message": "the inbound gateway message could not be normalized into a canonical execution intent",
+                    })),
+                )
+            })?
+    };
+    let (actor, governance) = envelope.into_actor_and_governance();
 
     let email_management = if platform == GatewayPlatform::Email {
         let management = super::email_control_plane::resolve_for_gateway(
@@ -415,6 +464,7 @@ async fn post_inbound(
     let receipt_id = Uuid::new_v4();
     let payload = json!({
         "schema": GATEWAY_CONTRACT_VERSION,
+        "execution_intent": execution_intent.receipt_projection(),
         "sender_ref": redact_secret_text(&body.sender_ref),
         "owner_persona": owner_persona,
         "text": text,

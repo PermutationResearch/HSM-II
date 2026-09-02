@@ -32,7 +32,7 @@ pub fn router() -> Router<ConsoleState> {
         )
 }
 
-/// Same as [`compute_goal_ancestry`] but on an open transaction (import path).
+/// Compute goal ancestry on an open transaction (import path).
 pub(crate) async fn compute_goal_ancestry_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
@@ -291,35 +291,6 @@ async fn create_goal(
         )
     })?;
     Ok((StatusCode::CREATED, Json(json!({ "goal": row }))))
-}
-
-pub(crate) async fn compute_goal_ancestry(
-    pool: &PgPool,
-    company_id: Uuid,
-    goal_id: Uuid,
-) -> Result<Vec<Uuid>, sqlx::Error> {
-    let mut chain: Vec<Uuid> = Vec::new();
-    let mut current = Some(goal_id);
-    let mut guard = 0u8;
-    while let Some(gid) = current {
-        guard += 1;
-        if guard > 32 {
-            break;
-        }
-        let row: Option<(Option<Uuid>,)> =
-            sqlx::query_as("SELECT parent_goal_id FROM goals WHERE id = $1 AND company_id = $2")
-                .bind(gid)
-                .bind(company_id)
-                .fetch_optional(pool)
-                .await?;
-        let Some((parent,)) = row else {
-            break;
-        };
-        chain.push(gid);
-        current = parent;
-    }
-    chain.reverse();
-    Ok(chain)
 }
 
 /// Walk from `start` up via `parent_goal_id`; true if `needle` appears on that path (strictly above `start`).

@@ -38,6 +38,11 @@ pub struct ToolCycleJournalCallScope {
 }
 
 impl ToolCycleJournalRunScope {
+    /// The run this journal scope is bound to.
+    pub fn run_id(&self) -> Uuid {
+        self.run_id
+    }
+
     pub fn new(
         pool: PgPool,
         company_id: Uuid,

@@ -222,6 +222,10 @@ struct DispatchTaskBody {
 }
 
 /// Mesh-lite: assign task to an online executor daemon (GPU box).
+// Retained as the internal controller seam while the HTTP route owns its
+// transaction; the focused mesh tests exercise it directly until that
+// controller is wired.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn dispatch_task_to_executor(
     pool: &PgPool,
     company_id: Uuid,
@@ -286,6 +290,7 @@ async fn pick_executor_daemon(
     }))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn dispatch_task_inner(
     pool: &PgPool,
     company_id: Uuid,
@@ -383,13 +388,39 @@ async fn dispatch_task_inner_tx(
         }
     };
 
+    if checkout {
+        // The claim itself goes through the transition authority; a task that
+        // is not open keeps its state and only the checkout fields move.
+        match super::task_state::transition_tx(
+            tx,
+            task_id,
+            company_id,
+            Some(super::task_state::TaskState::Open),
+            super::task_state::TaskState::InProgress,
+            &canonical_agent_ref,
+            "runtime_mesh.checkout",
+        )
+        .await
+        {
+            Ok(_)
+            | Err(super::task_state::TransitionError::Refused(
+                super::task_state::TransitionRefusal::Unexpected { .. }
+                | super::task_state::TransitionRefusal::NotFound,
+            )) => {}
+            Err(error) => {
+                return Err(db_err(
+                    "runtime_mesh.checkout_transition",
+                    error.into_sqlx(),
+                ));
+            }
+        }
+    }
     let task_update = if checkout {
         sqlx::query(
             r#"UPDATE tasks SET
                  owner_persona = $3,
                  checked_out_by = $3,
                  checked_out_until = NOW() + INTERVAL '1 hour',
-                 state = CASE WHEN state IN ('open','todo','backlog') THEN 'in_progress' ELSE state END,
                  updated_at = now()
                WHERE id = $1 AND company_id = $2"#,
         )

@@ -18,6 +18,10 @@ use serde::{Deserialize, Serialize};
 
 mod diagnostics;
 pub mod resume;
+/// Provider-neutral replayable session kernel.  This module is a materialized
+/// projection over an append-only event journal; Company OS remains the
+/// authority for tenancy, governance, and durable business aggregates.
+pub mod session_kernel;
 
 pub use diagnostics::{
     fold_projection, runtime_invariants, InvariantReport, InvariantStatus, Projection,
@@ -199,6 +203,22 @@ pub trait Executor: Send {
     /// request, matching [`Turn::cancel`].
     fn cancel(&mut self, execution: ExecutionId) -> Result<bool, ExecutorError>;
 
+    /// Requests a cooperative pause. The execution stays live and parks at
+    /// its next model-call or tool-call boundary, emitting `turn.paused`;
+    /// `true` only for the transition into the paused state.
+    fn pause(&mut self, _execution: ExecutionId) -> Result<bool, ExecutorError> {
+        Err(ExecutorError::UnsupportedOperation { operation: "pause" })
+    }
+
+    /// Lifts a pause; the execution continues from the boundary it parked at
+    /// and emits `turn.resumed`. `true` only for the transition out of the
+    /// paused state.
+    fn resume(&mut self, _execution: ExecutionId) -> Result<bool, ExecutorError> {
+        Err(ExecutorError::UnsupportedOperation {
+            operation: "resume",
+        })
+    }
+
     /// Retrieves the typed terminal outcome after its terminal event has been
     /// observed.
     fn terminal_result(
@@ -230,6 +250,8 @@ pub enum ExecutorError {
         terminal: AgentEventKind,
         result_kind: &'static str,
     },
+    #[error("executor does not support the {operation} operation")]
+    UnsupportedOperation { operation: &'static str },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -486,6 +508,28 @@ impl Executor for RuntimeSession {
             .filter(|active| active.id == execution)
             .ok_or(ExecutorError::UnknownExecution(execution))?;
         Ok(active.turn.cancel())
+    }
+
+    fn pause(&mut self, execution: ExecutionId) -> Result<bool, ExecutorError> {
+        let active = self
+            .active_execution
+            .as_ref()
+            .filter(|active| active.id == execution)
+            .ok_or(ExecutorError::UnknownExecution(execution))?;
+        if active.terminal.is_some() {
+            // Already over: nothing to park.
+            return Ok(false);
+        }
+        Ok(active.turn.pause())
+    }
+
+    fn resume(&mut self, execution: ExecutionId) -> Result<bool, ExecutorError> {
+        let active = self
+            .active_execution
+            .as_ref()
+            .filter(|active| active.id == execution)
+            .ok_or(ExecutorError::UnknownExecution(execution))?;
+        Ok(active.turn.resume())
     }
 
     fn terminal_result(

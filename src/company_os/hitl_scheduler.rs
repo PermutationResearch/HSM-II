@@ -2008,7 +2008,9 @@ mod posture_floor_tests {
                VALUES($1,'posture-operator',$2,'posture-owner','company_agent',$3)"#,
         )
         .bind(company_id)
-        .bind(super::super::work_package_governance::hash_principal_token(token))
+        .bind(super::super::work_package_governance::hash_principal_token(
+            token,
+        ))
         .bind(worker_id)
         .execute(pool)
         .await

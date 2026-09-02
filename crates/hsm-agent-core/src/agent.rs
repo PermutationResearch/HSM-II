@@ -121,6 +121,24 @@ impl Turn {
         self.cancellation.cancel()
     }
 
+    /// Requests a cooperative pause of this turn at its next boundary. See
+    /// [`TurnCancellation::pause`].
+    #[must_use]
+    pub fn pause(&self) -> bool {
+        self.cancellation.pause()
+    }
+
+    /// Lifts a pause. See [`TurnCancellation::resume`].
+    pub fn resume(&self) -> bool {
+        self.cancellation.resume()
+    }
+
+    /// Whether this turn is currently paused.
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.cancellation.is_paused()
+    }
+
     /// Returns a cloneable cancellation capability independent of result
     /// ownership.
     ///
@@ -168,6 +186,12 @@ impl Turn {
 #[derive(Clone)]
 pub struct TurnCancellation {
     cancelled: Arc<AtomicBool>,
+    /// Cooperative pause. A paused turn is still live: the executor parks at
+    /// its next boundary (before a model call or a tool call) with all
+    /// pending state intact, and continues from there on resume. Nothing is
+    /// committed to history while parked, so a cancel during a pause leaves
+    /// no half-recorded exchange behind.
+    paused: Arc<AtomicBool>,
     notify: Arc<Event>,
 }
 
@@ -181,7 +205,55 @@ impl TurnCancellation {
     pub fn new() -> Self {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
+            paused: Arc::new(AtomicBool::new(false)),
             notify: Arc::new(Event::new()),
+        }
+    }
+
+    /// Requests a cooperative pause. Returns `true` only for the transition
+    /// from running to paused; a pause request on a cancelled turn is refused
+    /// (`false`) because there is nothing left to resume.
+    pub fn pause(&self) -> bool {
+        if self.is_cancelled() {
+            return false;
+        }
+        !self.paused.swap(true, Ordering::AcqRel)
+    }
+
+    /// Lifts a pause. Returns `true` only for the transition from paused to
+    /// running.
+    pub fn resume(&self) -> bool {
+        let was_paused = self.paused.swap(false, Ordering::AcqRel);
+        if was_paused {
+            self.notify.notify(usize::MAX);
+        }
+        was_paused
+    }
+
+    /// Returns whether a pause is currently requested.
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
+    /// Parks until the turn is no longer paused. Resolves `Err(Cancelled)` if
+    /// cancellation arrives while parked; cancellation always wins.
+    pub async fn wait_while_paused(&self) -> Result<(), AgentError> {
+        loop {
+            if self.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            if !self.is_paused() {
+                return Ok(());
+            }
+            let notified = self.notify.listen();
+            if self.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            if !self.is_paused() {
+                return Ok(());
+            }
+            notified.await;
         }
     }
 

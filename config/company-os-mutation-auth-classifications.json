@@ -480,9 +480,9 @@
       "path": "/api/company/companies/:company_id/workspace/colgrep",
       "handler": "post_workspace_colgrep",
       "classification": "external_effect_no_db_mutation",
-      "reason": "Runs a bounded colgrep over the company workspace and returns matches. No Company OS row is written. Transitively verified to perform no INSERT/UPDATE/DELETE and no .execute at depth 6, so there is no database mutation for a handler-owned transaction to make atomic. Transport and principal admission still apply through the central guard.",
+      "reason": "Runs a bounded local workspace-search backend over the company workspace and returns matches. No Company OS row is written. Transitively verified to perform no INSERT/UPDATE/DELETE and no .execute at depth 6, so there is no database mutation for a handler-owned transaction to make atomic. Transport and principal admission still apply through the central guard.",
       "evidence": [
-        "run_colgrep_for_home"
+        "run_workspace_search_for_home"
       ]
     },
     {

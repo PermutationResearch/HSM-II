@@ -360,12 +360,57 @@ impl VerifiedMutationAdmission {
     }
 }
 
-pub(crate) async fn revalidate_mutation_admission_tx(
+/// The shared execution envelope minted by handler-owned admission.
+///
+/// Every entry point that revalidates a mutation gets the same five things:
+/// tenant, authenticated actor, governance evidence, request identity
+/// (causation/correlation, minted when the client sent none, plus the retry
+/// key when it did), and the authority scope. Downstream code that needs a
+/// canonical `NormalizedExecutionIntent` builds it from
+/// [`Self::attested_entry`] and [`Self::correlation_hints`] instead of
+/// re-deriving identity from headers, which would mint a second, different
+/// identity for the same request.
+#[derive(Clone, Debug)]
+pub(crate) struct AdmittedMutationEnvelope {
+    pub(crate) company_id: Uuid,
+    pub(crate) actor: String,
+    pub(crate) governance: Value,
+    pub(crate) provenance: super::event_provenance::EventProvenance,
+}
+
+impl AdmittedMutationEnvelope {
+    /// Server-attested entry for a non-HTTP-shaped origin (gateway,
+    /// scheduler, native caller) acting under this envelope's actor.
+    pub(crate) fn attested_entry(
+        &self,
+        origin: super::execution_intent::EntryOrigin,
+    ) -> super::execution_intent::AttestedEntry {
+        super::execution_intent::AttestedEntry::server(self.company_id, self.actor.clone(), origin)
+    }
+
+    /// Lineage hints that reuse the identity admission already installed.
+    pub(crate) fn correlation_hints(&self) -> super::execution_intent::CorrelationHints {
+        super::execution_intent::CorrelationHints {
+            causation_id: Some(self.provenance.causation_id),
+            correlation_id: Some(self.provenance.correlation_id),
+        }
+    }
+
+    /// The pre-envelope shape most handlers still destructure.
+    pub(crate) fn into_actor_and_governance(self) -> (String, Value) {
+        (self.actor, self.governance)
+    }
+}
+
+/// Handler-owned revalidation returning the shared envelope. The 200+
+/// existing call sites of [`revalidate_mutation_admission_tx`] are served by
+/// the tuple wrapper below; new entry points take the envelope.
+pub(crate) async fn revalidate_mutation_admission_envelope_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     headers: &HeaderMap,
     admission: &VerifiedMutationAdmission,
     scope: &str,
-) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+) -> Result<AdmittedMutationEnvelope, (StatusCode, Json<Value>)> {
     // Admission and the handler-owned mutation transaction may use different
     // pooled connections. Re-install the signed tenant binding before either
     // the platform-principal branch or governed-principal revalidation can
@@ -381,8 +426,35 @@ pub(crate) async fn revalidate_mutation_admission_tx(
     // writes NULL causation/correlation. Event triggers copy these
     // transaction-local values into every immutable ledger touched by the
     // mutation.
-    super::event_provenance::install_from_headers_tx(tx, headers).await?;
+    let provenance = super::event_provenance::install_from_headers_tx(tx, headers).await?;
+    let (actor, governance) =
+        revalidate_mutation_principal_tx(tx, headers, admission, scope).await?;
+    Ok(AdmittedMutationEnvelope {
+        company_id: admission.company_id,
+        actor,
+        governance,
+        provenance,
+    })
+}
 
+pub(crate) async fn revalidate_mutation_admission_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    headers: &HeaderMap,
+    admission: &VerifiedMutationAdmission,
+    scope: &str,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
+    revalidate_mutation_admission_envelope_tx(tx, headers, admission, scope)
+        .await
+        .map(AdmittedMutationEnvelope::into_actor_and_governance)
+}
+
+/// Principal revalidation after tenant binding and identity install.
+async fn revalidate_mutation_principal_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    headers: &HeaderMap,
+    admission: &VerifiedMutationAdmission,
+    scope: &str,
+) -> Result<(String, Value), (StatusCode, Json<Value>)> {
     if admission.platform_authority {
         if scope != super::work_package_governance::SCOPE_ANY {
             return Err((
@@ -594,6 +666,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // the older `/skills/` namespace, so it needs an explicit match before the
     // company-root SCOPE_ANY fallback.
     MutationScopeRule::contains("/company-skills", SCOPE_TOOLS),
+    MutationScopeRule::contains("/shared-packages", SCOPE_POLICY),
     MutationScopeRule::contains("/skills/", SCOPE_TOOLS),
     MutationScopeRule::contains("/migrations/legacy-agent-data", SCOPE_TOOLS),
     MutationScopeRule::contains("/governed-analytics", SCOPE_TOOLS),
@@ -873,6 +946,8 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
         "POST",
         "/api/company/companies/*/company-skills/*/lifecycle",
     ),
+    MutationRoutePattern::template("/api/company/companies/*/shared-packages/publish"),
+    MutationRoutePattern::template("/api/company/companies/*/shared-packages/*/install"),
     MutationRoutePattern::template("/api/company/companies/*/thread-sessions/*/join"),
     MutationRoutePattern::template("/api/company/email/operator-queue/*/decision"),
     MutationRoutePattern::template("/api/company/email/operator-queue/*/propose-reply"),
@@ -3127,6 +3202,63 @@ async fn reclaim_expired_native_worker_runs(
     Ok(recovered)
 }
 
+/// Mint the scheduler's execution intent. A normalization failure is logged
+/// and yields `None`: the dispatch still proceeds on the legacy path, because
+/// refusing to run work over a malformed attribution would turn an
+/// observability gap into an availability incident.
+fn scheduler_execution_intent(
+    company_id: Uuid,
+    task_id: Uuid,
+    actor: &str,
+    scheduler_ref: &str,
+    body: &super::http_worker::ExecuteTaskWorkerBody,
+) -> Option<super::execution_intent::NormalizedExecutionIntent> {
+    use super::execution_intent::{
+        AttestedEntry, BudgetRequest, CorrelationHints, EntryOrigin, ExecutionIntents,
+        IntentProposal, IntentTarget, EXECUTE_WORKER_OPERATION,
+    };
+    let idempotency_key = format!("scheduler:{scheduler_ref}:{task_id}:{}", Uuid::new_v4());
+    let payload = json!({
+        "skill_slug": body.skill_slug,
+        "risk_level": body.risk_level,
+        "resume_if_stale": body.resume_if_stale,
+    });
+    match ExecutionIntents.normalize(
+        AttestedEntry::server(
+            company_id,
+            actor,
+            EntryOrigin::Scheduler {
+                scheduler_ref: scheduler_ref.to_owned(),
+            },
+        ),
+        IntentProposal {
+            operation: &EXECUTE_WORKER_OPERATION,
+            target: IntentTarget::Work { work_id: task_id },
+            idempotency_key: Some(&idempotency_key),
+            correlation: CorrelationHints {
+                causation_id: None,
+                correlation_id: None,
+            },
+            actor_claim: Some(actor),
+            budget: BudgetRequest::GovernedDefault,
+            payload: &payload,
+        },
+    ) {
+        Ok(intent) => Some(intent),
+        Err(error) => {
+            tracing::warn!(
+                target: "hsm_company_automation",
+                %task_id,
+                %company_id,
+                scheduler_ref,
+                code = error.code(),
+                "scheduler execution intent could not be normalized; dispatching without one"
+            );
+            None
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum ReclaimRefusalOutcome {
     /// Refusal recorded; the run stays eligible for the next tick.
@@ -3392,10 +3524,24 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
             resume_if_stale: false,
             ..Default::default()
         };
-        let authority = super::http_worker::run_authority::RunAuthority::scheduler(
+        // The scheduler is an entry point like any other: its dispatch gets a
+        // server-attested execution intent with lineage, so a run it starts
+        // is attributable to "the frontier scheduler, on behalf of this
+        // actor" rather than to nothing. The key is unique per dispatch
+        // attempt; replay protection for fresh dispatch is the task-state
+        // transition itself (open -> in_progress under the task lock).
+        let execution_intent = scheduler_execution_intent(
+            candidate.company_id,
+            candidate.task_id,
+            &candidate.actor,
+            "frontier_dispatch",
+            &body,
+        );
+        let authority = super::http_worker::run_authority::RunAuthority::scheduler_with_intent(
             candidate.company_id,
             candidate.task_id,
             body,
+            execution_intent,
         );
         match super::http_worker::execute_worker_with_authority(state, authority).await {
             Ok(Json(response)) if response["started"].as_bool() == Some(true) => tracing::info!(

@@ -2342,18 +2342,19 @@ async fn exact_terminal_intent_retry_returns_the_original_run(pool: PgPool) {
     .execute(&pool)
     .await
     .expect("enable short run presentation retention");
-    let mut rebuild_tx = pool.begin().await.expect("begin retained-run projection fixture");
+    let mut rebuild_tx = pool
+        .begin()
+        .await
+        .expect("begin retained-run projection fixture");
     sqlx::query("SET LOCAL hsm.projection_rebuild_kind = 'run'")
         .execute(&mut *rebuild_tx)
         .await
         .expect("authorize retained-run projection fixture");
-    sqlx::query(
-        "UPDATE agent_runs_stored SET finished_at=NOW()-interval '2 days' WHERE id=$1",
-    )
-    .bind(identity.run_id)
-    .execute(&mut *rebuild_tx)
-    .await
-    .expect("age terminal run past presentation retention");
+    sqlx::query("UPDATE agent_runs_stored SET finished_at=NOW()-interval '2 days' WHERE id=$1")
+        .bind(identity.run_id)
+        .execute(&mut *rebuild_tx)
+        .await
+        .expect("age terminal run past presentation retention");
     rebuild_tx
         .commit()
         .await
@@ -2365,7 +2366,10 @@ async fn exact_terminal_intent_retry_returns_the_original_run(pool: PgPool) {
             .fetch_one(&pool)
             .await
             .expect("read retention-filtered run view");
-    assert_eq!(visible_runs, 0, "fixture must hide the terminal run view row");
+    assert_eq!(
+        visible_runs, 0,
+        "fixture must hide the terminal run view row"
+    );
 
     let authority = run_authority::RunAuthority::console(
         company_id,
@@ -2515,7 +2519,10 @@ async fn terminal_intent_replay_rejects_execution_envelope_projection_drift(pool
     )
     .await
     .expect("settle terminal drift fixture");
-    let mut rebuild_tx = pool.begin().await.expect("begin run projection drift fixture");
+    let mut rebuild_tx = pool
+        .begin()
+        .await
+        .expect("begin run projection drift fixture");
     sqlx::query("SET LOCAL hsm.projection_rebuild_kind = 'run'")
         .execute(&mut *rebuild_tx)
         .await
@@ -2552,10 +2559,7 @@ async fn terminal_intent_replay_rejects_execution_envelope_projection_drift(pool
         .await
         .expect_err("terminal replay must reject a drifted execution envelope");
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(
-        body.0["code"],
-        "execution_intent_replay_evidence_invalid"
-    );
+    assert_eq!(body.0["code"], "execution_intent_replay_evidence_invalid");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -2573,6 +2577,7 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
         actor: "envelope-worker".into(),
         base_task: "custom base task".into(),
         skill_slug: "custom-recovery-skill".into(),
+        shared_package: None,
         ralph_iterations: 7,
         risk_level: Some("critical".into()),
         worker_lane: super::super::worker_lane::WorkerLane::Full.as_str().into(),

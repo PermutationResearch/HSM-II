@@ -3537,11 +3537,36 @@ async fn checkout_task(
         }
     };
     let ttl_sec = body.ttl_sec.clamp(60, 86_400);
+    // A checkout claims an open task; a task in any other state keeps its
+    // state and only the checkout fields move. The transition authority
+    // performs the claim; "not open" is the one refusal this route tolerates.
+    match super::task_state::transition_tx(
+        &mut tx,
+        task_id,
+        company_id,
+        Some(super::task_state::TaskState::Open),
+        super::task_state::TaskState::InProgress,
+        &agent,
+        "checkout",
+    )
+    .await
+    {
+        Ok(_)
+        | Err(super::task_state::TransitionError::Refused(
+            super::task_state::TransitionRefusal::Unexpected { .. }
+            | super::task_state::TransitionRefusal::NotFound,
+        )) => {}
+        Err(error) => {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": error.to_string() })),
+            ));
+        }
+    }
     let row = sqlx::query_as::<_, TaskRow>(
         r#"UPDATE tasks SET
             checked_out_by = $1,
             checked_out_until = NOW() + ($2::bigint * INTERVAL '1 second'),
-            state = CASE WHEN state = 'open' THEN 'in_progress' ELSE state END,
             updated_at = NOW()
            WHERE id = $3 AND company_id = $4
            RETURNING id, company_id, primary_goal_id, project_id, goal_ancestry, title, specification, workspace_attachment_paths, capability_refs, state,

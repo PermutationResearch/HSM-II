@@ -38,6 +38,7 @@ mod business_data;
 pub mod canonical_promotion;
 pub mod capability_home;
 mod capability_integrity;
+pub(crate) mod ccir_registry;
 pub(crate) mod claim_preparation;
 mod cli_auth;
 pub mod code_mode_driver;
@@ -50,8 +51,8 @@ pub mod coding_worker_runtime;
 pub mod colgrep_bridge;
 pub mod compaction_guidelines;
 pub(crate) mod company_capacity;
-pub(crate) mod company_navigator;
 mod company_memory;
+pub(crate) mod company_navigator;
 mod company_resilience;
 // `pub` (not `pub(crate)`): the hsm_console bin crate starts the canary daemon.
 pub mod company_skills;
@@ -74,6 +75,7 @@ pub mod run_advisor;
 pub mod run_fork;
 pub mod run_fork_execution;
 mod run_story;
+pub mod session_kernel;
 mod session_projection;
 pub(crate) mod setup_readiness;
 // The single authority for run-status terminality. Every Rust and SQL site that
@@ -87,6 +89,9 @@ pub mod run_steer;
 pub mod task_state;
 // Append-only receipts of what the context compiler gave each run.
 pub mod context_manifest_ledger;
+// Read surface over the trigger-written skill version history.
+pub(crate) mod shared_packages;
+pub mod skill_version_history;
 // The parent->child run primitive for governed subagent delegation
 // (bead `hsm-governed-subagent-delegation-5pp6`).
 pub mod subagent_delegation;
@@ -157,6 +162,10 @@ pub(crate) mod flywheel_selector;
 pub mod gateway;
 mod gepa_service;
 pub mod goal_graph;
+// GOVERNANCE.md is generated and drift-checked by the test suite; it is not a
+// runtime route or authority dependency.
+#[cfg(test)]
+pub(crate) mod governance_doc;
 mod governed_analytics;
 pub mod governed_diff_review;
 pub(crate) mod governed_effect;
@@ -285,6 +294,9 @@ pub mod ttsr;
 mod ttsr_runtime;
 mod typed_combinator_controller;
 pub mod validation_broker;
+// The typed validator contract is intentionally staged until the ToolRegistry
+// owns its process adapter, sandbox, cancellation, and refusal-receipt seam.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod validator_runner;
 pub mod vcs_backend;
 pub mod vcs_broker;

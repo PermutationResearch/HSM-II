@@ -47,8 +47,9 @@ pub fn peek_context_map_from_trace_enabled() -> bool {
     !env_falsy("HSM_PEEK_CONTEXT_MAP_FROM_TRACE", true)
 }
 
-// NOTE: ColGREP / OfficeMD / LiteParse feature gates live next to their
-// implementations: `colgrep_bridge::colgrep_enabled()` and
+// NOTE: Workspace-search / OfficeMD / LiteParse feature gates live next to
+// their implementations: `colgrep_bridge::{colgrep_enabled,
+// zvec_grep_enabled}` and
 // `document_parse::{officemd_enabled, liteparse_enabled}`. Earlier duplicates
 // here were never wired and were removed to avoid two sources of truth.
 

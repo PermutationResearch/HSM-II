@@ -228,6 +228,7 @@ struct MemoryRun {
     terminal: Option<AgentEventKind>,
     result: Option<Result<TurnResult, AgentError>>,
     cancelled: bool,
+    paused: bool,
 }
 
 impl MemoryExecutor {
@@ -291,6 +292,7 @@ impl MemoryExecutor {
             terminal: None,
             result: Some(result),
             cancelled: false,
+            paused: false,
         });
         self.active = Some(id);
         Ok(id)
@@ -328,6 +330,22 @@ impl Executor for MemoryExecutor {
             Ok(ExecutionObservation::Event(event))
         })();
         Box::pin(async move { result })
+    }
+
+    fn pause(&mut self, execution: ExecutionId) -> Result<bool, ExecutorError> {
+        let run = self.run_mut(execution)?;
+        if run.cancelled || run.paused {
+            return Ok(false);
+        }
+        run.paused = true;
+        Ok(true)
+    }
+
+    fn resume(&mut self, execution: ExecutionId) -> Result<bool, ExecutorError> {
+        let run = self.run_mut(execution)?;
+        let was_paused = run.paused;
+        run.paused = false;
+        Ok(was_paused)
     }
 
     fn cancel(&mut self, execution: ExecutionId) -> Result<bool, ExecutorError> {

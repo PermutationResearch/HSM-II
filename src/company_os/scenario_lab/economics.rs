@@ -978,7 +978,7 @@ mod tests {
     async fn insert_task(pool: &PgPool, company_id: Uuid) -> Uuid {
         sqlx::query_scalar(
             r#"INSERT INTO tasks(company_id,title,state,display_number)
-               VALUES($1,'Economics run','ready',
+               VALUES($1,'Economics run','open',
                       (SELECT COALESCE(MAX(display_number),0)+1 FROM tasks WHERE company_id=$1))
                RETURNING id"#,
         )

@@ -537,11 +537,7 @@ async fn get_workspace_colgrep_status(
         return Err(no_db());
     };
     let _home = resolve_company_home(pool, company_id).await?;
-    Ok(Json(json!({
-        "enabled": super::colgrep_bridge::colgrep_enabled(),
-        "available": super::colgrep_bridge::colgrep_available(),
-        "bin": super::colgrep_bridge::colgrep_bin(),
-    })))
+    Ok(Json(super::colgrep_bridge::workspace_search_status()))
 }
 
 async fn post_workspace_colgrep(
@@ -556,7 +552,7 @@ async fn post_workspace_colgrep(
     let home_clone = home.clone();
     let req = body;
     let out = tokio::task::spawn_blocking(move || {
-        super::colgrep_bridge::run_colgrep_for_home(&home_clone, &req)
+        super::colgrep_bridge::run_workspace_search_for_home(&home_clone, &req)
     })
     .await
     .map_err(|e| {
@@ -569,7 +565,11 @@ async fn post_workspace_colgrep(
         Ok(v) => Ok(Json(v)),
         Err(e) => Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": e, "available": super::colgrep_bridge::colgrep_available() })),
+            Json(json!({
+                "error": e,
+                "backend": super::colgrep_bridge::workspace_search_backend_name(),
+                "available": super::colgrep_bridge::workspace_search_available()
+            })),
         )),
     }
 }

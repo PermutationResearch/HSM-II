@@ -1445,6 +1445,10 @@ pub(crate) struct SubagentExecutionDispatch {
     pub(crate) run_id: Uuid,
     pub(crate) dispatch_generation: Uuid,
     pub(crate) actor: String,
+    /// Exact package snapshot inherited from the parent run, when the parent
+    /// was admitted with a company-wide package. A child must not silently
+    /// switch to a newer rollout while the parent tree is still running.
+    pub(crate) shared_package: Option<super::shared_packages::ResolvedSharedPackage>,
 }
 
 /// Claim one spawn for dispatch by the existing worker runtime, returning the
@@ -1465,6 +1469,28 @@ pub(crate) async fn claim_subagent_execution_for_worker(
         .await?
         .ok_or("unknown subagent spawn for this company")?;
     let role = SubagentRole::parse(&spawn.role)?;
+    let parent_package_value: Option<SqlxJson<Value>> = sqlx::query_scalar(
+        r#"SELECT CASE
+                    WHEN jsonb_typeof(meta->'execution_envelope'->'shared_package') = 'object'
+                    THEN meta->'execution_envelope'->'shared_package'
+                    ELSE NULL
+                END
+             FROM agent_runs_stored
+            WHERE company_id=$1 AND id=$2"#,
+    )
+    .bind(company_id)
+    .bind(spawn.parent_run_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| format!("subagent parent package lookup failed: {error}"))?;
+    let shared_package: Option<super::shared_packages::ResolvedSharedPackage> =
+        parent_package_value
+            .map(|SqlxJson(value)| {
+                serde_json::from_value(value).map_err(|error| {
+                    format!("subagent parent package snapshot is malformed: {error}")
+                })
+            })
+            .transpose()?;
     let (dispatch_generation, run_id) = match spawn.state.as_str() {
         "prepared" => {
             let generation = Uuid::new_v4();
@@ -1527,6 +1553,7 @@ pub(crate) async fn claim_subagent_execution_for_worker(
         run_id,
         dispatch_generation,
         actor,
+        shared_package,
     })
 }
 

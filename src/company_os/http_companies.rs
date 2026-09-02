@@ -2043,13 +2043,17 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/file/delete", "summary": "Delete file JSON body { path } — use when DELETE returns 405 via proxy" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/file/trash", "summary": "Move file to .recycle/ (soft delete) JSON body { path }" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/upload?dir=&auto_index=", "summary": "Multipart file upload under hsmii_home; optional auto_index queues memory ingest (PDF text via pdftotext)" },
-        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/workspace/colgrep", "summary": "ColGREP semantic/hybrid code search over hsmii_home (HSM_COLGREP_ENABLED=1; optional colgrep CLI)" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/workspace/colgrep", "summary": "Backend-neutral local semantic/hybrid workspace search over hsmii_home (auto-selects zg, with optional ColGREP fallback)" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/workspace/document-parse", "summary": "OfficeMD/LiteParse document text preview (required CLIs on hsm_console host)" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/sync/paperclip-goals", "summary": "Upsert in-memory Paperclip goals into Postgres goals (paperclip_goal_id); optional JSON body { goals }" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/sync/paperclip-dris", "summary": "Upsert Paperclip dri_registry into dri_assignments; optional JSON body { dris }" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/dri-assignments", "summary": "List / create org-level DRI assignments" },
         { "scope": "company", "methods": ["PATCH", "DELETE"], "path": "/api/company/companies/{company_id}/dri-assignments/{row_id}", "summary": "Update or delete a DRI assignment row" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/skills", "summary": "Imported skill templates saved from pack skills/<slug>/SKILL.md files" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/shared-packages", "summary": "Shared Capability Package catalog: immutable skill/workflow manifests plus company-wide install state" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/shared-packages/active", "summary": "Resolve the exact active company-wide package for agent execution" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/shared-packages/publish", "summary": "Publish a governed immutable package from an executable Company Skill and optional promoted Workflow Definition" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/shared-packages/{package_id}/install", "summary": "Install or disable a package for all active company agents" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/skills/bank", "summary": "Skill bank: current company skills, agent-linked usage, and recommended skills used in other companies" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/skills/agentskills/export", "summary": "Export company skill bank in agentskills.io-compatible bundle format with provenance" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/skills/agentskills/import", "summary": "Import agentskills.io-compatible bundle with overwrite/dry-run controls and provenance preservation" },
@@ -4763,6 +4767,13 @@ async fn post_agent_chat(
         .system_prompt(
             "You are the governed Company OS AgentChat runtime. Use tool_search to activate only the tools needed for the request. Every effect must go through a registered tool; never claim an effect that did not return successfully.",
         )
+        // Identity by construction: every provider call and tool admission
+        // this executor makes carries the run, so the journal can refuse a
+        // mis-wired executor and the event stream is joinable to the run.
+        .trace_context(hsm_agent_transport::TraceContext::for_run(
+            company_id.to_string(),
+            run_id.to_string(),
+        ))
         .context_config(gateway.context_config.clone())
         .restored_transcript(transcript)
         .tools(tools)

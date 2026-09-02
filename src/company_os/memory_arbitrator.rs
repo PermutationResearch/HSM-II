@@ -835,7 +835,8 @@ async fn evaluate_memory_admission_tx(
             writer_id,
             writer_policy_version,
             authority,
-        ),
+        )
+        .run(req.provenance.run_id.map(|run_id| run_id.to_string())),
         consolidation,
     };
     Ok(evaluate_admission(
@@ -857,6 +858,15 @@ async fn persist_admission_receipt_tx(
     })?;
     let target_memory_ids = parse_memory_ids(&receipt.target_memory_ids)?;
     let evaluated_candidate_ids = parse_memory_ids(&receipt.evaluated_candidate_ids)?;
+    let run_id = receipt
+        .run_id
+        .as_deref()
+        .map(|run_id| {
+            Uuid::parse_str(run_id).map_err(|error| {
+                sqlx::Error::Protocol(format!("memory admission run UUID invalid: {error}"))
+            })
+        })
+        .transpose()?;
     let (consolidation_method, consolidation_parent_ids, consolidation_parent_hashes) = receipt
         .consolidation_lineage
         .as_ref()
@@ -890,8 +900,9 @@ async fn persist_admission_receipt_tx(
                source_type, writer_id, entity_type, entity_key_hash, content_hash,
                source_hash, source_authority, target_memory_ids,
                evaluated_candidate_ids, ignored_foreign_candidates,
-               consolidation_method, consolidation_parent_ids, consolidation_parent_hashes)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)"#,
+               consolidation_method, consolidation_parent_ids, consolidation_parent_hashes,
+               run_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)"#,
     )
     .bind(company_id)
     .bind(candidate_id)
@@ -928,6 +939,7 @@ async fn persist_admission_receipt_tx(
     .bind(consolidation_method)
     .bind(&consolidation_parent_ids)
     .bind(&consolidation_parent_hashes)
+    .bind(run_id)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -1941,6 +1953,38 @@ mod tests {
         assert!(!format!("{request:?}").contains(secret));
         assert!(request.title.contains("Title"));
         assert!(request.body.contains("Body"));
+    }
+
+    /// The receipt names the run that asked. Before this the request carried
+    /// `provenance.run_id`, dropped it before the arbitrator, and the receipt
+    /// table had no column for it.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn admission_receipt_is_bound_to_the_requesting_run(pool: PgPool) {
+        let company_id = admission_test_company(&pool, "memory-admission-run-binding").await;
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,status,external_system,meta) \
+             VALUES($1,'running','hsm',jsonb_build_object('task_lifecycle_authority','none')) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed run");
+        let mut request = governed_entity_request(company_id, "run-bound-body");
+        request.provenance.run_id = Some(run_id);
+        write_memory(&pool, request).await.expect("memory admitted");
+        let unbound = governed_entity_request(company_id, "operator-body");
+        write_memory(&pool, unbound)
+            .await
+            .expect("operator memory admitted");
+
+        let bound: Vec<Option<Uuid>> = sqlx::query_scalar(
+            "SELECT run_id FROM company_memory_admission_receipts WHERE company_id=$1 ORDER BY created_at,id",
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .expect("read receipt run binding");
+        assert_eq!(bound, vec![Some(run_id), None]);
     }
 
     #[sqlx::test(migrations = "./migrations")]

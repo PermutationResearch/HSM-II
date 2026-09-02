@@ -1,7 +1,7 @@
 {
   "schema": "company-os.instruction-line-baseline.v1",
   "adopted_at": "2026-08-01T18:33:09.714Z",
-  "total_lines": 46806,
+  "total_lines": 46823,
   "files": {
     ".agents/skills/adapt/SKILL.md": 198,
     ".agents/skills/animate/SKILL.md": 174,
@@ -161,7 +161,7 @@
     "services/claude-harness/.claude/skills/ax-signature/SKILL.md": 301,
     "skills/codex-loop/AGENTS.md": 8,
     "skills/codex-loop/SKILL.md": 273,
-    "skills/colgrep-company-os/SKILL.md": 71,
+    "skills/colgrep-company-os/SKILL.md": 88,
     "skills/company-os-closed-loops/SKILL.md": 204,
     "skills/context-engineering/context-compression/SKILL.md": 59,
     "skills/context-engineering/context-degradation/SKILL.md": 65,
