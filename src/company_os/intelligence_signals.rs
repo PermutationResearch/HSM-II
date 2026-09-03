@@ -17,10 +17,87 @@ use sqlx::types::Json as SqlxJson;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
+use std::collections::HashMap;
+
 use crate::console::ConsoleState;
-use crate::paperclip::intelligence::{BudgetOverrunRef, CompanyOsSnapshot, FailedTaskRef, Signal};
 
 use super::no_db;
+
+// ── Signal vocabulary ────────────────────────────────────────────────────────
+//
+// Ledger-owned types. The durable `intelligence_signals` table and the read
+// routes below are product-spine state, so the vocabulary lives here. The
+// optional Paperclip experiment (`paperclip-experiments` feature) re-exports
+// these; the dependency points experiment → ledger, never the other way.
+
+/// Lightweight snapshot of Company OS state handed to an intelligence scan.
+/// Gives a signal producer real inbound signals from the operational world.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CompanyOsSnapshot {
+    /// Open tasks whose `state` is a failure or terminal-error state.
+    pub failed_task_refs: Vec<FailedTaskRef>,
+    /// Agents whose LLM spend has exceeded their monthly budget.
+    pub budget_overruns: Vec<BudgetOverrunRef>,
+    /// Goals in Postgres that have no linked task and are older than N hours.
+    pub unlinked_goal_ids: Vec<String>,
+    /// North-star direction text from `companies.context_markdown` (truncated).
+    pub direction_summary: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FailedTaskRef {
+    pub task_id: String,
+    pub title: String,
+    /// `capability_refs` JSON from task row (e.g. `[{"kind":"skill","ref":"code_review"}]`).
+    pub capability_refs: Vec<serde_json::Value>,
+    pub failure_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BudgetOverrunRef {
+    pub agent_ref: String,
+    pub budget_cents: i64,
+    pub spend_cents: i64,
+}
+
+/// A signal from the world model that requires attention.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Signal {
+    pub id: String,
+    pub kind: SignalKind,
+    pub source: String,
+    pub description: String,
+    pub severity: f64, // 0.0–1.0
+    pub timestamp: u64,
+    pub metadata: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignalKind {
+    /// A capability is degraded (reliability below target).
+    CapabilityDegraded { capability_id: String },
+    /// A goal has been stale for too long.
+    GoalStale { goal_id: String },
+    /// Budget overrun detected.
+    BudgetOverrun {
+        agent_ref: String,
+        overage_cents: i64,
+    },
+    /// A composition attempt failed.
+    CompositionFailed { goal_id: String, reason: String },
+    /// Missing capability — no agent can handle a required primitive.
+    MissingCapability { capability_id: String },
+    /// External opportunity or threat detected (market signal).
+    ExternalSignal { category: String },
+    /// Coherence drop in the HSM-II world model.
+    CoherenceDrop { current: f64, threshold: f64 },
+    /// Agent performance anomaly.
+    AgentAnomaly { agent_ref: String, metric: String },
+    /// Custom signal from a DRI or Player-Coach.
+    Custom { label: String },
+}
+
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
@@ -524,7 +601,6 @@ pub async fn check_direction_alignment(
 }
 
 fn signal_kind_str(s: &Signal) -> &'static str {
-    use crate::paperclip::intelligence::SignalKind;
     match &s.kind {
         SignalKind::CapabilityDegraded { .. } => "capability_degraded",
         SignalKind::GoalStale { .. } => "goal_stale",

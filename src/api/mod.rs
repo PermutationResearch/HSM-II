@@ -115,6 +115,8 @@ pub struct ApiState {
     /// Paperclip Intelligence Layer: **runtime** goals, DRIs, and capability tracking for every
     /// company/tenant served by this process. Populated by the unified `personal_agent` binary, **not**
     /// by importing a company pack (packs add agent/skill **content** elsewhere).
+    /// Plugin state: present only when the `paperclip-experiments` feature is compiled in.
+    #[cfg(feature = "paperclip-experiments")]
     pub intelligence: Option<Arc<tokio::sync::Mutex<crate::paperclip::IntelligenceLayer>>>,
     /// Data root for appliance routes (`HSM_APPLIANCE_HOME`, default `~/.hsmii`).
     pub appliance_home: std::path::PathBuf,
@@ -140,6 +142,7 @@ impl ApiState {
             belief_post_limiter: Arc::new(tokio::sync::Mutex::new(BeliefPostLimiter::default())),
             max_belief_posts_per_sec,
             honcho: None,
+            #[cfg(feature = "paperclip-experiments")]
             intelligence: None,
             appliance_home: crate::harness::appliance_home(),
         }
@@ -153,6 +156,7 @@ impl ApiState {
 
     /// Attach the shared Intelligence Layer so `/api/paperclip/*` routes reflect the live runtime
     /// (same `Arc` as the process that owns goals / DRIs / capabilities).
+    #[cfg(feature = "paperclip-experiments")]
     pub fn with_intelligence(
         mut self,
         layer: Arc<tokio::sync::Mutex<crate::paperclip::IntelligenceLayer>>,
@@ -531,7 +535,11 @@ pub fn api_router(state: ApiState) -> Router {
         Router::new()
     };
 
-    // Paperclip Intelligence Layer routes (active only when intelligence is provided)
+    // Paperclip Intelligence Layer routes: plugin behind the `paperclip-experiments`
+    // feature, and active only when intelligence is provided.
+    #[cfg(not(feature = "paperclip-experiments"))]
+    let paperclip_routes = Router::new();
+    #[cfg(feature = "paperclip-experiments")]
     let paperclip_routes = if let Some(ref il) = state.intelligence {
         Router::new()
             .route("/api/paperclip/summary", get(paperclip_summary))
@@ -1218,22 +1226,27 @@ async fn honcho_set_visibility(
 }
 
 // ── Paperclip Intelligence Layer handlers ─────────────────────────────────
+// Plugin surface: every item below is compiled only with `paperclip-experiments`.
 
+#[cfg(feature = "paperclip-experiments")]
 type IntelligenceState = Arc<tokio::sync::Mutex<crate::paperclip::IntelligenceLayer>>;
 
 /// `GET /api/paperclip/summary` — dashboard overview.
+#[cfg(feature = "paperclip-experiments")]
 async fn paperclip_summary(State(il): State<IntelligenceState>) -> Json<serde_json::Value> {
     let layer = il.lock().await;
     Json(layer.summary())
 }
 
 /// `GET /api/paperclip/goals` — list all goals.
+#[cfg(feature = "paperclip-experiments")]
 async fn paperclip_list_goals(State(il): State<IntelligenceState>) -> Json<serde_json::Value> {
     let layer = il.lock().await;
     let goals: Vec<_> = layer.list_goals();
     Json(serde_json::to_value(goals).unwrap_or_default())
 }
 
+#[cfg(feature = "paperclip-experiments")]
 #[derive(Deserialize)]
 struct CreateGoalRequest {
     title: String,
@@ -1254,6 +1267,7 @@ struct CreateGoalRequest {
 }
 
 /// `POST /api/paperclip/goals` — create a new goal.
+#[cfg(feature = "paperclip-experiments")]
 async fn paperclip_create_goal(
     State(il): State<IntelligenceState>,
     Json(req): Json<CreateGoalRequest>,
@@ -1301,6 +1315,7 @@ async fn paperclip_create_goal(
 }
 
 /// `GET /api/paperclip/goals/:id` — get a single goal.
+#[cfg(feature = "paperclip-experiments")]
 async fn paperclip_get_goal(
     State(il): State<IntelligenceState>,
     Path(id): Path<String>,
@@ -1313,6 +1328,7 @@ async fn paperclip_get_goal(
 }
 
 /// `POST /api/paperclip/goals/:id/complete` — mark a goal as done.
+#[cfg(feature = "paperclip-experiments")]
 async fn paperclip_complete_goal(
     State(il): State<IntelligenceState>,
     Path(id): Path<String>,
@@ -1327,6 +1343,7 @@ async fn paperclip_complete_goal(
 }
 
 /// `GET /api/paperclip/capabilities` — list all capabilities with health.
+#[cfg(feature = "paperclip-experiments")]
 async fn paperclip_list_capabilities(
     State(il): State<IntelligenceState>,
 ) -> Json<serde_json::Value> {
@@ -1339,12 +1356,14 @@ async fn paperclip_list_capabilities(
 }
 
 /// `GET /api/paperclip/dris` — list all DRIs.
+#[cfg(feature = "paperclip-experiments")]
 async fn paperclip_list_dris(State(il): State<IntelligenceState>) -> Json<serde_json::Value> {
     let layer = il.lock().await;
     let dris: Vec<_> = layer.dri_registry.all().collect();
     Json(serde_json::to_value(dris).unwrap_or_default())
 }
 
+#[cfg(feature = "paperclip-experiments")]
 #[derive(Deserialize)]
 struct RegisterDriRequest {
     id: String,
@@ -1354,6 +1373,7 @@ struct RegisterDriRequest {
 }
 
 /// `POST /api/paperclip/dris` — register a new DRI.
+#[cfg(feature = "paperclip-experiments")]
 async fn paperclip_register_dri(
     State(il): State<IntelligenceState>,
     Json(req): Json<RegisterDriRequest>,
@@ -1368,6 +1388,7 @@ async fn paperclip_register_dri(
     Json(serde_json::json!({ "id": req.id, "registered": true }))
 }
 
+#[cfg(feature = "paperclip-experiments")]
 #[derive(Deserialize)]
 struct EmitSignalRequest {
     kind: String,
@@ -1378,11 +1399,13 @@ struct EmitSignalRequest {
     metadata: std::collections::HashMap<String, serde_json::Value>,
 }
 
+#[cfg(feature = "paperclip-experiments")]
 fn default_severity() -> f64 {
     0.5
 }
 
 /// `POST /api/paperclip/signals` — emit a signal into the Intelligence Layer.
+#[cfg(feature = "paperclip-experiments")]
 async fn paperclip_emit_signal(
     State(il): State<IntelligenceState>,
     Json(req): Json<EmitSignalRequest>,
@@ -1424,6 +1447,7 @@ async fn paperclip_emit_signal(
 }
 
 /// `GET /api/paperclip/template` — export the live Intelligence Layer as a company template.
+#[cfg(feature = "paperclip-experiments")]
 async fn paperclip_export_template(State(il): State<IntelligenceState>) -> Json<serde_json::Value> {
     let layer = il.lock().await;
     let template = crate::paperclip::template::CompanyTemplate::from_intelligence_layer(&layer);
@@ -1431,6 +1455,7 @@ async fn paperclip_export_template(State(il): State<IntelligenceState>) -> Json<
 }
 
 /// `POST /api/paperclip/template` — import a company template.
+#[cfg(feature = "paperclip-experiments")]
 async fn paperclip_import_template(
     State(il): State<IntelligenceState>,
     Json(template): Json<crate::paperclip::template::CompanyTemplate>,

@@ -26,7 +26,7 @@ test("unrelated upstream proxies never receive browser credentials", () => {
   assert.equal(headers.get("x-hsm-principal-token"), null);
   assert.equal(headers.get("accept"), "application/json");
 
-  for (const route of ["app/api/paperclip/[[...path]]/route.ts", "app/api/console/[[...path]]/route.ts"]) {
+  for (const route of ["app/api/console/[[...path]]/route.ts"]) {
     assert.match(read(route), /sanitizeProxyRequestHeaders/);
   }
 });

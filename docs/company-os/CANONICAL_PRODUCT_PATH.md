@@ -14,6 +14,38 @@ This document labels the **supported product spine** vs legacy/research surfaces
 | Sacred loop tests | `bash scripts/company-os-sacred-loops.sh` |
 | Eval → runtime promotion | `scripts/meta-harness/company_os_promote_runtime_policy.py` |
 
+## Product spine (mechanical contract)
+
+The supported product is one line:
+
+> one authored company/agent surface → one turn runtime → Postgres Company OS ledger → console
+
+| Stage | What it is | Entrypoints |
+|-------|------------|-------------|
+| Authored company/agent surface | A company and its agents are authored once — a Passport industry pack (`starter_roster` + `first_task`) or an on-disk pack (`agents/*/AGENTS.md`, `skills/**/SKILL.md`) — and land as rows in Postgres | `config/company-passport-industry-packs.v1.json`, `src/company_os/http_company_passport.rs`, `hire-pack` in `src/company_os/agents.rs`, `src/company_os/paperclip_import.rs` |
+| One turn runtime | One dependency-light kernel owns the agent turn; Company OS drives it through one runtime session from the execute-worker path | `Turn` / `TurnExecutor` in `crates/hsm-agent-core`, `RuntimeSession` in `crates/hsm-agent-runtime`, `src/company_os/http_worker.rs` |
+| Postgres Company OS ledger | The only world model: tasks, runs, agents, memory, governance receipts; every mutation takes the company authority lock in its own transaction and commits with its receipt or not at all | `migrations/`, `connect_optional_pools`, `lock_mutation_authority_tx`, `record_governed_receipt_tx` |
+| Console | `hsm_console` serves the ledger over HTTP; the Company Console reads and acts through that API only | `src/bin/hsm_console.rs`, `console_router`, `web/company-console/app`, `scripts/company-os-up.sh` |
+
+Everything else is an **optional internal or a plugin**. The ledger
+[`PRODUCT_SPINE.json`](PRODUCT_SPINE.json) records each one with its gate and a
+reference ratchet, and `node scripts/product-spine-contract.mjs` enforces it
+(self-tests: `node --test scripts/product-spine-contract.test.mjs`):
+
+| Subsystem | Gate today | Rule |
+|-----------|-----------|------|
+| Paperclip experiments (`src/paperclip`, `/api/paperclip/*`, `sync/paperclip-*`) | Cargo feature `paperclip-experiments`, **off by default**; `hsm_console` never composes it | every spine reference must sit behind the feature cfg; count may only fall |
+| Hypergraph / stigmergic world model (`hypergraph`, `hyper_stigmergy`, `dream`, `dks`, `council`, `cass`, …) | unconditional in the root crate; the spine references none of it directly, but reaches it through `tools → hyper_stigmergy`, `api → council/meta_graph`, and `personal → federation/honcho` | spine reference count may only fall; a cfg gate needs those three seams moved first |
+| Federation | unconditional; the spine references none of it directly | same |
+| Evals and benchmarks (`eval`, `bench`, `experiment`) | unconditional; the compaction evidence vocabulary is ledger-owned (`company_os::compaction_evidence`) so the spine references `eval` nowhere | same |
+| Legacy binaries (every `[[bin]]` other than `hsm_console` without `required-features`) | 31 ungated; eight research/demo/historical-runtime binaries sit behind `research-tools` | count may only fall; a binary gains a feature gate or is retired, never the reverse |
+
+The canonical binary `hsm_console` must carry no `required-features` and may
+not reference any optional subsystem at all — that rule has no baseline. The
+ledger-owned signal vocabulary (`CompanyOsSnapshot`, `Signal`, `SignalKind`)
+lives in `src/company_os/intelligence_signals.rs`; the Paperclip experiment
+re-exports it, so the dependency points experiment → ledger.
+
 ## Closed loops (proof targets)
 
 1. **Agent-chat task** — task row + worker execution (`agent-chat-e2e.test.mjs` live suite)

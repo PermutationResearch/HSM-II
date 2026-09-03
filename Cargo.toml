@@ -210,6 +210,15 @@ asupersync-runtime = [
     "dep:hsm-asupersync-runtime-adapter",
     "hsm-asupersync-runtime-adapter/runtime",
 ]
+# Paperclip Intelligence Layer experiment: in-process goals/DRIs/signals demo,
+# `/api/paperclip/*` on the legacy API, and the `sync/paperclip-*` Company OS
+# routes. Off by default — the canonical `hsm_console` composition serves the
+# Postgres ledger only. Required by `personal_agent` and experiments.
+paperclip-experiments = []
+# Research, demo, and historical-runtime binaries. They are not product
+# surfaces: `cargo build --bins` skips them unless this feature is on, so the
+# default tree builds only supported entrypoints plus operator/eval tooling.
+research-tools = []
 
 [dev-dependencies]
 axum = { version = "0.7", features = ["json"] }
@@ -231,6 +240,7 @@ required-features = ["legacy-roodb"]
 name = "batch_experiment"
 path = "src/bin/batch_experiment.rs"
 test = false
+required-features = ["research-tools"]
 
 [[bin]]
 name = "economics_backfill"
@@ -241,11 +251,12 @@ test = false
 name = "investigate"
 path = "src/bin/investigate.rs"
 test = false
+required-features = ["research-tools"]
 
 [[bin]]
 name = "personal_agent"
 path = "src/bin/personal_agent.rs"
-required-features = ["ollama-provider", "tui-surfaces"]
+required-features = ["ollama-provider", "tui-surfaces", "paperclip-experiments"]
 
 [[bin]]
 name = "tui_codex_demo"
@@ -257,6 +268,7 @@ required-features = ["tui-surfaces"]
 name = "teamd"
 path = "src/bin/teamd.rs"
 test = false
+required-features = ["research-tools"]
 
 [[bin]]
 name = "integration_test"
@@ -268,6 +280,7 @@ required-features = ["email-imap", "ollama-provider", "telegram-gateway"]
 name = "deep_test"
 path = "src/bin/deep_test.rs"
 test = false
+required-features = ["research-tools"]
 
 [[bin]]
 name = "hsm-api"
@@ -288,16 +301,19 @@ test = false
 name = "hsm-autoreason"
 path = "src/bin/hsm_autoreason.rs"
 test = false
+required-features = ["research-tools"]
 
 [[bin]]
 name = "hsm-council-demo"
 path = "src/bin/hsm_council_demo.rs"
 test = false
+required-features = ["research-tools"]
 
 [[bin]]
 name = "hsm-business-pack"
 path = "src/bin/hsm_business_pack.rs"
 test = false
+required-features = ["research-tools"]
 
 [[bin]]
 name = "hsm_inbox_draft"
@@ -416,6 +432,7 @@ test = false
 name = "agentd"
 path = "src/bin/agentd.rs"
 test = false
+required-features = ["research-tools"]
 
 [[bin]]
 name = "hsm_company_os_migrate"

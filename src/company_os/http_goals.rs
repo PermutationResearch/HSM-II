@@ -1,9 +1,11 @@
 //! Goals HTTP handlers and ancestry helpers.
 
+#[cfg(feature = "paperclip-experiments")]
+use axum::routing::post;
 use axum::{
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
-    routing::{get, patch, post},
+    routing::{get, patch},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
@@ -17,11 +19,7 @@ use crate::console::ConsoleState;
 use super::no_db;
 
 pub fn router() -> Router<ConsoleState> {
-    Router::new()
-        .route(
-            "/api/company/companies/:company_id/sync/paperclip-goals",
-            post(sync_paperclip_goals_post),
-        )
+    let router = Router::new()
         .route(
             "/api/company/companies/:company_id/goals",
             get(list_goals).post(create_goal),
@@ -29,7 +27,15 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/goals/:goal_id",
             patch(patch_goal),
-        )
+        );
+    // Plugin route: Paperclip experiment goal sync. Not part of the canonical
+    // composition; compiled only with the `paperclip-experiments` feature.
+    #[cfg(feature = "paperclip-experiments")]
+    let router = router.route(
+        "/api/company/companies/:company_id/sync/paperclip-goals",
+        post(sync_paperclip_goals_post),
+    );
+    router
 }
 
 /// Compute goal ancestry on an open transaction (import path).
@@ -62,6 +68,7 @@ pub(crate) async fn compute_goal_ancestry_tx(
     Ok(chain)
 }
 
+#[cfg(feature = "paperclip-experiments")]
 #[derive(Deserialize, Default)]
 struct SyncPaperclipGoalsBody {
     #[serde(default)]
@@ -69,6 +76,7 @@ struct SyncPaperclipGoalsBody {
 }
 
 /// One-way sync: Paperclip in-memory goals → Postgres `goals` (`paperclip_goal_id` + snapshot). Body optional when `ConsoleState` carries a Paperclip layer (`hsm_console` with intelligence).
+#[cfg(feature = "paperclip-experiments")]
 async fn sync_paperclip_goals_post(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,

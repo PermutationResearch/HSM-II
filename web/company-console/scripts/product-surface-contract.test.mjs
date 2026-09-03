@@ -394,7 +394,6 @@ test("Company OS proxy routes require operator authentication", () => {
     "web/company-console/app/api/company/companies/[companyId]/memory/[memoryId]/delete/route.ts",
     "web/company-console/app/api/company/companies/[companyId]/workspace/file/delete/route.ts",
     "web/company-console/app/api/company/delete-workspace-file/route.ts",
-    "web/company-console/app/api/paperclip/[[...path]]/route.ts",
   ].forEach((file) => {
     const source = read(file);
     assert.match(source, /verifyOperatorToken/, `${file} must verify operator token`);
@@ -419,8 +418,9 @@ test("operational dashboard queries stay company-scoped and out of the Paperclip
     assert.match(source, /enabled:\s*(?:!!|Boolean\()companyId/, `${name} must stay disabled without companyId`);
   }
 
+  // The Console has no Paperclip proxy at all: hsm_console never served
+  // /api/paperclip (only the legacy hsm-api did), so any reappearance is a defect.
   for (const file of sourceFiles("web/company-console/app")) {
-    if (file.includes("/app/api/paperclip/")) continue;
     const source = readFileSync(file, "utf8");
     assert.doesNotMatch(
       source,

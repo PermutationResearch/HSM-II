@@ -14,7 +14,6 @@ test("every catch-all proxy contains decoded path segments inside its upstream p
   for (const route of [
     "app/api/company/[[...path]]/route.ts",
     "app/api/console/[[...path]]/route.ts",
-    "app/api/paperclip/[[...path]]/route.ts",
   ]) {
     assert.match(read(route), /buildScopedUpstreamUrl/, route);
   }
@@ -291,7 +290,6 @@ test("every body-forwarding proxy cancels an oversized stream before buffering i
   for (const route of [
     "app/api/company/[[...path]]/route.ts",
     "app/api/console/[[...path]]/route.ts",
-    "app/api/paperclip/[[...path]]/route.ts",
     "app/api/company/companies/[companyId]/workspace/file/delete/route.ts",
     "app/api/company/companies/[companyId]/memory/[memoryId]/delete/route.ts",
   ]) {

@@ -3,7 +3,7 @@
 //! **Canonical path:** roster and skills land in **Postgres** for the given `company_id` (`company_agents`,
 //! optional context append). This is the supported bridge from pack layout → Company OS.
 //!
-//! Optional in-process [`crate::paperclip::IntelligenceLayer`] (`/api/paperclip/*`) is a **global demo**;
+//! The optional in-process Paperclip `IntelligenceLayer` (`/api/paperclip/*`, `paperclip-experiments` feature) is a **global demo**;
 //! do not treat it as a second goal registry — use `goals` / `tasks` in Company OS and `tasks.capability_refs`
 //! to link work to skills and SOPs.
 //!

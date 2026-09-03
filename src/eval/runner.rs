@@ -2172,29 +2172,13 @@ fn snip_session_prefix(
     Some(history.drain(..split).collect())
 }
 
-/// ACON evidence (bead hsm-lcm-frontier-compaction-08o5.4): one turn where
-/// the full-context run passed the keyword gate but the compacted run failed
-/// it, with exactly which snipped spans carried the evidence the failing
-/// response missed.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CompactionFailurePair {
-    pub task_id: String,
-    pub turn_index: usize,
-    pub session: u32,
-    /// The failing turn's user prompt.
-    pub failing_step: String,
-    pub expected_keywords: Vec<String>,
-    /// Expected keywords absent from the compacted response.
-    pub missed_keywords: Vec<String>,
-    pub full_score: f64,
-    pub compacted_score: f64,
-    pub compacted_response: String,
-    /// Everything the compacted run's snips dropped for this task+session.
-    pub dropped_spans: Vec<String>,
-    /// Dropped spans containing a missed keyword — the evidence the failing
-    /// step needed. Input to the compaction_guideline surface (08o5.5).
-    pub needed_spans: Vec<String>,
-}
+// `CompactionFailurePair` and `write_compaction_failure_pairs` are owned by
+// the Company OS ledger (`company_os::compaction_evidence`): the evidence is
+// consumed by the compaction_guideline surface, so the spine defines the
+// vocabulary and this eval runner produces into it.
+pub use crate::company_os::compaction_evidence::{
+    write_compaction_failure_pairs, CompactionFailurePair,
+};
 
 /// True for a `<compact_boundary …>` message this runner inserted itself.
 ///
@@ -2330,16 +2314,6 @@ pub fn compaction_failure_pairs_from(
         }
     }
     pairs
-}
-
-/// Write the pairs as a pretty-printed JSON artifact.
-pub fn write_compaction_failure_pairs(
-    path: &std::path::Path,
-    pairs: &[CompactionFailurePair],
-) -> std::io::Result<()> {
-    let json = serde_json::to_string_pretty(pairs)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(path, json)
 }
 
 #[cfg(test)]

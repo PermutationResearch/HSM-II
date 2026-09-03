@@ -17,7 +17,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use tokio::sync::{Mutex, Notify, Semaphore};
+use tokio::sync::{Notify, Semaphore};
+#[cfg(feature = "paperclip-experiments")]
+use tokio::sync::Mutex;
 use tower_http::cors::CorsLayer;
 
 use crate::architecture_blueprint::embedded_blueprint;
@@ -114,6 +116,8 @@ pub struct ConsoleState {
     /// Operator/read-model lane with no mutation authority in production.
     pub company_db_read_only: Option<PgPool>,
     /// When set, `POST …/sync/paperclip-goals` and `…/sync/paperclip-dris` can read from this layer without a JSON body.
+    /// Plugin state: present only when the `paperclip-experiments` feature is compiled in.
+    #[cfg(feature = "paperclip-experiments")]
     pub paperclip: Option<Arc<Mutex<crate::paperclip::IntelligenceLayer>>>,
     /// Limits concurrent `EnhancedPersonalAgent::initialize` calls in the execute-worker path
     /// so many simultaneous task dispatches don't all hit disk at once.
@@ -145,6 +149,7 @@ impl ConsoleState {
             company_db_executor,
             company_db_reconciliation,
             company_db_read_only,
+            #[cfg(feature = "paperclip-experiments")]
             paperclip: None,
             worker_init_sem: Arc::new(tokio::sync::Semaphore::new(1)),
             llm_gateway_run_sem: Arc::new(Semaphore::new(Self::llm_gateway_permits())),
@@ -153,6 +158,7 @@ impl ConsoleState {
     }
 
     /// Same as [`Self::new`] but attaches the in-process Paperclip [`IntelligenceLayer`](crate::paperclip::IntelligenceLayer) for goal/DRI sync into Postgres.
+    #[cfg(feature = "paperclip-experiments")]
     pub fn with_paperclip_layer(
         home: PathBuf,
         company_db: Option<PgPool>,
@@ -176,10 +182,13 @@ impl ConsoleState {
 
     /// Construct the live server with independently authenticated database
     /// lanes. Test and embedded callers can keep using [`Self::new`].
-    pub fn with_database_pools_and_paperclip(
+    ///
+    /// This is the canonical `hsm_console` composition: the Postgres Company OS
+    /// ledger is the only world model. Optional experiments attach through
+    /// feature-gated constructors and never change this path.
+    pub fn with_database_pools(
         home: PathBuf,
         pools: Option<crate::company_os::CompanyDatabasePools>,
-        layer: Arc<Mutex<crate::paperclip::IntelligenceLayer>>,
     ) -> Self {
         let (company_db, company_db_executor, company_db_reconciliation, company_db_read_only) =
             match pools {
@@ -197,11 +206,25 @@ impl ConsoleState {
             company_db_executor,
             company_db_reconciliation,
             company_db_read_only,
-            paperclip: Some(layer),
+            #[cfg(feature = "paperclip-experiments")]
+            paperclip: None,
             worker_init_sem: Arc::new(tokio::sync::Semaphore::new(1)),
             llm_gateway_run_sem: Arc::new(Semaphore::new(Self::llm_gateway_permits())),
             runtime_shutdown: RuntimeShutdown::default(),
         }
+    }
+
+    /// [`Self::with_database_pools`] plus the in-process Paperclip experiment
+    /// layer. Plugin-only: compiled with the `paperclip-experiments` feature.
+    #[cfg(feature = "paperclip-experiments")]
+    pub fn with_database_pools_and_paperclip(
+        home: PathBuf,
+        pools: Option<crate::company_os::CompanyDatabasePools>,
+        layer: Arc<Mutex<crate::paperclip::IntelligenceLayer>>,
+    ) -> Self {
+        let mut state = Self::with_database_pools(home, pools);
+        state.paperclip = Some(layer);
+        state
     }
 }
 

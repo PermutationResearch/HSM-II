@@ -125,7 +125,10 @@ pub mod bench;
 // Honcho-inspired cross-session user inference and peer memory
 pub mod honcho;
 
-// Paperclip Intelligence Layer — company-as-intelligence runtime
+// Paperclip Intelligence Layer — company-as-intelligence experiment. Optional
+// plugin: the canonical `hsm_console` composition never links it. The Postgres
+// Company OS ledger is the only world model on the product spine.
+#[cfg(feature = "paperclip-experiments")]
 pub mod paperclip;
 
 // REST API (axum-based)

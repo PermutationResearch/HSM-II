@@ -3,7 +3,7 @@
 //! Learned compression guidelines through the existing self-improvement
 //! governance posture, without an LLM anywhere in the loop:
 //!
-//! 1. **Evidence** — [`crate::eval::CompactionFailurePair`] artifacts from the
+//! 1. **Evidence** — [`CompactionFailurePair`] artifacts (ledger-owned, produced by the eval runner) from the
 //!    paired-run collector (08o5.4): turns where full context passed and the
 //!    compacted run failed, with the exact dropped spans the failure needed.
 //! 2. **Proposal** — [`derive_rule`] deterministically turns one pair into a
@@ -28,8 +28,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use super::compaction_evidence::CompactionFailurePair;
 use crate::company_os::work_package_governance::redact_text;
-use crate::eval::CompactionFailurePair;
 use crate::lcm::semantic_quality::{
     self, admit_compaction, CompactionProposal, GuidelineRule, Marker, MarkerKind,
     MAX_EVIDENCE_CHARS,
@@ -801,7 +801,7 @@ mod tests {
         );
         let directory = tempfile::tempdir().unwrap();
         let artifact_path = directory.path().join("compaction-pairs.json");
-        crate::eval::write_compaction_failure_pairs(
+        crate::company_os::compaction_evidence::write_compaction_failure_pairs(
             &artifact_path,
             std::slice::from_ref(&failure_pair),
         )

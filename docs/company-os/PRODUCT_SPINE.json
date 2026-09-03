@@ -1,0 +1,190 @@
+{
+  "schema": "company_os.product_spine.v1",
+  "statement": "one authored company/agent surface -> one turn runtime -> Postgres Company OS ledger -> console",
+  "contract": "node scripts/product-spine-contract.mjs",
+  "stages": [
+    {
+      "id": "authored_surface",
+      "title": "Authored company/agent surface",
+      "summary": "A company and its agents are authored once: a Passport industry pack (starter roster + first task) or an on-disk pack (agents/*/AGENTS.md, skills/**/SKILL.md). Authoring lands rows in Postgres; it never becomes a second registry.",
+      "entrypoints": [
+        {
+          "path": "config/company-passport-industry-packs.v1.json",
+          "kind": "data",
+          "note": "pack manifest v2: starter_roster + first_task"
+        },
+        {
+          "path": "src/company_os/http_company_passport.rs",
+          "symbol": "fn router",
+          "note": "Passport start/answer/prepare/commission; include_str!s the pack manifest"
+        },
+        {
+          "path": "src/company_os/agents.rs",
+          "symbol": "\"/api/company/companies/:company_id/hire-pack\"",
+          "note": "atomic, receipted roster materialization"
+        },
+        {
+          "path": "src/company_os/paperclip_import.rs",
+          "symbol": "pub async fn apply_paperclip_import_tx",
+          "note": "AGENTS.md + SKILL.md pack -> company_agents / company skills"
+        }
+      ]
+    },
+    {
+      "id": "turn_runtime",
+      "title": "One turn runtime",
+      "summary": "One dependency-light kernel owns the agent turn; Company OS drives it through one runtime session from the execute-worker path.",
+      "entrypoints": [
+        {
+          "path": "crates/hsm-agent-core/src/agent.rs",
+          "symbol": "pub struct Turn"
+        },
+        {
+          "path": "crates/hsm-agent-core/src/agent.rs",
+          "symbol": "pub trait TurnExecutor"
+        },
+        {
+          "path": "crates/hsm-agent-runtime/src/lib.rs",
+          "symbol": "pub struct RuntimeSession"
+        },
+        {
+          "path": "src/company_os/http_worker.rs",
+          "symbol": "fn execute_worker_inner_for_surface_timed",
+          "note": "POST /api/company/tasks/:task_id/execute-worker"
+        }
+      ]
+    },
+    {
+      "id": "ledger",
+      "title": "Postgres Company OS ledger",
+      "summary": "Postgres is the only world model: tasks, runs, agents, memory, governance receipts. Every mutation takes the company authority lock inside its own transaction and commits with its receipt or not at all.",
+      "entrypoints": [
+        {
+          "path": "migrations",
+          "kind": "dir"
+        },
+        {
+          "path": "crates/company-os-core/src/database.rs",
+          "symbol": "pub async fn connect_optional_pools",
+          "note": "five separately authenticated lanes"
+        },
+        {
+          "path": "src/company_os/http_ops.rs",
+          "symbol": "fn lock_mutation_authority_tx"
+        },
+        {
+          "path": "src/company_os/tool_catalog.rs",
+          "symbol": "fn record_governed_receipt_tx"
+        }
+      ]
+    },
+    {
+      "id": "console",
+      "title": "Console",
+      "summary": "hsm_console serves the ledger over HTTP; the Company Console reads and acts through that API only.",
+      "entrypoints": [
+        {
+          "path": "src/bin/hsm_console.rs",
+          "symbol": "fn main"
+        },
+        {
+          "path": "src/console/mod.rs",
+          "symbol": "pub fn console_router"
+        },
+        {
+          "path": "web/company-console/app",
+          "kind": "dir"
+        },
+        {
+          "path": "scripts/company-os-up.sh",
+          "note": "one-command up"
+        }
+      ]
+    }
+  ],
+  "canonical_binaries": [
+    "hsm_console"
+  ],
+  "spine_sources": [
+    "src/bin/hsm_console.rs",
+    "src/console",
+    "src/company_os",
+    "crates/company-os-core",
+    "crates/company-os-api",
+    "crates/hsm-agent-core",
+    "crates/hsm-agent-runtime"
+  ],
+  "optional_subsystems": [
+    {
+      "id": "paperclip",
+      "title": "Paperclip experiments",
+      "modules": [
+        "paperclip"
+      ],
+      "gate": {
+        "kind": "cargo-feature",
+        "feature": "paperclip-experiments"
+      },
+      "spine_reference_baseline": 9,
+      "note": "In-process IntelligenceLayer demo, /api/paperclip/* on the legacy API, sync/paperclip-* routes. Ledger-owned signal types live in company_os::intelligence_signals; the experiment re-exports them."
+    },
+    {
+      "id": "hypergraph",
+      "title": "Hypergraph / stigmergic world model",
+      "modules": [
+        "hypergraph",
+        "hyper_stigmergy",
+        "dream",
+        "dks",
+        "kuramoto",
+        "stigmergic_policy",
+        "meta_graph",
+        "world_controller",
+        "world_guardrails",
+        "property_graph",
+        "query_engine",
+        "cypher_parser",
+        "embedded_graph_store",
+        "graph_runtime",
+        "batch_runner",
+        "council",
+        "cass"
+      ],
+      "gate": {
+        "kind": "unconditional"
+      },
+      "spine_reference_baseline": 0,
+      "note": "Research substrate, still compiled into the root crate. Not cfg-gateable yet: the spine reaches it through tools -> hyper_stigmergy, api -> council/meta_graph, and personal -> federation/honcho. Gating it means moving openai_v1 out of `api`, the world-model tools out of `tools`, and the federation/honcho seams out of `personal`. Until then the ratchet holds the spine at zero direct references."
+    },
+    {
+      "id": "federation",
+      "title": "Federation",
+      "modules": [
+        "federation"
+      ],
+      "gate": {
+        "kind": "unconditional"
+      },
+      "spine_reference_baseline": 0,
+      "note": "Reachable only indirectly (personal, api, meta_graph, hyper_stigmergy import it); zero direct spine references, ratcheted."
+    },
+    {
+      "id": "evals",
+      "title": "Evals and benchmarks",
+      "modules": [
+        "eval",
+        "bench",
+        "experiment"
+      ],
+      "gate": {
+        "kind": "unconditional"
+      },
+      "spine_reference_baseline": 0,
+      "note": "Evidence producers. The compaction evidence vocabulary is ledger-owned (company_os::compaction_evidence) and the eval runner produces into it, so the spine references eval nowhere."
+    }
+  ],
+  "legacy_binaries": {
+    "ungated_baseline": 31,
+    "note": "Every [[bin]] outside canonical_binaries without required-features. Ratchet only: a legacy binary may gain a feature gate or be retired, never the reverse. hsm_console is the only supported server. Gated so far: personal_agent, hyper-stigmergy, hypergraphd, conductord, integration_test, tui_codex_demo, hsm_gepa (feature-specific), and the eight research/demo/historical-runtime binaries behind `research-tools` (batch_experiment, hsm-autoreason, hsm-business-pack, hsm-council-demo, deep_test, investigate, agentd, teamd). Eval and operator binaries stay ungated because scripts, docs, and CI invoke them by name."
+  }
+}

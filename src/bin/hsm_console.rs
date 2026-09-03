@@ -17,11 +17,9 @@ use std::sync::Arc;
 use anyhow::Context;
 use clap::Parser;
 use hsm_api_contract::canonical_input_digest;
-use tokio::sync::Mutex;
 use tracing_subscriber::EnvFilter;
 
 use hyper_stigmergy::console::{console_router, ConsoleState};
-use hyper_stigmergy::paperclip::IntelligenceLayer;
 use hyper_stigmergy::personal::resolve_hsmii_home;
 
 #[path = "hsm_console/hsm_console_cli.rs"]
@@ -247,12 +245,11 @@ async fn run() -> anyhow::Result<()> {
         );
     }
 
-    let paperclip = Arc::new(Mutex::new(IntelligenceLayer::new()));
-    let state =
-        ConsoleState::with_database_pools_and_paperclip(home.clone(), company_pools, paperclip);
+    // Product spine: the Postgres Company OS ledger is the only world model this
+    // binary serves. The in-process Paperclip experiment is a plugin behind the
+    // `paperclip-experiments` Cargo feature and is never composed here.
+    let state = ConsoleState::with_database_pools(home.clone(), company_pools);
     let runtime_shutdown = state.runtime_shutdown.clone();
-    hyper_stigmergy::company_os::start_paperclip_reconcile_worker(state.clone());
-    tracing::info!("Company OS Paperclip reconcile worker started");
     hyper_stigmergy::company_os::start_execution_controller_supervisor(state.clone());
     let mut unattended_workers =
         hyper_stigmergy::company_os::worker_supervisor::WorkerSupervisor::new();

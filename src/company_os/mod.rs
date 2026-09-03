@@ -49,6 +49,7 @@ pub mod coding_primitives;
 pub mod coding_worker_adapter;
 pub mod coding_worker_runtime;
 pub mod colgrep_bridge;
+pub mod compaction_evidence;
 pub mod compaction_guidelines;
 pub(crate) mod company_capacity;
 mod company_memory;
@@ -214,6 +215,7 @@ pub mod operator_turn_routing;
 pub(crate) mod outcome_radar;
 mod paperclip_import;
 mod paperclip_parity;
+#[cfg(feature = "paperclip-experiments")]
 pub mod paperclip_sync;
 mod patch_registry;
 mod pdf_text;
@@ -367,12 +369,6 @@ pub use company_os_core::database::{
     connect_optional, connect_optional_for_migration, connect_optional_pools,
     connect_optional_with_migrations, CompanyDatabasePools,
 };
-
-/// Compatibility shim for binaries that boot Company OS and expect a background
-/// Paperclip reconcile worker to exist.
-pub fn start_paperclip_reconcile_worker(_state: ConsoleState) {
-    // No-op for now; explicit sync endpoints remain the source of truth.
-}
 
 pub use daemon_scheduler::start_daemon_scheduler;
 pub use execution_controller::start_execution_controller_supervisor;

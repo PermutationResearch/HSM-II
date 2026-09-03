@@ -184,6 +184,18 @@ jobs:
         run: node scripts/company-os-mutation-receipt-coverage.mjs --check
       - name: Mutation receipt coverage self-tests
         run: node --test scripts/company-os-mutation-receipt-coverage.test.mjs
+      # The supported product is one line: authored company/agent surface ->
+      # turn runtime -> Postgres ledger -> console. Everything else is a plugin
+      # or an optional internal. This contract keeps hsm_console free of them
+      # and ratchets the spine's remaining references to each one downward.
+      - name: Product spine contract
+        run: node scripts/product-spine-contract.mjs
+      - name: Product spine contract self-tests
+        run: node --test scripts/product-spine-contract.test.mjs
+      # Plugin binaries are skipped by --all-targets once they carry required-features,
+      # so compile them explicitly or they rot unnoticed.
+      - name: Plugin binaries still compile
+        run: bash scripts/cargo-reliable.sh check -p hyper-stigmergy --lib --bins --features research-tools,paperclip-experiments --locked
       - name: Pinned reads on agent-writable-file mediators
         run: bash scripts/check-pinned-reads.sh
       - name: Pinned reads self-tests

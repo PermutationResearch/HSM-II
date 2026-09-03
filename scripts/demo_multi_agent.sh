@@ -18,9 +18,9 @@ if [[ "${LIVE:-}" == "1" ]]; then
   ARGS+=(--live)
 fi
 if [[ ${#ARGS[@]} -gt 0 ]]; then
-  cargo run -q -p hyper-stigmergy --bin hsm-council-demo -- "${ARGS[@]}"
+  cargo run -q -p hyper-stigmergy --features research-tools --bin hsm-council-demo -- "${ARGS[@]}"
 else
-  cargo run -q -p hyper-stigmergy --bin hsm-council-demo
+  cargo run -q -p hyper-stigmergy --features research-tools --bin hsm-council-demo
 fi
 
 echo ""

@@ -6,7 +6,7 @@ use axum::extract::Extension;
 use std::sync::Arc;
 
 pub(super) fn router() -> Router<ConsoleState> {
-    Router::new()
+    let router = Router::new()
         .route("/api/company/health", get(company_health))
         .route("/api/company/import", post(import_company_bundle))
         .route(
@@ -20,10 +20,6 @@ pub(super) fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/import-paperclip-home",
             post(import_paperclip_home),
-        )
-        .route(
-            "/api/company/companies/:company_id/sync/paperclip-dris",
-            post(sync_paperclip_dris_post),
         )
         .route(
             "/api/company/companies/:company_id/dri-assignments",
@@ -109,7 +105,15 @@ pub(super) fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id",
             get(get_company).patch(patch_company).delete(delete_company),
-        )
+        );
+    // Plugin route: Paperclip experiment DRI sync. Not part of the canonical
+    // composition; compiled only with the `paperclip-experiments` feature.
+    #[cfg(feature = "paperclip-experiments")]
+    let router = router.route(
+        "/api/company/companies/:company_id/sync/paperclip-dris",
+        post(sync_paperclip_dris_post),
+    );
+    router
 }
 
 /// Append one authenticated company-surface receipt in the caller-owned
@@ -843,12 +847,14 @@ async fn import_paperclip_home(
     Ok(Json(imported))
 }
 
+#[cfg(feature = "paperclip-experiments")]
 #[derive(Deserialize, Default)]
 struct SyncPaperclipDrisBody {
     #[serde(default)]
     dris: Option<Vec<crate::paperclip::dri::DriEntry>>,
 }
 
+#[cfg(feature = "paperclip-experiments")]
 async fn sync_paperclip_dris_post(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -2032,7 +2038,7 @@ async fn get_company_yc_bench_profile(
 
 /// Static catalog of Company OS HTTP routes. `{company_id}` / `{task_id}` are placeholders.
 fn company_os_api_catalog_endpoints() -> Value {
-    json!([
+    let endpoints = json!([
         { "scope": "company", "methods": ["GET", "PATCH", "DELETE"], "path": "/api/company/companies/{company_id}?confirm_slug=", "summary": "Company record; PATCH updates context_markdown, display_name, hsmii_home; DELETE removes workspace and cascades (confirm_slug must match slug)" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/api-catalog", "summary": "Discovery: this list + company" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/import-paperclip-home", "summary": "Import pack agents + nested skills/**/SKILL.md; merges HSM_SKILL_EXTERNAL_DIRS (e.g. hermes-agent/skills) then pack overrides by slug" },
@@ -2045,8 +2051,6 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/upload?dir=&auto_index=", "summary": "Multipart file upload under hsmii_home; optional auto_index queues memory ingest (PDF text via pdftotext)" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/workspace/colgrep", "summary": "Backend-neutral local semantic/hybrid workspace search over hsmii_home (auto-selects zg, with optional ColGREP fallback)" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/workspace/document-parse", "summary": "OfficeMD/LiteParse document text preview (required CLIs on hsm_console host)" },
-        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/sync/paperclip-goals", "summary": "Upsert in-memory Paperclip goals into Postgres goals (paperclip_goal_id); optional JSON body { goals }" },
-        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/sync/paperclip-dris", "summary": "Upsert Paperclip dri_registry into dri_assignments; optional JSON body { dris }" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/dri-assignments", "summary": "List / create org-level DRI assignments" },
         { "scope": "company", "methods": ["PATCH", "DELETE"], "path": "/api/company/companies/{company_id}/dri-assignments/{row_id}", "summary": "Update or delete a DRI assignment row" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/skills", "summary": "Imported skill templates saved from pack skills/<slug>/SKILL.md files" },
@@ -2178,7 +2182,19 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "global", "methods": ["GET"], "path": "/api/company/runtime/portability-matrix", "summary": "Terminal backend portability matrix (local/docker/ssh/daytona/modal/singularity) with hibernation hints" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/improvement-runs/{run_id}/decision", "summary": "Decision on improvement run" },
         { "scope": "global", "methods": ["POST"], "path": "/api/company/go-live-checklist/{item_id}/complete", "summary": "Complete checklist item" }
-    ])
+    ]);
+    // Plugin routes: listed only when the Paperclip experiment is compiled in,
+    // so the catalog never advertises a route this binary does not serve.
+    #[cfg(feature = "paperclip-experiments")]
+    let endpoints = {
+        let mut endpoints = endpoints;
+        if let Some(list) = endpoints.as_array_mut() {
+            list.push(json!({ "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/sync/paperclip-goals", "summary": "Upsert in-memory Paperclip goals into Postgres goals (paperclip_goal_id); optional JSON body { goals }" }));
+            list.push(json!({ "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/sync/paperclip-dris", "summary": "Upsert Paperclip dri_registry into dri_assignments; optional JSON body { dris }" }));
+        }
+        endpoints
+    };
+    endpoints
 }
 
 async fn company_api_catalog(

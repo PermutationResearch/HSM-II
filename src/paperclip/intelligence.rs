@@ -18,77 +18,15 @@ use super::dri::DriRegistry;
 use super::goal::{EscalationAction, Goal, GoalAssignee, GoalId, GoalPriority, GoalStatus};
 use super::org::OrgBlueprint;
 
-// ── CompanyOsSnapshot ────────────────────────────────────────────────────────
-
-/// Lightweight snapshot of Company OS state passed to `scan_world` each tick.
-/// Gives the Intelligence Layer real inbound signals from the operational world.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct CompanyOsSnapshot {
-    /// Open tasks whose `state` is a failure or terminal-error state.
-    pub failed_task_refs: Vec<FailedTaskRef>,
-    /// Agents whose LLM spend has exceeded their monthly budget.
-    pub budget_overruns: Vec<BudgetOverrunRef>,
-    /// Goals in Postgres that have no linked task and are older than N hours.
-    pub unlinked_goal_ids: Vec<String>,
-    /// North-star direction text from `companies.context_markdown` (truncated).
-    pub direction_summary: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct FailedTaskRef {
-    pub task_id: String,
-    pub title: String,
-    /// `capability_refs` JSON from task row (e.g. `[{"kind":"skill","ref":"code_review"}]`).
-    pub capability_refs: Vec<serde_json::Value>,
-    pub failure_reason: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct BudgetOverrunRef {
-    pub agent_ref: String,
-    pub budget_cents: i64,
-    pub spend_cents: i64,
-}
-
-// ── Signal ───────────────────────────────────────────────────────────────────
-
-/// A signal from the world model that requires the Intelligence Layer's attention.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Signal {
-    pub id: String,
-    pub kind: SignalKind,
-    pub source: String,
-    pub description: String,
-    pub severity: f64, // 0.0–1.0
-    pub timestamp: u64,
-    pub metadata: HashMap<String, serde_json::Value>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SignalKind {
-    /// A capability is degraded (reliability below target).
-    CapabilityDegraded { capability_id: String },
-    /// A goal has been stale for too long.
-    GoalStale { goal_id: GoalId },
-    /// Budget overrun detected.
-    BudgetOverrun {
-        agent_ref: String,
-        overage_cents: i64,
-    },
-    /// A composition attempt failed.
-    CompositionFailed { goal_id: GoalId, reason: String },
-    /// Missing capability — no agent can handle a required primitive.
-    MissingCapability { capability_id: String },
-    /// External opportunity or threat detected (market signal).
-    ExternalSignal { category: String },
-    /// Coherence drop in the HSM-II world model.
-    CoherenceDrop { current: f64, threshold: f64 },
-    /// Agent performance anomaly.
-    AgentAnomaly { agent_ref: String, metric: String },
-    /// Custom signal from a DRI or Player-Coach.
-    Custom { label: String },
-}
+// ── Signal vocabulary ────────────────────────────────────────────────────────
+//
+// The signal and snapshot types are owned by the Company OS ledger
+// (`crate::company_os::intelligence_signals`) because the durable
+// `intelligence_signals` table is product-spine state. This experiment
+// consumes that vocabulary; it does not define it.
+pub use crate::company_os::intelligence_signals::{
+    BudgetOverrunRef, CompanyOsSnapshot, FailedTaskRef, Signal, SignalKind,
+};
 
 // ── CompositionResult ────────────────────────────────────────────────────────
 
