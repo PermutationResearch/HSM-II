@@ -1365,6 +1365,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
         "/api/company/companies/*/workflow-definitions/*/versions/*/tasks/*",
     ),
     MutationRoutePattern::template("/api/company/companies/*/profile"),
+    MutationRoutePattern::template("/api/company/companies/*/document-profile"),
     MutationRoutePattern::template("/api/company/companies/*/dri-assignments"),
     MutationRoutePattern::template("/api/company/companies/*/dri-assignments/*"),
     MutationRoutePattern::template("/api/company/companies/*/go-live-checklist"),

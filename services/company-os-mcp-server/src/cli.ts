@@ -1,9 +1,13 @@
+import { readFileSync, statSync } from "node:fs";
+
 import {
   ApprovalRequiredError,
   CompanyOsMcpApiError,
   CompanyOsMcpClient,
   createCompanyOsToolHandlers,
   PlannedMutationError,
+  type JsonObject,
+  type JsonValue,
 } from "./client.js";
 import { bootstrapCompanion } from "./bootstrap.js";
 import { connectCompanyOsHost, type CompanyOsHost } from "./integration.js";
@@ -31,6 +35,15 @@ export type CompanyOsCliCommand =
   | { kind: "logout" }
   | { kind: "company_list" }
   | { kind: "company_use"; company: string }
+  | { kind: "document_profile_show"; companyId?: string; section: "profile" | "invoice_format" }
+  | {
+      kind: "document_profile_set";
+      companyId?: string;
+      section: "profile" | "invoice_format";
+      file: string;
+      confirm: boolean;
+      dryRun?: true;
+    }
   | {
       kind: "connect";
       host: CompanyOsHost;
@@ -368,7 +381,30 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
       positionalCount(parsed.positionals, 1, "company use");
       return { kind: "company_use", company: parsed.positionals[0] };
     }
-    throw usageError("company expects list or use");
+    if (subcommand === "profile" || subcommand === "invoice-format") {
+      const section = subcommand === "profile" ? "profile" : "invoice_format";
+      const [rawAction, ...actionTokens] = tokens;
+      const action = rawAction?.replaceAll("_", "-").toLowerCase();
+      if (action === "show") {
+        const parsed = parseFlags(actionTokens, new Set(["company-id"]));
+        positionalCount(parsed.positionals, 0, `company ${subcommand} show`);
+        return { kind: "document_profile_show", companyId: optional(parsed.values, "company-id"), section };
+      }
+      if (action === "set") {
+        const parsed = parseFlags(actionTokens, new Set(["company-id", "file"]));
+        positionalCount(parsed.positionals, 0, `company ${subcommand} set`);
+        return {
+          kind: "document_profile_set",
+          companyId: optional(parsed.values, "company-id"),
+          section,
+          file: required(parsed.values, "file"),
+          confirm: parsed.booleans.has("confirm"),
+          ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
+        };
+      }
+      throw usageError(`company ${subcommand} expects show or set`);
+    }
+    throw usageError("company expects list, use, profile, or invoice-format");
   }
   if (command === "connect") {
     const parsed = parseFlags(rest, new Set(["project-dir", "api-base", "install-dir", "installer"]));
@@ -770,6 +806,116 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
 
 type CompanyOsTools = ReturnType<typeof createCompanyOsToolHandlers>;
 
+const DOCUMENT_PROFILE_SCHEMA = "company_os.document_brand_profile.v1";
+const INVOICE_FORMAT_SCHEMA = "company_os.invoice_format.v1";
+const MAX_DOCUMENT_PROFILE_FILE_BYTES = 128 * 1024;
+
+function asJsonObject(value: unknown): JsonObject | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as JsonObject
+    : undefined;
+}
+
+function isJsonValue(value: unknown): value is JsonValue {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every(isJsonValue);
+  if (typeof value === "object") {
+    return Object.values(value as Record<string, unknown>).every(isJsonValue);
+  }
+  return false;
+}
+
+function readDocumentProfileFile(filePath: string): JsonValue {
+  const resolvedPath = filePath.trim();
+  if (!resolvedPath) throw new Error("--file must name a JSON document profile file");
+  let size: number;
+  let isFile: boolean;
+  try {
+    const stat = statSync(resolvedPath);
+    size = stat.size;
+    isFile = stat.isFile();
+  } catch (error) {
+    throw new Error(`cannot read document profile file ${resolvedPath}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!isFile) throw new Error(`document profile path is not a regular file: ${resolvedPath}`);
+  if (size > MAX_DOCUMENT_PROFILE_FILE_BYTES) {
+    throw new Error(
+      `document profile file is too large (${size} bytes; maximum is ${MAX_DOCUMENT_PROFILE_FILE_BYTES})`,
+    );
+  }
+  let raw: string;
+  try {
+    raw = readFileSync(resolvedPath, "utf8");
+  } catch (error) {
+    throw new Error(`cannot read document profile file ${resolvedPath}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`document profile file is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!isJsonValue(parsed)) throw new Error("document profile file must contain JSON data");
+  return parsed;
+}
+
+function embeddedDocumentProfile(value: JsonValue): JsonValue {
+  const object = asJsonObject(value);
+  const embedded = object?.document_profile;
+  return embedded !== undefined ? embedded : value;
+}
+
+function requireFullDocumentProfile(value: JsonValue): JsonObject {
+  const candidate = embeddedDocumentProfile(value);
+  const object = asJsonObject(candidate);
+  if (!object) throw new Error("document profile must be a JSON object");
+  if (object.schema !== DOCUMENT_PROFILE_SCHEMA) {
+    throw new Error(`document profile schema must be ${DOCUMENT_PROFILE_SCHEMA}`);
+  }
+  if (!asJsonObject(object.brand) || !asJsonObject(object.invoice_format)) {
+    throw new Error("document profile must contain object fields brand and invoice_format");
+  }
+  return object;
+}
+
+function invoiceFormatFromFile(value: JsonValue): JsonObject {
+  const candidate = embeddedDocumentProfile(value);
+  const object = asJsonObject(candidate);
+  if (!object) throw new Error("invoice format must be a JSON object");
+  if (object.schema === DOCUMENT_PROFILE_SCHEMA) {
+    const invoiceFormat = asJsonObject(object.invoice_format);
+    if (!invoiceFormat) throw new Error("document profile must contain object field invoice_format");
+    return invoiceFormat;
+  }
+  const nested = asJsonObject(object.invoice_format);
+  if (nested) return nested;
+  if (object.schema === INVOICE_FORMAT_SCHEMA) {
+    const { schema: _schema, ...format } = object;
+    return format;
+  }
+  return object;
+}
+
+async function documentProfilePayload(
+  command: Extract<CompanyOsCliCommand, { kind: "document_profile_set" }>,
+  tools: CompanyOsTools,
+): Promise<JsonValue> {
+  const fileValue = readDocumentProfileFile(command.file);
+  const candidate = embeddedDocumentProfile(fileValue);
+  const candidateObject = asJsonObject(candidate);
+  if (command.section === "profile" || candidateObject?.schema === DOCUMENT_PROFILE_SCHEMA) {
+    return requireFullDocumentProfile(candidate);
+  }
+  const current = await tools.company_os_get_document_profile({ company_id: command.companyId });
+  if (!isJsonValue(current)) throw new Error("Company OS document profile response was not valid JSON");
+  const currentProfile = requireFullDocumentProfile(current);
+  return {
+    ...currentProfile,
+    invoice_format: invoiceFormatFromFile(fileValue),
+  };
+}
+
 export async function executeCli(
   command: CompanyOsCliCommand,
   client?: CompanyOsMcpClient,
@@ -803,6 +949,14 @@ export async function executeCli(
   }
   const resolvedClient = client ?? (await resolveCliClient(authService));
   const tools = createCompanyOsToolHandlers(resolvedClient) as CompanyOsTools;
+  if (
+    command.kind === "document_profile_set" &&
+    resolvedClient.approvalMode === "strict" &&
+    command.confirm !== true &&
+    !command.dryRun
+  ) {
+    throw new ApprovalRequiredError("updating the governed company document profile");
+  }
   if ("dryRun" in command && command.dryRun) {
     // planMutations turns every non-GET into PlannedMutationError inside the
     // client, so the real handler path runs (including authoritative
@@ -826,6 +980,14 @@ async function dispatchCommand(command: CompanyOsCliCommand, tools: CompanyOsToo
   switch (command.kind) {
     case "company_list":
       return tools.company_os_list_companies();
+    case "document_profile_show":
+      return tools.company_os_get_document_profile({ company_id: command.companyId });
+    case "document_profile_set":
+      return tools.company_os_set_document_profile({
+        company_id: command.companyId,
+        document_profile: await documentProfilePayload(command, tools),
+        confirm: command.confirm,
+      });
     case "vocabulary":
       return tools.company_os_operator_vocabulary();
     case "utilities":
@@ -1142,6 +1304,10 @@ Usage:
   company-os logout
   company-os company list
   company-os company use ID_OR_SLUG
+  company-os company profile show [--company-id ID]
+  company-os company profile set --file PROFILE.json [--company-id ID] [--confirm]
+  company-os company invoice-format show [--company-id ID]
+  company-os company invoice-format set --file PROFILE_OR_INVOICE_FORMAT.json [--company-id ID] [--confirm]
   companyos connect codex|claude [--project-dir PATH] [--install-dir PATH] [--api-base URL] [--open]
   companyos connect codex|claude --no-start  # generate host config only
   company-os completions zsh

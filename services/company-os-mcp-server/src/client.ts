@@ -277,6 +277,10 @@ export class CompanyOsMcpClient {
     return this.request<T>("PATCH", path, { ...options, body });
   }
 
+  async put<T = unknown>(path: string, body?: unknown, options: Omit<RequestOptions, "body"> = {}): Promise<T> {
+    return this.request<T>("PUT", path, { ...options, body });
+  }
+
   async request<T = unknown>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
     if (this.planMutations && method !== "GET") {
       // Captured before any auth header assembly so a plan never carries credentials.
@@ -790,6 +794,26 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     company_os_get_company: (params: WithCompany) => {
       const companyId = client.requireCompanyId(params.company_id);
       return client.get(`/api/company/companies/${encode(companyId)}`);
+    },
+
+    company_os_get_document_profile: (params: WithCompany) => {
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.get(
+        `/api/company/companies/${encode(companyId)}/document-profile`,
+        { principalCompanyId: companyId },
+      );
+    },
+
+    company_os_set_document_profile: (
+      params: WithConfirm & WithCompany & { document_profile: JsonValue },
+    ) => {
+      requireConfirmation(client, "updating the governed company document profile", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.put(
+        `/api/company/companies/${encode(companyId)}/document-profile`,
+        { document_profile: params.document_profile },
+        { principalCompanyId: companyId },
+      );
     },
 
     company_os_dashboard: async (params: WithCompany) => {

@@ -457,6 +457,13 @@ tool(
 );
 
 tool(
+  "company_os_get_document_profile",
+  "Read the resolved company branding and invoice format. Returns the Gestion Velora platform default unless the company has a governed override.",
+  { company_id: companyId },
+  (input) => tools.company_os_get_document_profile(input),
+);
+
+tool(
   "company_os_dashboard",
   "Read the Company OS dashboard snapshot for a workspace.",
   { company_id: companyId },

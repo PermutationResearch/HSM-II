@@ -63,7 +63,7 @@ struct ToolsRaw {
 
 fn default_company_llm_section_tiers() -> HashMap<String, ContextTier> {
     let mut m = HashMap::new();
-    for k in ["company", "task", "agent_profile"] {
+    for k in ["company", "document_profile", "task", "agent_profile"] {
         m.insert(k.to_string(), ContextTier::Hot);
     }
     for k in ["shared_memory", "agent_memory"] {

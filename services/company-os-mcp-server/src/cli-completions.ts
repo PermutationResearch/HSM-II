@@ -12,7 +12,7 @@ export const COMMAND_SURFACE: CommandSurfaceEntry[] = [
   { command: "login", flags: ["--console-url", "--company", "--scopes", "--device", "--no-open"], sample: ["login", "--device"] },
   { command: "status", flags: [], sample: ["status"] },
   { command: "logout", flags: [], sample: ["logout"] },
-  { command: "company", subcommands: ["list", "use"], flags: [], sample: ["company", "list"] },
+  { command: "company", subcommands: ["list", "use", "profile", "invoice-format", "show", "set"], flags: ["--company-id", "--file", "--confirm", "--dry-run"], sample: ["company", "profile", "show"] },
   { command: "connect", subcommands: ["claude", "codex"], flags: ["--project-dir", "--api-base", "--install-dir", "--installer", "--no-start", "--open"], sample: ["connect", "claude", "--no-start"] },
   { command: "vocabulary", flags: [], sample: ["vocabulary"] },
   { command: "utilities", flags: [], sample: ["utilities"] },

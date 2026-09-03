@@ -7,6 +7,7 @@ export const DEFAULT_COMPANY_OS_REMOTE_MCP_TOOLS = [
   "company_os_health",
   "company_os_list_companies",
   "company_os_get_company",
+  "company_os_get_document_profile",
   "company_os_dashboard",
   "company_os_list_tasks",
   "company_os_get_task",

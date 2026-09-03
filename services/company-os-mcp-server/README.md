@@ -101,6 +101,22 @@ company-os events <run-id> --follow
 company-os task cancel <task-id> --reason "Superseded" --confirm
 ```
 
+Company branding and invoice rules are also available through the CLI. Every
+company resolves to the built-in Gestion Velora document profile until an
+operator stores an adapted, versioned profile override:
+
+```bash
+company-os company profile show
+company-os company profile set --file PROFILE.json --dry-run
+company-os company invoice-format show
+company-os company invoice-format set --file INVOICE_FORMAT.json --confirm
+```
+
+The active profile is injected into task `llm-context` and is available to MCP
+clients through `company_os_get_document_profile`. See
+`docs/company-os/document-branding-and-invoicing.md` for the schema and
+override rules.
+
 `events --follow` emits canonical execution-event objects as JSONL, advances
 with the server's `last_seq`, and drains once more after the canonical run story
 reports a terminal state. Task creation, execution, cancellation, fork
@@ -169,7 +185,8 @@ The default remote allowlist is read-only:
 
 ```text
 company_os_health, company_os_list_companies, company_os_get_company,
-company_os_dashboard, company_os_list_tasks, company_os_get_task,
+company_os_get_document_profile, company_os_dashboard, company_os_list_tasks,
+company_os_get_task,
 company_os_search_memory, company_os_list_run_events,
 company_os_verify_task, company_os_verify_run
 ```
@@ -223,7 +240,7 @@ also enforces bounded JSON bodies and a per-source fixed-window request limit.
 Remote Grok MCP bridge settings:
 
 - `HSM_COMPANY_OS_REMOTE_MCP_TOKEN`: required inbound bearer token issued to the Grok connector.
-- `HSM_COMPANY_OS_REMOTE_MCP_TOOLS`: optional comma-separated remote allowlist; absent means the ten-tool read-only default above.
+- `HSM_COMPANY_OS_REMOTE_MCP_TOOLS`: optional comma-separated remote allowlist; absent means the read-only default above.
 - `HSM_COMPANY_OS_REMOTE_MCP_ALLOW_MUTATIONS`: set to `1` only when intentionally adding non-read-only tools.
 - `HSM_COMPANY_OS_REMOTE_MCP_HOST`: listener host; defaults to `127.0.0.1`.
 - `HSM_COMPANY_OS_REMOTE_MCP_PORT`: listener port; defaults to `3850`.

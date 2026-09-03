@@ -101,6 +101,160 @@ test("CLI company list reads authority and company use reauthorizes the selected
   assert.deepEqual(loginInputs, [{ company: "company-2" }]);
 });
 
+test("CLI exposes the company document profile and invoice-format override commands", () => {
+  assert.deepEqual(parseCliArgs(["company", "profile", "show", "--company-id", "company-1"]), {
+    kind: "document_profile_show",
+    companyId: "company-1",
+    section: "profile",
+  });
+  assert.deepEqual(parseCliArgs(["company", "profile", "set", "--file", "PROFILE.json", "--dry-run"]), {
+    kind: "document_profile_set",
+    companyId: undefined,
+    section: "profile",
+    file: "PROFILE.json",
+    confirm: false,
+    dryRun: true,
+  });
+  assert.deepEqual(parseCliArgs(["company", "invoice-format", "show"]), {
+    kind: "document_profile_show",
+    companyId: undefined,
+    section: "invoice_format",
+  });
+  assert.deepEqual(parseCliArgs([
+    "company",
+    "invoice-format",
+    "set",
+    "--file",
+    "INVOICE_FORMAT.json",
+    "--company-id",
+    "company-1",
+    "--confirm",
+  ]), {
+    kind: "document_profile_set",
+    companyId: "company-1",
+    section: "invoice_format",
+    file: "INVOICE_FORMAT.json",
+    confirm: true,
+  });
+});
+
+test("CLI reads the resolved document profile and submits full or invoice-only overrides", async () => {
+  const profile = {
+    schema: "company_os.document_brand_profile.v1",
+    profile_id: "gestion-velora",
+    status: "active",
+    brand: { display_name: "Gestion Velora" },
+    invoice_format: { currency: "CAD", taxes: [{ code: "GST", rate_percent: 5 }] },
+  };
+  const invoiceOnlyPath = join(mkdtempSync(join(tmpdir(), "companyos-invoice-format-")), "invoice.json");
+  writeFileSync(invoiceOnlyPath, JSON.stringify({
+    schema: "company_os.invoice_format.v1",
+    currency: "CAD",
+    taxes: [{ code: "GST", rate_percent: 5 }, { code: "QST", rate_percent: 9.975 }],
+  }), "utf8");
+  const fullProfilePath = join(mkdtempSync(join(tmpdir(), "companyos-document-profile-")), "profile.json");
+  writeFileSync(fullProfilePath, JSON.stringify({ document_profile: profile }), "utf8");
+
+  const requests: Array<{ url: string; method: string; body?: unknown }> = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    requests.push({
+      url: input.toString(),
+      method: init?.method ?? "GET",
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    const body = (init?.method ?? "GET") === "GET"
+      ? { schema: "company_os.document_profile_response.v1", document_profile: profile }
+      : { schema: "company_os.document_profile_response.v1", document_profile: profile };
+    return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+  };
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
+
+  const shown = await executeCli(parseCliArgs(["company", "profile", "show"]), client);
+  assert.equal((shown as { schema?: string }).schema, "company_os.document_profile_response.v1");
+  await assert.rejects(
+    () => executeCli(parseCliArgs(["company", "profile", "set", "--file", fullProfilePath]), client),
+    ApprovalRequiredError,
+  );
+  assert.equal(requests.length, 1, "unconfirmed profile mutation must not call the API");
+
+  await executeCli(parseCliArgs([
+    "company",
+    "profile",
+    "set",
+    "--file",
+    fullProfilePath,
+    "--confirm",
+  ]), client);
+  await executeCli(parseCliArgs([
+    "company",
+    "invoice-format",
+    "set",
+    "--file",
+    invoiceOnlyPath,
+    "--confirm",
+  ]), client);
+
+  assert.deepEqual(requests.slice(1).map(({ method, url, body }) => ({ method, url, body })), [
+    {
+      method: "PUT",
+      url: "http://company.test/api/company/companies/company-1/document-profile",
+      body: { document_profile: profile },
+    },
+    {
+      method: "GET",
+      url: "http://company.test/api/company/companies/company-1/document-profile",
+      body: undefined,
+    },
+    {
+      method: "PUT",
+      url: "http://company.test/api/company/companies/company-1/document-profile",
+      body: {
+        document_profile: {
+          ...profile,
+          invoice_format: {
+            currency: "CAD",
+            taxes: [{ code: "GST", rate_percent: 5 }, { code: "QST", rate_percent: 9.975 }],
+          },
+        },
+      },
+    },
+  ]);
+});
+
+test("CLI document profile dry-run performs read/validation and never sends the PUT", async () => {
+  const root = mkdtempSync(join(tmpdir(), "companyos-document-profile-dry-run-"));
+  const file = join(root, "profile.json");
+  const profile = {
+    schema: "company_os.document_brand_profile.v1",
+    status: "active",
+    brand: { display_name: "Gestion Velora" },
+    invoice_format: { currency: "CAD" },
+  };
+  writeFileSync(file, JSON.stringify(profile), "utf8");
+  const { fetchImpl, requests } = mockFetch({ ok: true });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    fetchImpl,
+  });
+  const planned = await executeCli(parseCliArgs([
+    "company",
+    "profile",
+    "set",
+    "--file",
+    file,
+    "--dry-run",
+  ]), client) as { dry_run?: boolean; planned_request?: { method?: string; path?: string } };
+  assert.equal(planned.dry_run, true);
+  assert.equal(planned.planned_request?.method, "PUT");
+  assert.equal(planned.planned_request?.path, "/api/company/companies/company-1/document-profile");
+  assert.equal(requests.length, 0);
+});
+
 test("CLI parser maps operator verbs to bounded canonical commands", () => {
   assert.deepEqual(parseCliArgs(["utilities"]), { kind: "utilities" });
   assert.deepEqual(parseCliArgs(["ps", "--company-id", "company-1", "--limit", "10"]), {

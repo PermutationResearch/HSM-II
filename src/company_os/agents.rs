@@ -1659,6 +1659,22 @@ pub fn build_company_wide_context_addon(context_markdown: Option<&str>) -> Strin
     format!("## Company-wide context\n\n{raw}\n\n")
 }
 
+/// Keep document rules close to the front of the system context while still
+/// bounding the prompt cost for operator-supplied profiles.
+fn build_document_profile_context_addon(profile: &Value, source: &str) -> String {
+    const MAX_CONTEXT_BYTES: usize = 32 * 1024;
+    let rendered = serde_json::to_string_pretty(profile)
+        .unwrap_or_else(|_| "{\"error\":\"document profile could not be rendered\"}".to_string());
+    if rendered.len() > MAX_CONTEXT_BYTES {
+        return format!(
+            "## Active company document profile\n\nSource: `{source}`. The stored profile exceeds the context budget and was not injected; do not infer branding or invoice rules.\n\n"
+        );
+    }
+    format!(
+        "## Active company document profile\n\nSource: `{source}`. Use this approved profile for company branding and invoice formatting. Do not infer missing tax, contact, or payment terms.\n\n```json\n{rendered}\n```\n\n"
+    )
+}
+
 pub fn build_llm_system_addon(row: &CompanyAgentRow) -> String {
     let mut s = String::new();
     s.push_str(&format!("## Company agent profile: {}\n", row.name));
@@ -1905,6 +1921,21 @@ async fn get_task_llm_context(
                 )
             })?;
     let hsmii_home_for_task = hsmii_home.clone();
+    let stored_document_profile: Option<SqlxJson<Value>> =
+        sqlx::query_scalar("SELECT metadata FROM company_profiles WHERE company_id = $1")
+            .bind(t.company_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?;
+    let (document_profile, document_profile_source) =
+        super::workspace_catalog::resolve_document_brand_profile(
+            stored_document_profile.as_ref().map(|metadata| &metadata.0),
+        );
     let task_memory_query = task_memory_query_text(&t);
     let reputation_agent = t.checked_out_by.as_deref().or(t.owner_persona.as_deref());
     let reputation_score =
@@ -2117,6 +2148,9 @@ async fn get_task_llm_context(
          Memory reads (`company_memory_search`): default mode is company-wide **`shared`**; use **`mine`** for this agent’s scoped rows only, or **`both`** when you need shared + private together.\n\n",
     );
     let mut company_addon = build_company_wide_context_addon(company_context_markdown.as_deref());
+    let document_profile_addon =
+        build_document_profile_context_addon(&document_profile, document_profile_source);
+    let document_profile_addon_bytes = document_profile_addon.len();
     let toc = heading_outline(company_context_markdown.as_deref().unwrap_or(""), 40);
     if !toc.is_empty() {
         company_addon.push_str("## Company context — heading outline\n\n");
@@ -2154,7 +2188,7 @@ async fn get_task_llm_context(
 
     let task_context_addon_bytes = task_addon.len();
     let combined_system_addon = format!(
-        "{company_addon}{vision_alignment_addon}{shared_mem_addon}{agent_mem_addon}{task_addon}{}",
+        "{company_addon}{document_profile_addon}{vision_alignment_addon}{shared_mem_addon}{agent_mem_addon}{task_addon}{}",
         profile.system_context_addon
     );
     let combined_system_addon_bytes = combined_system_addon.len();
@@ -2179,6 +2213,8 @@ async fn get_task_llm_context(
         crate::context_manifest::company_task_llm_context_manifest_with_sections(
             vec![
                 Section::new("company", company_addon.as_str()),
+                Section::new("document_profile", document_profile_addon.as_str())
+                    .with_source(document_profile_source),
                 vision,
                 Section::new("shared_memory", shared_mem_addon.as_str())
                     .with_source(shared_mem_source),
@@ -2242,6 +2278,8 @@ async fn get_task_llm_context(
             "task_id": task_id,
             "company_id": t.company_id,
             "combined_system_addon_bytes": combined_system_addon_bytes,
+            "document_profile_addon_bytes": document_profile_addon_bytes,
+            "document_profile_source": document_profile_source,
             "sections": context_manifest.sections.iter().map(|s| json!({
                 "key": s.key,
                 "bytes": s.emitted_bytes,
@@ -2258,6 +2296,8 @@ async fn get_task_llm_context(
         endpoint = "llm_context_get",
         company_agent_row_found = profile.resolved,
         company_context_addon_bytes,
+        document_profile_addon_bytes,
+        document_profile_source,
         vision_alignment_addon_bytes,
         shared_memory_addon_bytes,
         agent_memory_addon_bytes,
@@ -2287,12 +2327,15 @@ async fn get_task_llm_context(
         "company_id": t.company_id,
         "reputation_score": reputation_score,
         "company_context_markdown": company_context_markdown,
+        "document_profile": document_profile,
+        "document_profile_source": document_profile_source,
         "hsmii_home": hsmii_home,
         "context_notes": t.context_notes.0.clone(),
         "capability_refs": t.capability_refs.0.clone(),
         "capability_resolution": capability_resolution,
         "workspace_attachment_paths": paths,
         "company_context_addon_bytes": company_context_addon_bytes,
+        "document_profile_addon_bytes": document_profile_addon_bytes,
         "vision_alignment_addon": vision_alignment_addon,
         "vision_alignment_addon_bytes": vision_alignment_addon_bytes,
         "shared_memory_addon_bytes": shared_memory_addon_bytes,

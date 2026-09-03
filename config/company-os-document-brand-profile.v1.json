@@ -1,0 +1,168 @@
+{
+  "schema": "company_os.document_brand_profile.v1",
+  "profile_id": "gestion-velora",
+  "status": "active",
+  "source": {
+    "kind": "platform_default",
+    "label": "Gestion Velora document system",
+    "reference_document": "Gestion-Velora-Proposition-Syndicat.pdf",
+    "reference_note": "Default Company OS document profile based on the Gestion Velora invoice and proposal system."
+  },
+  "brand": {
+    "legal_name": "Velora immobilier inc.",
+    "display_name": "Gestion Velora",
+    "wordmark": "GESTION VELORA",
+    "tagline_fr": "Votre tranquillité, notre affaire",
+    "tagline_en": "Your peace of mind, our business",
+    "logo": {
+      "asset_ref": "gestion_velora_logo_rgb.png",
+      "monogram_ref": "gestion_velora_logo_mark.png",
+      "alt": "Gestion Velora"
+    },
+    "contact": {
+      "address_lines": [
+        "3181 montée Saint-Hubert",
+        "Saint-Hubert, QC J4Y 3J3"
+      ],
+      "phone": "514-777-1731",
+      "email": "info@gestionvelora.com",
+      "website": "GESTIONVELORA.COM"
+    },
+    "colors": {
+      "warm_ivory": "#ECE6D9",
+      "ink": "#1F1E1B",
+      "velora_olive": "#6F7A5F",
+      "warm_grey": "#858078",
+      "white": "#FFFFFF",
+      "alert_red": "#8A3D35",
+      "alert_tint": "#F4E3DE",
+      "review_amber": "#8A6426",
+      "review_tint": "#F3E7CC"
+    },
+    "typography": {
+      "family": "Calibri",
+      "body_size_pt": 10,
+      "title_style": "large, light, black, left aligned",
+      "emphasis_style": "italic olive",
+      "context_label_style": "small uppercase with restrained tracking"
+    }
+  },
+  "invoice_format": {
+    "languages": [
+      "fr-CA",
+      "en-CA"
+    ],
+    "primary_language": "fr-CA",
+    "currency": "CAD",
+    "page": {
+      "size": "Letter",
+      "orientation": "portrait",
+      "margins": "generous"
+    },
+    "header": {
+      "label_fr": "FACTURE",
+      "label_en": "INVOICE",
+      "brand_wordmark": "GESTION VELORA",
+      "show_invoice_number": true,
+      "show_issue_date": true,
+      "show_due_date": true,
+      "payment_terms_label": "NET 30"
+    },
+    "recipient": {
+      "from_label_fr": "ÉMETTEUR",
+      "from_label_en": "FROM",
+      "bill_to_label_fr": "FACTURÉ À",
+      "bill_to_label_en": "BILL TO",
+      "resolve_from_company_customer": true
+    },
+    "line_item_columns": [
+      "description",
+      "quantity",
+      "unit_price",
+      "amount"
+    ],
+    "sections": [
+      "masthead",
+      "document_metadata",
+      "sender_and_recipient",
+      "line_items",
+      "tax_summary",
+      "payment",
+      "terms",
+      "thank_you"
+    ],
+    "taxes": [
+      {
+        "code": "GST",
+        "label_fr": "TPS",
+        "label_en": "GST",
+        "rate": 0.05,
+        "rate_percent": 5
+      },
+      {
+        "code": "QST",
+        "label_fr": "TVQ",
+        "label_en": "QST",
+        "rate": 0.09975,
+        "rate_percent": 9.975
+      }
+    ],
+    "totals": {
+      "show_subtotal": true,
+      "show_shipping": true,
+      "shipping_default": 0,
+      "show_total_due": true,
+      "rounding": "invoice_total_to_two_decimals"
+    },
+    "labor": {
+      "after_hours_rate": 60,
+      "currency": "CAD",
+      "unit": "hour",
+      "minimum_hours": 3,
+      "minimum_charge": 180,
+      "label_fr": "Prestation spéciale d'urgence",
+      "label_en": "After-hours emergency call-out"
+    },
+    "reimbursements": {
+      "enabled": true,
+      "line_item_label_fr": "Remboursement",
+      "line_item_label_en": "Reimbursement",
+      "include_receipt_reference": true
+    },
+    "payment": {
+      "label_fr": "PAIEMENT",
+      "label_en": "PAYMENT",
+      "method_text_fr": "Virement bancaire - spécimen de chèque sur demande.",
+      "method_text_en": "Bank transfer - void cheque available on request.",
+      "payee_text_fr": "Chèques à l'ordre de Velora immobilier inc.",
+      "payee_text_en": "Cheques payable to Velora immobilier inc."
+    },
+    "terms": {
+      "label_fr": "CONDITIONS",
+      "label_en": "TERMS",
+      "late_fee_monthly_percent": 2,
+      "late_fee_annual_percent": 24,
+      "automatic_reminders_days": [
+        14,
+        28
+      ],
+      "suspension_after_days": 30,
+      "suspension_text_fr": "Toute facture impayée après 30 jours entraîne la suspension des travaux jusqu'au paiement.",
+      "suspension_text_en": "Work is suspended on invoices unpaid after 30 days, until payment is received."
+    },
+    "footer": {
+      "website": "GESTIONVELORA.COM",
+      "email": "INFO@GESTIONVELORA.COM",
+      "show_status": true,
+      "show_page_number": true,
+      "thank_you_fr": "MERCI DE VOTRE CONFIANCE",
+      "thank_you_en": "THANK YOU FOR YOUR BUSINESS"
+    },
+    "formatting_rules": [
+      "Use bilingual French/English labels in parallel; do not use flags to indicate language.",
+      "Use a warm-ivory table header, olive emphasis, subtle horizontal rules, and quiet alternating rows.",
+      "Keep draft, privacy, evidence, and approval warnings visible; branding never removes a warning.",
+      "Do not infer tax exemptions or missing commercial terms; use the approved company source or request review."
+    ]
+  }
+}

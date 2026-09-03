@@ -2040,6 +2040,7 @@ async fn get_company_yc_bench_profile(
 fn company_os_api_catalog_endpoints() -> Value {
     let endpoints = json!([
         { "scope": "company", "methods": ["GET", "PATCH", "DELETE"], "path": "/api/company/companies/{company_id}?confirm_slug=", "summary": "Company record; PATCH updates context_markdown, display_name, hsmii_home; DELETE removes workspace and cascades (confirm_slug must match slug)" },
+        { "scope": "company", "methods": ["GET", "PUT"], "path": "/api/company/companies/{company_id}/document-profile", "summary": "Resolved company branding and invoice format; GET returns the Gestion Velora platform default until a governed company override is stored" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/api-catalog", "summary": "Discovery: this list + company" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/import-paperclip-home", "summary": "Import pack agents + nested skills/**/SKILL.md; merges HSM_SKILL_EXTERNAL_DIRS (e.g. hermes-agent/skills) then pack overrides by slug" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/workspace/list?path=", "summary": "List files/dirs under hsmii_home (relative path); Paperclip pack browser" },
@@ -2167,7 +2168,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "task", "methods": ["GET", "POST"], "path": "/api/company/tasks/{task_id}/context-packets", "summary": "Create or read the latest durable, digest-bound handoff context packet" },
         { "scope": "task", "methods": ["POST"], "path": "/api/company/tasks/{task_id}/evidence-packets", "summary": "Record a typed verification/evidence packet in the governance ledger" },
         { "scope": "task", "methods": ["GET"], "path": "/api/company/tasks/{task_id}/company", "summary": "Minimal task-to-company ownership binding for authenticated server proxy decisions" },
-        { "scope": "task", "methods": ["GET"], "path": "/api/company/tasks/{task_id}/llm-context", "summary": "LLM: company context + vision alignment (YC-Bench strategy snapshot) + shared memories + task spec/attachments + agent profile" },
+        { "scope": "task", "methods": ["GET"], "path": "/api/company/tasks/{task_id}/llm-context", "summary": "LLM: company context + resolved document branding/invoice profile + vision alignment (YC-Bench strategy snapshot) + shared memories + task spec/attachments + agent profile" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/promote/roodb-skills", "summary": "Promote RooDB skills into company_memory_entries with provenance audit" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/promote/ladybug-bundle", "summary": "Import Ladybug beliefs/skills bundle into company_memory_entries" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/promote/rollback/{promotion_id}", "summary": "Rollback a promotion (deletes target row, marks rolled_back)" },

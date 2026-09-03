@@ -28,6 +28,7 @@ test("MCP initialization instructions carry the complete Company OS operator loo
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_append_task_evidence/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /For read-only questions/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /If no commissioned company exists/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_get_document_profile/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /Never infer either confirmation/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_quality_pack/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /company_os_quality_context/);
@@ -54,6 +55,10 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
     assert.ok(qualityPackTool, "read-only harness quality pack must be advertised");
     assert.match(qualityPackTool.description ?? "", /never promotes/);
     assert.deepEqual(qualityPackTool.inputSchema.required ?? [], []);
+    const documentProfileTool = tools.tools.find((tool) => tool.name === "company_os_get_document_profile");
+    assert.ok(documentProfileTool, "active company document profile must be advertised");
+    assert.match(documentProfileTool.description ?? "", /Gestion Velora/);
+    assert.deepEqual(documentProfileTool.inputSchema.required ?? [], []);
     const executeTaskTool = tools.tools.find((tool) => tool.name === "company_os_execute_task");
     assert.ok(executeTaskTool, "canonical governed task execution must be advertised");
     assert.match(executeTaskTool.description ?? "", /caller-stable idempotency key is required/);

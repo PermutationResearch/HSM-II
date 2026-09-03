@@ -82,6 +82,10 @@ pub fn router() -> Router<ConsoleState> {
             get(get_company_profile).put(put_company_profile),
         )
         .route(
+            "/api/company/companies/:company_id/document-profile",
+            get(get_document_profile).put(put_document_profile),
+        )
+        .route(
             "/api/company/companies/:company_id/workflow-packs",
             get(get_workflow_packs),
         )
@@ -427,6 +431,239 @@ struct PutCompanyProfileBody {
     metadata: Option<Value>,
     #[serde(default)]
     infer_defaults: Option<bool>,
+}
+
+pub(crate) const DOCUMENT_BRAND_PROFILE_SCHEMA: &str = "company_os.document_brand_profile.v1";
+pub(crate) const DOCUMENT_PROFILE_RESPONSE_SCHEMA: &str = "company_os.document_profile_response.v1";
+pub(crate) const DOCUMENT_BRAND_PROFILE_METADATA_KEY: &str = "document_brand_profile";
+const MAX_DOCUMENT_BRAND_PROFILE_BYTES: usize = 32 * 1024;
+const DEFAULT_DOCUMENT_BRAND_PROFILE_JSON: &str =
+    include_str!("../../config/company-os-document-brand-profile.v1.json");
+
+fn validate_document_profile_tree(value: &Value, path: &str, depth: usize) -> Result<(), String> {
+    if depth > 10 {
+        return Err(format!("{path} exceeds the maximum nesting depth"));
+    }
+    match value {
+        Value::Array(items) => {
+            if items.len() > 128 {
+                return Err(format!("{path} contains too many items"));
+            }
+            for (index, item) in items.iter().enumerate() {
+                validate_document_profile_tree(item, &format!("{path}[{index}]"), depth + 1)?;
+            }
+        }
+        Value::Object(object) => {
+            if object.len() > 128 {
+                return Err(format!("{path} contains too many fields"));
+            }
+            for (key, nested) in object {
+                if key.len() > 128 {
+                    return Err(format!("{path} has a field name that is too long"));
+                }
+                let normalized = key.to_ascii_lowercase().replace(['-', '_'], "");
+                if normalized.contains("password")
+                    || normalized.contains("secret")
+                    || normalized.contains("token")
+                    || normalized.contains("apikey")
+                    || normalized.contains("credential")
+                {
+                    return Err(format!("{path}.{key} is not allowed in a document profile"));
+                }
+                validate_document_profile_tree(nested, &format!("{path}.{key}"), depth + 1)?;
+            }
+        }
+        Value::String(text) if text.len() > 4096 => {
+            return Err(format!("{path} contains a string that is too long"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_document_brand_profile(value: &Value) -> Result<(), String> {
+    let Some(object) = value.as_object() else {
+        return Err("document_profile must be a JSON object".to_string());
+    };
+    let schema = object.get("schema").and_then(Value::as_str).unwrap_or("");
+    if schema != DOCUMENT_BRAND_PROFILE_SCHEMA {
+        return Err(format!(
+            "document_profile.schema must be {DOCUMENT_BRAND_PROFILE_SCHEMA}"
+        ));
+    }
+    let status = object
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("active");
+    if !matches!(status, "active" | "draft") {
+        return Err("document_profile.status must be active or draft".to_string());
+    }
+    for key in ["brand", "invoice_format"] {
+        if !object.get(key).is_some_and(Value::is_object) {
+            return Err(format!("document_profile.{key} must be a JSON object"));
+        }
+    }
+    validate_document_profile_tree(value, "document_profile", 0)?;
+    let serialized = serde_json::to_vec(value)
+        .map_err(|error| format!("document_profile could not be serialized: {error}"))?;
+    if serialized.len() > MAX_DOCUMENT_BRAND_PROFILE_BYTES {
+        return Err(format!(
+            "document_profile is too large ({} bytes; maximum is {MAX_DOCUMENT_BRAND_PROFILE_BYTES})",
+            serialized.len()
+        ));
+    }
+    Ok(())
+}
+
+fn profile_with_resolution_source(mut profile: Value, kind: &str) -> Value {
+    if let Some(object) = profile.as_object_mut() {
+        let mut source = match object.remove("source") {
+            Some(Value::Object(source)) => source,
+            _ => serde_json::Map::new(),
+        };
+        source.insert("kind".to_string(), Value::String(kind.to_string()));
+        object.insert("source".to_string(), Value::Object(source));
+    }
+    profile
+}
+
+pub(crate) fn default_document_brand_profile() -> Value {
+    match serde_json::from_str::<Value>(DEFAULT_DOCUMENT_BRAND_PROFILE_JSON) {
+        Ok(profile) if validate_document_brand_profile(&profile).is_ok() => profile,
+        Ok(profile) => {
+            tracing::error!(
+                target: "hsm.document_profile",
+                "built-in document profile failed validation; using minimal fallback"
+            );
+            let _ = profile;
+            json!({
+                "schema": DOCUMENT_BRAND_PROFILE_SCHEMA,
+                "profile_id": "gestion-velora",
+                "status": "active",
+                "source": {"kind": "platform_default"},
+                "brand": {"display_name": "Gestion Velora"},
+                "invoice_format": {"languages": ["fr-CA", "en-CA"], "currency": "CAD"}
+            })
+        }
+        Err(error) => {
+            tracing::error!(
+                target: "hsm.document_profile",
+                %error,
+                "built-in document profile JSON could not be parsed; using minimal fallback"
+            );
+            json!({
+                "schema": DOCUMENT_BRAND_PROFILE_SCHEMA,
+                "profile_id": "gestion-velora",
+                "status": "active",
+                "source": {"kind": "platform_default"},
+                "brand": {"display_name": "Gestion Velora"},
+                "invoice_format": {"languages": ["fr-CA", "en-CA"], "currency": "CAD"}
+            })
+        }
+    }
+}
+
+pub(crate) fn resolve_document_brand_profile(metadata: Option<&Value>) -> (Value, &'static str) {
+    let stored = metadata
+        .and_then(Value::as_object)
+        .and_then(|object| object.get(DOCUMENT_BRAND_PROFILE_METADATA_KEY))
+        .filter(|candidate| validate_document_brand_profile(candidate).is_ok())
+        .cloned();
+    match stored {
+        Some(profile) => (
+            profile_with_resolution_source(profile, "company_override"),
+            "company_override",
+        ),
+        None => (default_document_brand_profile(), "platform_default"),
+    }
+}
+
+#[cfg(test)]
+mod document_profile_tests {
+    use super::*;
+
+    #[test]
+    fn built_in_gestion_velora_profile_is_versioned_and_invoice_ready() {
+        let profile = default_document_brand_profile();
+        assert_eq!(
+            profile.get("schema").and_then(Value::as_str),
+            Some(DOCUMENT_BRAND_PROFILE_SCHEMA)
+        );
+        assert_eq!(
+            profile
+                .pointer("/brand/display_name")
+                .and_then(Value::as_str),
+            Some("Gestion Velora")
+        );
+        assert_eq!(
+            profile
+                .pointer("/invoice_format/labor/after_hours_rate")
+                .and_then(Value::as_i64),
+            Some(60)
+        );
+        assert_eq!(
+            profile
+                .pointer("/invoice_format/labor/minimum_hours")
+                .and_then(Value::as_i64),
+            Some(3)
+        );
+        assert!(validate_document_brand_profile(&profile).is_ok());
+    }
+
+    #[test]
+    fn valid_company_override_wins_and_invalid_metadata_falls_back() {
+        let override_profile = json!({
+            "schema": DOCUMENT_BRAND_PROFILE_SCHEMA,
+            "profile_id": "custom",
+            "status": "active",
+            "brand": {"display_name": "Custom Company"},
+            "invoice_format": {"currency": "USD"}
+        });
+        let metadata = json!({
+            DOCUMENT_BRAND_PROFILE_METADATA_KEY: override_profile,
+            "unrelated": {"must_be_preserved": true}
+        });
+        let (resolved, source) = resolve_document_brand_profile(Some(&metadata));
+        assert_eq!(source, "company_override");
+        assert_eq!(
+            resolved
+                .pointer("/brand/display_name")
+                .and_then(Value::as_str),
+            Some("Custom Company")
+        );
+        assert_eq!(
+            resolved.pointer("/source/kind").and_then(Value::as_str),
+            Some("company_override")
+        );
+
+        let invalid = json!({
+            DOCUMENT_BRAND_PROFILE_METADATA_KEY: {
+                "schema": "wrong",
+                "brand": {},
+                "invoice_format": {}
+            }
+        });
+        let (fallback, fallback_source) = resolve_document_brand_profile(Some(&invalid));
+        assert_eq!(fallback_source, "platform_default");
+        assert_eq!(
+            fallback.pointer("/source/kind").and_then(Value::as_str),
+            Some("platform_default")
+        );
+    }
+
+    #[test]
+    fn document_profile_validation_rejects_secrets_and_unversioned_payloads() {
+        let secret = json!({
+            "schema": DOCUMENT_BRAND_PROFILE_SCHEMA,
+            "brand": {"display_name": "Custom", "api_token": "do-not-store"},
+            "invoice_format": {}
+        });
+        assert!(validate_document_brand_profile(&secret)
+            .expect_err("secret-bearing profile must be rejected")
+            .contains("not allowed"));
+        let unversioned = json!({"brand": {}, "invoice_format": {}});
+        assert!(validate_document_brand_profile(&unversioned).is_err());
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -2888,6 +3125,137 @@ async fn put_company_profile(
         )
     })?;
     Ok(Json(json!({ "profile": row })))
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PutDocumentProfileBody {
+    document_profile: Value,
+}
+
+fn document_profile_response(company_id: Uuid, profile: Value, source: &str) -> Value {
+    json!({
+        "schema": DOCUMENT_PROFILE_RESPONSE_SCHEMA,
+        "company_id": company_id,
+        "document_profile": profile,
+        "document_profile_source": source,
+        "metadata_key": DOCUMENT_BRAND_PROFILE_METADATA_KEY,
+    })
+}
+
+async fn get_document_profile(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let stored: Option<(SqlxJson<Value>,)> =
+        sqlx::query_as("SELECT metadata FROM company_profiles WHERE company_id = $1")
+            .bind(company_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| db_err("get_document_profile", &e))?;
+    let (profile, source) =
+        resolve_document_brand_profile(stored.as_ref().map(|row| row.0.as_ref()));
+    Ok(Json(document_profile_response(company_id, profile, source)))
+}
+
+async fn put_document_profile(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<PutDocumentProfileBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    if let Err(error) = validate_document_brand_profile(&body.document_profile) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_document_profile", "details": error })),
+        ));
+    }
+    let profile = profile_with_resolution_source(body.document_profile, "company_override");
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| db_err("put_document_profile.begin", &e))?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    let existing_metadata: Option<SqlxJson<Value>> = sqlx::query_scalar(
+        "SELECT metadata FROM company_profiles WHERE company_id = $1 FOR UPDATE",
+    )
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| db_err("put_document_profile.read_metadata", &e))?;
+    let metadata = match existing_metadata
+        .map(|value| value.0)
+        .unwrap_or_else(|| json!({}))
+    {
+        Value::Object(mut object) => {
+            object.insert(
+                DOCUMENT_BRAND_PROFILE_METADATA_KEY.to_string(),
+                profile.clone(),
+            );
+            Value::Object(object)
+        }
+        legacy => json!({
+            "legacy_metadata": legacy,
+            DOCUMENT_BRAND_PROFILE_METADATA_KEY: profile.clone(),
+        }),
+    };
+    sqlx::query(
+        r#"INSERT INTO company_profiles
+              (company_id, metadata, inferred, profile_source)
+           VALUES ($1, $2::jsonb, false, 'operator_override')
+           ON CONFLICT (company_id) DO UPDATE
+              SET metadata = EXCLUDED.metadata,
+                  updated_at = NOW()"#,
+    )
+    .bind(company_id)
+    .bind(SqlxJson(metadata))
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| db_err("put_document_profile.upsert", &e))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "company_document_profile_upserted",
+        "company_document_profile",
+        &company_id.to_string(),
+        json!({
+            "schema": DOCUMENT_BRAND_PROFILE_SCHEMA,
+            "profile_id": profile.get("profile_id"),
+            "profile_source": "company_override",
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| db_err("put_document_profile.commit", &e))?;
+    Ok(Json(document_profile_response(
+        company_id,
+        profile,
+        "company_override",
+    )))
 }
 
 async fn get_workflow_packs(
