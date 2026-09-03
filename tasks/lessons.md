@@ -680,3 +680,22 @@ a held drag beyond the visible window edge against a long rendered response.
 
 - Evidence: the architecture deck was edited under `/private/tmp/claude-501/.../scratchpad/`; that temporary file was later cleaned up, and opening the previously reported path produced `ERR_FILE_NOT_FOUND`.
 - Guardrail: before opening or handing off any local artifact, verify the exact path exists. Treat `/private/tmp` scratchpad paths as ephemeral; copy deliverables to a stable repository location before presenting them as openable.
+
+## 2026-09-03 — Guard the monolithic root Rust test link
+
+- Evidence: `cargo test --lib shared_packages` still builds and links the entire
+  root Company OS unit-test harness before applying the name filter. On this
+  machine the interrupted link left `./target` at 7.5 GiB, reduced free disk to
+  about 7 GiB, and produced a 667 MiB test executable; the operator also
+  observed host-wide resource pressure and a crash. A persistent heap leak is
+  not established by this evidence—the unsafe operation is the oversized test
+  link under constrained resources.
+- Guardrail: `scripts/cargo-reliable.sh` now treats every `test` invocation as
+  resource-sensitive: one Cargo job, no incremental/debug test artifacts, the
+  existing macOS low-memory linker wrapper, and a 24 GiB free-space floor. It
+  exits before Cargo starts the link unless the operator explicitly sets
+  `HSM_CARGO_ALLOW_LOW_DISK_TEST=1`.
+- Verification: the shell syntax check passed; both a forced-risk probe and the
+  real low-space `cargo test --lib --no-run` exited 78 before invoking Cargo;
+  no target files were open, and `cargo clean` removed only 7.4 GiB of
+  rebuildable `./target` artifacts. The full root test suite was not rerun.

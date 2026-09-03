@@ -28,6 +28,51 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/opt/homebrew/sbin:/usr/local/sbin
 unset CARGO_TARGET_DIR || true
 export CARGO_TARGET_DIR="${ROOT}/target"
 
+# The root crate's unit-test harness is a single very large macOS linker job.
+# A filtered command such as `cargo test --lib shared_packages` still links the
+# entire harness before it can select the test names.  Letting Cargo start that
+# link with a nearly full disk has repeatedly produced multi-GiB temporary
+# growth and host-wide memory pressure, so refuse early unless the operator
+# explicitly opts into the risk.
+if [[ "${1:-}" == "test" ]]; then
+  export CARGO_BUILD_JOBS="${HSM_CARGO_TEST_JOBS:-1}"
+  export CARGO_INCREMENTAL=0
+  export CARGO_PROFILE_TEST_DEBUG=0
+  export CARGO_PROFILE_DEV_DEBUG=0
+
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    # This wrapper adds -no_compact_unwind only to the root test link and
+    # delegates every other rustc invocation unchanged.  It is deliberately
+    # scoped to test commands so normal development/build wrapper behavior is
+    # preserved.
+    export RUSTC_WRAPPER="${ROOT}/scripts/rustc-low-memory-test-link.sh"
+    export CARGO_BUILD_RUSTC_WRAPPER="${ROOT}/scripts/rustc-low-memory-test-link.sh"
+  fi
+
+  # 24 GiB is a conservative floor for the root test link plus temporary linker
+  # files. Override only with an explicit, task-specific opt-in when diagnosing
+  # a machine with a different resource budget.
+  min_free_kib="${HSM_CARGO_MIN_FREE_KIB:-25165824}"
+  if [[ ! "${min_free_kib}" =~ ^[0-9]+$ ]]; then
+    echo "cargo-reliable: HSM_CARGO_MIN_FREE_KIB must be an integer; refusing test build" >&2
+    exit 78
+  fi
+  available_kib="$(df -Pk "${ROOT}" | awk 'NR == 2 { print $4 }')"
+  if [[ ! "${available_kib}" =~ ^[0-9]+$ ]]; then
+    echo "cargo-reliable: cannot determine free disk space; refusing test build" >&2
+    exit 78
+  fi
+  if (( available_kib < min_free_kib )) && [[ "${HSM_CARGO_ALLOW_LOW_DISK_TEST:-0}" != "1" ]]; then
+    printf '%s\n' \
+      "cargo-reliable: refusing cargo test before the monolithic root link" \
+      "  available: ${available_kib} KiB" \
+      "  required:  ${min_free_kib} KiB" \
+      "  cleanup:   cargo clean (only rebuildable ./target artifacts)" \
+      "  override:  HSM_CARGO_ALLOW_LOW_DISK_TEST=1 (explicitly accepts resource risk)" >&2
+    exit 78
+  fi
+fi
+
 # The unattended dispatch future (execute_worker_inner_for_surface_timed) is one
 # large async state machine; unoptimized, its fresh-dispatch path needs more than
 # the 2 MiB a libtest thread gets by default. Overflowing aborts the whole test
