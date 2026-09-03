@@ -181,6 +181,10 @@ type PackageRow = (
     String,
 );
 
+/// Lock only the mutable binding row. Package versions are append-only and
+/// the runtime role holds no UPDATE grant on them; PostgreSQL requires UPDATE
+/// privilege for any `FOR SHARE`/`FOR UPDATE` target, so locking `p` would make
+/// every fresh dispatch fail with a permission error under `hsm_company_runtime`.
 async fn active_package_row_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -193,7 +197,7 @@ async fn active_package_row_tx(
             WHERE p.company_id=$1 AND b.enabled=true
             ORDER BY b.updated_at DESC
             LIMIT 1
-            FOR SHARE OF p,b"#,
+            FOR SHARE OF b"#,
     )
     .bind(company_id)
     .fetch_optional(&mut **tx)
@@ -860,5 +864,383 @@ mod tests {
         assert_eq!(resolved.primary_skill_slug(), "release-audit");
         let value = serde_json::to_value(&resolved).unwrap();
         assert_eq!(value["manifest"]["version"], 1);
+    }
+}
+
+#[cfg(test)]
+mod db_tests {
+    use super::*;
+    use sqlx::PgPool;
+
+    const SKILL_HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    async fn seed_company(pool: &PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,$2) RETURNING id")
+            .bind(slug)
+            .bind(slug)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// A skill that satisfies every promotion invariant the registry enforces
+    /// (`company_skills_promoted_evidence_chk`) plus the trust/enabled metadata
+    /// the package resolver reads.
+    async fn seed_promoted_skill(pool: &PgPool, company_id: Uuid, slug: &str) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO company_skills
+                 (company_id,slug,name,skill_path,version,lifecycle,content_sha256,
+                  required_tools,permissions,expected_artifacts,eval_fixtures,
+                  promotion_evidence,metadata)
+               VALUES($1,$2,$2,'skills/'||$2||'/SKILL.md','1.0.0','promoted',$3,
+                      ARRAY['shell'],'["read"]'::jsonb,'["report"]'::jsonb,
+                      '["fixture"]'::jsonb,'{"reviewed":true}'::jsonb,
+                      '{"trust_state":"trusted","enabled":true}'::jsonb)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(slug)
+        .bind(SKILL_HASH)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn seed_promoted_workflow(
+        pool: &PgPool,
+        company_id: Uuid,
+        slug: &str,
+    ) -> (Uuid, Uuid, String) {
+        let definition_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_workflow_definitions(company_id,slug,created_by) VALUES($1,$2,'test') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let definition_hash = format!("sha256:{}", "b".repeat(64));
+        let version_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO company_workflow_definition_versions
+                 (company_id,definition_id,version,source_text,source_hash,
+                  definition_hash,compiled_ir,created_by)
+               VALUES($1,$2,1,'source',$3,$4,$5,'test') RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(definition_id)
+        .bind(format!("sha256:{}", "a".repeat(64)))
+        .bind(&definition_hash)
+        .bind(SqlxJson(json!({
+            "schema": "hsm.company_os.workflow_definition.v2",
+            "name": slug,
+            "version": 1,
+            "root": {"kind": "task", "id": "work"},
+        })))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        for status in ["draft", "candidate", "promoted"] {
+            sqlx::query(
+                r#"INSERT INTO company_workflow_definition_promotion_events
+                     (company_id,definition_id,version_id,status,evidence,created_by)
+                   VALUES($1,$2,$3,$4,'{}'::jsonb,'test')"#,
+            )
+            .bind(company_id)
+            .bind(definition_id)
+            .bind(version_id)
+            .bind(status)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        (definition_id, version_id, definition_hash)
+    }
+
+    fn manifest(
+        package_slug: &str,
+        version: i32,
+        skill_id: Uuid,
+        skill_slug: &str,
+        workflow: Option<SharedWorkflowRef>,
+    ) -> SharedPackageManifest {
+        SharedPackageManifest {
+            schema: SHARED_PACKAGE_SCHEMA.into(),
+            package_slug: package_slug.into(),
+            name: "Release assurance".into(),
+            description: String::new(),
+            version,
+            skill: SharedSkillRef {
+                id: skill_id,
+                slug: skill_slug.into(),
+                declared_version: "1.0.0".into(),
+                content_hash: SKILL_HASH.into(),
+            },
+            workflow,
+        }
+    }
+
+    async fn publish(pool: &PgPool, company_id: Uuid, manifest: &SharedPackageManifest) -> Uuid {
+        publish_with_hash(
+            pool,
+            company_id,
+            manifest,
+            &manifest_hash(manifest).unwrap(),
+        )
+        .await
+    }
+
+    async fn publish_with_hash(
+        pool: &PgPool,
+        company_id: Uuid,
+        manifest: &SharedPackageManifest,
+        hash: &str,
+    ) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO company_shared_package_versions
+                 (company_id,slug,name,description,version,manifest,manifest_hash,published_by)
+               VALUES($1,$2,$3,$4,$5,$6,$7,'test') RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(&manifest.package_slug)
+        .bind(&manifest.name)
+        .bind(&manifest.description)
+        .bind(manifest.version)
+        .bind(SqlxJson(serde_json::to_value(manifest).unwrap()))
+        .bind(hash)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn install(pool: &PgPool, company_id: Uuid, package_id: Uuid) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"INSERT INTO company_shared_package_bindings
+                 (company_id,package_version_id,scope,enabled,installed_by)
+               VALUES($1,$2,'company',true,'test')"#,
+        )
+        .bind(company_id)
+        .bind(package_id)
+        .execute(pool)
+        .await
+        .map(|_| ())
+    }
+
+    /// The production Console pool connects as a NOINHERIT login and switches
+    /// to `hsm_company_runtime`; resolution must work under that role's grants
+    /// and its RLS context, not only as the migration owner.
+    async fn resolve_active_as_runtime(
+        pool: &PgPool,
+        company_id: Uuid,
+    ) -> Result<Option<ResolvedSharedPackage>, SharedPackageResolutionError> {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_company_runtime")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT company_set_tenant_context($1)")
+            .bind(company_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let resolved = resolve_active_for_execution_tx(&mut tx, company_id).await;
+        tx.rollback().await.unwrap();
+        resolved
+    }
+
+    fn refusal_code(
+        result: Result<Option<ResolvedSharedPackage>, SharedPackageResolutionError>,
+    ) -> &'static str {
+        match result {
+            Err(SharedPackageResolutionError::Refused { code, .. }) => code,
+            Err(SharedPackageResolutionError::Database(error)) => {
+                panic!("expected a governed refusal, got database failure: {error}")
+            }
+            Ok(resolved) => panic!("expected a refusal, resolved {resolved:?}"),
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn runtime_role_resolves_active_package_and_refuses_member_drift(pool: PgPool) {
+        let company_id = seed_company(&pool, "shared-package-runtime").await;
+        let skill_id = seed_promoted_skill(&pool, company_id, "release-audit").await;
+        let (definition_id, version_id, definition_hash) =
+            seed_promoted_workflow(&pool, company_id, "release-flow").await;
+        let manifest = manifest(
+            "release-assurance",
+            1,
+            skill_id,
+            "release-audit",
+            Some(SharedWorkflowRef {
+                definition_id,
+                version_id,
+                slug: "release-flow".into(),
+                version: 1,
+                content_hash: definition_hash,
+            }),
+        );
+        let package_id = publish(&pool, company_id, &manifest).await;
+
+        assert!(
+            resolve_active_as_runtime(&pool, company_id)
+                .await
+                .expect("no binding resolves cleanly")
+                .is_none(),
+            "a published but uninstalled package must not apply"
+        );
+
+        install(&pool, company_id, package_id).await.unwrap();
+        let resolved = resolve_active_as_runtime(&pool, company_id)
+            .await
+            .expect("runtime role can resolve the active package")
+            .expect("installed package is active");
+        assert_eq!(resolved.package_id, package_id);
+        assert_eq!(resolved.company_id, company_id);
+        assert_eq!(resolved.manifest, manifest);
+        assert_eq!(resolved.manifest_hash, manifest_hash(&manifest).unwrap());
+        assert_eq!(resolved.primary_skill_slug(), "release-audit");
+        let workflow_ref = resolved
+            .workflow_execution_ref()
+            .expect("package carries its workflow");
+        assert_eq!(workflow_ref.workflow_definition_version_id, version_id);
+        assert!(workflow_ref.required);
+
+        let pool_resolution = resolve_active_for_execution(&pool, company_id, Uuid::nil())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pool_resolution, resolved);
+
+        // Trust loss on the source skill fails closed at execution time.
+        sqlx::query(
+            "UPDATE company_skills SET metadata=jsonb_set(metadata,'{trust_state}','\"reviewed\"') WHERE id=$1",
+        )
+        .bind(skill_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            refusal_code(resolve_active_as_runtime(&pool, company_id).await),
+            "shared_package_skill_not_trusted"
+        );
+        sqlx::query(
+            "UPDATE company_skills SET metadata=jsonb_set(metadata,'{trust_state}','\"trusted\"') WHERE id=$1",
+        )
+        .bind(skill_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Retiring the skill is refused even though the package row is untouched.
+        sqlx::query("UPDATE company_skills SET lifecycle='retired' WHERE id=$1")
+            .bind(skill_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            refusal_code(resolve_active_as_runtime(&pool, company_id).await),
+            "shared_package_skill_not_promoted"
+        );
+        sqlx::query("UPDATE company_skills SET lifecycle='promoted' WHERE id=$1")
+            .bind(skill_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(resolve_active_as_runtime(&pool, company_id)
+            .await
+            .unwrap()
+            .is_some());
+
+        // Archiving the workflow definition is refused the same way.
+        sqlx::query(
+            "UPDATE company_workflow_definitions SET archived_at=now(),archived_by='operator' WHERE id=$1",
+        )
+        .bind(definition_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            refusal_code(resolve_active_as_runtime(&pool, company_id).await),
+            "shared_package_workflow_archived"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn package_catalog_is_append_only_tenant_scoped_and_single_enabled(pool: PgPool) {
+        let company_id = seed_company(&pool, "shared-package-catalog").await;
+        let other_company = seed_company(&pool, "shared-package-other").await;
+        let skill_id = seed_promoted_skill(&pool, company_id, "release-audit").await;
+        let first = publish(
+            &pool,
+            company_id,
+            &manifest("release-assurance", 1, skill_id, "release-audit", None),
+        )
+        .await;
+        let second = publish(
+            &pool,
+            company_id,
+            &manifest("release-assurance", 2, skill_id, "release-audit", None),
+        )
+        .await;
+
+        for statement in [
+            "UPDATE company_shared_package_versions SET name='rewritten' WHERE id=$1",
+            "DELETE FROM company_shared_package_versions WHERE id=$1",
+        ] {
+            let error = sqlx::query(statement)
+                .bind(first)
+                .execute(&pool)
+                .await
+                .expect_err("package versions are append-only");
+            assert_eq!(
+                error
+                    .as_database_error()
+                    .and_then(|error| error.code())
+                    .as_deref(),
+                Some("23514"),
+                "{statement}"
+            );
+        }
+
+        install(&pool, company_id, first).await.unwrap();
+        let second_enabled = install(&pool, company_id, second)
+            .await
+            .expect_err("only one enabled package per company");
+        assert!(second_enabled
+            .as_database_error()
+            .is_some_and(|error| error.is_unique_violation()));
+
+        let active = resolve_active_as_runtime(&pool, company_id)
+            .await
+            .unwrap()
+            .expect("first package stays active");
+        assert_eq!(active.package_id, first);
+        assert_eq!(active.manifest.version, 1);
+
+        // Exact-identity resolution is tenant scoped: another company cannot
+        // replay this package even with its id.
+        let mut tx = pool.begin().await.unwrap();
+        let cross_tenant = resolve_package_for_execution_tx(&mut tx, other_company, first).await;
+        assert_eq!(
+            refusal_code(cross_tenant.map(Some)),
+            "shared_package_missing"
+        );
+        tx.rollback().await.unwrap();
+
+        // A catalog row whose stored hash does not match its manifest is refused
+        // before any member check runs.
+        let tampered = publish_with_hash(
+            &pool,
+            company_id,
+            &manifest("tampered", 1, skill_id, "release-audit", None),
+            &format!("sha256:{}", "f".repeat(64)),
+        )
+        .await;
+        let mut tx = pool.begin().await.unwrap();
+        let mismatch = resolve_package_for_execution_tx(&mut tx, company_id, tampered).await;
+        assert_eq!(
+            refusal_code(mismatch.map(Some)),
+            "shared_package_manifest_hash_mismatch"
+        );
+        tx.rollback().await.unwrap();
     }
 }

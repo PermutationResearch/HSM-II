@@ -1257,20 +1257,27 @@ pub(crate) async fn claim_branch_execution_for_worker(
     let intent = load_intent_tx(&mut tx, company_id, branch_id)
         .await?
         .ok_or("branch execution intent is not prepared")?;
-    let parent_package_value: Option<SqlxJson<Value>> = sqlx::query_scalar(
-        r#"SELECT CASE
+    // The scalar itself is nullable: a parent run that predates shared packages
+    // (or simply ran without one) keeps a row here whose CASE evaluates to SQL
+    // NULL. Decoding that into a non-optional `Json` is an `UnexpectedNull`
+    // decode error, so the column type must be `Option` and the missing-row
+    // `Option` from `fetch_optional` is flattened into it.
+    let parent_package_value: Option<SqlxJson<Value>> =
+        sqlx::query_scalar::<_, Option<SqlxJson<Value>>>(
+            r#"SELECT CASE
                     WHEN jsonb_typeof(meta->'execution_envelope'->'shared_package') = 'object'
                     THEN meta->'execution_envelope'->'shared_package'
                     ELSE NULL
                 END
              FROM agent_runs_stored
             WHERE company_id=$1 AND id=$2"#,
-    )
-    .bind(company_id)
-    .bind(intent.parent_run_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| format!("branch parent package lookup failed: {error}"))?;
+        )
+        .bind(company_id)
+        .bind(intent.parent_run_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| format!("branch parent package lookup failed: {error}"))?
+        .flatten();
     let shared_package: Option<super::shared_packages::ResolvedSharedPackage> =
         parent_package_value
             .map(|SqlxJson(value)| {
