@@ -25,6 +25,7 @@ pub mod extension;
 pub mod extension_policy;
 pub mod extension_provider_resolution;
 pub mod gateway;
+pub mod pack;
 pub mod tasks;
 
 pub use control_plane::*;
@@ -35,6 +36,7 @@ pub use hsm_core::{
     Agent, AgentId, Belief, BeliefSource, CompanyId, Drives, Experience, ExperienceOutcome, Role,
     TaskState,
 };
+pub use pack::*;
 pub use tasks::*;
 
 pub mod worker_events;

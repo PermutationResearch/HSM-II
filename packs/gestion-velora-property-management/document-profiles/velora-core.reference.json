@@ -1,0 +1,14 @@
+{
+  "schema": "hsm.company_os.document_profile_reference.v1",
+  "profileId": "velora-core",
+  "source": "config/company-os-document-brand-profile.v1.json",
+  "useFor": ["invoice", "contract", "board-document", "process-verbal"],
+  "principles": [
+    "quiet editorial hierarchy",
+    "warm ivory and olive accents",
+    "bilingual labels where required",
+    "visible evidence and approval state",
+    "company identity is adapted by host configuration"
+  ],
+  "status": "reference_profile"
+}

@@ -1,0 +1,82 @@
+{
+  "schema": "hsm.company_os.pack_manifest.v1",
+  "kind": "company-os-pack",
+  "id": "gestion-velora.property-management",
+  "version": "1.0.0",
+  "publisher": "gestion-velora",
+  "name": "Gestion Velora Property Management",
+  "description": "Reference Company OS pack for bilingual property-management operations and branded company documents.",
+  "companyIds": ["gestion-velora"],
+  "industries": ["property-management"],
+  "roles": ["property-manager", "administrator", "board-reporting"],
+  "locales": ["fr-CA", "en-CA"],
+  "provides": [
+    "document-profiles",
+    "workflows",
+    "policies",
+    "approval-rules",
+    "automations",
+    "onboarding"
+  ],
+  "supportedTasks": [
+    "prepare_invoice",
+    "prepare_board_minutes",
+    "summarize_meeting",
+    "route_maintenance_request",
+    "prepare_proposal"
+  ],
+  "requiredApprovals": [
+    "invoice_send",
+    "board_document_distribution",
+    "external_communication",
+    "vendor_commitment"
+  ],
+  "connectors": ["document-storage", "calendar"],
+  "requires": ["document-storage", "calendar"],
+  "dataScopes": [
+    "company.profile",
+    "company.document_profiles",
+    "documents.read",
+    "meetings.read",
+    "tasks.read"
+  ],
+  "riskLevels": {
+    "prepare_invoice": "high",
+    "prepare_board_minutes": "medium",
+    "summarize_meeting": "low",
+    "route_maintenance_request": "medium",
+    "prepare_proposal": "high"
+  },
+  "conflictsWith": [],
+  "compatibleCompanyOs": ">=1.0.0",
+  "tests": [
+    "tests/board-minutes-fr-ca.json",
+    "tests/invoice-approval.json"
+  ],
+  "retention": {
+    "meeting_records": "7y",
+    "invoice_records": "7y",
+    "approval_records": "7y"
+  },
+  "content": {
+    "companyProfile": ["company-profile/gestion-velora.reference.json"],
+    "documentProfiles": [
+      "document-profiles/velora-core.reference.json",
+      "document-profiles/modern-editorial.reference.json",
+      "document-profiles/premium-property.reference.json",
+      "document-profiles/operations-grid.reference.json"
+    ],
+    "workflows": [
+      "workflows/board-minutes.json",
+      "workflows/invoice-preparation.json",
+      "workflows/maintenance-intake.json"
+    ],
+    "policies": [
+      "policies/document-governance.json",
+      "policies/communication-approval.json"
+    ],
+    "approvalRules": ["approval-rules/consequential-actions.json"],
+    "automations": ["automations/deadline-review.json"],
+    "onboarding": ["onboarding/company-setup.json"]
+  }
+}

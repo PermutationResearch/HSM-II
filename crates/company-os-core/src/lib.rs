@@ -18,6 +18,7 @@ pub mod governed_intelligence;
 pub mod guardrail_contract;
 pub mod identity;
 pub mod migration_provenance;
+pub mod pack;
 pub mod run_advisor;
 pub mod runtime_policy;
 pub mod step_policy;

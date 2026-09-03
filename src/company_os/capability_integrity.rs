@@ -15,6 +15,29 @@ pub(crate) struct RequiredCapabilityRef {
     pub reference: String,
 }
 
+// These are the stable capability keys for the two built-in pack catalogs:
+// the legacy operating packs and the versioned Company Passport starter
+// packs in config/company-passport-industry-packs.v1.json. They are curated
+// source capabilities, so they do not require a per-company database row.
+const BUILTIN_PACK_IDS: &[&str] = &[
+    "email_ops",
+    "support_triage",
+    "finance_ops",
+    "growth_campaigns",
+    "fulfillment_recovery",
+    "property_management",
+    "gestion_velora",
+    "professional_services",
+    "retail_ecommerce",
+    "general_business",
+];
+
+fn is_builtin_pack_reference(reference: &str) -> bool {
+    BUILTIN_PACK_IDS
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(reference))
+}
+
 pub(crate) fn required_capability_refs(value: &Value) -> Vec<RequiredCapabilityRef> {
     let mut refs = BTreeSet::new();
     for item in value.as_array().into_iter().flatten() {
@@ -110,14 +133,7 @@ async fn capability_exists(
             .fetch_one(&mut *connection)
             .await
         }
-        "pack" => Ok(matches!(
-            capability.reference.as_str(),
-            "email_ops"
-                | "support_triage"
-                | "finance_ops"
-                | "growth_campaigns"
-                | "fulfillment_recovery"
-        )),
+        "pack" => Ok(is_builtin_pack_reference(&capability.reference)),
         _ => Ok(true),
     }
 }
@@ -199,6 +215,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn recognizes_legacy_and_company_passport_pack_capabilities() {
+        for reference in [
+            "email_ops",
+            "gestion_velora",
+            "property_management",
+            "professional_services",
+            "retail_ecommerce",
+            "general_business",
+        ] {
+            assert!(
+                is_builtin_pack_reference(reference),
+                "expected built-in pack {reference}"
+            );
+        }
+        assert!(!is_builtin_pack_reference("invented_pack"));
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn resolves_company_catalogs_and_reports_missing_required_refs(pool: PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
@@ -227,7 +261,8 @@ mod tests {
             company_id,
             &json!([
                 {"kind":"skill","ref":"rust"},
-                {"kind":"tool","ref":"weekly-report"}
+                {"kind":"tool","ref":"weekly-report"},
+                {"kind":"pack","ref":"gestion_velora"}
             ]),
         )
         .await

@@ -4,4 +4,12 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+# `pack` is an offline, read/preview/export CLI surface. Keep the existing
+# no-argument and launcher flag contract unchanged for AgentChat.
+if [[ "${1:-}" == "pack" ]]; then
+  shift
+  exec bash "$ROOT/scripts/company-os-pack" "$@"
+fi
+
 exec bash "$ROOT/scripts/company-os-agentchat.sh" "$@"

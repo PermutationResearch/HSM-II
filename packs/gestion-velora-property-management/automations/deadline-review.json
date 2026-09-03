@@ -1,0 +1,8 @@
+{
+  "schema": "hsm.company_os.automation_declaration.v1",
+  "id": "deadline-review",
+  "trigger": "deadline.approaching",
+  "conditions": ["task is company-bound", "owner is known", "source evidence is current"],
+  "actions": ["prepare reminder", "surface overdue commitment", "request human decision when consequential"],
+  "prohibited": ["send external message", "change deadline", "close work without evidence"]
+}

@@ -1,0 +1,30 @@
+{
+  "schema": "hsm.company_os.pack_reference.v1",
+  "kind": "company-profile-reference",
+  "profileId": "gestion-velora",
+  "source": "config/company-os-document-brand-profile.v1.json",
+  "legalIdentity": "host-resolved-company-profile",
+  "documentSystem": "Velora Core",
+  "adaptation": {
+    "preserve": [
+      "document hierarchy",
+      "bilingual fr-CA/en-CA labels",
+      "CAD and Letter portrait defaults",
+      "invoice line-item and tax sections",
+      "human approval and evidence warnings"
+    ],
+    "replace_from_company": [
+      "legal name",
+      "display name",
+      "logo and contact block",
+      "language preference",
+      "approved payment and tax details"
+    ],
+    "require_confirmation": [
+      "legal identity",
+      "tax registration and rates",
+      "payment instructions",
+      "approval thresholds"
+    ]
+  }
+}

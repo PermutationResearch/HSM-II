@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Offline Company OS pack tooling.
+#
+# Usage:
+#   bash scripts/company-os-pack validate packs/example
+#   bash scripts/company-os-pack preview packs/example --task prepare_report
+#   bash scripts/company-os-pack test packs/example
+#   bash scripts/company-os-pack export packs/example --redact --out pack-export.json
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+exec cargo run --quiet -p company-os-pack-cli -- pack "$@"

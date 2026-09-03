@@ -1,0 +1,13 @@
+{
+  "schema": "hsm.company_os.document_profile_reference.v1",
+  "profileId": "modern-editorial",
+  "source": "outputs/gestion-velora-style-previews/Gestion_Velora_Style_Preview_Modern_Editorial.docx",
+  "useFor": ["offering", "presentation", "proposal"],
+  "principles": [
+    "large typographic opening",
+    "short editorial sections",
+    "restrained accent color",
+    "clear next-step panel"
+  ],
+  "status": "illustrative_reference"
+}

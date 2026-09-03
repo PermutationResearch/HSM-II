@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/company_os_pack_manifest.v1.json",
+  "title": "Company OS Pack Manifest v1",
+  "description": "Descriptive, portable Company OS pack metadata. A manifest never grants permissions or execution authority.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "kind",
+    "id",
+    "version",
+    "publisher",
+    "name",
+    "supportedTasks",
+    "compatibleCompanyOs"
+  ],
+  "properties": {
+    "schema": { "const": "hsm.company_os.pack_manifest.v1" },
+    "kind": { "const": "company-os-pack" },
+    "id": { "$ref": "#/$defs/identifier" },
+    "version": { "$ref": "#/$defs/semver" },
+    "publisher": { "$ref": "#/$defs/shortText" },
+    "name": { "$ref": "#/$defs/text" },
+    "description": { "$ref": "#/$defs/text" },
+    "companyIds": { "$ref": "#/$defs/identifierList" },
+    "industries": { "$ref": "#/$defs/identifierList" },
+    "roles": { "$ref": "#/$defs/identifierList" },
+    "locales": { "$ref": "#/$defs/identifierList" },
+    "provides": { "$ref": "#/$defs/identifierList" },
+    "supportedTasks": {
+      "allOf": [
+        { "$ref": "#/$defs/identifierList" },
+        { "minItems": 1 }
+      ]
+    },
+    "requiredApprovals": { "$ref": "#/$defs/identifierList" },
+    "connectors": { "$ref": "#/$defs/identifierList" },
+    "requires": { "$ref": "#/$defs/identifierList" },
+    "dataScopes": { "$ref": "#/$defs/identifierList" },
+    "riskLevels": {
+      "type": "object",
+      "maxProperties": 256,
+      "additionalProperties": { "$ref": "#/$defs/riskLevel" },
+      "propertyNames": { "$ref": "#/$defs/identifier" }
+    },
+    "conflictsWith": { "$ref": "#/$defs/identifierList" },
+    "compatibleCompanyOs": { "$ref": "#/$defs/shortText" },
+    "tests": { "$ref": "#/$defs/relativePathList" },
+    "retention": {
+      "type": "object",
+      "maxProperties": 256,
+      "additionalProperties": { "$ref": "#/$defs/retentionValue" },
+      "propertyNames": { "$ref": "#/$defs/identifier" }
+    },
+    "content": { "$ref": "#/$defs/content" },
+    "digest": { "$ref": "#/$defs/digest" }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "semver": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(0|[1-9][0-9]{0,9})\\.(0|[1-9][0-9]{0,9})\\.(0|[1-9][0-9]{0,9})(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
+    },
+    "shortText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+    },
+    "identifierList": {
+      "type": "array",
+      "maxItems": 256,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/identifier" }
+    },
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$",
+      "not": { "pattern": "(^|/)\\.\\.?(/|$)" }
+    },
+    "relativePathList": {
+      "type": "array",
+      "maxItems": 256,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/relativePath" }
+    },
+    "riskLevel": {
+      "type": "string",
+      "enum": ["low", "medium", "high", "critical"]
+    },
+    "retentionValue": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+    },
+    "content": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "companyProfile": { "$ref": "#/$defs/relativePathList" },
+        "documentProfiles": { "$ref": "#/$defs/relativePathList" },
+        "workflows": { "$ref": "#/$defs/relativePathList" },
+        "policies": { "$ref": "#/$defs/relativePathList" },
+        "approvalRules": { "$ref": "#/$defs/relativePathList" },
+        "templates": { "$ref": "#/$defs/relativePathList" },
+        "automations": { "$ref": "#/$defs/relativePathList" },
+        "onboarding": { "$ref": "#/$defs/relativePathList" }
+      }
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[A-Fa-f0-9]{64}$"
+    }
+  }
+}

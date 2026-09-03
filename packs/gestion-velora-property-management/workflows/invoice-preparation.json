@@ -1,0 +1,18 @@
+{
+  "schema": "hsm.company_os.playbook.v1",
+  "id": "invoice-preparation",
+  "trigger": "invoice.requested",
+  "inputs": ["approved billing terms", "recipient", "line items", "reimbursement evidence", "tax profile"],
+  "steps": [
+    "resolve the company legal identity and active invoice profile",
+    "bind the recipient and billing period to evidence",
+    "calculate line items without guessing missing rates or taxes",
+    "show reimbursements and receipt references separately",
+    "prepare a review-ready invoice PDF"
+  ],
+  "owner": "finance-controller",
+  "approvals": ["invoice_send"],
+  "output": "draft invoice and calculation evidence",
+  "exceptions": ["missing recipient", "unapproved tax treatment", "missing receipt", "duplicate invoice number"],
+  "escalation": "company administrator"
+}

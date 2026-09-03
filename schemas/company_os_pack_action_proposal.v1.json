@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/company_os_pack_action_proposal.v1.json",
+  "title": "Company OS Pack Action Proposal v1",
+  "description": "A descriptive proposal sent to the existing host-owned effect and approval gateway.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "companyId",
+    "principalId",
+    "task",
+    "packId",
+    "packVersion",
+    "action",
+    "effect",
+    "inputDigest"
+  ],
+  "properties": {
+    "schema": { "const": "hsm.company_os.pack_action_proposal.v1" },
+    "companyId": { "$ref": "#/$defs/text" },
+    "principalId": { "$ref": "#/$defs/text" },
+    "task": { "$ref": "#/$defs/text" },
+    "packId": { "$ref": "#/$defs/identifier" },
+    "packVersion": { "$ref": "#/$defs/identifier" },
+    "action": { "$ref": "#/$defs/identifier" },
+    "effect": {
+      "type": "string",
+      "enum": [
+        "pure",
+        "read_only",
+        "local_artifact",
+        "database_mutation",
+        "workspace_mutation",
+        "external_mutation",
+        "financial_effect",
+        "communication_effect",
+        "identity_or_permission_change",
+        "destructive_effect"
+      ]
+    },
+    "inputDigest": { "$ref": "#/$defs/digest" },
+    "requiredApproval": {
+      "type": ["string", "null"],
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    }
+  },
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+    },
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[A-Fa-f0-9]{64}$"
+    }
+  }
+}

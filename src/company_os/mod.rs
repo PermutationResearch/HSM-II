@@ -190,6 +190,7 @@ mod human_access;
 pub mod identity;
 pub(crate) mod intelligence_operator;
 pub mod intelligence_signals;
+pub(crate) mod investor_demo;
 pub mod ledger_checkpoints;
 pub mod markdown_toc;
 pub(crate) mod memory_admission;
@@ -210,6 +211,9 @@ pub mod news_digest_generation;
 pub mod news_feed;
 pub(crate) mod observed_si_cycle;
 pub mod onboarding_contracts;
+pub(crate) mod pack_registry;
+/// Provider-neutral pack discovery and governed context compilation.
+pub use company_os_core::pack;
 mod openapi_connector;
 pub mod operator_turn_routing;
 pub(crate) mod outcome_radar;

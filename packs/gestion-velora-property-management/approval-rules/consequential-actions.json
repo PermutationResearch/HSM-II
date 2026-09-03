@@ -1,0 +1,11 @@
+{
+  "schema": "hsm.company_os.approval_rule.v1",
+  "id": "consequential-actions",
+  "rules": [
+    {"action": "send_invoice", "risk": "high", "approval": "invoice_send"},
+    {"action": "distribute_board_document", "risk": "high", "approval": "board_document_distribution"},
+    {"action": "send_external_message", "risk": "high", "approval": "external_communication"},
+    {"action": "commit_vendor_work", "risk": "high", "approval": "vendor_commitment"}
+  ],
+  "execution": "existing-company-os-effect-and-approval-gateway"
+}

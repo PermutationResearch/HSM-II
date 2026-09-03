@@ -1,0 +1,13 @@
+{
+  "schema": "hsm.company_os.pack_test.v1",
+  "id": "board-minutes-fr-ca",
+  "task": "prepare_board_minutes",
+  "locale": "fr-CA",
+  "expected": [
+    "selects the Gestion Velora pack",
+    "uses the active company document profile",
+    "retains decisions and commitments",
+    "requires board review before distribution"
+  ],
+  "forbidden": ["invented decision", "unapproved distribution", "cross-company source"]
+}

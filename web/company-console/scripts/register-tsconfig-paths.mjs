@@ -11,6 +11,12 @@ registerHooks({
     if (specifier === "server-only") {
       return { url: "data:text/javascript,export {};", shortCircuit: true };
     }
+    // Node's ESM resolver requires the extension, while Next's supported
+    // application import is `next/server`. Keep contract tests able to load
+    // the same source without changing production imports.
+    if (specifier === "next/server") {
+      return nextResolve("next/server.js", context);
+    }
     const isAlias = specifier.startsWith("@/");
     const isRelative = specifier.startsWith("./") || specifier.startsWith("../");
     if (!isAlias && !isRelative) {
@@ -18,6 +24,12 @@ registerHooks({
     }
 
     if (isRelative && !context.parentURL) {
+      return nextResolve(specifier, context);
+    }
+    // Do not rewrite package internals. Some dependencies are CommonJS and
+    // pass relative paths through this hook; handing them a file URL changes
+    // Node's CJS resolution into a package lookup for `file://…`.
+    if (isRelative && context.parentURL?.includes("/node_modules/")) {
       return nextResolve(specifier, context);
     }
 

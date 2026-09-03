@@ -1,0 +1,18 @@
+{
+  "schema": "hsm.company_os.playbook.v1",
+  "id": "maintenance-intake",
+  "trigger": "message.received",
+  "inputs": ["requester", "property", "unit", "description", "urgency", "evidence"],
+  "steps": [
+    "bind the request to one company and property",
+    "classify severity and safety risk",
+    "open or merge a governed task",
+    "draft acknowledgement and vendor follow-up",
+    "escalate safety-critical or stalled work"
+  ],
+  "owner": "maintenance-coordinator",
+  "approvals": ["external_communication", "vendor_commitment"],
+  "output": "maintenance case with owner, next action, and evidence links",
+  "exceptions": ["unknown property", "unsafe condition", "duplicate request", "missing completion evidence"],
+  "escalation": "company administrator"
+}

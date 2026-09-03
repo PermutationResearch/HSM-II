@@ -1,0 +1,14 @@
+{
+  "schema": "hsm.company_os.pack_onboarding.v1",
+  "id": "company-setup",
+  "steps": [
+    "authenticate the company administrator",
+    "confirm legal identity and display identity",
+    "choose the starting document profile",
+    "bind approved connectors",
+    "confirm exact data scopes and retention rules",
+    "review proposed workflows and approval rules",
+    "run pack tests before activation"
+  ],
+  "confirmationRequired": ["legal identity", "payment rules", "tax rules", "permissions", "approval thresholds"]
+}

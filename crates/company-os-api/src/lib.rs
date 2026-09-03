@@ -14,4 +14,5 @@ pub mod worker_lane;
 pub mod workflow_selector;
 
 pub use company_os_core as core;
+pub use company_os_core::pack;
 pub use tasks::*;

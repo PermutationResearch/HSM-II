@@ -94,6 +94,20 @@ Pack **import/sync** into Postgres is supported via `paperclip_sync` (in-process
 Signal comes in → company loaded → pack snapshot in Postgres → agents read → task runs
 ```
 
+For portable, provider-neutral operating packs, see the
+[universal Company OS pack contract](docs/company-os/UNIVERSAL_COMPANY_OS_PACKS.md).
+The first reference pack is the redacted Gestion Velora document and property
+operations pack. Inspect it without starting the server:
+
+```bash
+bash scripts/company-os pack validate packs/gestion-velora-property-management
+bash scripts/company-os pack preview packs/gestion-velora-property-management --task prepare_board_minutes
+```
+
+Packs declare requirements, workflows, styles, and approvals; the
+authenticated Company OS host still owns identity, permissions, policy,
+connector bindings, execution, and ledger evidence.
+
 ---
 
 ## How Agents Get Smarter Over Time

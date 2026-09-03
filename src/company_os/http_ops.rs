@@ -667,6 +667,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // company-root SCOPE_ANY fallback.
     MutationScopeRule::contains("/company-skills", SCOPE_TOOLS),
     MutationScopeRule::contains("/shared-packages", SCOPE_POLICY),
+    MutationScopeRule::contains("/packs", SCOPE_POLICY),
     MutationScopeRule::contains("/skills/", SCOPE_TOOLS),
     MutationScopeRule::contains("/migrations/legacy-agent-data", SCOPE_TOOLS),
     MutationScopeRule::contains("/governed-analytics", SCOPE_TOOLS),
@@ -1453,6 +1454,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // the authority lock and the target-row `FOR UPDATE` inside the handler transaction.
     MutationRoutePattern::template("/api/company/companies/*/agents"),
     MutationRoutePattern::template("/api/company/companies/*/agents/*"),
+    MutationRoutePattern::template("/api/company/companies/*/packs"),
     MutationRoutePattern::template("/api/company/companies/*/flywheel/choice-class-controls"),
     MutationRoutePattern::template("/api/company/companies/*/flywheel/choice-class-policies"),
     MutationRoutePattern::template("/api/company/companies/*/flywheel/exploration-kill"),

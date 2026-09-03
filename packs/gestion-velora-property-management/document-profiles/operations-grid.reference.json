@@ -1,0 +1,13 @@
+{
+  "schema": "hsm.company_os.document_profile_reference.v1",
+  "profileId": "operations-grid",
+  "source": "outputs/gestion-velora-style-previews/Gestion_Velora_Style_Preview_Operations_Grid.docx",
+  "useFor": ["operating-report", "verification-pack", "maintenance-summary"],
+  "principles": [
+    "structured operational grid",
+    "status and owner visibility",
+    "verified versus open separation",
+    "exception-first reporting"
+  ],
+  "status": "illustrative_reference"
+}

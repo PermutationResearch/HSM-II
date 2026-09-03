@@ -1,0 +1,13 @@
+{
+  "schema": "hsm.company_os.document_profile_reference.v1",
+  "profileId": "premium-property",
+  "source": "outputs/gestion-velora-style-previews/Gestion_Velora_Style_Preview_Premium_Property.docx",
+  "useFor": ["proposal", "property-overview", "board-presentation"],
+  "principles": [
+    "premium property framing",
+    "high-trust information density",
+    "image or property context when evidenced",
+    "decision-ready recommendation blocks"
+  ],
+  "status": "illustrative_reference"
+}

@@ -1,0 +1,18 @@
+{
+  "schema": "hsm.company_os.playbook.v1",
+  "id": "board-minutes",
+  "trigger": "meeting.completed",
+  "inputs": ["meeting record", "attendees", "agenda", "decisions", "commitments", "evidence"],
+  "steps": [
+    "bind the meeting to the authenticated company and property",
+    "separate verified facts, decisions, commitments, exceptions, and unresolved questions",
+    "apply the resolved company document profile and locale",
+    "cite source records and mark missing evidence",
+    "prepare a draft process-verbal for board review"
+  ],
+  "owner": "board-reporting",
+  "approvals": ["board_document_distribution"],
+  "output": "draft process-verbal with decision and commitment ledger entries",
+  "exceptions": ["missing agenda", "unclear decision owner", "legal interpretation", "unverified claim"],
+  "escalation": "company administrator"
+}

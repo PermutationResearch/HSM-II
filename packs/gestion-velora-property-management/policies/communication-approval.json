@@ -1,0 +1,12 @@
+{
+  "schema": "hsm.company_os.pack_policy.v1",
+  "id": "communication-approval",
+  "rules": [
+    "drafting is permitted only from granted company context",
+    "sending external email or board documents requires explicit host approval",
+    "legal threats, fines, commitments, and promises are never inferred",
+    "preserve recipient, source, and approval evidence"
+  ],
+  "authority": "company-os-host-policy",
+  "not_authority": ["pack", "model", "connector"]
+}

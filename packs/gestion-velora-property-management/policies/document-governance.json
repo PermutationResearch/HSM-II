@@ -1,0 +1,13 @@
+{
+  "schema": "hsm.company_os.pack_policy.v1",
+  "id": "document-governance",
+  "rules": [
+    "use the active company document profile",
+    "preserve draft, evidence, privacy, and approval indicators",
+    "never infer legal identity, tax treatment, payment instructions, or missing commercial terms",
+    "record source and profile digests with every generated document",
+    "require human review before external distribution"
+  ],
+  "authority": "company-os-host-policy",
+  "not_authority": ["pack", "model", "template", "embedded-ui"]
+}

@@ -1443,6 +1443,7 @@ mod tests {
     fn every_industry_pack_roster_is_hireable_without_console_templates() {
         for pack_id in [
             "property_management",
+            "gestion_velora",
             "professional_services",
             "retail_ecommerce",
             "general_business",
@@ -2208,10 +2209,89 @@ async fn get_task_llm_context(
         task_addon.push_str(&reputation_score.markdown_block());
     }
 
+    // Universal packs are resolved by the authenticated Company OS host from
+    // the task text and active company bindings. The model receives the
+    // resulting bounded bundle and approved pack content; it never chooses a
+    // tenant, grants itself a connector, or bypasses the existing policy
+    // gateway. A missing/blocked pack remains visible as a diagnostic so this
+    // legacy context endpoint does not silently lose the rest of its context.
+    let agent_role: Option<String> = if let Some(agent_id) = profile.agent_id {
+        sqlx::query_scalar(
+            "SELECT role FROM company_agents WHERE id=$1 AND company_id=$2 AND status='active'",
+        )
+        .bind(agent_id)
+        .bind(t.company_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": error.to_string() })),
+            )
+        })?
+    } else {
+        None
+    };
+    let pack_locale = document_profile
+        .pointer("/invoice_format/primary_language")
+        .and_then(Value::as_str);
+    let pack_sources = vec![
+        super::pack_registry::text_source(
+            "company_profile",
+            t.company_id.to_string(),
+            Some("company.profile"),
+            &company_addon,
+        ),
+        super::pack_registry::text_source(
+            "document_profile",
+            t.company_id.to_string(),
+            Some("company.document_profiles"),
+            &document_profile_addon,
+        ),
+        super::pack_registry::text_source(
+            "task",
+            task_id.to_string(),
+            Some("tasks.read"),
+            &task_addon,
+        ),
+        super::pack_registry::text_source(
+            "agent_profile",
+            profile
+                .agent_id
+                .map(|agent_id| agent_id.to_string())
+                .unwrap_or_else(|| "unbound".into()),
+            Some("company.profile"),
+            &profile.system_context_addon,
+        ),
+    ];
+    let pack_context = match super::pack_registry::compile_task_context(
+        pool,
+        t.company_id,
+        &profile
+            .agent_id
+            .map(|agent_id| agent_id.to_string())
+            .unwrap_or_else(|| format!("company-task/{task_id}")),
+        &task_memory_query,
+        agent_role.as_deref(),
+        pack_locale,
+        pack_sources,
+    )
+    .await
+    {
+        Ok(context) => context,
+        Err(error) => super::pack_registry::TaskPackContext {
+            task: None,
+            bundle: None,
+            addon: String::new(),
+            resolution_error: Some(error.to_string()),
+        },
+    };
+    let pack_context_addon_bytes = pack_context.addon.len();
     let task_context_addon_bytes = task_addon.len();
     let combined_system_addon = format!(
-        "{company_addon}{document_profile_addon}{vision_alignment_addon}{shared_mem_addon}{agent_mem_addon}{task_addon}{}",
-        profile.system_context_addon
+        "{company_addon}{document_profile_addon}{pack_addon}{vision_alignment_addon}{shared_mem_addon}{agent_mem_addon}{task_addon}{profile_addon}",
+        pack_addon = pack_context.addon.as_str(),
+        profile_addon = profile.system_context_addon.as_str(),
     );
     let combined_system_addon_bytes = combined_system_addon.len();
 
@@ -2237,6 +2317,18 @@ async fn get_task_llm_context(
                 Section::new("company", company_addon.as_str()),
                 Section::new("document_profile", document_profile_addon.as_str())
                     .with_source(document_profile_source),
+                if pack_context_addon_bytes > 0 {
+                    Section::new("company_os_pack", pack_context.addon.as_str())
+                        .with_source("company_os_pack_registry")
+                } else {
+                    Section::omitted(
+                        "company_os_pack",
+                        pack_context
+                            .resolution_error
+                            .clone()
+                            .unwrap_or_else(|| "no_matching_pack".into()),
+                    )
+                },
                 vision,
                 Section::new("shared_memory", shared_mem_addon.as_str())
                     .with_source(shared_mem_source),
@@ -2351,6 +2443,10 @@ async fn get_task_llm_context(
         "company_context_markdown": company_context_markdown,
         "document_profile": document_profile,
         "document_profile_source": document_profile_source,
+        "company_os_pack_task": pack_context.task,
+        "company_os_pack_context": pack_context.bundle,
+        "company_os_pack_context_addon_bytes": pack_context_addon_bytes,
+        "company_os_pack_resolution_error": pack_context.resolution_error,
         "hsmii_home": hsmii_home,
         "context_notes": t.context_notes.0.clone(),
         "capability_refs": t.capability_refs.0.clone(),
