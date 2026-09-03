@@ -684,6 +684,10 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/go-live-checklist", SCOPE_POLICY),
     MutationScopeRule::contains("/runtime-policy", SCOPE_POLICY),
     MutationScopeRule::contains("/workflow-definitions", SCOPE_POLICY),
+    // Document branding and invoice-format overrides are company policy
+    // mutations. Keep this specific route classified consistently with the
+    // handler-owned policy transaction.
+    MutationScopeRule::contains("/document-profile", SCOPE_POLICY),
     MutationScopeRule::contains("/profile", SCOPE_POLICY),
     MutationScopeRule::contains("/governance/", SCOPE_POLICY),
     MutationScopeRule::contains("/capability-home", SCOPE_POLICY),
@@ -7458,6 +7462,14 @@ mod centralized_mutation_admission_tests {
             "POST",
             &format!("{collection}/browser-verification-loop/lifecycle")
         ));
+    }
+
+    #[test]
+    fn document_profile_routes_use_tenant_policy_admission() {
+        let path =
+            "/api/company/companies/11111111-1111-1111-1111-111111111111/document-profile";
+
+        assert_eq!(mutation_scope(path), SCOPE_POLICY);
     }
 
     #[test]
