@@ -955,6 +955,78 @@ fn native_terminal_settlement_locks_task_before_run_and_receipt() {
 }
 
 #[test]
+fn every_non_success_terminal_receipt_carries_a_reason() {
+    // hsm-6j5k: the worker failed, the ledger recorded `status: "error"`, and no
+    // reader could tell why. Six investigation runs and two retracted root causes
+    // came out of that silence. A non-success terminal must always answer "why".
+    let named =
+        NativeWorkerTerminal::error("hsm_native_worker", Some("every mutating tool was refused"));
+    let (summary, reason) = native_terminal_receipt_reason(&named);
+    assert_eq!(summary, Some("every mutating tool was refused"));
+    assert_eq!(reason, Some("every mutating tool was refused"));
+
+    // No reason supplied is a defect in the failing path, so it is named rather
+    // than left blank -- an operator can grep the marker and find the gap.
+    let unnamed = NativeWorkerTerminal::error("hsm_native_worker", None);
+    let (summary, reason) = native_terminal_receipt_reason(&unnamed);
+    assert_eq!(summary, None);
+    assert_eq!(reason, Some(NATIVE_TERMINAL_REASON_UNSPECIFIED));
+
+    // Whitespace is not a reason.
+    let blank = NativeWorkerTerminal::error("hsm_native_worker", Some("   \n  "));
+    let (summary, reason) = native_terminal_receipt_reason(&blank);
+    assert_eq!(summary, None);
+    assert_eq!(reason, Some(NATIVE_TERMINAL_REASON_UNSPECIFIED));
+
+    // Every non-success status carries the guarantee, not just `error`.
+    for terminal in [
+        NativeWorkerTerminal::waiting("hsm_native_worker", None),
+        NativeWorkerTerminal::cancelled("hsm_native_worker", None),
+    ] {
+        let status = terminal.status;
+        assert_eq!(
+            native_terminal_receipt_reason(&terminal).1,
+            Some(NATIVE_TERMINAL_REASON_UNSPECIFIED),
+            "non-success terminal {status} must carry a reason"
+        );
+    }
+
+    // Success carries its summary and no reason: there is nothing to explain.
+    let ok = NativeWorkerTerminal::success("hsm_native_worker", Some("done"), Some("done"), true);
+    let (summary, reason) = native_terminal_receipt_reason(&ok);
+    assert_eq!(summary, Some("done"));
+    assert_eq!(reason, None);
+}
+
+#[test]
+fn native_terminal_receipt_persists_the_reason_and_failures_do_not_report_the_agent_reply() {
+    let source = include_str!("../http_worker.rs");
+    let settlement = source
+        .split("async fn settle_native_worker_run")
+        .nth(1)
+        .and_then(|tail| tail.split("fn spawn_native_receipt_monitor_with").next())
+        .expect("native settlement source");
+    // The rule is worthless if the receipt does not actually carry the fields.
+    assert!(
+        settlement.contains("\"summary\": terminal_summary,"),
+        "terminal receipt must persist the summary"
+    );
+    assert!(
+        settlement.contains("\"reason\": terminal_reason,"),
+        "terminal receipt must persist the failure reason"
+    );
+
+    // On failure the agent's last reply is not the cause -- in the hsm-6j5k runs
+    // it was a cheerful finalize_response while every mutating tool was refused.
+    // The captured cause must win, so a future refactor cannot quietly go back
+    // to reporting whatever the model happened to say last.
+    assert!(
+        source.contains("let failure_summary = failure_reason"),
+        "the failing terminal must prefer the captured failure reason over the agent reply"
+    );
+}
+
+#[test]
 fn native_terminal_fingerprint_covers_every_terminal_mutation_field() {
     let baseline = NativeWorkerTerminal::success(
         "hsm_native_worker",

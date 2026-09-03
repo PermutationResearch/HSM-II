@@ -24,6 +24,14 @@ mod telemetry_snapshot;
 const NATIVE_RECEIPT_DRAIN_MAX_EVENTS: usize = 1_024;
 const NATIVE_RECEIPT_JOIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const NATIVE_LIVE_RECEIPT_FAILED_CODE: &str = "native_live_receipt_failed";
+/// Recorded as the terminal reason when a worker fails without naming a cause.
+/// A terminal receipt that says `status: "error"` and nothing else is the exact
+/// shape that made hsm-6j5k cost six investigation runs and two wrong root
+/// causes: the ledger recorded the failure and no reader could tell why. An
+/// explicit marker is worse than a real reason and far better than silence,
+/// and it names the defect so the missing capture can be found and fixed.
+const NATIVE_TERMINAL_REASON_UNSPECIFIED: &str =
+    "unspecified native worker error (no failure reason was captured)";
 const NATIVE_RECEIPT_MONITOR_TIMEOUT_CODE: &str = "native_receipt_monitor_timeout";
 const EXECUTION_INTENT_REPLAY_CONFLICT_PROTOCOL: &str =
     "normalized execution intent does not match the active run";
@@ -128,9 +136,10 @@ fn merge_shared_package_workflow_ref(
         refs.sort();
         return Ok(());
     };
-    if let Some(existing) = refs.iter().find(|existing| {
-        existing.workflow_definition_id == package_ref.workflow_definition_id
-    }) {
+    if let Some(existing) = refs
+        .iter()
+        .find(|existing| existing.workflow_definition_id == package_ref.workflow_definition_id)
+    {
         if existing != &package_ref {
             return Err(
                 "shared package workflow conflicts with the task workflow capability ref".into(),
@@ -204,11 +213,7 @@ mod shared_package_merge_tests {
 
         let error = merge_shared_package_workflow_ref(
             &mut refs,
-            Some(&package_with_workflow(
-                definition_id,
-                package_version_id,
-                2,
-            )),
+            Some(&package_with_workflow(definition_id, package_version_id, 2)),
         )
         .expect_err("different versions of one workflow definition must conflict");
 
@@ -1114,6 +1119,25 @@ fn native_terminal_after_governance_recheck(
     } else {
         terminal
     }
+}
+
+/// The `summary` and guaranteed failure `reason` a terminal receipt carries.
+///
+/// `summary` is the worker's own text for any outcome, blank-normalised to
+/// `None`. `reason` is present for every non-success terminal, so a reader that
+/// sees `status: "error"` can always answer "why" from the receipt alone rather
+/// than from a log it may not have. When the caller supplied no text the marker
+/// is used: a named defect beats silence, which is the shape that made hsm-6j5k
+/// cost six investigation runs.
+fn native_terminal_receipt_reason(terminal: &NativeWorkerTerminal) -> (Option<&str>, Option<&str>) {
+    let summary = terminal
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|summary| !summary.is_empty());
+    let reason = (terminal.status != "success")
+        .then(|| summary.unwrap_or(NATIVE_TERMINAL_REASON_UNSPECIFIED));
+    (summary, reason)
 }
 
 fn native_terminal_fingerprint(terminal: &NativeWorkerTerminal) -> String {
@@ -2325,6 +2349,20 @@ async fn settle_native_worker_run(
             }
         }
     }
+    let (terminal_summary, terminal_reason) = native_terminal_receipt_reason(&terminal);
+    if terminal_reason == Some(NATIVE_TERMINAL_REASON_UNSPECIFIED) {
+        // Reaching here means a failure path settled without capturing a cause.
+        // That is a defect in the caller, not a condition to swallow quietly.
+        tracing::error!(
+            target: "hsm_worker_receipts",
+            %task_id,
+            %company_id,
+            run_id = %identity.run_id,
+            status = %terminal.status,
+            backend = %terminal.backend,
+            "native worker terminal recorded a non-success status with no reason"
+        );
+    }
     let mut terminal_receipt = json!({
         "backend": terminal.backend,
         "run_id": identity.run_id,
@@ -2333,6 +2371,8 @@ async fn settle_native_worker_run(
         "terminal_fingerprint": terminal_fingerprint,
         "task_state": next_task_state,
         "external_close_required": successful_completion && has_linked_bead,
+        "summary": terminal_summary,
+        "reason": terminal_reason,
     });
     let usage = json!({
         "prompt_tokens": has_prompt_tokens.then_some(prompt_tokens),
@@ -5689,6 +5729,11 @@ async fn execute_worker_inner_for_surface_timed(
                 };
                 let mut current_base_task = base_task.clone();
                 let mut run_status = "success".to_string();
+                // Why the run failed, captured where the decision is made rather than
+                // reconstructed from the log afterwards. The first cause wins: a later
+                // gate firing is usually a consequence of the earliest refusal. This
+                // reaches the terminal receipt, so `status: "error"` is never mute.
+                let mut failure_reason: Option<String> = None;
                 let mut tool_calls: i32 = 0;
                 let mut log_append = String::new();
                 let mut agent_reply: Option<String> = None;
@@ -5703,6 +5748,14 @@ async fn execute_worker_inner_for_surface_timed(
                 let live_finalizer_succeeded =
                     std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let live_finalizer_clone = live_finalizer_succeeded.clone();
+                // First tool refused because a mutation evidence store is unconfigured.
+                // That is a lane misconfiguration, not something the model can retry
+                // around: every mutating tool will refuse for the whole run while
+                // read-only tools keep succeeding, which is what let hsm-6j5k look
+                // alive -- heartbeats, tool cycles, a cheerful finalize_response --
+                // while accomplishing nothing. Set once; the first refusal is the cause.
+                let live_blocked_reason = std::sync::Arc::new(std::sync::OnceLock::new());
+                let live_blocked_clone = live_blocked_reason.clone();
                 let pool_live = pool_bg.clone();
                 let task_id_live = task_id;
                 let company_id_live = task_company_id;
@@ -5718,6 +5771,7 @@ async fn execute_worker_inner_for_surface_timed(
                         let state = st_live.clone();
                         let counter = live_counter_clone.clone();
                         let finalizer = live_finalizer_clone.clone();
+                        let blocked = live_blocked_clone.clone();
                         let host_binding = host_model_binding_bg.clone();
                         async move {
                             let counts_as_tool_call =
@@ -5725,6 +5779,18 @@ async fn execute_worker_inner_for_surface_timed(
                             let successful_finalizer = event.event_type == "tool_complete"
                                 && event.tool_name.as_deref() == Some("finalize_response")
                                 && event.success;
+                            if event.event_type == "tool_complete"
+                                && !event.success
+                                && event
+                                    .message
+                                    .contains(crate::tools::registry::MUTATION_EVIDENCE_UNSET_MARKER)
+                            {
+                                let _ = blocked.set(format!(
+                                    "{} refused: {}",
+                                    event.tool_name.as_deref().unwrap_or("tool"),
+                                    truncate_worker_log(&event.message, 500)
+                                ));
+                            }
                             persist_native_live_receipt_for_run(
                                 &pool,
                                 task_id_live,
@@ -5791,6 +5857,9 @@ async fn execute_worker_inner_for_surface_timed(
                             Ok(applied) => (applied.rendered, Some(applied.receipt)),
                             Err(error) => {
                                 run_status = "error".into();
+                                failure_reason.get_or_insert_with(|| {
+                                    format!("RuntimePolicy prompt compilation failed: {error}")
+                                });
                                 log_append.push_str(&format!(
                                     "RuntimePolicy prompt compilation failed: {error}\n"
                                 ));
@@ -5845,6 +5914,9 @@ async fn execute_worker_inner_for_surface_timed(
                             Ok(prepared) => prepared,
                             Err(error) => {
                                 run_status = "error".into();
+                                failure_reason.get_or_insert_with(|| {
+                                    format!("state-first prepare refused: {error}")
+                                });
                                 log_append.push_str(&format!(
                                     "state-first prepare refused: {error}\n"
                                 ));
@@ -5853,6 +5925,9 @@ async fn execute_worker_inner_for_surface_timed(
                         };
                         let Some(model_context) = prepared.model_context.as_ref() else {
                             run_status = "error".into();
+                            failure_reason.get_or_insert_with(|| {
+                                "state-first prepare returned no bounded model context".to_string()
+                            });
                             log_append.push_str(
                                 "state-first prepare returned no bounded model context\n",
                             );
@@ -5865,6 +5940,9 @@ async fn execute_worker_inner_for_surface_timed(
                             Ok(prompt) => prompt,
                             Err(error) => {
                                 run_status = "error".into();
+                                failure_reason.get_or_insert_with(|| {
+                                    format!("state-first prompt composition refused: {error}")
+                                });
                                 log_append.push_str(&format!(
                                     "state-first prompt composition refused: {error}\n"
                                 ));
@@ -6279,6 +6357,24 @@ async fn execute_worker_inner_for_surface_timed(
                     agent_reply = iter_reply.clone();
 
                     if iter_status != "success" {
+                        // The iteration's own log holds the proximate cause; its last
+                        // non-empty line is the closest thing to a reason available
+                        // here, and is far more use than the bare status alone.
+                        failure_reason.get_or_insert_with(|| {
+                            let tail = iter_log
+                                .lines()
+                                .rev()
+                                .map(str::trim)
+                                .find(|line| !line.is_empty());
+                            match tail {
+                                Some(line) => format!(
+                                    "worker iteration ended with status {iter_status}: {line}"
+                                ),
+                                None => {
+                                    format!("worker iteration ended with status {iter_status}")
+                                }
+                            }
+                        });
                         run_status = iter_status;
                         break 'ralph;
                     }
@@ -6322,6 +6418,9 @@ async fn execute_worker_inner_for_surface_timed(
                             }
                             Err(error) => {
                                 run_status = "error".into();
+                                failure_reason.get_or_insert_with(|| {
+                                    format!("state-first settlement refused: {error}")
+                                });
                                 log_append.push_str(&format!(
                                     "state-first settlement refused: {error}\n"
                                 ));
@@ -6423,6 +6522,8 @@ async fn execute_worker_inner_for_surface_timed(
                                 reason
                             ));
                             run_status = "error".to_string();
+                            failure_reason
+                                .get_or_insert_with(|| format!("reviewer blocked delivery: {reason}"));
 
                             // Emit a governance event so operators can see what blocked the task
                             let _ = sqlx::query(
@@ -6451,6 +6552,10 @@ async fn execute_worker_inner_for_surface_timed(
                     && !shipping_verdict_present(agent_reply.as_deref().unwrap_or(""))
                 {
                     run_status = "error".to_string();
+                    failure_reason.get_or_insert_with(|| {
+                        "validate-delivery: worker finished without a PASS/FAIL/BLOCKED verdict"
+                            .to_string()
+                    });
                     log_append.push_str(
                     "[gate] validate-delivery: worker finished without PASS/FAIL/BLOCKED verdict\n",
                 );
@@ -6474,6 +6579,9 @@ async fn execute_worker_inner_for_surface_timed(
                         "native required receipt monitor failed during owner synchronization"
                     );
                     run_status = "error".to_string();
+                    failure_reason.get_or_insert_with(|| {
+                        format!("{NATIVE_LIVE_RECEIPT_FAILED_CODE}: {error}")
+                    });
                     log_append.push_str(NATIVE_LIVE_RECEIPT_FAILED_CODE);
                     log_append.push('\n');
                 }
@@ -6483,10 +6591,32 @@ async fn execute_worker_inner_for_surface_timed(
                     tool_calls = live_count;
                 }
 
+                // Checked regardless of the model's own verdict. A lane where no
+                // mutating tool can run produces a *successful-looking* finalize over
+                // work that never happened, so trusting run_status here would keep the
+                // failure silent -- the exact hsm-6j5k shape.
+                if let Some(blocked) = live_blocked_reason.get() {
+                    run_status = "error".to_string();
+                    failure_reason.get_or_insert_with(|| blocked.clone());
+                    log_append.push_str(&format!("[gate] {blocked}\n"));
+                    tracing::error!(
+                        target: "hsm_worker_receipts",
+                        %task_id,
+                        %run_id,
+                        reason = %blocked,
+                        "native worker could not execute a mutating tool: the lane's mutation \
+                         evidence store is unconfigured, so no mutating work can succeed"
+                    );
+                }
+
                 if run_status == "success"
                     && !live_finalizer_succeeded.load(std::sync::atomic::Ordering::Acquire)
                 {
                     run_status = "error".to_string();
+                    failure_reason.get_or_insert_with(|| {
+                        "native worker finished without a successful finalize_response receipt"
+                            .to_string()
+                    });
                     log_append.push_str("[gate] native worker finished without a successful finalize_response receipt\n");
                     let _ = sqlx::query(
                     r#"INSERT INTO governance_events
@@ -6515,6 +6645,12 @@ async fn execute_worker_inner_for_surface_timed(
                         &context_digest_bg,
                     ) {
                         run_status = "error".to_string();
+                        failure_reason.get_or_insert_with(|| {
+                            format!(
+                                "grounded-answer refused: {} invalid_refs={:?}",
+                                failure.reason, failure.invalid_refs
+                            )
+                        });
                         log_append.push_str(&format!(
                             "[gate] grounded-answer: {} invalid_refs={:?}\n",
                             failure.reason, failure.invalid_refs
@@ -6551,7 +6687,15 @@ async fn execute_worker_inner_for_surface_timed(
                         true,
                     )
                 } else {
-                    NativeWorkerTerminal::error(&worker_backend_bg, terminal_summary.as_deref())
+                    // On failure the agent's reply is not why the run failed -- it is
+                    // whatever the model said last, which in the hsm-6j5k runs was a
+                    // cheerful finalize_response while every mutating tool was being
+                    // refused. Prefer the captured cause; the reply stays in the run log.
+                    let failure_summary = failure_reason
+                        .clone()
+                        .or_else(|| terminal_summary.clone())
+                        .map(|reason| truncate_worker_log(&reason, WORKER_STIGMERGIC_NOTE_MAX_CHARS));
+                    NativeWorkerTerminal::error(&worker_backend_bg, failure_summary.as_deref())
                 };
                 if let Err(error) = settle_native_worker_run(
                     &pool_bg,

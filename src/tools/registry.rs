@@ -1613,6 +1613,13 @@ fn json_type(value: &Value) -> &'static str {
     }
 }
 
+/// Prefix of the refusal every mutating tool returns when its evidence store is
+/// unconfigured. Callers match on this to tell a lane misconfiguration -- which
+/// dooms every mutating tool for the whole process and which no amount of model
+/// retrying can fix -- apart from an ordinary tool failure the model should
+/// handle itself. `mutation_evidence_marker_is_stable` pins the pairing.
+pub const MUTATION_EVIDENCE_UNSET_MARKER: &str = "required mutation evidence store";
+
 impl ToolRegistry {
     /// Create a new empty registry
     pub fn new() -> Self {
@@ -2261,7 +2268,7 @@ impl ToolRegistry {
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| {
                     format!(
-                        "required mutation evidence store {name} is unset or blank; execution did not begin"
+                        "{MUTATION_EVIDENCE_UNSET_MARKER} {name} is unset or blank; execution did not begin"
                     )
                 })
         };
@@ -5400,6 +5407,15 @@ mod tests {
         let error = result.output.error.as_deref().unwrap_or_default();
         assert!(error.contains("evidence"), "{error}");
         assert!(error.contains("execution did not begin"), "{error}");
+        // The native worker matches this marker on the tool_complete event to tell
+        // a lane misconfiguration apart from an ordinary tool failure and to fail
+        // the run loudly (hsm-6j5k). Rewording the refusal without updating the
+        // marker would silently restore the failure mode, so pin them together
+        // here, on a message produced by a real execution rather than a literal.
+        assert!(
+            error.contains(MUTATION_EVIDENCE_UNSET_MARKER),
+            "the refusal must carry the marker the worker matches on: {error}"
+        );
     }
 
     #[test]
@@ -5415,6 +5431,7 @@ mod tests {
             .err()
             .expect("unset evidence stores must fail closed");
         assert!(error.contains("unset or blank"), "{error}");
+        assert!(error.contains(MUTATION_EVIDENCE_UNSET_MARKER), "{error}");
 
         if let Some(value) = checkpoint {
             std::env::set_var("HSM_HARNESS_CHECKPOINT_DIR", value);
