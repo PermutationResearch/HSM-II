@@ -6,15 +6,17 @@ agent work.
 
 ## Resolution
 
-Every company starts with the platform default:
+Every company starts with an adapted copy of the platform default:
 
 `config/company-os-document-brand-profile.v1.json`
 
-The default is the Gestion Velora system used for the SDC Enticy invoices:
+The baseline is the Gestion Velora system used for the SDC Enticy invoices:
 bilingual French/English labels, CAD, Letter portrait layout, the Gestion
 Velora wordmark and contact block, GST 5%, QST 9.975%, Net 30, 2% monthly late
 fees, $60/hour after-hours work with a three-hour minimum, and explicit
-reimbursement lines.
+reimbursement lines. Company OS keeps those structural rules while replacing
+the identity with the company's known name and supplied branding. If company
+identity is unavailable, the unadapted platform profile remains the fallback.
 
 ## Passport setup choice
 

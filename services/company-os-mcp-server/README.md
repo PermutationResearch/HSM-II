@@ -102,8 +102,8 @@ company-os task cancel <task-id> --reason "Superseded" --confirm
 ```
 
 Company branding and invoice rules are also available through the CLI. Every
-company resolves to the built-in Gestion Velora document profile until an
-operator stores an adapted, versioned profile override:
+named company resolves to the Gestion Velora document baseline adapted to its
+identity; an operator can later store an approved, versioned profile override:
 
 ```bash
 company-os company profile show

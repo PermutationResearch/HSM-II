@@ -458,7 +458,7 @@ tool(
 
 tool(
   "company_os_get_document_profile",
-  "Read the resolved company branding and invoice format. Returns the Gestion Velora platform default unless the company has a governed override.",
+  "Read the resolved company branding and invoice format. Named companies receive the Gestion Velora baseline adapted to their identity; a governed override takes precedence, and the unadapted platform profile is only the fallback when identity is unavailable.",
   { company_id: companyId },
   (input) => tools.company_os_get_document_profile(input),
 );

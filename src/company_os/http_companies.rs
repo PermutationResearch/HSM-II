@@ -2040,7 +2040,7 @@ async fn get_company_yc_bench_profile(
 fn company_os_api_catalog_endpoints() -> Value {
     let endpoints = json!([
         { "scope": "company", "methods": ["GET", "PATCH", "DELETE"], "path": "/api/company/companies/{company_id}?confirm_slug=", "summary": "Company record; PATCH updates context_markdown, display_name, hsmii_home; DELETE removes workspace and cascades (confirm_slug must match slug)" },
-        { "scope": "company", "methods": ["GET", "PUT"], "path": "/api/company/companies/{company_id}/document-profile", "summary": "Resolved company branding and invoice format; GET returns the Gestion Velora platform default until a governed company override is stored" },
+        { "scope": "company", "methods": ["GET", "PUT"], "path": "/api/company/companies/{company_id}/document-profile", "summary": "Resolved company branding and invoice format; named companies get the Gestion Velora baseline adapted to their identity, with governed overrides taking precedence" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/api-catalog", "summary": "Discovery: this list + company" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/import-paperclip-home", "summary": "Import pack agents + nested skills/**/SKILL.md; merges HSM_SKILL_EXTERNAL_DIRS (e.g. hermes-agent/skills) then pack overrides by slug" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/workspace/list?path=", "summary": "List files/dirs under hsmii_home (relative path); Paperclip pack browser" },
