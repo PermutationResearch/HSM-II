@@ -13,7 +13,7 @@ use axum::{
 use base64::Engine as _;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::types::Json as SqlxJson;
 use std::collections::BTreeMap;
 use std::path::{Path as StdPath, PathBuf};
@@ -436,6 +436,9 @@ struct PutCompanyProfileBody {
 pub(crate) const DOCUMENT_BRAND_PROFILE_SCHEMA: &str = "company_os.document_brand_profile.v1";
 pub(crate) const DOCUMENT_PROFILE_RESPONSE_SCHEMA: &str = "company_os.document_profile_response.v1";
 pub(crate) const DOCUMENT_BRAND_PROFILE_METADATA_KEY: &str = "document_brand_profile";
+pub(crate) const COMPANY_BRANDING_METADATA_KEY: &str = "company_branding";
+pub(crate) const DOCUMENT_BRANDING_REQUEST_METADATA_KEY: &str = "document_branding_request";
+pub(crate) const DOCUMENT_BRANDING_REQUEST_SCHEMA: &str = "company_os.document_branding_request.v1";
 const MAX_DOCUMENT_BRAND_PROFILE_BYTES: usize = 32 * 1024;
 const DEFAULT_DOCUMENT_BRAND_PROFILE_JSON: &str =
     include_str!("../../config/company-os-document-brand-profile.v1.json");
@@ -527,6 +530,207 @@ fn profile_with_resolution_source(mut profile: Value, kind: &str) -> Value {
     profile
 }
 
+fn company_brand_object(metadata: Option<&Value>) -> Option<&Map<String, Value>> {
+    let object = metadata?.as_object()?;
+    [COMPANY_BRANDING_METADATA_KEY, "branding", "brand"]
+        .iter()
+        .find_map(|key| object.get(*key).and_then(Value::as_object))
+}
+
+fn non_empty_brand_string(object: Option<&Map<String, Value>>, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| {
+        object
+            .and_then(|value| value.get(*key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned)
+    })
+}
+
+fn generic_document_colors() -> Value {
+    json!({
+        "warm_ivory": "#F7F3EA",
+        "ink": "#1F1E1B",
+        "velora_olive": "#596B5C",
+        "warm_grey": "#858078",
+        "white": "#FFFFFF",
+        "alert_red": "#8A3D35",
+        "alert_tint": "#F4E3DE",
+        "review_amber": "#8A6426",
+        "review_tint": "#F3E7CC"
+    })
+}
+
+fn adapt_default_document_brand_profile(
+    mut profile: Value,
+    company_display_name: Option<&str>,
+    company_metadata: Option<&Value>,
+) -> Value {
+    let supplied_brand = company_brand_object(company_metadata);
+    let display_name =
+        non_empty_brand_string(supplied_brand, &["display_name", "displayName", "name"])
+            .or_else(|| {
+                company_display_name
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_else(|| "Company".to_string());
+    let legal_name = non_empty_brand_string(supplied_brand, &["legal_name", "legalName"]);
+    let wordmark = non_empty_brand_string(supplied_brand, &["wordmark"])
+        .unwrap_or_else(|| display_name.to_ascii_uppercase());
+    let invoice_legal_name = legal_name.clone();
+    let supplied_logo = supplied_brand
+        .and_then(|brand| brand.get("logo"))
+        .filter(|value| value.is_object())
+        .cloned();
+    let supplied_contact = supplied_brand
+        .and_then(|brand| brand.get("contact"))
+        .filter(|value| value.is_object())
+        .cloned();
+    let supplied_colors = supplied_brand
+        .and_then(|brand| brand.get("colors"))
+        .filter(|value| value.is_object())
+        .cloned();
+    let supplied_typography = supplied_brand
+        .and_then(|brand| brand.get("typography"))
+        .filter(|value| value.is_object())
+        .cloned();
+
+    if let Some(object) = profile.as_object_mut() {
+        if let Some(brand) = object.get_mut("brand").and_then(Value::as_object_mut) {
+            brand.insert(
+                "display_name".to_string(),
+                Value::String(display_name.clone()),
+            );
+            brand.insert("wordmark".to_string(), Value::String(wordmark.clone()));
+            if let Some(legal_name) = legal_name {
+                brand.insert("legal_name".to_string(), Value::String(legal_name));
+                brand.remove("legal_name_status");
+            } else {
+                brand.insert(
+                    "legal_name".to_string(),
+                    Value::String(display_name.clone()),
+                );
+                brand.insert(
+                    "legal_name_status".to_string(),
+                    Value::String("needs_confirmation".to_string()),
+                );
+            }
+            for key in ["tagline_fr", "tagline_en"] {
+                if let Some(value) = supplied_brand.and_then(|brand| brand.get(key)) {
+                    if value.as_str().is_some_and(|text| !text.trim().is_empty()) {
+                        brand.insert(key.to_string(), value.clone());
+                    } else {
+                        brand.remove(key);
+                    }
+                } else {
+                    brand.remove(key);
+                }
+            }
+            if let Some(logo) = supplied_logo {
+                brand.insert("logo".to_string(), logo);
+            } else {
+                brand.insert(
+                    "logo".to_string(),
+                    json!({ "alt": display_name, "status": "not_provided" }),
+                );
+            }
+            if let Some(contact) = supplied_contact.clone() {
+                brand.insert("contact".to_string(), contact);
+            } else {
+                brand.remove("contact");
+            }
+            brand.insert(
+                "colors".to_string(),
+                supplied_colors.unwrap_or_else(generic_document_colors),
+            );
+            if let Some(typography) = supplied_typography {
+                brand.insert("typography".to_string(), typography);
+            } else {
+                brand.remove("typography");
+            }
+        }
+
+        if let Some(source) = object.get_mut("source").and_then(Value::as_object_mut) {
+            source.insert(
+                "base_profile_id".to_string(),
+                Value::String("gestion-velora".to_string()),
+            );
+            source.insert("adapted_to_company_branding".to_string(), Value::Bool(true));
+        }
+        if let Some(invoice_format) = object
+            .get_mut("invoice_format")
+            .and_then(Value::as_object_mut)
+        {
+            if let Some(header) = invoice_format
+                .get_mut("header")
+                .and_then(Value::as_object_mut)
+            {
+                header.insert(
+                    "brand_wordmark".to_string(),
+                    Value::String(wordmark.clone()),
+                );
+            }
+            if let Some(payment) = invoice_format
+                .get_mut("payment")
+                .and_then(Value::as_object_mut)
+            {
+                if let Some(legal_name) = invoice_legal_name.as_deref() {
+                    payment.insert(
+                        "payee_text_fr".to_string(),
+                        Value::String(format!("Chèques à l'ordre de {legal_name}.")),
+                    );
+                    payment.insert(
+                        "payee_text_en".to_string(),
+                        Value::String(format!("Cheques payable to {legal_name}.")),
+                    );
+                } else {
+                    payment.remove("payee_text_fr");
+                    payment.remove("payee_text_en");
+                }
+            }
+            if let Some(footer) = invoice_format
+                .get_mut("footer")
+                .and_then(Value::as_object_mut)
+            {
+                let contact = supplied_contact.as_ref().and_then(Value::as_object);
+                for (profile_key, contact_key) in [("website", "website"), ("email", "email")] {
+                    if let Some(value) = contact
+                        .and_then(|object| object.get(contact_key))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    {
+                        footer.insert(
+                            profile_key.to_string(),
+                            Value::String(value.to_ascii_uppercase()),
+                        );
+                    } else {
+                        footer.remove(profile_key);
+                    }
+                }
+            }
+        }
+        let document_setup = company_metadata
+            .and_then(Value::as_object)
+            .and_then(|metadata| metadata.get(DOCUMENT_BRANDING_REQUEST_METADATA_KEY))
+            .filter(|value| value.is_object())
+            .cloned()
+            .unwrap_or_else(|| {
+                json!({
+                    "schema": DOCUMENT_BRANDING_REQUEST_SCHEMA,
+                    "mode": "baseline_adapted",
+                    "status": "ready",
+                    "base_format": "gestion_velora"
+                })
+            });
+        object.insert("document_setup".to_string(), document_setup);
+    }
+    profile
+}
+
 pub(crate) fn default_document_brand_profile() -> Value {
     match serde_json::from_str::<Value>(DEFAULT_DOCUMENT_BRAND_PROFILE_JSON) {
         Ok(profile) if validate_document_brand_profile(&profile).is_ok() => profile,
@@ -563,7 +767,11 @@ pub(crate) fn default_document_brand_profile() -> Value {
     }
 }
 
-pub(crate) fn resolve_document_brand_profile(metadata: Option<&Value>) -> (Value, &'static str) {
+pub(crate) fn resolve_document_brand_profile_for_company(
+    metadata: Option<&Value>,
+    company_display_name: Option<&str>,
+    company_metadata: Option<&Value>,
+) -> (Value, &'static str) {
     let stored = metadata
         .and_then(Value::as_object)
         .and_then(|object| object.get(DOCUMENT_BRAND_PROFILE_METADATA_KEY))
@@ -574,8 +782,27 @@ pub(crate) fn resolve_document_brand_profile(metadata: Option<&Value>) -> (Value
             profile_with_resolution_source(profile, "company_override"),
             "company_override",
         ),
+        None if company_display_name.is_some_and(|value| !value.trim().is_empty())
+            || company_brand_object(company_metadata).is_some() =>
+        {
+            (
+                profile_with_resolution_source(
+                    adapt_default_document_brand_profile(
+                        default_document_brand_profile(),
+                        company_display_name,
+                        company_metadata,
+                    ),
+                    "company_default_adapted",
+                ),
+                "company_default_adapted",
+            )
+        }
         None => (default_document_brand_profile(), "platform_default"),
     }
+}
+
+pub(crate) fn resolve_document_brand_profile(metadata: Option<&Value>) -> (Value, &'static str) {
+    resolve_document_brand_profile_for_company(metadata, None, None)
 }
 
 #[cfg(test)]
@@ -648,6 +875,78 @@ mod document_profile_tests {
         assert_eq!(
             fallback.pointer("/source/kind").and_then(Value::as_str),
             Some("platform_default")
+        );
+    }
+
+    #[test]
+    fn company_default_adapts_branding_without_leaking_gestion_velora_identity() {
+        let company_metadata = json!({
+            COMPANY_BRANDING_METADATA_KEY: {
+                "display_name": "Acme Property Services"
+            }
+        });
+        let (profile, source) = resolve_document_brand_profile_for_company(
+            Some(&json!({})),
+            Some("Acme Property Services"),
+            Some(&company_metadata),
+        );
+        assert_eq!(source, "company_default_adapted");
+        assert_eq!(
+            profile
+                .pointer("/brand/display_name")
+                .and_then(Value::as_str),
+            Some("Acme Property Services")
+        );
+        assert_eq!(
+            profile.pointer("/brand/wordmark").and_then(Value::as_str),
+            Some("ACME PROPERTY SERVICES")
+        );
+        assert!(profile.pointer("/brand/tagline_fr").is_none());
+        assert!(profile.pointer("/brand/contact/email").is_none());
+        assert!(profile.pointer("/brand/logo/asset_ref").is_none());
+        assert_eq!(
+            profile
+                .pointer("/invoice_format/labor/after_hours_rate")
+                .and_then(Value::as_i64),
+            Some(60)
+        );
+        assert!(validate_document_brand_profile(&profile).is_ok());
+    }
+
+    #[test]
+    fn company_branding_and_pending_request_are_carried_into_default_profile() {
+        let company_metadata = json!({
+            COMPANY_BRANDING_METADATA_KEY: {
+                "display_name": "Acme",
+                "legal_name": "Acme Services Inc.",
+                "colors": {"primary": "#123456"},
+                "contact": {"email": "billing@acme.example"}
+            },
+            DOCUMENT_BRANDING_REQUEST_METADATA_KEY: {
+                "schema": DOCUMENT_BRANDING_REQUEST_SCHEMA,
+                "mode": "reference_invoice",
+                "status": "pending_review",
+                "reference_evidence_names": ["invoice-template.pdf"]
+            }
+        });
+        let (profile, source) =
+            resolve_document_brand_profile_for_company(None, Some("Acme"), Some(&company_metadata));
+        assert_eq!(source, "company_default_adapted");
+        assert_eq!(
+            profile.pointer("/brand/legal_name").and_then(Value::as_str),
+            Some("Acme Services Inc.")
+        );
+        assert_eq!(
+            profile
+                .pointer("/brand/colors/primary")
+                .and_then(Value::as_str),
+            Some("#123456")
+        );
+        assert_eq!(
+            profile
+                .pointer("/document_setup/status")
+                .and_then(Value::as_str),
+            Some("pending_review")
         );
     }
 
@@ -3150,14 +3449,28 @@ async fn get_document_profile(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let company: (String, SqlxJson<Value>) =
+        sqlx::query_as("SELECT display_name, metadata FROM companies WHERE id = $1")
+            .bind(company_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| db_err("get_document_profile_company", &e))?
+            .ok_or((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "company not found" })),
+            ))?;
+    let (company_display_name, company_metadata) = company;
     let stored: Option<(SqlxJson<Value>,)> =
         sqlx::query_as("SELECT metadata FROM company_profiles WHERE company_id = $1")
             .bind(company_id)
             .fetch_optional(pool)
             .await
             .map_err(|e| db_err("get_document_profile", &e))?;
-    let (profile, source) =
-        resolve_document_brand_profile(stored.as_ref().map(|row| row.0.as_ref()));
+    let (profile, source) = resolve_document_brand_profile_for_company(
+        stored.as_ref().map(|row| row.0.as_ref()),
+        Some(company_display_name.as_str()),
+        Some(&company_metadata.0),
+    );
     Ok(Json(document_profile_response(company_id, profile, source)))
 }
 

@@ -38,6 +38,8 @@ import {
   buildOnboardingTranscript,
   canAdvanceFrom,
   changeSetCounts,
+  documentBrandingMissing,
+  EMPTY_DOCUMENT_BRANDING_REQUEST,
   humanFileSize,
   identityMissing,
   nextStage,
@@ -53,6 +55,8 @@ import {
   type ExistingBusinessExtractionPreview,
   type ExistingBusinessImportReview,
   type ExistingBusinessSelection,
+  type DocumentBrandingMode,
+  type DocumentBrandingRequest,
   type PassportDraft,
   type PassportIdentity,
   type PassportMode,
@@ -182,6 +186,13 @@ function mergeStoredSession(value: JsonObject | null | undefined): PassportSessi
     identity: { ...EMPTY_PASSPORT_SESSION.identity, ...stored.identity },
     decisions: { ...EMPTY_PASSPORT_SESSION.decisions, ...stored.decisions },
     evidence: Array.isArray(stored.evidence) ? stored.evidence : [],
+    documentBranding: {
+      ...EMPTY_DOCUMENT_BRANDING_REQUEST,
+      ...(isRecordValue(stored.documentBranding) ? stored.documentBranding : {}),
+      reference_evidence_names: isRecordValue(stored.documentBranding) && Array.isArray(stored.documentBranding.reference_evidence_names)
+        ? stored.documentBranding.reference_evidence_names.filter((name): name is string => typeof name === "string")
+        : EMPTY_DOCUMENT_BRANDING_REQUEST.reference_evidence_names,
+    },
   };
 }
 
@@ -309,6 +320,161 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
       {hint ? <span className="ml-2 text-[11px] text-[color:var(--muted-foreground)]">{hint}</span> : null}
       <span className="mt-1.5 block">{children}</span>
     </label>
+  );
+}
+
+const DOCUMENT_BRANDING_OPTIONS: Array<{
+  id: DocumentBrandingMode;
+  title: string;
+  description: string;
+}> = [
+  {
+    id: "baseline_adapted",
+    title: "Use the adapted baseline",
+    description: "Start with the Gestion Velora invoice structure, adapted to this company’s identity.",
+  },
+  {
+    id: "reference_invoice",
+    title: "Share an existing invoice",
+    description: "Upload an invoice or template for review before changing the company format.",
+  },
+  {
+    id: "describe_preferred_format",
+    title: "Describe a preferred format",
+    description: "Tell us what the invoice should look like and we will keep it pending review.",
+  },
+];
+
+function DocumentBrandingSection({
+  request,
+  onChange,
+  onReferenceFiles,
+}: {
+  request: DocumentBrandingRequest;
+  onChange: (request: DocumentBrandingRequest) => void;
+  onReferenceFiles: (files: FileList | null) => Promise<void>;
+}) {
+  const missing = documentBrandingMissing(request);
+
+  function chooseMode(mode: DocumentBrandingMode) {
+    onChange({
+      ...request,
+      mode,
+      status: mode === "baseline_adapted" ? "ready" : "pending_review",
+      reference_evidence_names: mode === "reference_invoice" ? request.reference_evidence_names : [],
+      notes: mode === "describe_preferred_format" ? request.notes : "",
+    });
+  }
+
+  return (
+    <section
+      className="mt-8 border-t border-[color:var(--border)] pt-7"
+      aria-labelledby="document-branding-heading"
+      data-testid="document-branding-request"
+    >
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h3 id="document-branding-heading" className="text-balance text-[14px] font-semibold text-foreground">Invoice format &amp; branding</h3>
+          <p className="mt-1 max-w-2xl text-pretty text-[12px] leading-5 text-[color:var(--muted-foreground)]">
+            Every new company starts from the Gestion Velora invoice structure. Company OS adapts the identity you provide, then keeps any custom request in review until an authorized profile override is approved.
+          </p>
+        </div>
+        <span className="shrink-0 rounded-full border border-primary/25 bg-primary/[0.05] px-2 py-1 font-mono text-[9px] uppercase tracking-[0.08em] text-primary">Required choice</span>
+      </div>
+
+      <fieldset className="mt-5">
+        <legend className="text-[12px] font-medium text-foreground">How should we start the invoice format?</legend>
+        <div className="mt-3 grid gap-3 md:grid-cols-3">
+          {DOCUMENT_BRANDING_OPTIONS.map((option) => {
+            const selected = request.mode === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                onClick={() => chooseMode(option.id)}
+                aria-pressed={selected}
+                className={cn(
+                  "min-h-[132px] rounded-lg border p-4 text-left transition-[border-color,background-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                  selected
+                    ? "border-primary/35 bg-primary/[0.05]"
+                    : "border-[color:var(--border)] bg-card hover:border-[color:var(--nd-border-visible)]",
+                )}
+              >
+                <span className="flex items-center justify-between gap-3">
+                  <span className={cn("flex size-7 items-center justify-center rounded-md border font-mono text-[10px]", selected ? "border-primary/25 text-primary" : "border-[color:var(--border)] text-[color:var(--muted-foreground)]")}>
+                    {selected ? <Check className="size-3.5" strokeWidth={2} aria-hidden /> : "·"}
+                  </span>
+                  {option.id === "baseline_adapted" ? <span className="rounded-full border border-[color:var(--nd-success)]/25 px-2 py-0.5 text-[9px] font-medium text-[color:var(--nd-success)]">Recommended</span> : null}
+                </span>
+                <span className="mt-4 block text-[12px] font-semibold text-foreground">{option.title}</span>
+                <span className="mt-1 block text-pretty text-[10.5px] leading-4 text-[color:var(--muted-foreground)]">{option.description}</span>
+              </button>
+            );
+          })}
+        </div>
+      </fieldset>
+
+      {request.mode === "baseline_adapted" ? (
+        <div className="mt-4 flex items-start gap-2.5 rounded-md border border-[color:var(--nd-success)]/25 bg-[color:var(--nd-success)]/[0.05] p-3" role="status">
+          <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-[color:var(--nd-success)]" strokeWidth={1.7} aria-hidden />
+          <p className="text-pretty text-[10.5px] leading-4 text-[color:var(--muted-foreground)]">
+            Ready to use. The final invoice will use the company name and any optional invoice identity below; missing tax, payment, and contact details stay visible for review.
+          </p>
+        </div>
+      ) : null}
+
+      {request.mode === "reference_invoice" ? (
+        <div className="mt-4 rounded-md border border-[color:var(--nd-warning)]/30 bg-[color:var(--nd-warning)]/[0.06] p-4">
+          <div className="flex items-start gap-3">
+            <FileText className="mt-0.5 size-4 shrink-0 text-[color:var(--nd-warning)]" strokeWidth={1.6} aria-hidden />
+            <div className="min-w-0 flex-1">
+              <p className="text-[11.5px] font-medium text-foreground">Upload the invoice or template you want reviewed</p>
+              <p className="mt-1 text-pretty text-[10.5px] leading-4 text-[color:var(--muted-foreground)]">It will be added to the existing Passport evidence chain. It is reference evidence only; it will not silently replace the approved company format.</p>
+              <label className="mt-3 inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-md border border-[color:var(--nd-warning)]/35 bg-background px-3 text-[11px] font-medium text-foreground hover:bg-[color:var(--muted)]/55 focus-within:ring-2 focus-within:ring-primary/30">
+                <Upload className="size-3.5" strokeWidth={1.6} aria-hidden />
+                Choose invoice or template
+                <input
+                  type="file"
+                  multiple
+                  accept=".pdf,.docx,.xlsx,.csv,.txt"
+                  className="sr-only"
+                  onChange={(event) => {
+                    void onReferenceFiles(event.target.files);
+                    event.currentTarget.value = "";
+                  }}
+                />
+              </label>
+              {request.reference_evidence_names.length ? (
+                <ul className="mt-3 space-y-1" aria-label="Invoice references staged for review">
+                  {request.reference_evidence_names.map((name) => (
+                    <li key={name} className="truncate font-mono text-[9.5px] text-[color:var(--muted-foreground)]">{name}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {request.mode === "describe_preferred_format" ? (
+        <label className="mt-4 block">
+          <span className="text-[11.5px] font-medium text-foreground">Describe the preferred invoice format</span>
+          <span className="mt-1 block text-[10.5px] text-[color:var(--muted-foreground)]">Mention language, page layout, tax display, payment terms, sections, branding, or anything that must remain unchanged.</span>
+          <Textarea
+            value={request.notes}
+            onChange={(event) => onChange({ ...request, notes: event.target.value, status: "pending_review" })}
+            placeholder="Example: Keep the bilingual layout, use our dark green accent, show a separate reimbursement section, and use Net 30 terms."
+            className="mt-3 min-h-[124px] resize-y bg-[color:var(--muted)]/55 text-[12px] leading-5"
+          />
+        </label>
+      ) : null}
+
+      {missing.length ? (
+        <p className="mt-3 text-[10.5px] leading-4 text-[color:var(--nd-warning)]" role="status">
+          Complete this choice before continuing: {missing.join(", ")}.
+        </p>
+      ) : null}
+    </section>
   );
 }
 
@@ -753,6 +919,8 @@ function IdentityStage({
   companies,
   onMode,
   onIdentity,
+  onDocumentBranding,
+  onReferenceFiles,
   onExistingBusiness,
   onVerifyCompany,
   durableReady,
@@ -764,6 +932,8 @@ function IdentityStage({
   companies: HsmCompanyRow[];
   onMode: (mode: PassportMode) => void;
   onIdentity: (identity: PassportIdentity) => void;
+  onDocumentBranding: (request: DocumentBrandingRequest) => void;
+  onReferenceFiles: (files: FileList | null) => Promise<void>;
   onExistingBusiness: (selection: ExistingBusinessSelection) => void;
   onVerifyCompany: (companyId: string) => Promise<void>;
   durableReady: boolean;
@@ -856,6 +1026,47 @@ function IdentityStage({
           </Field>
         </div>
 
+        <div className="mt-5 grid gap-5 sm:grid-cols-2">
+          <Field label="Legal business name" hint="Optional; used for payment text when provided">
+            <Input
+              autoComplete="organization"
+              value={identity.legalName ?? ""}
+              onChange={(event) => onIdentity({ ...identity, legalName: event.target.value })}
+              placeholder="Legal name on the invoice"
+              className="bg-[color:var(--muted)]/55"
+            />
+          </Field>
+          <Field label="Invoice / brand name" hint="Optional; defaults to company name">
+            <Input
+              autoComplete="organization"
+              value={identity.invoiceDisplayName ?? ""}
+              onChange={(event) => onIdentity({ ...identity, invoiceDisplayName: event.target.value })}
+              placeholder="Name customers should see"
+              className="bg-[color:var(--muted)]/55"
+            />
+          </Field>
+          <Field label="Billing email" hint="Optional; separate from setup authority">
+            <Input
+              type="email"
+              autoComplete="email"
+              value={identity.billingEmail ?? ""}
+              onChange={(event) => onIdentity({ ...identity, billingEmail: event.target.value })}
+              placeholder="billing@company.com"
+              className="bg-[color:var(--muted)]/55"
+            />
+          </Field>
+          <Field label="Website" hint="Optional; shown only when supplied">
+            <Input
+              type="url"
+              autoComplete="url"
+              value={identity.website ?? ""}
+              onChange={(event) => onIdentity({ ...identity, website: event.target.value })}
+              placeholder="https://company.com"
+              className="bg-[color:var(--muted)]/55"
+            />
+          </Field>
+        </div>
+
         <fieldset className="mt-5">
           <legend className="text-[12px] font-medium text-foreground">What kind of work does the company manage?</legend>
           <div className="mt-2 flex flex-wrap gap-2">
@@ -921,6 +1132,12 @@ function IdentityStage({
           </div>
         </fieldset>
       </section>
+
+      <DocumentBrandingSection
+        request={session.documentBranding}
+        onChange={onDocumentBranding}
+        onReferenceFiles={onReferenceFiles}
+      />
     </>
   );
 }
@@ -1503,7 +1720,7 @@ function PassportInspector({ session, savedAt }: { session: PassportSession; sav
   const verified = states.filter((state) => state === "verified").length;
   const currentState = stageState(session, session.currentStage);
   const missing = session.currentStage === "identity"
-    ? identityMissing(session.identity)
+    ? [...identityMissing(session.identity), ...documentBrandingMissing(session.documentBranding)]
     : session.currentStage === "verify"
       ? [...(session.draft?.missing_critical_items ?? []), ...unsatisfiedRequiredGates(session.draft).map((gate) => gate.label)]
       : [];
@@ -1734,11 +1951,15 @@ export function CompanyPassportOnboarding() {
 
   function updateSession(update: Partial<PassportSession>) {
     setError("");
-    setSession((current) => ({ ...current, ...update }));
+    setSession((current) => {
+      const next = { ...current, ...update };
+      sessionRef.current = next;
+      return next;
+    });
   }
 
-  async function stageFiles(files: FileList | null) {
-    if (!files?.length) return;
+  async function stageFiles(files: FileList | null): Promise<boolean> {
+    if (!files?.length) return false;
     setError("");
     if (durableReady && passportIdRef.current) {
       try {
@@ -1762,16 +1983,20 @@ export function CompanyPassportOnboarding() {
           }
           passportVersionRef.current = body.version;
           setPassportVersion(body.version);
-          setSession((current) => ({
-            ...current,
-            evidence: [...current.evidence.filter((item) => item.id !== body.evidence!.id), body.evidence!],
-            extractedText: [current.extractedText, body.evidence!.extractedText].filter(Boolean).join("\n\n"),
-          }));
+          setSession((current) => {
+            const next = {
+              ...current,
+              evidence: [...current.evidence.filter((item) => item.id !== body.evidence!.id), body.evidence!],
+              extractedText: [current.extractedText, body.evidence!.extractedText].filter(Boolean).join("\n\n"),
+            };
+            sessionRef.current = next;
+            return next;
+          });
         }
-        return;
+        return true;
       } catch (cause) {
         setError(customerSafeError(cause));
-        return;
+        return false;
       }
     }
 
@@ -1795,11 +2020,39 @@ export function CompanyPassportOnboarding() {
         }
       }
     }
-    setSession((current) => ({
+    setSession((current) => {
+      const next = {
+        ...current,
+        evidence: [...current.evidence, ...additions],
+        extractedText: [current.extractedText, ...textParts].filter(Boolean).join("\n\n"),
+      };
+      sessionRef.current = next;
+      return next;
+    });
+    return true;
+  }
+
+  async function stageBrandingFiles(files: FileList | null): Promise<void> {
+    const names = Array.from(files ?? [])
+      .map((file) => file.name.trim())
+      .filter(Boolean);
+    if (!names.length) return;
+    const staged = await stageFiles(files);
+    if (!staged) return;
+    const current = sessionRef.current;
+    const existing = current.documentBranding.reference_evidence_names;
+    const reference_evidence_names = [...new Set([...existing, ...names])].slice(0, 16);
+    const next: PassportSession = {
       ...current,
-      evidence: [...current.evidence, ...additions],
-      extractedText: [current.extractedText, ...textParts].filter(Boolean).join("\n\n"),
-    }));
+      documentBranding: {
+        ...current.documentBranding,
+        mode: "reference_invoice",
+        status: "pending_review",
+        reference_evidence_names,
+      },
+    };
+    sessionRef.current = next;
+    setSession(next);
   }
 
   async function uploadDurableEvidence(files: File[]): Promise<Array<{ evidence: StagedEvidence; created: boolean }>> {
@@ -1950,7 +2203,17 @@ export function CompanyPassportOnboarding() {
 
   async function removeEvidence(evidenceId: string) {
     if (!durableReady || !passportIdRef.current || passportVersionRef.current === null) {
-      updateSession({ evidence: sessionRef.current.evidence.filter((item) => item.id !== evidenceId) });
+      const current = sessionRef.current;
+      const nextEvidence = current.evidence.filter((item) => item.id !== evidenceId);
+      updateSession({
+        evidence: nextEvidence,
+        documentBranding: current.documentBranding.mode === "reference_invoice"
+          ? {
+            ...current.documentBranding,
+            reference_evidence_names: current.documentBranding.reference_evidence_names.filter((name) => nextEvidence.some((item) => item.name === name)),
+          }
+          : current.documentBranding,
+      });
       return;
     }
     setError("");
@@ -1978,9 +2241,17 @@ export function CompanyPassportOnboarding() {
         throw new Error(durable.error ?? "Evidence was removed, but the Passport could not be refreshed.");
       }
       const next = mergeStoredSession(durable.session);
+      if (next.documentBranding.mode === "reference_invoice") {
+        const evidenceNames = new Set(next.evidence.map((item) => item.name));
+        next.documentBranding = {
+          ...next.documentBranding,
+          reference_evidence_names: next.documentBranding.reference_evidence_names.filter((name) => evidenceNames.has(name)),
+        };
+      }
       passportVersionRef.current = durable.version;
       lastServerSnapshotRef.current = JSON.stringify(next);
       setPassportVersion(durable.version);
+      sessionRef.current = next;
       setSession(next);
     } catch (cause) {
       setError(customerSafeError(cause));
@@ -2112,6 +2383,8 @@ export function CompanyPassportOnboarding() {
             industryPackId: industryPackId(identity.industry),
             industryPackVersion: INDUSTRY_PACK_VERSION,
           })}
+          onDocumentBranding={(documentBranding) => updateSession({ documentBranding })}
+          onReferenceFiles={stageBrandingFiles}
           onExistingBusiness={(existingBusiness) => updateSession({ existingBusiness })}
           onVerifyCompany={verifyExistingCompanyBinding}
           durableReady={durableReady}

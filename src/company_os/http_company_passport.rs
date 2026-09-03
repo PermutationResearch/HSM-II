@@ -102,8 +102,9 @@ async fn create_passport(
         r#"INSERT INTO company_passport_sessions(
                mode, current_stage, identity, operating_notes, decisions, draft,
                authority_confirmed, change_set_confirmed, source_freshness,
-               industry_pack_id, industry_pack_version, existing_business_draft
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+               industry_pack_id, industry_pack_version, existing_business_draft,
+               document_branding_request
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
            RETURNING id"#,
     )
     .bind(&fields.mode)
@@ -118,6 +119,7 @@ async fn create_passport(
     .bind(&fields.industry_pack_id)
     .bind(fields.industry_pack_version)
     .bind(&fields.existing_business_draft)
+    .bind(&fields.document_branding_request)
     .fetch_one(&mut *tx)
     .await
     .map_err(internal_error)?;
@@ -161,7 +163,7 @@ async fn update_passport(
                authority_confirmed=$9, change_set_confirmed=$10,
                source_freshness=$11, industry_pack_id=$12,
                industry_pack_version=$13, existing_business_draft=$14,
-               updated_at=now()
+               document_branding_request=$15, updated_at=now()
            WHERE id=$1 AND version=$2 AND status IN ('draft','ready')
            RETURNING version"#,
     )
@@ -179,6 +181,7 @@ async fn update_passport(
     .bind(&fields.industry_pack_id)
     .bind(fields.industry_pack_version)
     .bind(&fields.existing_business_draft)
+    .bind(&fields.document_branding_request)
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal_error)?;
@@ -796,6 +799,7 @@ struct PassportFields {
     industry_pack_id: Option<String>,
     industry_pack_version: Option<i32>,
     existing_business_draft: Option<Value>,
+    document_branding_request: Value,
 }
 
 impl PassportFields {
@@ -835,6 +839,11 @@ impl PassportFields {
             .cloned()
             .map(sanitize_existing_business_draft)
             .transpose()?;
+        let document_branding_request = sanitize_document_branding_request(
+            object
+                .get("documentBranding")
+                .filter(|value| !value.is_null()),
+        )?;
         Ok(Self {
             mode,
             current_stage,
@@ -860,8 +869,99 @@ impl PassportFields {
                 .and_then(Value::as_i64)
                 .and_then(|value| i32::try_from(value).ok()),
             existing_business_draft,
+            document_branding_request,
         })
     }
+}
+
+fn sanitize_document_branding_request(
+    value: Option<&Value>,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let Some(value) = value else {
+        return Ok(json!({
+            "schema": super::workspace_catalog::DOCUMENT_BRANDING_REQUEST_SCHEMA,
+            "mode": "baseline_adapted",
+            "status": "ready",
+            "base_format": "gestion_velora",
+            "notes": "",
+            "reference_evidence_names": []
+        }));
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| bad_request("documentBranding must be a JSON object"))?;
+    if let Some(schema) = object.get("schema").and_then(Value::as_str) {
+        if schema != super::workspace_catalog::DOCUMENT_BRANDING_REQUEST_SCHEMA {
+            return Err(bad_request(format!(
+                "documentBranding.schema must be {}",
+                super::workspace_catalog::DOCUMENT_BRANDING_REQUEST_SCHEMA
+            )));
+        }
+    }
+    if let Some(base_format) = object
+        .get("base_format")
+        .or_else(|| object.get("baseFormat"))
+        .and_then(Value::as_str)
+    {
+        if base_format != "gestion_velora" {
+            return Err(bad_request(
+                "documentBranding.base_format must be gestion_velora",
+            ));
+        }
+    }
+    let mode = string_field(object.get("mode"), "baseline_adapted", 64)?;
+    if !matches!(
+        mode.as_str(),
+        "baseline_adapted" | "reference_invoice" | "describe_preferred_format"
+    ) {
+        return Err(bad_request("unsupported document branding mode"));
+    }
+    let notes = string_field(object.get("notes"), "", 8_000)?;
+    let raw_names = object
+        .get("reference_evidence_names")
+        .or_else(|| object.get("referenceEvidenceNames"));
+    let mut reference_evidence_names = Vec::new();
+    if let Some(raw_names) = raw_names {
+        let names = raw_names.as_array().ok_or_else(|| {
+            bad_request("documentBranding.reference_evidence_names must be an array")
+        })?;
+        if names.len() > 16 {
+            return Err(bad_request(
+                "documentBranding.reference_evidence_names may contain at most 16 files",
+            ));
+        }
+        for name in names {
+            let name = name
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| bad_request("document branding reference names must be strings"))?;
+            if name.len() > 255 {
+                return Err(bad_request(
+                    "document branding reference file names are too long",
+                ));
+            }
+            if !reference_evidence_names
+                .iter()
+                .any(|existing| existing == name)
+            {
+                reference_evidence_names.push(name.to_string());
+            }
+        }
+    }
+    let status = if mode == "baseline_adapted" {
+        "ready"
+    } else {
+        "pending_review"
+    };
+    Ok(json!({
+        "schema": super::workspace_catalog::DOCUMENT_BRANDING_REQUEST_SCHEMA,
+        "mode": mode,
+        "status": status,
+        "base_format": "gestion_velora",
+        "notes": notes,
+        "reference_evidence_names": reference_evidence_names
+    }))
 }
 
 fn sanitize_existing_business_draft(mut value: Value) -> Result<Value, (StatusCode, Json<Value>)> {
@@ -905,7 +1005,8 @@ async fn load_passport(
                   operating_notes, decisions, draft, authority_confirmed,
                   change_set_confirmed, source_freshness, industry_pack_id,
                   industry_pack_version, existing_business_draft,
-                  existing_business_import, company_id, created_at, updated_at,
+                  document_branding_request, existing_business_import, company_id,
+                  created_at, updated_at,
                   commissioned_at
            FROM company_passport_sessions WHERE id=$1"#,
     )
@@ -971,6 +1072,7 @@ async fn load_passport(
             "sourceFreshness": row.get::<Value, _>("source_freshness"),
             "industryPackId": row.get::<Option<String>, _>("industry_pack_id"),
             "industryPackVersion": row.get::<Option<i32>, _>("industry_pack_version"),
+            "documentBranding": row.get::<Value, _>("document_branding_request"),
             "existingBusiness": if existing_business.as_object().is_some_and(|object| object.is_empty()) { Value::Null } else { existing_business }
         },
         "companyId": row.get::<Option<Uuid>, _>("company_id"),
@@ -1241,6 +1343,47 @@ mod tests {
         assert!(PassportFields::from_value(&json!({ "mode": "root" })).is_err());
         assert!(PassportFields::from_value(&json!({ "identity": [] })).is_err());
         assert!(PassportFields::from_value(&json!({ "sourceFreshness": {} })).is_err());
+    }
+
+    #[test]
+    fn document_branding_request_defaults_and_keeps_custom_paths_pending() {
+        let defaults = PassportFields::from_value(&json!({})).expect("default Passport fields");
+        assert_eq!(
+            defaults
+                .document_branding_request
+                .pointer("/mode")
+                .and_then(Value::as_str),
+            Some("baseline_adapted")
+        );
+        assert_eq!(
+            defaults
+                .document_branding_request
+                .pointer("/status")
+                .and_then(Value::as_str),
+            Some("ready")
+        );
+
+        let reference = PassportFields::from_value(&json!({
+            "documentBranding": {
+                "mode": "reference_invoice",
+                "reference_evidence_names": ["invoice-template.pdf"]
+            }
+        }))
+        .expect("reference invoice request");
+        assert_eq!(
+            reference
+                .document_branding_request
+                .pointer("/status")
+                .and_then(Value::as_str),
+            Some("pending_review")
+        );
+        assert_eq!(
+            reference
+                .document_branding_request
+                .pointer("/reference_evidence_names/0")
+                .and_then(Value::as_str),
+            Some("invoice-template.pdf")
+        );
     }
 
     #[test]

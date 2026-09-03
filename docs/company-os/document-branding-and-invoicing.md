@@ -16,6 +16,25 @@ Velora wordmark and contact block, GST 5%, QST 9.975%, Net 30, 2% monthly late
 fees, $60/hour after-hours work with a three-hour minimum, and explicit
 reimbursement lines.
 
+## Passport setup choice
+
+When a new company is created, Passport asks the operator to choose one
+starting point:
+
+1. Use the adapted Gestion Velora baseline (recommended). Company OS keeps the
+   invoice structure and replaces the identity with the company's supplied
+   display name, optional legal name, invoice name, billing contact, and
+   website.
+2. Share an existing invoice or template. The file is uploaded through the
+   existing Passport evidence endpoint and remains non-authoritative reference
+   evidence while it is reviewed.
+3. Describe a preferred format. The notes are stored as a pending request for
+   an authorized profile change.
+
+The first option is ready immediately. The second and third options do not
+silently change the active profile; an authorized person must approve a
+complete governed profile override before the requested format becomes active.
+
 If a company supplies another approved invoice format, store a complete adapted
 profile as a governed company override. The override is stored under
 `company_profiles.metadata.document_brand_profile`; unrelated company metadata

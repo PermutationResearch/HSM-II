@@ -6,6 +6,7 @@ import {
   SAFE_DEFAULT_DECISIONS,
   buildOnboardingTranscript,
   canAdvanceFrom,
+  documentBrandingMissing,
   identityMissing,
   normalizePassportDraft,
   stageState,
@@ -60,6 +61,26 @@ test("identity readiness requires business facts and an authorized email", () =>
   assert.ok(identityMissing({ ...identity, ownerEmail: "not-an-email" }).includes("valid owner email"));
 });
 
+test("invoice setup makes the baseline explicit and gates unresolved custom requests", () => {
+  assert.deepEqual(documentBrandingMissing(EMPTY_PASSPORT_SESSION.documentBranding), []);
+  assert.deepEqual(documentBrandingMissing({
+    ...EMPTY_PASSPORT_SESSION.documentBranding,
+    mode: "reference_invoice",
+    status: "pending_review",
+  }), ["existing invoice or template"]);
+  assert.deepEqual(documentBrandingMissing({
+    ...EMPTY_PASSPORT_SESSION.documentBranding,
+    mode: "describe_preferred_format",
+    status: "pending_review",
+  }), ["preferred invoice format description"]);
+  assert.deepEqual(documentBrandingMissing({
+    ...EMPTY_PASSPORT_SESSION.documentBranding,
+    mode: "reference_invoice",
+    status: "pending_review",
+    reference_evidence_names: ["invoice-template.pdf"],
+  }), []);
+});
+
 test("activation stays blocked until evidence gates and both confirmations are complete", () => {
   const base = {
     ...EMPTY_PASSPORT_SESSION,
@@ -84,4 +105,19 @@ test("transcript tells the server the safety boundaries in business language", (
   assert.match(transcript, /External communications require human approval/i);
   assert.match(transcript, /Payments and refunds require owner approval/i);
   assert.match(transcript, /legal notices, fines, contracts, budget changes/i);
+});
+
+test("transcript carries the selected invoice review path without promoting it", () => {
+  const transcript = buildOnboardingTranscript({
+    ...EMPTY_PASSPORT_SESSION,
+    identity,
+    documentBranding: {
+      ...EMPTY_PASSPORT_SESSION.documentBranding,
+      mode: "reference_invoice",
+      status: "pending_review",
+      reference_evidence_names: ["invoice-template.pdf"],
+    },
+  });
+  assert.match(transcript, /review the supplied existing invoice or template/i);
+  assert.match(transcript, /invoice-template\.pdf/);
 });

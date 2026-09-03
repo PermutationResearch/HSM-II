@@ -9,6 +9,7 @@ const repoRoot = path.resolve(webRoot, "../..");
 const read = (relative) => fs.readFileSync(path.join(repoRoot, relative), "utf8");
 
 const migration = read("migrations/20260814010000__company_passport_commissioning.sql");
+const brandingMigration = read("migrations/20260902030000__company_passport_document_branding.sql");
 const grantsMigration = read("migrations/20260814040000__company_passport_runtime_grants.sql");
 const normalizedGrants = grantsMigration.replace(/\s+/g, " ");
 const passportApi = read("src/company_os/http_company_passport.rs");
@@ -27,6 +28,15 @@ test("Passport persistence is versioned and receipts are append-only", () => {
   assert.match(passportApi, /receipt_hash/);
   assert.match(passportApi, /SELECT id FROM company_passport_sessions WHERE id=\$1 FOR UPDATE/);
   assert.doesNotMatch(passportApi, /company_passport_receipts[\s\S]{0,160}FOR UPDATE/);
+});
+
+test("Passport persists the invoice starting point without treating it as an override", () => {
+  assert.match(brandingMigration, /document_branding_request jsonb/);
+  assert.match(brandingMigration, /company_os\.document_branding_request\.v1/);
+  assert.match(passportApi, /sanitize_document_branding_request/);
+  assert.match(onboarding, /company_metadata_from_passport/);
+  assert.match(onboarding, /DOCUMENT_BRANDING_REQUEST_METADATA_KEY/);
+  assert.match(read("src/company_os/workspace_catalog.rs"), /company_default_adapted/);
 });
 
 test("Passport database grants are least-privilege and onboarding-scoped", () => {

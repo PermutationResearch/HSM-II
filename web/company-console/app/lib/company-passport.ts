@@ -141,6 +141,22 @@ export type PassportIdentity = {
   preferredLocale: "en-CA" | "fr-CA";
   ownerName: string;
   ownerEmail: string;
+  /** Optional invoice-facing identity; owner contact is not reused as billing contact. */
+  legalName?: string;
+  invoiceDisplayName?: string;
+  website?: string;
+  billingEmail?: string;
+};
+
+export type DocumentBrandingMode = "baseline_adapted" | "reference_invoice" | "describe_preferred_format";
+
+export type DocumentBrandingRequest = {
+  schema: "company_os.document_branding_request.v1";
+  mode: DocumentBrandingMode;
+  status: "ready" | "pending_review";
+  base_format: "gestion_velora";
+  notes: string;
+  reference_evidence_names: string[];
 };
 
 export type PassportDecisionMode = "draft_only" | "human_approval" | "blocked";
@@ -224,6 +240,7 @@ export type PassportSession = {
   industryPackId?: string;
   industryPackVersion?: number;
   existingBusiness?: ExistingBusinessSelection;
+  documentBranding: DocumentBrandingRequest;
 };
 
 export const PASSPORT_STAGES: Array<{ id: PassportStageId; label: string; shortLabel: string }> = [
@@ -241,6 +258,19 @@ export const EMPTY_IDENTITY: PassportIdentity = {
   preferredLocale: "en-CA",
   ownerName: "",
   ownerEmail: "",
+  legalName: "",
+  invoiceDisplayName: "",
+  website: "",
+  billingEmail: "",
+};
+
+export const EMPTY_DOCUMENT_BRANDING_REQUEST: DocumentBrandingRequest = {
+  schema: "company_os.document_branding_request.v1",
+  mode: "baseline_adapted",
+  status: "ready",
+  base_format: "gestion_velora",
+  notes: "",
+  reference_evidence_names: [],
 };
 
 /** Version of the server-authored industry pack manifest this client understands. */
@@ -267,6 +297,7 @@ export const EMPTY_PASSPORT_SESSION: PassportSession = {
   changeSetConfirmed: false,
   sourceFreshness: [],
   industryPackVersion: INDUSTRY_PACK_VERSION,
+  documentBranding: EMPTY_DOCUMENT_BRANDING_REQUEST,
 };
 
 const MAX_EXISTING_BUSINESS_PREVIEW_FILES = 5_000;
@@ -647,6 +678,16 @@ export function identityMissing(identity: PassportIdentity): string[] {
   return missing;
 }
 
+export function documentBrandingMissing(request: DocumentBrandingRequest): string[] {
+  if (request.mode === "reference_invoice" && request.reference_evidence_names.length === 0) {
+    return ["existing invoice or template"];
+  }
+  if (request.mode === "describe_preferred_format" && !request.notes.trim()) {
+    return ["preferred invoice format description"];
+  }
+  return [];
+}
+
 export function unsatisfiedRequiredGates(draft: PassportDraft | null): OnboardingGate[] {
   if (!draft) return [];
   return [...(draft.kpi_gates ?? []), ...(draft.risk_gates ?? [])].filter(
@@ -656,7 +697,8 @@ export function unsatisfiedRequiredGates(draft: PassportDraft | null): Onboardin
 
 export function stageState(session: PassportSession, stageId: PassportStageId): PassportStageState {
   if (stageId === "identity") {
-    return identityMissing(session.identity).length === 0 ? "verified" : session.identity.companyName ? "in_progress" : "not_started";
+    const missing = [...identityMissing(session.identity), ...documentBrandingMissing(session.documentBranding)];
+    return missing.length === 0 ? "verified" : session.identity.companyName ? "needs_decision" : "not_started";
   }
   if (stageId === "evidence") {
     if (session.evidence.length > 0 || session.operatingNotes.trim()) return "verified";
@@ -678,7 +720,7 @@ export function stageState(session: PassportSession, stageId: PassportStageId): 
 
 export function canAdvanceFrom(session: PassportSession, stageId: PassportStageId): boolean {
   if (stageId === "identity") {
-    if (identityMissing(session.identity).length !== 0) return false;
+    if (identityMissing(session.identity).length !== 0 || documentBrandingMissing(session.documentBranding).length !== 0) return false;
     if (session.mode !== "import") return true;
     // Linking is complete when its server-owned binding verifies, while
     // context-only deliberately performs no Passport commissioning. Only the
@@ -721,12 +763,23 @@ export function humanFileSize(bytes: number): string {
 export function buildOnboardingTranscript(session: PassportSession): string {
   const identity = session.identity;
   const importReview = session.existingBusiness?.review;
+  const branding = session.documentBranding;
+  const brandingMode = branding.mode === "baseline_adapted"
+    ? "use the Gestion Velora invoice baseline adapted to this company"
+    : branding.mode === "reference_invoice"
+      ? "review the supplied existing invoice or template before changing the format"
+      : "review the operator's preferred invoice format description before changing the format";
   return [
     `${identity.companyName} operates in ${identity.industry} from ${identity.primaryLocation}.`,
     `The authorized company lead is ${identity.ownerName}. Preferred locale: ${identity.preferredLocale}.`,
     session.operatingNotes.trim(),
     session.extractedText.trim(),
     session.evidence.length ? `Evidence staged: ${session.evidence.map((item) => item.name).join(", ")}.` : "",
+    `Invoice and document branding preference: ${brandingMode}. Base format: ${branding.base_format}.`,
+    branding.reference_evidence_names.length
+      ? `Invoice references staged for review: ${branding.reference_evidence_names.join(", ")}.`
+      : "",
+    branding.notes.trim() ? `Preferred invoice format notes: ${branding.notes.trim()}` : "",
     importReview?.proposedWorkflows.length
       ? `Operator-reviewed workflow proposals: ${importReview.proposedWorkflows.map((item) => `${item.title} (${item.rationale})`).join("; ")}.`
       : "",

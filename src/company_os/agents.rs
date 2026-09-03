@@ -1670,8 +1670,17 @@ fn build_document_profile_context_addon(profile: &Value, source: &str) -> String
             "## Active company document profile\n\nSource: `{source}`. The stored profile exceeds the context budget and was not injected; do not infer branding or invoice rules.\n\n"
         );
     }
+    let setup_pending = profile
+        .pointer("/document_setup/status")
+        .and_then(Value::as_str)
+        == Some("pending_review");
+    let guidance = if setup_pending {
+        "Use the adapted Gestion Velora baseline for current documents. The supplied reference or preferred-format request is pending review; do not promote it to an approved override or infer missing rules."
+    } else {
+        "Use this approved profile for company branding and invoice formatting. Do not infer missing tax, contact, or payment terms."
+    };
     format!(
-        "## Active company document profile\n\nSource: `{source}`. Use this approved profile for company branding and invoice formatting. Do not infer missing tax, contact, or payment terms.\n\n```json\n{rendered}\n```\n\n"
+        "## Active company document profile\n\nSource: `{source}`. {guidance}\n\n```json\n{rendered}\n```\n\n"
     )
 }
 
@@ -1921,6 +1930,17 @@ async fn get_task_llm_context(
                 )
             })?;
     let hsmii_home_for_task = hsmii_home.clone();
+    let company_identity: Option<(String, SqlxJson<Value>)> =
+        sqlx::query_as("SELECT display_name, metadata FROM companies WHERE id = $1")
+            .bind(t.company_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?;
     let stored_document_profile: Option<SqlxJson<Value>> =
         sqlx::query_scalar("SELECT metadata FROM company_profiles WHERE company_id = $1")
             .bind(t.company_id)
@@ -1933,8 +1953,10 @@ async fn get_task_llm_context(
                 )
             })?;
     let (document_profile, document_profile_source) =
-        super::workspace_catalog::resolve_document_brand_profile(
+        super::workspace_catalog::resolve_document_brand_profile_for_company(
             stored_document_profile.as_ref().map(|metadata| &metadata.0),
+            company_identity.as_ref().map(|(name, _)| name.as_str()),
+            company_identity.as_ref().map(|(_, metadata)| &metadata.0),
         );
     let task_memory_query = task_memory_query_text(&t);
     let reputation_agent = t.checked_out_by.as_deref().or(t.owner_persona.as_deref());

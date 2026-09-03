@@ -16,7 +16,7 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
@@ -115,6 +115,57 @@ struct OnboardingApplyRequest {
 struct ValidateOnboardingPackBody {
     pack_contract_id: String,
     transcript: String,
+}
+
+fn passport_identity_text(identity: &Value, key: &str) -> Option<String> {
+    identity
+        .as_object()
+        .and_then(|object| object.get(key))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 512)
+        .map(ToOwned::to_owned)
+}
+
+fn company_metadata_from_passport(
+    identity: &Value,
+    document_branding_request: &Value,
+    display_name: &str,
+) -> Value {
+    let invoice_display_name = passport_identity_text(identity, "invoiceDisplayName")
+        .unwrap_or_else(|| display_name.to_string());
+    let mut branding = Map::new();
+    branding.insert(
+        "display_name".to_string(),
+        Value::String(invoice_display_name.clone()),
+    );
+    if let Some(legal_name) = passport_identity_text(identity, "legalName") {
+        branding.insert("legal_name".to_string(), Value::String(legal_name));
+    }
+    branding.insert(
+        "wordmark".to_string(),
+        Value::String(invoice_display_name.to_uppercase()),
+    );
+    let mut contact = Map::new();
+    if let Some(website) = passport_identity_text(identity, "website") {
+        contact.insert("website".to_string(), Value::String(website));
+    }
+    if let Some(email) = passport_identity_text(identity, "billingEmail") {
+        contact.insert("email".to_string(), Value::String(email));
+    }
+    if !contact.is_empty() {
+        branding.insert("contact".to_string(), Value::Object(contact));
+    }
+    let mut metadata = Map::new();
+    metadata.insert(
+        super::workspace_catalog::COMPANY_BRANDING_METADATA_KEY.to_string(),
+        Value::Object(branding),
+    );
+    metadata.insert(
+        super::workspace_catalog::DOCUMENT_BRANDING_REQUEST_METADATA_KEY.to_string(),
+        document_branding_request.clone(),
+    );
+    Value::Object(metadata)
 }
 
 async fn list_onboarding_pack_contracts() -> Json<Value> {
@@ -914,7 +965,7 @@ async fn apply_onboarding_draft(
         )
     })?;
 
-    {
+    let (passport_identity, document_branding_request) = {
         let expected_version = expected_session_version;
         let row = sqlx::query_as::<
             _,
@@ -925,14 +976,16 @@ async fn apply_onboarding_draft(
                 bool,
                 bool,
                 Value,
+                Value,
+                Value,
                 Option<Value>,
                 Option<Value>,
                 Option<Value>,
             ),
         >(
             r#"SELECT version, status, mode, authority_confirmed, change_set_confirmed,
-                      source_freshness, draft, existing_business_draft,
-                      existing_business_import
+                      source_freshness, identity, document_branding_request, draft,
+                      existing_business_draft, existing_business_import
                FROM company_passport_sessions WHERE id=$1 FOR UPDATE"#,
         )
         .bind(session_id)
@@ -951,6 +1004,8 @@ async fn apply_onboarding_draft(
             authority_confirmed,
             change_set_confirmed,
             sources,
+            passport_identity,
+            document_branding_request,
             stored_draft,
             existing_business_draft,
             existing_business_import,
@@ -1042,16 +1097,23 @@ async fn apply_onboarding_draft(
             )
             .await);
         }
-    }
+        (passport_identity, document_branding_request)
+    };
 
     let issue_prefix = derive_issue_key_prefix(&slug);
+    let company_metadata = company_metadata_from_passport(
+        &passport_identity,
+        &document_branding_request,
+        display_name,
+    );
     let company_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO companies (slug, display_name, issue_key_prefix)
-           VALUES ($1, $2, $3) RETURNING id"#,
+        r#"INSERT INTO companies (slug, display_name, issue_key_prefix, metadata)
+           VALUES ($1, $2, $3, $4) RETURNING id"#,
     )
     .bind(&slug)
     .bind(display_name)
     .bind(&issue_prefix)
+    .bind(SqlxJson(company_metadata))
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
@@ -1326,5 +1388,51 @@ mod tests {
         assert!(blockers
             .iter()
             .any(|item| item.contains("Invoices freshness policy is invalid")));
+    }
+
+    #[test]
+    fn commissioned_company_metadata_carries_invoice_branding_and_pending_request() {
+        let metadata = company_metadata_from_passport(
+            &json!({
+                "companyName": "Acme Services",
+                "legalName": "Acme Services Inc.",
+                "invoiceDisplayName": "Acme",
+                "billingEmail": "billing@acme.example",
+                "website": "https://acme.example"
+            }),
+            &json!({
+                "schema": crate::company_os::workspace_catalog::DOCUMENT_BRANDING_REQUEST_SCHEMA,
+                "mode": "reference_invoice",
+                "status": "pending_review",
+                "base_format": "gestion_velora",
+                "notes": "Keep the bilingual layout.",
+                "reference_evidence_names": ["invoice-template.pdf"]
+            }),
+            "Acme Services",
+        );
+        assert_eq!(
+            metadata
+                .pointer("/company_branding/display_name")
+                .and_then(Value::as_str),
+            Some("Acme")
+        );
+        assert_eq!(
+            metadata
+                .pointer("/company_branding/legal_name")
+                .and_then(Value::as_str),
+            Some("Acme Services Inc.")
+        );
+        assert_eq!(
+            metadata
+                .pointer("/company_branding/contact/email")
+                .and_then(Value::as_str),
+            Some("billing@acme.example")
+        );
+        assert_eq!(
+            metadata
+                .pointer("/document_branding_request/status")
+                .and_then(Value::as_str),
+            Some("pending_review")
+        );
     }
 }

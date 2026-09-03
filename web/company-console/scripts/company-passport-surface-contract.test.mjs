@@ -21,6 +21,15 @@ test("onboarding starts from evidence and business decisions rather than technic
   assert.doesNotMatch(component, /database URL|bearer token|migration version|decision_mode slug/i);
 });
 
+test("onboarding asks for the company invoice format and keeps custom references reviewable", () => {
+  assert.match(component, /Use the adapted baseline/);
+  assert.match(component, /Share an existing invoice/);
+  assert.match(component, /Describe a preferred format/);
+  assert.match(component, /existing Passport evidence chain/);
+  assert.match(component, /will not silently replace the approved company format/);
+  assert.match(component, /document-branding-request/);
+});
+
 test("activation uses separate change-set and authority confirmations", () => {
   assert.match(component, /I reviewed the proposed workflows and controls/);
   assert.match(component, /I am authorized to create this company workspace/);
