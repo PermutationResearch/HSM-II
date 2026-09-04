@@ -1,0 +1,204 @@
+# Company OS command registry
+
+The Company OS command registry makes `scripts/` a governed compatibility and launcher surface. Script filenames remain stable while durable behavior moves behind typed Rust, TypeScript, or Python package boundaries.
+
+The machine-readable contract is [`schemas/company_os_command_registry.v1.json`](../../schemas/company_os_command_registry.v1.json). The checked-in inventory is [`config/company-os-command-registry.v1.json`](../../config/company-os-command-registry.v1.json). Validate both the typed contract and filesystem coverage with:
+
+```bash
+bash scripts/company-os registry validate
+```
+
+Validation fails when a matching script is missing from the registry, a registered path is stale or duplicated, required policy metadata is absent, a typed target or parity test does not exist, or the reproducible inventory count changes.
+The market-readiness workflow runs this validator as its first recorded gate.
+
+## Inventory boundary
+
+Registry v1 recursively discovers files under `scripts/` whose **basename** begins with one of:
+
+- `company-os`
+- `company_os`
+- `companyos`
+
+This is the reproducible 114-file inventory previously discussed. It intentionally does not guess semantic relatedness from arbitrary path substrings. A new file matching the rule must be registered in the same change.
+
+The current classification is:
+
+| Classification | Count |
+| --- | ---: |
+| Public command | 33 |
+| Compatibility wrapper | 5 |
+| Reusable library | 2 |
+| Side-effect adapter | 14 |
+| Contract/verifier test | 42 |
+| Integration/e2e test | 16 |
+| One-off migration tool | 2 |
+
+The 16 smoke/e2e programs were part of the earlier “operational/helper” count. Registry v1 classifies them by their actual process, network, or database boundary, so the semantic test total is larger than the old filename-only total of 42.
+
+Every entry belongs to exactly one capability:
+
+| Capability | Count |
+| --- | ---: |
+| Runtime/lifecycle | 25 |
+| Governance/admission | 25 |
+| Ledger/evidence/receipts | 18 |
+| Evaluation/meta-harness | 24 |
+| Integrations/adapters | 14 |
+| Distribution/operations | 8 |
+
+## Required command contract
+
+Every entry declares its stable id and version, path, capability, classification, owner, inputs and outputs, side effects, authority, approval class, timeout, retry policy, idempotency behavior, receipt schema, test tier, deprecation state, and typed-migration evidence.
+
+Each capability also owns exactly one command for every standard verification
+kind: `unit`, `contract`, `integration`, `e2e`, `replay`, and `parity`.
+Registry validation rejects missing or duplicate kinds and missing evidence
+paths. Unit through e2e describe resource scope; replay and parity are separate
+recovery and compatibility proofs.
+
+`delegated` is an explicit transitional state: the script or the implementation it launches still owns that decision. `none` is an explicit statement that no receipt schema currently exists. Neither value is proof that the concern has been migrated. They expose migration debt without inventing authority or evidence.
+
+## Typed execution operations
+
+An inventory entry may expose an `execution` list. Each operation has a
+semantic command id and version, a typed argv prefix, and a complete executable
+policy. The `company-os-command-runner` resolves these operations and refuses
+to run an operation with delegated timeout, approval, retry, idempotency, or
+receipt behavior. The compatibility path is therefore only an argument and
+exit-code adapter; it cannot become a second policy owner.
+
+The runner is not a second authority either. It composes a `CommandLedger`
+whose contract lives in `company_os_core::command_ledger`:
+
+- **Admission** settles keyed idempotency as an atomic claim and verifies any
+  approval reference in the same transaction. An approval is authority only if
+  it is a live `approved` row in the existing `company_approval_requests`
+  ledger with `action_type = command_operation` and a `subject_id` equal to the
+  exact command input digest, decided by someone other than the acting
+  principal. Admission consumes it (`status = consumed`) exactly once, mirroring
+  the native-action doorbell. A held claim without a durable receipt yields
+  `reconciliation_required`, never a silent retry; a held claim with different
+  inputs is refused.
+- **Receipts** are appended to `company_command_execution_receipts` when the
+  Company OS database lanes are configured. Without them the runner falls back
+  to an immutable JSON file ledger under `runs/command-receipts` (override with
+  `HSM_COMMAND_RECEIPT_DIR`), which has no approvals authority: approval-gated
+  operations are refused there, and the refusal is receipted.
+- **Build time is not command time.** The executor builds the typed target
+  first, then starts the receipted clock and the registry timeout on the built
+  executable.
+
+The command receipt schema is
+`hsm.company_os.command_execution_receipt.v1`. Receipts contain the operation
+identity, legacy path, task/run identity, authority, input and result digests,
+the consumed approval id, duration, attempts, exit status, declared/observed
+side effects, cost, and failure state.
+
+Surfaces pass references, not authority: `HSM_COMPANY_ID`, `HSM_COMMAND_ACTOR`,
+`HSM_COMMAND_APPROVAL_ID`, `HSM_COMMAND_IDEMPOTENCY_KEY`, `HSM_TASK_ID`, and
+`HSM_RUN_ID` are labels the ledger checks; none of them can admit a command on
+its own.
+
+## Surfaces
+
+Every surface reaches the same runner through one seam. `Dispatcher` (in
+`company-os-command-runner`) owns registry loading, validation, and resolution;
+no surface re-implements any of it.
+
+| Surface | Entry | Notes |
+| --- | --- | --- |
+| CLI | `company-os-command-runner dispatch` | Owns its tokio runtime; falls back to the file ledger when the database lanes are unset. |
+| HTTP API | `POST /api/company/companies/{company_id}/commands/dispatch` | Handler-owned admission under `company_os:tools`, then dispatch with the pool released, then a governed attribution receipt. |
+| MCP | `company_os_dispatch_command` | Calls the HTTP route. Mutating, so it is not in the remote read-only set. |
+| SDK | `dispatchCommand` / `dispatch_command` | TypeScript and Python clients; covered by the SDK contract check. |
+| ACP | `company_os_dispatch_command` via the broker allowlist | ACP executes tools through its MCP broker, so the tool name in `DEFAULT_COMPANY_OS_MCP_TOOLS` is the wiring. |
+| Worker | `company_os_command` tool | A sandboxed worker never runs `scripts/company-os*`; it asks the host to dispatch and receives the receipt. |
+
+The `surface` field is a provenance label recorded on the receipt. It is drawn
+from a closed set and never grants authority: the admitted principal and the
+ledger decide what runs, identically on every surface. The worker tool fixes its
+own label so a caller cannot relabel itself.
+
+Identity flows one way. A surface passes *references* (`company_id`, an
+approval id, an idempotency key, task and run ids); the Company OS ledger
+decides whether the approval is live, bound to this exact command input, and
+decided by someone other than the actor. No surface can mint authority by
+setting a header or an environment variable.
+
+Outcomes map to HTTP as: 200 for `succeeded` and `replayed`, 409 for `refused`
+and `reconciliation_required`, 502 for `failed`, `timed_out`, and `cancelled`.
+A refusal is a receipted outcome, not an error to be retried blindly.
+
+## Migration ratchets
+
+`node scripts/command-ratchet.mjs` enforces the ceilings in
+[`config/company-os-command-ratchets.v1.json`](../../config/company-os-command-ratchets.v1.json).
+Every value is a ceiling: lowering one is a migration improvement, raising one
+requires a reviewed change.
+
+The delegated ceilings (`delegated_authority`, `delegated_timeout`,
+`delegated_approval`, `delegated_idempotency`, `implementation_managed_retry`)
+count only commands that are **not** operation-migrated. A compatibility wrapper
+that resolves to typed operations is supposed to read `delegated` at the wrapper
+level: it is an argument and exit-code adapter, and registry validation already
+forbids delegated timeout, retry, idempotency, authority, and approval on every
+typed operation. Counting those wrappers as unresolved delegation made the
+ceilings blind to the migration the protocol asks for — a fully migrated command
+still scored in five of eight categories, so operation-level progress could never
+move a number.
+
+The report also carries a `coverage` block (`operation_migrated_commands`,
+`typed_operations`). Those are progress signals, not gates: `compareRatchet`
+only inspects keys present in the baselines.
+
+## Generated architecture view
+
+Regenerate the compact ownership, dependency, risk, migration, test-command,
+deprecation, and receipt-coverage view with:
+
+```bash
+node scripts/command-architecture.mjs
+```
+
+CI runs `node scripts/command-architecture.mjs --check` and rejects drift in
+[`COMMAND_ARCHITECTURE.generated.md`](./COMMAND_ARCHITECTURE.generated.md).
+The checked-in report excludes mutable local receipts so it is deterministic.
+For a live receipt-backed compatibility usage view without changing the
+generated file, run:
+
+```bash
+node scripts/command-architecture.mjs --live-usage
+```
+
+## Dependency direction
+
+New durable behavior follows this direction:
+
+```text
+scripts/ compatibility command
+  -> typed command/application service
+    -> domain and policy rules + ports
+      <- database/provider/filesystem/process adapters
+```
+
+Business logic, provider routing, retry decisions, ledger mutations, and policy decisions must not be newly added to compatibility wrappers. Side-effect adapters implement typed ports; domain code does not import adapters or shell implementations.
+
+## Incremental migration protocol
+
+For one command at a time:
+
+1. Freeze the public script path and record its current contract in the registry.
+2. Add a typed implementation in the owning capability package or service.
+3. Keep the script as a thin argument/environment/exit-code adapter.
+4. Add parity or replay coverage comparing the compatibility path with the typed path.
+5. Set `migration.status` to `typed-implementation` and record `typed_target` and `parity_test`.
+6. Gather usage evidence before deprecating or deleting the old implementation.
+7. Record the replacement and usage evidence in the registry; remove the old implementation only after callers no longer depend on it.
+
+The first checked-in proof is `scripts/company-os-pack`: it calls the shared
+runner, which resolves six typed operations and delegates to
+`crates/company-os-pack-cli`. `scripts/company-os-pack.test.sh` checks exact
+output parity between the compatibility route and the typed CLI for the three
+read-only operations, and verifies that receipts are recorded for a succeeded
+command, a command that failed inside the typed CLI (`failed`), and an
+approval-gated command refused by policy (`refused`).

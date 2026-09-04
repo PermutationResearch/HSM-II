@@ -88,6 +88,7 @@ reconciliation; it does not retry an unknown external outcome.
 Mutating or approval-sensitive MCP tools require `confirm=true` by default:
 
 - `company_os_record_task_decision`
+- `company_os_dispatch_command`
 - `company_os_set_task_requires_human`
 - `company_os_append_memory`
 - `company_os_call_tool` when `dry_run=false`

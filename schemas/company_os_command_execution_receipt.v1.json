@@ -1,0 +1,206 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://company-os.local/schemas/company_os_command_execution_receipt.v1.json",
+  "title": "Company OS command execution receipt v1",
+  "description": "The transport-neutral, redacted evidence for one typed operational command execution.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "execution_id",
+    "command_id",
+    "command_version",
+    "legacy_path",
+    "task_id",
+    "run_id",
+    "surface",
+    "authority",
+    "input_digest",
+    "idempotency_key_digest",
+    "approval_id",
+    "started_at",
+    "duration_ms",
+    "attempts",
+    "status",
+    "exit_status",
+    "declared_side_effects",
+    "observed_side_effects",
+    "cost",
+    "result_digest",
+    "error"
+  ],
+  "properties": {
+    "schema": {
+      "const": "hsm.company_os.command_execution_receipt.v1"
+    },
+    "execution_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "command_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "command_version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+    },
+    "legacy_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "task_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "run_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "surface": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96
+    },
+    "authority": {
+      "enum": [
+        "read-only",
+        "local-workspace-write",
+        "ledger-mutation",
+        "external-side-effect",
+        "privileged-runtime",
+        "delegated",
+        "not-applicable"
+      ]
+    },
+    "input_digest": {
+      "$ref": "#/$defs/digest"
+    },
+    "idempotency_key_digest": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "approval_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid",
+      "description": "The consumed company_approval_requests.id when the operation required approval; populated only from the ledger."
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "attempts": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "status": {
+      "enum": [
+        "succeeded",
+        "failed",
+        "timed_out",
+        "cancelled",
+        "reconciliation_required",
+        "refused",
+        "replayed"
+      ]
+    },
+    "exit_status": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "declared_side_effects": {
+      "$ref": "#/$defs/sideEffects"
+    },
+    "observed_side_effects": {
+      "$ref": "#/$defs/sideEffects"
+    },
+    "cost": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "amount_microunits",
+            "unit"
+          ],
+          "properties": {
+            "amount_microunits": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unit": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        }
+      ]
+    },
+    "result_digest": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 512
+    }
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "sideEffects": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "none",
+          "delegated",
+          "filesystem",
+          "process",
+          "network",
+          "database",
+          "git",
+          "external-system"
+        ]
+      }
+    }
+  }
+}

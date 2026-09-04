@@ -641,6 +641,22 @@ tool(
 );
 
 tool(
+  "company_os_dispatch_command",
+  "Dispatch one governed Company OS registry operation (for example company_os.pack.validate) through the host command plane. Company OS admits the principal, resolves the operation from the command registry, enforces its timeout, retry, idempotency, and approval policy, runs the typed implementation, and returns the immutable command receipt. Keyed operations require idempotency_key; approval-gated operations require approval_id referencing an approved request bound to this exact command input. Requires confirm=true in strict approval mode.",
+  {
+    company_id: companyId,
+    operation: z.string().min(1).max(160),
+    args: z.array(z.string().max(4096)).max(64).optional(),
+    idempotency_key: z.string().min(1).max(256).optional(),
+    approval_id: z.string().uuid().optional(),
+    task_id: z.string().uuid().optional(),
+    run_id: z.string().uuid().optional(),
+    confirm,
+  },
+  (input) => tools.company_os_dispatch_command(input),
+);
+
+tool(
   "company_os_delegate_subagent",
   "Ask Company OS to create and optionally dispatch one governed child run. Company OS owns the child task, lineage, policy checks, separate signed child grant, and settlement evidence; the parent never receives delegable authority. When RuntimePolicy requires approval, confirm=true is necessary but not sufficient: approval_event_id must identify an immutable confirmed agent_spawn HITL event whose context exactly binds the parent run, role, directive digest, and spawn key.",
   {

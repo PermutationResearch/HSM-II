@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://company-os.local/schemas/company_os_command_ratchets.v1.json",
+  "title": "Company OS command migration ratchets v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "registry", "baselines", "policy"],
+  "properties": {
+    "schema": { "const": "hsm.company_os.command_ratchets.v1" },
+    "registry": { "type": "string", "minLength": 1 },
+    "baselines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "script_owned",
+        "delegated_authority",
+        "implementation_managed_retry",
+        "delegated_timeout",
+        "delegated_approval",
+        "delegated_idempotency",
+        "commands_without_receipts",
+        "compatibility_wrappers_without_parity"
+      ],
+      "properties": {
+        "script_owned": { "type": "integer", "minimum": 0 },
+        "delegated_authority": { "type": "integer", "minimum": 0 },
+        "implementation_managed_retry": { "type": "integer", "minimum": 0 },
+        "delegated_timeout": { "type": "integer", "minimum": 0 },
+        "delegated_approval": { "type": "integer", "minimum": 0 },
+        "delegated_idempotency": { "type": "integer", "minimum": 0 },
+        "commands_without_receipts": { "type": "integer", "minimum": 0 },
+        "compatibility_wrappers_without_parity": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "policy": { "type": "string", "minLength": 1 }
+  }
+}

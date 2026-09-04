@@ -8,6 +8,8 @@
 
 pub mod ack;
 pub mod acp_session;
+pub mod command_ledger;
+pub mod command_registry;
 pub mod database;
 pub mod deployment_profile;
 pub mod escalation;

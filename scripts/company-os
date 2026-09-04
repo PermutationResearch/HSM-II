@@ -12,4 +12,11 @@ if [[ "${1:-}" == "pack" ]]; then
   exec bash "$ROOT/scripts/company-os-pack" "$@"
 fi
 
+# Registry policy and validation live in the typed Company OS core. This
+# branch is intentionally only a stable compatibility/launcher seam.
+if [[ "${1:-}" == "registry" ]]; then
+  shift
+  exec cargo run --quiet -p company-os-core --bin company-os-command-registry -- "$@"
+fi
+
 exec bash "$ROOT/scripts/company-os-agentchat.sh" "$@"

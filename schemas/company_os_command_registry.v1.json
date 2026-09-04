@@ -1,0 +1,343 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/company_os_command_registry.v1.json",
+  "title": "Company OS command registry v1",
+  "description": "Governed inventory for the stable scripts compatibility layer and its typed implementation migration state.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "schema_document", "inventory", "verification_profiles", "commands"],
+  "properties": {
+    "schema": { "const": "hsm.company_os.command_registry.v1" },
+    "schema_document": { "$ref": "#/$defs/relativePath" },
+    "inventory": { "$ref": "#/$defs/inventory" },
+    "verification_profiles": {
+      "type": "array",
+      "minItems": 6,
+      "maxItems": 6,
+      "items": { "$ref": "#/$defs/verificationProfile" }
+    },
+    "commands": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/command" }
+    }
+  },
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+    },
+    "nullableText": {
+      "oneOf": [{ "$ref": "#/$defs/text" }, { "type": "null" }]
+    },
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$",
+      "not": { "pattern": "(^|/)\\.\\.?(/|$)" }
+    },
+    "textList": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/text" }
+    },
+    "inventory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["root", "filename_prefixes", "expected_count"],
+      "properties": {
+        "root": { "const": "scripts" },
+        "filename_prefixes": { "const": ["company-os", "company_os", "companyos"] },
+        "expected_count": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "verificationProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capability", "owner", "commands"],
+      "properties": {
+        "capability": { "$ref": "#/$defs/capability" },
+        "owner": { "$ref": "#/$defs/text" },
+        "commands": {
+          "type": "array",
+          "minItems": 6,
+          "maxItems": 6,
+          "items": { "$ref": "#/$defs/verificationCommand" }
+        }
+      }
+    },
+    "verificationCommand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "argv", "evidence"],
+      "properties": {
+        "kind": {
+          "enum": ["unit", "contract", "integration", "e2e", "replay", "parity"]
+        },
+        "argv": { "$ref": "#/$defs/textList" },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/relativePath" }
+        }
+      }
+    },
+    "capability": {
+      "enum": [
+        "runtime-lifecycle",
+        "governance-admission",
+        "ledger-evidence-receipts",
+        "evaluation-meta-harness",
+        "integrations-adapters",
+        "distribution-operations"
+      ]
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version",
+        "path",
+        "capability",
+        "classification",
+        "owner",
+        "inputs",
+        "outputs",
+        "side_effects",
+        "authority",
+        "approval_class",
+        "timeout",
+        "retry_policy",
+        "idempotency",
+        "receipt_schema",
+        "test_tier",
+        "deprecation",
+        "migration"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/text" },
+        "version": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+        },
+        "path": { "$ref": "#/$defs/relativePath" },
+        "capability": { "$ref": "#/$defs/capability" },
+        "classification": {
+          "enum": [
+            "public-command",
+            "compatibility-wrapper",
+            "reusable-library",
+            "side-effect-adapter",
+            "contract-verifier-test",
+            "integration-e2e-test",
+            "one-off-migration-tool"
+          ]
+        },
+        "owner": { "$ref": "#/$defs/text" },
+        "inputs": { "$ref": "#/$defs/textList" },
+        "outputs": { "$ref": "#/$defs/textList" },
+        "side_effects": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "none",
+              "delegated",
+              "filesystem",
+              "process",
+              "network",
+              "database",
+              "git",
+              "external-system"
+            ]
+          }
+        },
+        "authority": {
+          "enum": [
+            "read-only",
+            "local-workspace-write",
+            "ledger-mutation",
+            "external-side-effect",
+            "privileged-runtime",
+            "delegated",
+            "not-applicable"
+          ]
+        },
+        "approval_class": {
+          "enum": [
+            "none",
+            "on-mutation",
+            "on-external-side-effect",
+            "required",
+            "delegated",
+            "not-applicable"
+          ]
+        },
+        "timeout": { "$ref": "#/$defs/timeout" },
+        "retry_policy": { "$ref": "#/$defs/retry" },
+        "idempotency": { "$ref": "#/$defs/idempotency" },
+        "receipt_schema": { "$ref": "#/$defs/text" },
+        "test_tier": {
+          "enum": ["unit", "contract", "integration", "e2e", "not-applicable"]
+        },
+        "deprecation": { "$ref": "#/$defs/deprecation" },
+        "migration": { "$ref": "#/$defs/migration" },
+        "execution": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/executionOperation" }
+        }
+      }
+    },
+    "timeout": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "seconds"],
+          "properties": {
+            "mode": { "const": "fixed" },
+            "seconds": { "type": "integer", "minimum": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": { "mode": { "enum": ["delegated", "not-applicable"] } }
+        }
+      ]
+    },
+    "retry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["strategy", "max_attempts"],
+      "properties": {
+        "strategy": {
+          "enum": [
+            "none",
+            "bounded-fixed",
+            "bounded-exponential",
+            "implementation-managed",
+            "not-applicable"
+          ]
+        },
+        "max_attempts": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "idempotency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "key_source"],
+      "properties": {
+        "mode": {
+          "enum": ["inherent", "keyed", "non-idempotent", "delegated", "not-applicable"]
+        },
+        "key_source": { "$ref": "#/$defs/nullableText" }
+      }
+    },
+    "deprecation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "replacement"],
+      "properties": {
+        "status": { "enum": ["active", "frozen-compatibility", "deprecated"] },
+        "replacement": { "$ref": "#/$defs/nullableText" }
+      }
+    },
+    "migration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "typed_target", "parity_test", "usage_evidence"],
+      "properties": {
+        "status": {
+          "enum": ["script-owned", "typed-implementation", "library", "test-only", "migration-only"]
+        },
+        "typed_target": {
+          "oneOf": [{ "$ref": "#/$defs/relativePath" }, { "type": "null" }]
+        },
+        "parity_test": {
+          "oneOf": [{ "$ref": "#/$defs/relativePath" }, { "type": "null" }]
+        },
+        "usage_evidence": { "$ref": "#/$defs/nullableText" }
+      }
+    },
+    "executionOperation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version",
+        "argv",
+        "inputs",
+        "outputs",
+        "side_effects",
+        "authority",
+        "approval_class",
+        "timeout",
+        "retry_policy",
+        "idempotency",
+        "receipt_schema"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/text" },
+        "version": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+        },
+        "argv": { "$ref": "#/$defs/textList" },
+        "inputs": { "$ref": "#/$defs/textList" },
+        "outputs": { "$ref": "#/$defs/textList" },
+        "side_effects": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "none",
+              "delegated",
+              "filesystem",
+              "process",
+              "network",
+              "database",
+              "git",
+              "external-system"
+            ]
+          }
+        },
+        "authority": {
+          "enum": [
+            "read-only",
+            "local-workspace-write",
+            "ledger-mutation",
+            "external-side-effect",
+            "privileged-runtime",
+            "delegated",
+            "not-applicable"
+          ]
+        },
+        "approval_class": {
+          "enum": [
+            "none",
+            "on-mutation",
+            "on-external-side-effect",
+            "required",
+            "delegated",
+            "not-applicable"
+          ]
+        },
+        "timeout": { "$ref": "#/$defs/timeout" },
+        "retry_policy": { "$ref": "#/$defs/retry" },
+        "idempotency": { "$ref": "#/$defs/idempotency" },
+        "receipt_schema": { "$ref": "#/$defs/text" }
+      }
+    }
+  }
+}

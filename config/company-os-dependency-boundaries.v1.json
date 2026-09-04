@@ -1,0 +1,92 @@
+{
+  "schema": "hsm.company_os.dependency_boundaries.v1",
+  "domain_import_rules": [
+    {
+      "name": "agent-core-is-adapter-free",
+      "root": "crates/hsm-agent-core/src",
+      "forbidden_imports": [
+        "company_os",
+        "company_os_core",
+        "company_os_api",
+        "hsm_agent_adapters",
+        "hsm_agent_transport",
+        "reqwest",
+        "sqlx",
+        "axum",
+        "std::process"
+      ]
+    },
+    {
+      "name": "company-core-does-not-import-runtime-adapters",
+      "root": "crates/company-os-core/src",
+      "forbidden_imports": [
+        "company_os_command_runner",
+        "company_os_pack_cli",
+        "hsm_agent_adapters",
+        "hsm_agent_runtime",
+        "hyper_stigmergy"
+      ]
+    }
+  ],
+  "public_import_rules": [
+    {
+      "name": "command-runner-uses-core-command-seams",
+      "root": "crates/company-os-command-runner/src",
+      "import_prefix": "company_os_core::",
+      "allowed_prefixes": [
+        "company_os_core::command_registry",
+        "company_os_core::command_ledger",
+        "company_os_core::database"
+      ]
+    },
+    {
+      "name": "pack-cli-uses-pack-seam",
+      "root": "crates/company-os-pack-cli/src",
+      "import_prefix": "company_os_core::",
+      "allowed_prefixes": [
+        "company_os_core::pack"
+      ]
+    }
+  ],
+  "production_roots": [
+    "crates/company-os-core/src",
+    "crates/company-os-command-runner/src",
+    "crates/company-os-pack-cli/src",
+    "services/executor/src",
+    "services/company-os-mcp-server/src"
+  ],
+  "capability_roots": [
+    "crates",
+    "services"
+  ],
+  "typed_wrapper_markers": {
+    "scripts/company-os-pack": [
+      "company-os-command-runner"
+    ]
+  },
+  "typed_wrapper_line_budgets": {
+    "scripts/company-os-pack": 20
+  },
+  "frozen_legacy_wrappers": [
+    {
+      "path": "scripts/company-os",
+      "sha256": "8065f7de0dac22de3399b64b511d90fc11c021af9ae90279b1b89ad8554fad28",
+      "reason": "launcher compatibility branches await operation-level migration"
+    },
+    {
+      "path": "scripts/company-os-meta-harness-ax.sh",
+      "sha256": "3f1a1cc62cd2bd969420845f859ecc2c0616713c4b4199cf31e407c74b85d343",
+      "reason": "legacy evaluation adapter remains isolated from Company execution"
+    },
+    {
+      "path": "scripts/company-os-meta-harness-ideal.sh",
+      "sha256": "0675abb0d19cc280488e523dce7e04239d4ed9c585ff1078c9281eda7a5266e8",
+      "reason": "deprecated alias remains frozen until its callers disappear"
+    },
+    {
+      "path": "scripts/company_os_postgres_local.sh",
+      "sha256": "162b59c27f318eeb01d413275e64b4ad9bfd6db2d6c793d4fddfb391f614c28d",
+      "reason": "local database bootstrap is a separately governed operational adapter"
+    }
+  ]
+}

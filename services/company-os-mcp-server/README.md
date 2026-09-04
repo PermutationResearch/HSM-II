@@ -361,6 +361,7 @@ read-only, governed, preview-only, or currently unsupported. MCP does not reinte
 dispositions or turn an unsupported verb into a provider-specific command.
 
 - `company_os_record_task_decision`
+- `company_os_dispatch_command` (typed registry operations through the host command plane; keyed operations need `idempotency_key`, approval-gated ones need `approval_id`)
 - `company_os_set_task_requires_human`
 - `company_os_resume_tool_execution`
 - `company_os_hitl_should_pause`

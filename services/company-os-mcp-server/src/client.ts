@@ -1020,6 +1020,40 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       );
     },
 
+    company_os_dispatch_command: (
+      params: WithConfirm &
+        WithCompany & {
+          operation: string;
+          args?: string[];
+          idempotency_key?: string;
+          approval_id?: string;
+          task_id?: string;
+          run_id?: string;
+        },
+    ) => {
+      requireConfirmation(client, "dispatching a governed Company OS command", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      const operation = params.operation.trim();
+      if (!operation) throw new Error("operation is required for command dispatch");
+      const idempotencyKey = params.idempotency_key?.trim();
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/commands/dispatch`,
+        {
+          operation,
+          args: params.args ?? [],
+          surface: "mcp",
+          ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+          ...(params.approval_id ? { approval_id: params.approval_id } : {}),
+          ...(params.task_id ? { task_id: params.task_id } : {}),
+          ...(params.run_id ? { run_id: params.run_id } : {}),
+        },
+        {
+          principalCompanyId: companyId,
+          ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
+        },
+      );
+    },
+
     company_os_set_task_state: (
       params: WithConfirm &
         WithCompany & {

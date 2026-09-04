@@ -667,6 +667,10 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // company-root SCOPE_ANY fallback.
     MutationScopeRule::contains("/company-skills", SCOPE_TOOLS),
     MutationScopeRule::contains("/shared-packages", SCOPE_POLICY),
+    // Governed typed command dispatch is tooling: the same coarse grant that
+    // admits catalog calls and batch dispatch admits registry operations. The
+    // command ledger, not the scope, decides approval-gated operations.
+    MutationScopeRule::contains("/commands/dispatch", SCOPE_TOOLS),
     MutationScopeRule::contains("/packs", SCOPE_POLICY),
     MutationScopeRule::contains("/skills/", SCOPE_TOOLS),
     MutationScopeRule::contains("/migrations/legacy-agent-data", SCOPE_TOOLS),
@@ -1455,6 +1459,10 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/agents"),
     MutationRoutePattern::template("/api/company/companies/*/agents/*"),
     MutationRoutePattern::template("/api/company/companies/*/packs"),
+    // Typed command dispatch admits in its own transaction, releases the lock,
+    // runs the command through the command ledger, then records the governed
+    // receipt in a second transaction so the pool is never held across execution.
+    MutationRoutePattern::template("/api/company/companies/*/commands/dispatch"),
     MutationRoutePattern::template("/api/company/companies/*/flywheel/choice-class-controls"),
     MutationRoutePattern::template("/api/company/companies/*/flywheel/choice-class-policies"),
     MutationRoutePattern::template("/api/company/companies/*/flywheel/exploration-kill"),

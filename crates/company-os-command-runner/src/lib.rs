@@ -1,0 +1,1648 @@
+//! Canonical command admission, execution, and receipt generation.
+//!
+//! This crate is the operational command plane. It deliberately does not own
+//! agent-turn lifecycle or terminal success; [`hsm_agent_runtime::RuntimeSession`]
+//! remains the authority for those concerns. A command is one governed
+//! operation inside (or alongside) a runtime turn.
+//!
+//! The runner also does not own receipts or approvals. Those contracts live in
+//! [`company_os_core::command_ledger`]; the runner composes a [`CommandLedger`]
+//! implementation (in-memory for tests, files for an unconfigured local
+//! checkout, the Company OS Postgres ledger when the host is configured).
+
+use anyhow::{anyhow, bail, Context, Result};
+use chrono::Utc;
+pub use company_os_core::command_ledger::{
+    Admission, AdmissionRequest, ApprovalEvidence, CommandCost, CommandReceipt, CommandStatus,
+};
+use company_os_core::command_ledger::settle_held_claim;
+pub use company_os_core::command_registry::COMMAND_EXECUTION_RECEIPT_SCHEMA as COMMAND_RECEIPT_SCHEMA;
+use company_os_core::command_registry::{
+    ApprovalClass, Authority, CommandRegistry, ExecutionOperation, IdempotencyMode,
+    MigrationStatus, RetryStrategy, SideEffect, TimeoutPolicy,
+};
+#[cfg(test)]
+use company_os_core::command_registry::{IdempotencyPolicy, RetryPolicy};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+#[cfg(test)]
+use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+pub const TRANSIENT_EXIT_STATUS: i32 = 75;
+
+#[derive(Clone, Debug)]
+pub struct CommandContext {
+    pub surface: String,
+    pub task_id: Option<Uuid>,
+    pub run_id: Option<Uuid>,
+    pub company_id: Option<Uuid>,
+    /// Acting principal as reported by the surface. It can only make refusal
+    /// stricter (self-approval), never mint authority.
+    pub actor: Option<String>,
+    /// A reference to an approvals-ledger row. The ledger decides whether it is
+    /// live authority for this exact command input.
+    pub approval_reference: Option<Uuid>,
+    pub idempotency_key: Option<String>,
+}
+
+impl CommandContext {
+    /// The safe context for a local compatibility wrapper.
+    pub fn for_cli() -> Self {
+        Self {
+            surface: "cli".into(),
+            task_id: None,
+            run_id: None,
+            company_id: None,
+            actor: None,
+            approval_reference: None,
+            idempotency_key: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn test_default() -> Self {
+        Self::for_cli()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ResolvedCommand {
+    pub legacy_path: String,
+    pub typed_target: String,
+    pub operation: ExecutionOperation,
+}
+
+#[derive(Clone, Debug)]
+pub struct CommandTarget {
+    pub typed_target: PathBuf,
+    pub argv: Vec<String>,
+}
+
+/// A target whose executable has been resolved. Building happens in
+/// [`CommandExecutor::prepare`], outside the receipted timeout.
+#[derive(Clone, Debug)]
+pub struct PreparedCommand {
+    pub program: PathBuf,
+    pub argv: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommandOutput {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub exit_status: Option<i32>,
+    pub timed_out: bool,
+}
+
+impl CommandOutput {
+    #[cfg(test)]
+    fn exit(status: i32, stdout: &[u8], stderr: &[u8]) -> Self {
+        Self {
+            stdout: stdout.to_vec(),
+            stderr: stderr.to_vec(),
+            exit_status: Some(status),
+            timed_out: false,
+        }
+    }
+}
+
+pub trait CommandExecutor {
+    /// Resolve (and if necessary build) the executable. Failures here are
+    /// unambiguous: nothing has run yet.
+    fn prepare(&self, target: &CommandTarget) -> Result<PreparedCommand>;
+    /// Run the prepared executable under the registry timeout.
+    fn execute(&self, prepared: &PreparedCommand, timeout: Duration) -> Result<CommandOutput>;
+}
+
+/// The durable authority the runner composes. Mirrors the shape of
+/// `ToolExecutionJournal`: settle admission before executing, then record the
+/// exact result.
+pub trait CommandLedger {
+    fn admit(&self, request: &AdmissionRequest) -> Result<Admission>;
+    fn record(&self, receipt: &CommandReceipt, company_id: Option<Uuid>) -> Result<()>;
+}
+
+pub struct CommandResult {
+    pub output: CommandOutput,
+    pub receipt: CommandReceipt,
+}
+
+pub struct CommandRunner<E, L> {
+    executor: E,
+    ledger: L,
+}
+
+impl<E, L> CommandRunner<E, L>
+where
+    E: CommandExecutor,
+    L: CommandLedger,
+{
+    pub fn new(executor: E, ledger: L) -> Self {
+        Self { executor, ledger }
+    }
+
+    /// Execute one already-resolved typed operation.
+    ///
+    /// Policy refusal is returned as a normal `CommandResult` so the refusal
+    /// itself is receipted. Infrastructure failures (for example, inability
+    /// to record that receipt) remain `Err` and must not be presented as a
+    /// successful command.
+    pub fn run_resolved(
+        &self,
+        resolved: ResolvedCommand,
+        args: Vec<String>,
+        context: CommandContext,
+    ) -> Result<CommandResult> {
+        let started_at = Utc::now();
+        let stopwatch = Instant::now();
+        let execution_id = Uuid::new_v4();
+        let operation = &resolved.operation;
+        let input_digest = digest_json(&json!({
+            "operation": operation.id,
+            "version": operation.version,
+            "argv": args,
+        }))?;
+        let idempotency_key_digest = match operation.idempotency.mode {
+            IdempotencyMode::Inherent => Some(input_digest.clone()),
+            IdempotencyMode::Keyed => context.idempotency_key.as_deref().map(digest_text),
+            IdempotencyMode::NonIdempotent
+            | IdempotencyMode::Delegated
+            | IdempotencyMode::NotApplicable => None,
+        };
+        let mut receipt = CommandReceipt {
+            schema: operation.receipt_schema.clone(),
+            execution_id,
+            command_id: operation.id.clone(),
+            command_version: operation.version.clone(),
+            legacy_path: resolved.legacy_path.clone(),
+            task_id: context.task_id,
+            run_id: context.run_id,
+            surface: context.surface.clone(),
+            authority: operation.authority,
+            input_digest: input_digest.clone(),
+            idempotency_key_digest: idempotency_key_digest.clone(),
+            approval_id: None,
+            started_at,
+            duration_ms: 0,
+            attempts: 0,
+            status: CommandStatus::Refused,
+            exit_status: None,
+            declared_side_effects: operation.side_effects.clone(),
+            observed_side_effects: Vec::new(),
+            cost: None,
+            result_digest: None,
+            error: None,
+        };
+
+        if let Some(reason) = policy_refusal(operation, &context) {
+            receipt.error = Some(reason);
+            return self.finish(receipt, empty_output(), stopwatch, context.company_id);
+        }
+
+        let requires_approval = !matches!(
+            operation.approval_class,
+            ApprovalClass::None | ApprovalClass::NotApplicable
+        );
+        let admission = self.ledger.admit(&AdmissionRequest {
+            execution_id,
+            command_id: operation.id.clone(),
+            command_version: operation.version.clone(),
+            input_digest: input_digest.clone(),
+            company_id: context.company_id,
+            actor: context.actor.clone(),
+            idempotency_key_digest: (operation.idempotency.mode == IdempotencyMode::Keyed)
+                .then(|| idempotency_key_digest.clone())
+                .flatten(),
+            approval_reference: requires_approval
+                .then_some(context.approval_reference)
+                .flatten(),
+        })?;
+        match admission {
+            Admission::Execute { approval } => {
+                receipt.approval_id = approval.map(|evidence| evidence.approval_id);
+            }
+            Admission::Replay(previous) => {
+                receipt.status = CommandStatus::Replayed;
+                receipt.result_digest = previous.result_digest;
+                receipt.error = Some(format!(
+                    "completed receipt {} already exists for this idempotency key",
+                    previous.execution_id
+                ));
+                return self.finish(receipt, empty_output(), stopwatch, context.company_id);
+            }
+            Admission::Reconcile {
+                execution_id: holder,
+                reason,
+            } => {
+                receipt.status = CommandStatus::ReconciliationRequired;
+                receipt.error = Some(format!("{reason} (holder {holder})"));
+                return self.finish(receipt, empty_output(), stopwatch, context.company_id);
+            }
+            Admission::Refuse(reason) => {
+                receipt.error = Some(reason);
+                return self.finish(receipt, empty_output(), stopwatch, context.company_id);
+            }
+        }
+
+        let timeout = match operation.timeout {
+            TimeoutPolicy::Fixed { seconds } => Duration::from_secs(seconds),
+            TimeoutPolicy::Delegated | TimeoutPolicy::NotApplicable => {
+                unreachable!("delegated timeout is rejected before execution")
+            }
+        };
+        let target = CommandTarget {
+            typed_target: PathBuf::from(&resolved.typed_target),
+            argv: operation.argv.iter().cloned().chain(args).collect(),
+        };
+        let prepared = match self.executor.prepare(&target) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                receipt.status = CommandStatus::Failed;
+                receipt.error = Some(format!("typed command target could not be prepared: {error}"));
+                return self.finish(receipt, empty_output(), stopwatch, context.company_id);
+            }
+        };
+
+        // The receipted clock starts once the executable exists: build time is
+        // not command time and must never produce a policy timeout.
+        receipt.started_at = Utc::now();
+        let stopwatch = Instant::now();
+        let max_attempts = operation.retry_policy.max_attempts.max(1);
+        let mut attempts = 0;
+        let mut final_output = empty_output();
+        let mut status = CommandStatus::Failed;
+        let mut error = None;
+
+        while attempts < max_attempts {
+            attempts += 1;
+            match self.executor.execute(&prepared, timeout) {
+                Ok(output) => {
+                    let retryable =
+                        output.exit_status == Some(TRANSIENT_EXIT_STATUS) && !output.timed_out;
+                    if output.timed_out {
+                        status = CommandStatus::TimedOut;
+                        error = Some("command exceeded its registry timeout".into());
+                        final_output = output;
+                        break;
+                    }
+                    if output.exit_status == Some(0) {
+                        status = CommandStatus::Succeeded;
+                        final_output = output;
+                        break;
+                    }
+                    final_output = output;
+                    status = CommandStatus::Failed;
+                    error = Some(match final_output.exit_status {
+                        Some(code) => format!("typed command exited with status {code}"),
+                        None => "typed command did not report an exit status".into(),
+                    });
+                    if !(retryable && attempts < max_attempts) {
+                        break;
+                    }
+                    thread::sleep(retry_delay(operation.retry_policy.strategy, attempts));
+                }
+                Err(invocation_error) => {
+                    status = if operation
+                        .side_effects
+                        .iter()
+                        .any(|effect| *effect != SideEffect::None)
+                    {
+                        CommandStatus::ReconciliationRequired
+                    } else {
+                        CommandStatus::Failed
+                    };
+                    error = Some(if status == CommandStatus::ReconciliationRequired {
+                        format!(
+                            "typed command outcome is ambiguous after executor failure: {invocation_error}"
+                        )
+                    } else {
+                        invocation_error.to_string()
+                    });
+                    break;
+                }
+            }
+        }
+
+        receipt.attempts = attempts;
+        receipt.status = status;
+        receipt.exit_status = final_output.exit_status;
+        receipt.result_digest = Some(digest_bytes(&final_output.stdout));
+        receipt.error = error;
+        self.finish(receipt, final_output, stopwatch, context.company_id)
+    }
+
+    fn finish(
+        &self,
+        mut receipt: CommandReceipt,
+        output: CommandOutput,
+        stopwatch: Instant,
+        company_id: Option<Uuid>,
+    ) -> Result<CommandResult> {
+        receipt.duration_ms = stopwatch.elapsed().as_millis() as u64;
+        self.ledger.record(&receipt, company_id).with_context(|| {
+            format!(
+                "command {} reached {} but its receipt could not be recorded; reconciliation is required for execution {}",
+                receipt.command_id,
+                receipt.status.as_str(),
+                receipt.execution_id
+            )
+        })?;
+        Ok(CommandResult { output, receipt })
+    }
+}
+
+pub fn resolve_operation(
+    registry: &CommandRegistry,
+    operation_id: &str,
+) -> Result<ResolvedCommand> {
+    let (command, operation) = registry
+        .resolve_execution(operation_id)
+        .ok_or_else(|| anyhow!("unknown typed command operation: {operation_id}"))?;
+    if command.migration.status != MigrationStatus::TypedImplementation {
+        bail!(
+            "typed command operation {operation_id} is not migrated: {:?}",
+            command.migration.status
+        );
+    }
+    let typed_target = command
+        .migration
+        .typed_target
+        .clone()
+        .ok_or_else(|| anyhow!("typed command operation {operation_id} has no typed target"))?;
+    Ok(ResolvedCommand {
+        legacy_path: command.path.clone(),
+        typed_target,
+        operation: operation.clone(),
+    })
+}
+
+pub fn resolve_legacy_invocation(
+    registry: &CommandRegistry,
+    legacy_path: &str,
+    args: &[String],
+) -> Result<(ResolvedCommand, Vec<String>)> {
+    let operation_name = args
+        .first()
+        .ok_or_else(|| anyhow!("a compatibility command requires an operation argument"))?;
+    let command = registry
+        .commands
+        .iter()
+        .find(|command| command.path == legacy_path)
+        .ok_or_else(|| anyhow!("unknown compatibility command path: {legacy_path}"))?;
+    let operation = command
+        .execution
+        .iter()
+        .find(|operation| operation.argv.last() == Some(operation_name))
+        .ok_or_else(|| {
+            anyhow!("compatibility path {legacy_path} has no typed operation for {operation_name}")
+        })?;
+    let resolved = resolve_operation(registry, &operation.id)?;
+    // `run_resolved` owns the registry-declared argv prefix. Returning only
+    // the compatibility arguments here prevents a legacy path from being
+    // prefixed twice.
+    Ok((resolved, args.iter().skip(1).cloned().collect()))
+}
+
+fn policy_refusal(operation: &ExecutionOperation, context: &CommandContext) -> Option<String> {
+    if operation.receipt_schema.trim().is_empty()
+        || operation.receipt_schema == "none"
+        || operation.receipt_schema != COMMAND_RECEIPT_SCHEMA
+    {
+        return Some("executable command requires a receipt schema".into());
+    }
+    if matches!(
+        operation.timeout,
+        TimeoutPolicy::Delegated | TimeoutPolicy::NotApplicable
+    ) {
+        return Some("executable command requires an explicit timeout".into());
+    }
+    if operation.retry_policy.max_attempts == 0
+        || !matches!(
+            operation.retry_policy.strategy,
+            RetryStrategy::None | RetryStrategy::BoundedFixed | RetryStrategy::BoundedExponential
+        )
+    {
+        return Some("executable command requires a bounded retry policy".into());
+    }
+    if operation.retry_policy.strategy == RetryStrategy::None
+        && operation.retry_policy.max_attempts != 1
+    {
+        return Some("retry strategy `none` requires max_attempts=1".into());
+    }
+    if matches!(
+        operation.idempotency.mode,
+        IdempotencyMode::Delegated | IdempotencyMode::NotApplicable
+    ) {
+        return Some("executable command requires explicit idempotency".into());
+    }
+    if operation.idempotency.mode == IdempotencyMode::Keyed
+        && context.idempotency_key.as_deref().is_none_or(str::is_empty)
+    {
+        return Some("keyed command requires a caller-provided idempotency key".into());
+    }
+    if operation.idempotency.mode == IdempotencyMode::NonIdempotent
+        && operation.retry_policy.strategy != RetryStrategy::None
+    {
+        return Some("non-idempotent command cannot enable retries".into());
+    }
+    if operation.authority == Authority::Delegated {
+        return Some("executable command cannot delegate authority".into());
+    }
+    if !matches!(
+        operation.approval_class,
+        ApprovalClass::None | ApprovalClass::NotApplicable
+    ) && context.approval_reference.is_none()
+    {
+        return Some(
+            "command approval is required and no approval reference was supplied".into(),
+        );
+    }
+    None
+}
+
+fn retry_delay(strategy: RetryStrategy, attempt: u32) -> Duration {
+    match strategy {
+        RetryStrategy::BoundedFixed => Duration::from_millis(10),
+        RetryStrategy::BoundedExponential => Duration::from_millis(
+            10u64.saturating_mul(2u64.saturating_pow(attempt.saturating_sub(1))),
+        )
+        .min(Duration::from_secs(1)),
+        _ => Duration::ZERO,
+    }
+}
+
+fn empty_output() -> CommandOutput {
+    CommandOutput {
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        exit_status: None,
+        timed_out: false,
+    }
+}
+
+fn digest_json(value: &Value) -> Result<String> {
+    Ok(digest_bytes(&serde_json::to_vec(value)?))
+}
+
+fn digest_text(value: &str) -> String {
+    digest_bytes(value.as_bytes())
+}
+
+fn digest_bytes(value: &[u8]) -> String {
+    format!("sha256:{:x}", Sha256::digest(value))
+}
+
+/// Shared claim/replay logic for ledgers that hold claims in process or on a
+/// filesystem. The decision itself is `company_os_core::command_ledger::settle_held_claim`,
+/// the same one the Postgres ledger applies inside its transaction.
+fn settle_local_claim(
+    request: &AdmissionRequest,
+    holder: Option<(Uuid, String)>,
+    receipt_for: impl Fn(Uuid) -> Option<CommandReceipt>,
+) -> Option<Admission> {
+    let (holder, held_input) = holder?;
+    let receipt = (held_input == request.input_digest).then(|| receipt_for(holder)).flatten();
+    Some(settle_held_claim(request, holder, &held_input, receipt))
+}
+
+fn claim_key(request: &AdmissionRequest, key_digest: &str) -> String {
+    format!(
+        "{}@{}:{}",
+        request.command_id, request.command_version, key_digest
+    )
+}
+
+/// In-process ledger. Approvals are refused unless a test registers them.
+#[derive(Clone, Default)]
+pub struct MemoryLedger {
+    inner: Arc<Mutex<MemoryLedgerState>>,
+}
+
+#[derive(Default)]
+struct MemoryLedgerState {
+    receipts: Vec<CommandReceipt>,
+    claims: BTreeMap<String, (Uuid, String)>,
+    approvals: HashMap<Uuid, (String, String)>,
+}
+
+impl MemoryLedger {
+    #[cfg(test)]
+    fn receipts(&self) -> Vec<CommandReceipt> {
+        self.inner
+            .lock()
+            .expect("ledger mutex is not poisoned")
+            .receipts
+            .clone()
+    }
+
+    /// Register an approved one-shot grant bound to an exact input digest.
+    pub fn approve(&self, approval_id: Uuid, input_digest: &str, decided_by: &str) {
+        self.inner
+            .lock()
+            .expect("ledger mutex is not poisoned")
+            .approvals
+            .insert(approval_id, (input_digest.to_owned(), decided_by.to_owned()));
+    }
+}
+
+impl CommandLedger for MemoryLedger {
+    fn admit(&self, request: &AdmissionRequest) -> Result<Admission> {
+        let mut state = self
+            .inner
+            .lock()
+            .map_err(|_| anyhow!("ledger mutex is poisoned"))?;
+        let approval = match request.approval_reference {
+            None => None,
+            Some(approval_id) => match state.approvals.get(&approval_id) {
+                Some((input, decided_by)) if *input == request.input_digest => {
+                    if request
+                        .actor
+                        .as_deref()
+                        .is_some_and(|actor| actor.trim().eq_ignore_ascii_case(decided_by.trim()))
+                    {
+                        return Ok(Admission::Refuse(format!(
+                            "approval {approval_id} was decided by the acting principal; a separate approver is required"
+                        )));
+                    }
+                    Some(ApprovalEvidence {
+                        approval_id,
+                        decided_by: decided_by.clone(),
+                    })
+                }
+                _ => {
+                    return Ok(Admission::Refuse(format!(
+                        "approval {approval_id} is not a live approved grant for this exact command input"
+                    )))
+                }
+            },
+        };
+        if let Some(key_digest) = request.idempotency_key_digest.as_deref() {
+            let key = claim_key(request, key_digest);
+            let holder = state.claims.get(&key).cloned();
+            if let Some(outcome) = settle_local_claim(request, holder, |holder| {
+                state
+                    .receipts
+                    .iter()
+                    .find(|receipt| receipt.execution_id == holder)
+                    .cloned()
+            }) {
+                return Ok(outcome);
+            }
+            state
+                .claims
+                .insert(key, (request.execution_id, request.input_digest.clone()));
+        }
+        if let Some(evidence) = &approval {
+            state.approvals.remove(&evidence.approval_id);
+        }
+        Ok(Admission::Execute { approval })
+    }
+
+    fn record(&self, receipt: &CommandReceipt, _company_id: Option<Uuid>) -> Result<()> {
+        self.inner
+            .lock()
+            .map_err(|_| anyhow!("ledger mutex is poisoned"))?
+            .receipts
+            .push(receipt.clone());
+        Ok(())
+    }
+}
+
+/// Filesystem ledger for an unconfigured local checkout. Claims are atomic
+/// through `O_EXCL` file creation. There is no local approvals ledger, so
+/// approval-gated operations are refused.
+pub struct FileLedger {
+    root: PathBuf,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct FileClaim {
+    execution_id: Uuid,
+    input_digest: String,
+}
+
+impl FileLedger {
+    pub fn new(root: impl Into<PathBuf>) -> Result<Self> {
+        let root = root.into();
+        fs::create_dir_all(root.join("claims"))
+            .with_context(|| format!("create command receipt directory {}", root.display()))?;
+        Ok(Self { root })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn claim_path(&self, request: &AdmissionRequest, key_digest: &str) -> PathBuf {
+        self.root
+            .join("claims")
+            .join(format!("{}.json", digest_text(&claim_key(request, key_digest))))
+    }
+
+    fn receipt_path(&self, execution_id: Uuid) -> PathBuf {
+        self.root.join(format!("{execution_id}.json"))
+    }
+
+    fn read_receipt(&self, execution_id: Uuid) -> Option<CommandReceipt> {
+        let bytes = fs::read(self.receipt_path(execution_id)).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+}
+
+impl CommandLedger for FileLedger {
+    fn admit(&self, request: &AdmissionRequest) -> Result<Admission> {
+        if let Some(approval_id) = request.approval_reference {
+            return Ok(Admission::Refuse(format!(
+                "approval {approval_id} cannot be verified: the local file ledger has no approvals authority; configure the Company OS database"
+            )));
+        }
+        let Some(key_digest) = request.idempotency_key_digest.as_deref() else {
+            return Ok(Admission::Execute { approval: None });
+        };
+        let path = self.claim_path(request, key_digest);
+        let claim = FileClaim {
+            execution_id: request.execution_id,
+            input_digest: request.input_digest.clone(),
+        };
+        match OpenOptions::new().create_new(true).write(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(&serde_json::to_vec_pretty(&claim)?)?;
+                file.sync_all()?;
+                Ok(Admission::Execute { approval: None })
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                let bytes = fs::read(&path)
+                    .with_context(|| format!("read command claim {}", path.display()))?;
+                let held: FileClaim = serde_json::from_slice(&bytes)
+                    .with_context(|| format!("parse command claim {}", path.display()))?;
+                Ok(settle_local_claim(
+                    request,
+                    Some((held.execution_id, held.input_digest)),
+                    |holder| self.read_receipt(holder),
+                )
+                .expect("a held claim always settles"))
+            }
+            Err(error) => {
+                Err(error).with_context(|| format!("create command claim {}", path.display()))
+            }
+        }
+    }
+
+    fn record(&self, receipt: &CommandReceipt, _company_id: Option<Uuid>) -> Result<()> {
+        let destination = self.receipt_path(receipt.execution_id);
+        let temporary = self.root.join(format!(".{}.tmp", receipt.execution_id));
+        let bytes = serde_json::to_vec_pretty(receipt)?;
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)
+            .with_context(|| format!("create temporary command receipt {}", temporary.display()))?;
+        file.write_all(&bytes)?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, &destination).with_context(|| {
+            format!(
+                "publish command receipt {} as {}",
+                temporary.display(),
+                destination.display()
+            )
+        })?;
+        Ok(())
+    }
+}
+
+/// The Company OS Postgres ledger. Admission and receipts go through
+/// `company_os_core::command_ledger`, which reads and consumes approvals from
+/// the existing `company_approval_requests` ledger.
+pub struct PostgresLedger {
+    pool: sqlx::PgPool,
+    runtime: LedgerRuntime,
+}
+
+enum LedgerRuntime {
+    /// A standalone process (the CLI) owns its runtime.
+    Owned(tokio::runtime::Runtime),
+    /// A host already inside tokio lends its handle. The runner is
+    /// synchronous, so the host must call it from `spawn_blocking`; the pool
+    /// stays bound to the host's reactor.
+    Shared(tokio::runtime::Handle),
+}
+
+impl LedgerRuntime {
+    fn block_on<F: std::future::Future>(&self, future: F) -> F::Output {
+        match self {
+            Self::Owned(runtime) => runtime.block_on(future),
+            Self::Shared(handle) => handle.block_on(future),
+        }
+    }
+}
+
+impl PostgresLedger {
+    /// Own a runtime for a pool created outside any tokio context.
+    pub fn new(pool: sqlx::PgPool) -> Result<Self> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .context("build ledger runtime")?;
+        Ok(Self {
+            pool,
+            runtime: LedgerRuntime::Owned(runtime),
+        })
+    }
+
+    /// Borrow a host's runtime. Use this from an async host (HTTP handler,
+    /// worker loop, MCP transport) and run the runner inside
+    /// `tokio::task::spawn_blocking`, where `Handle::block_on` is permitted.
+    pub fn with_handle(pool: sqlx::PgPool, handle: tokio::runtime::Handle) -> Self {
+        Self {
+            pool,
+            runtime: LedgerRuntime::Shared(handle),
+        }
+    }
+
+    /// Connect the runtime lane when the host configured it. Never applies
+    /// migrations: an unmigrated ledger fails closed on first write.
+    pub fn connect_configured() -> Result<Option<Self>> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .context("build ledger runtime")?;
+        let pool = runtime.block_on(
+            company_os_core::database::connect_optional_with_migrations(false),
+        )?;
+        Ok(pool.map(|pool| Self {
+            pool,
+            runtime: LedgerRuntime::Owned(runtime),
+        }))
+    }
+}
+
+impl CommandLedger for PostgresLedger {
+    fn admit(&self, request: &AdmissionRequest) -> Result<Admission> {
+        self.runtime
+            .block_on(company_os_core::command_ledger::admit_command_execution(
+                &self.pool, request,
+            ))
+            .context("command ledger admission")
+    }
+
+    fn record(&self, receipt: &CommandReceipt, company_id: Option<Uuid>) -> Result<()> {
+        self.runtime
+            .block_on(company_os_core::command_ledger::record_command_receipt(
+                &self.pool, receipt, company_id,
+            ))
+            .context("command ledger receipt")
+    }
+}
+
+/// How a caller names the operation it wants.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OperationSelector {
+    /// A stable semantic id such as `company_os.pack.validate`.
+    Operation(String),
+    /// A compatibility path plus its first argument, e.g.
+    /// `scripts/company-os-pack` with args `["validate", ...]`.
+    LegacyPath(String),
+}
+
+/// The one place every surface resolves and runs a registry operation.
+///
+/// The CLI, the HTTP API, the worker lane, and any MCP transport construct a
+/// `Dispatcher` once and pass it an authenticated [`CommandContext`]. None of
+/// them re-implement registry validation, resolution, or execution.
+pub struct Dispatcher {
+    root: PathBuf,
+    registry: CommandRegistry,
+}
+
+impl Dispatcher {
+    /// Load and validate the checked-in registry under `root`.
+    pub fn load(root: impl Into<PathBuf>) -> Result<Self> {
+        let root = root.into();
+        Self::load_registry(root.clone(), &root.join("config/company-os-command-registry.v1.json"))
+    }
+
+    /// Load and validate an explicit registry file against `root`.
+    pub fn load_registry(root: impl Into<PathBuf>, registry_path: &Path) -> Result<Self> {
+        let root = root.into();
+        let registry = CommandRegistry::load(registry_path)?;
+        let report = registry.validate(&root);
+        if !report.is_ok() {
+            bail!("command registry validation failed: {:#?}", report.errors);
+        }
+        Ok(Self { root, registry })
+    }
+
+    pub fn registry(&self) -> &CommandRegistry {
+        &self.registry
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Resolve a selector to a typed operation and the arguments to pass it.
+    pub fn resolve(
+        &self,
+        selector: &OperationSelector,
+        args: &[String],
+    ) -> Result<(ResolvedCommand, Vec<String>)> {
+        match selector {
+            OperationSelector::Operation(id) => {
+                Ok((resolve_operation(&self.registry, id)?, args.to_vec()))
+            }
+            OperationSelector::LegacyPath(path) => {
+                resolve_legacy_invocation(&self.registry, path, args)
+            }
+        }
+    }
+
+    /// Resolve and execute with the process executor and the given ledger.
+    /// Synchronous: async hosts call this inside `spawn_blocking`.
+    pub fn dispatch<L: CommandLedger>(
+        &self,
+        ledger: L,
+        selector: &OperationSelector,
+        args: &[String],
+        context: CommandContext,
+    ) -> Result<CommandResult> {
+        let (resolved, operation_args) = self.resolve(selector, args)?;
+        CommandRunner::new(ProcessExecutor::new(&self.root), ledger)
+            .run_resolved(resolved, operation_args, context)
+    }
+}
+
+pub struct ProcessExecutor {
+    repository_root: PathBuf,
+    cargo_program: String,
+}
+
+#[derive(Deserialize)]
+struct CargoMessage {
+    reason: String,
+    #[serde(default)]
+    manifest_path: Option<String>,
+    #[serde(default)]
+    executable: Option<String>,
+    #[serde(default)]
+    target: Option<CargoTarget>,
+}
+
+#[derive(Deserialize)]
+struct CargoTarget {
+    #[serde(default)]
+    kind: Vec<String>,
+}
+
+/// Pick the binary artifact for `manifest` from `cargo --message-format=json`.
+fn executable_from_cargo_messages(messages: &[u8], manifest: &Path) -> Result<PathBuf> {
+    let mut candidates = Vec::new();
+    for line in messages.split(|byte| *byte == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(message) = serde_json::from_slice::<CargoMessage>(line) else {
+            continue;
+        };
+        if message.reason != "compiler-artifact" {
+            continue;
+        }
+        let is_bin = message
+            .target
+            .as_ref()
+            .is_some_and(|target| target.kind.iter().any(|kind| kind == "bin"));
+        let same_manifest = message
+            .manifest_path
+            .as_deref()
+            .is_some_and(|path| Path::new(path) == manifest);
+        if let (true, true, Some(executable)) = (is_bin, same_manifest, message.executable) {
+            candidates.push(PathBuf::from(executable));
+        }
+    }
+    match candidates.as_slice() {
+        [single] => Ok(single.clone()),
+        [] => bail!(
+            "cargo produced no binary artifact for {}",
+            manifest.display()
+        ),
+        many => bail!(
+            "cargo produced {} binary artifacts for {}; the typed target must name exactly one",
+            many.len(),
+            manifest.display()
+        ),
+    }
+}
+
+impl ProcessExecutor {
+    pub fn new(repository_root: impl Into<PathBuf>) -> Self {
+        Self {
+            repository_root: repository_root.into(),
+            cargo_program: std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()),
+        }
+    }
+
+    fn manifest_for(&self, typed_target: &Path) -> Result<PathBuf> {
+        let target = if typed_target.is_absolute() {
+            typed_target.to_path_buf()
+        } else {
+            self.repository_root.join(typed_target)
+        };
+        if !target.is_file() {
+            bail!("typed command target does not exist: {}", target.display());
+        }
+        let mut directory = target
+            .parent()
+            .ok_or_else(|| anyhow!("typed command target has no parent directory"))?;
+        loop {
+            let manifest = directory.join("Cargo.toml");
+            if manifest.is_file() {
+                return manifest
+                    .canonicalize()
+                    .with_context(|| format!("canonicalize {}", manifest.display()));
+            }
+            directory = directory.parent().ok_or_else(|| {
+                anyhow!("no Cargo.toml found for typed target {}", target.display())
+            })?;
+        }
+    }
+}
+
+impl CommandExecutor for ProcessExecutor {
+    fn prepare(&self, target: &CommandTarget) -> Result<PreparedCommand> {
+        let manifest = self.manifest_for(&target.typed_target)?;
+        let build = Command::new(&self.cargo_program)
+            .arg("build")
+            .arg("--quiet")
+            .arg("--message-format=json-render-diagnostics")
+            .arg("--manifest-path")
+            .arg(&manifest)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .with_context(|| format!("spawn cargo build for {}", manifest.display()))?;
+        if !build.status.success() {
+            bail!(
+                "cargo build failed for {}: {}",
+                manifest.display(),
+                String::from_utf8_lossy(&build.stderr).trim()
+            );
+        }
+        let program = executable_from_cargo_messages(&build.stdout, &manifest)?;
+        Ok(PreparedCommand {
+            program,
+            argv: target.argv.clone(),
+        })
+    }
+
+    fn execute(&self, prepared: &PreparedCommand, timeout: Duration) -> Result<CommandOutput> {
+        let mut child = Command::new(&prepared.program)
+            .args(&prepared.argv)
+            .current_dir(&self.repository_root)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("spawn typed command {}", prepared.program.display()))?;
+        let stdout_reader = child.stdout.take();
+        let stderr_reader = child.stderr.take();
+        let stdout_thread = read_pipe_in_thread(stdout_reader);
+        let stderr_thread = read_pipe_in_thread(stderr_reader);
+        let started = Instant::now();
+        let (status, timed_out) = loop {
+            if let Some(status) = child.try_wait()? {
+                break (status, false);
+            }
+            if started.elapsed() >= timeout {
+                let _ = child.kill();
+                let status = child.wait()?;
+                break (status, true);
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        let stdout = stdout_thread
+            .join()
+            .map_err(|_| anyhow!("typed command stdout reader panicked"))??;
+        let stderr = stderr_thread
+            .join()
+            .map_err(|_| anyhow!("typed command stderr reader panicked"))??;
+        Ok(CommandOutput {
+            stdout,
+            stderr,
+            exit_status: status.code(),
+            timed_out,
+        })
+    }
+}
+
+fn read_pipe_in_thread<R>(reader: Option<R>) -> thread::JoinHandle<Result<Vec<u8>>>
+where
+    R: Read + Send + 'static,
+{
+    thread::spawn(move || {
+        let Some(mut reader) = reader else {
+            return Ok(Vec::new());
+        };
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runner_executes_a_typed_command_and_persists_a_complete_receipt() {
+        let operation = test_operation(
+            "company_os.test.echo",
+            RetryStrategy::None,
+            IdempotencyMode::Inherent,
+        );
+        let executor = ScriptedExecutor::success(b"typed output", b"");
+        let ledger = MemoryLedger::default();
+        let runner = CommandRunner::new(executor.clone(), ledger.clone());
+
+        let result = runner
+            .run_resolved(
+                resolved_operation(operation),
+                vec!["hello".into()],
+                CommandContext::test_default(),
+            )
+            .expect("typed command should run");
+
+        assert_eq!(result.output.stdout, b"typed output");
+        assert_eq!(result.receipt.schema, COMMAND_RECEIPT_SCHEMA);
+        assert_eq!(result.receipt.command_id, "company_os.test.echo");
+        assert_eq!(result.receipt.command_version, "1.2.3");
+        assert_eq!(result.receipt.status, CommandStatus::Succeeded);
+        assert_eq!(result.receipt.attempts, 1);
+        assert!(result.receipt.duration_ms < 10_000);
+        assert!(result.receipt.input_digest.starts_with("sha256:"));
+        assert!(result.receipt.result_digest.is_some());
+        assert_eq!(result.receipt.approval_id, None);
+        assert_eq!(result.receipt.declared_side_effects, vec![SideEffect::None]);
+        assert_eq!(executor.calls(), 1);
+        assert_eq!(ledger.receipts().len(), 1);
+    }
+
+    #[test]
+    fn delegated_policy_is_refused_before_the_typed_target_runs() {
+        let mut operation = test_operation(
+            "company_os.test.delegated",
+            RetryStrategy::None,
+            IdempotencyMode::Delegated,
+        );
+        operation.timeout = TimeoutPolicy::Delegated;
+        let executor = ScriptedExecutor::success(b"must not run", b"");
+        let ledger = MemoryLedger::default();
+        let runner = CommandRunner::new(executor.clone(), ledger.clone());
+
+        let result = runner
+            .run_resolved(
+                resolved_operation(operation),
+                Vec::new(),
+                CommandContext::test_default(),
+            )
+            .expect("policy refusals still produce receipts");
+
+        assert_eq!(result.receipt.status, CommandStatus::Refused);
+        assert!(result
+            .receipt
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("timeout")));
+        assert_eq!(executor.calls(), 0);
+        assert_eq!(ledger.receipts().len(), 1);
+    }
+
+    #[test]
+    fn bounded_retry_retries_only_a_transient_exit_and_records_attempts() {
+        let mut operation = test_operation(
+            "company_os.test.retry",
+            RetryStrategy::BoundedFixed,
+            IdempotencyMode::Inherent,
+        );
+        operation.retry_policy.max_attempts = 2;
+        let executor = ScriptedExecutor::sequence([
+            CommandOutput::exit(75, b"temporary", b""),
+            CommandOutput::exit(0, b"recovered", b""),
+        ]);
+        let runner = CommandRunner::new(executor.clone(), MemoryLedger::default());
+
+        let result = runner
+            .run_resolved(
+                resolved_operation(operation),
+                Vec::new(),
+                CommandContext::test_default(),
+            )
+            .expect("transient failure should be retried");
+
+        assert_eq!(result.receipt.status, CommandStatus::Succeeded);
+        assert_eq!(result.receipt.attempts, 2);
+        assert_eq!(result.output.stdout, b"recovered");
+        assert_eq!(executor.calls(), 2);
+    }
+
+    #[test]
+    fn non_idempotent_commands_cannot_enable_retries() {
+        let operation = test_operation(
+            "company_os.test.unsafe_retry",
+            RetryStrategy::BoundedFixed,
+            IdempotencyMode::NonIdempotent,
+        );
+        let executor = ScriptedExecutor::success(b"must not run", b"");
+        let runner = CommandRunner::new(executor.clone(), MemoryLedger::default());
+
+        let result = runner
+            .run_resolved(
+                resolved_operation(operation),
+                Vec::new(),
+                CommandContext::test_default(),
+            )
+            .expect("unsafe retry refusal should be receipted");
+
+        assert_eq!(result.receipt.status, CommandStatus::Refused);
+        assert!(result
+            .receipt
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("idempotent")));
+        assert_eq!(executor.calls(), 0);
+    }
+
+    #[test]
+    fn none_retry_strategy_cannot_retry_a_transient_exit() {
+        let mut operation = test_operation(
+            "company_os.test.invalid_none_retry",
+            RetryStrategy::None,
+            IdempotencyMode::Inherent,
+        );
+        operation.retry_policy.max_attempts = 2;
+        let executor = ScriptedExecutor::sequence([
+            CommandOutput::exit(TRANSIENT_EXIT_STATUS, b"temporary", b""),
+            CommandOutput::exit(0, b"must not run", b""),
+        ]);
+        let runner = CommandRunner::new(executor.clone(), MemoryLedger::default());
+
+        let result = runner
+            .run_resolved(
+                resolved_operation(operation),
+                Vec::new(),
+                CommandContext::test_default(),
+            )
+            .expect("invalid retry policy should be receipted");
+
+        assert_eq!(result.receipt.status, CommandStatus::Refused);
+        assert!(result
+            .receipt
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("max_attempts=1")));
+        assert_eq!(executor.calls(), 0);
+    }
+
+    #[test]
+    fn executor_failure_with_declared_effects_requires_reconciliation() {
+        let mut operation = test_operation(
+            "company_os.test.ambiguous_effect",
+            RetryStrategy::None,
+            IdempotencyMode::Inherent,
+        );
+        operation.side_effects = vec![SideEffect::ExternalSystem];
+        operation.authority = Authority::ExternalSideEffect;
+        let runner = CommandRunner::new(FailingExecutor, MemoryLedger::default());
+
+        let result = runner
+            .run_resolved(
+                resolved_operation(operation),
+                Vec::new(),
+                CommandContext::test_default(),
+            )
+            .expect("ambiguous executor failure should be receipted");
+
+        assert_eq!(result.receipt.status, CommandStatus::ReconciliationRequired);
+        assert_eq!(result.receipt.attempts, 1);
+        assert!(result
+            .receipt
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("ambiguous")));
+    }
+
+    #[test]
+    fn prepare_failure_is_an_unambiguous_failure_with_no_attempts() {
+        let mut operation = test_operation(
+            "company_os.test.unbuildable",
+            RetryStrategy::None,
+            IdempotencyMode::Inherent,
+        );
+        operation.side_effects = vec![SideEffect::ExternalSystem];
+        let runner = CommandRunner::new(UnpreparableExecutor, MemoryLedger::default());
+
+        let result = runner
+            .run_resolved(
+                resolved_operation(operation),
+                Vec::new(),
+                CommandContext::test_default(),
+            )
+            .expect("prepare failure should be receipted");
+
+        assert_eq!(result.receipt.status, CommandStatus::Failed);
+        assert_eq!(result.receipt.attempts, 0);
+        assert!(result
+            .receipt
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("could not be prepared")));
+    }
+
+    #[test]
+    fn keyed_idempotency_replays_without_invoking_the_target_again() {
+        let operation = test_operation(
+            "company_os.test.keyed",
+            RetryStrategy::None,
+            IdempotencyMode::Keyed,
+        );
+        let executor = ScriptedExecutor::sequence([
+            CommandOutput::exit(0, b"first", b""),
+            CommandOutput::exit(0, b"must not run", b""),
+        ]);
+        let ledger = MemoryLedger::default();
+        let runner = CommandRunner::new(executor.clone(), ledger.clone());
+        let mut context = CommandContext::test_default();
+        context.idempotency_key = Some("deploy-2026-09-04".into());
+
+        let first = runner
+            .run_resolved(
+                resolved_operation(operation.clone()),
+                vec!["same".into()],
+                context.clone(),
+            )
+            .expect("first keyed run");
+        let second = runner
+            .run_resolved(
+                resolved_operation(operation.clone()),
+                vec!["same".into()],
+                context.clone(),
+            )
+            .expect("second keyed run");
+        let rebound = runner
+            .run_resolved(
+                resolved_operation(operation),
+                vec!["different".into()],
+                context,
+            )
+            .expect("rebound keyed run");
+
+        assert_eq!(first.receipt.status, CommandStatus::Succeeded);
+        assert_eq!(second.receipt.status, CommandStatus::Replayed);
+        assert_eq!(second.receipt.result_digest, first.receipt.result_digest);
+        assert_eq!(rebound.receipt.status, CommandStatus::Refused);
+        assert!(rebound
+            .receipt
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("different inputs")));
+        assert_eq!(executor.calls(), 1);
+        assert_eq!(ledger.receipts().len(), 3);
+    }
+
+    #[test]
+    fn keyed_claim_without_a_durable_receipt_requires_reconciliation() {
+        let operation = test_operation(
+            "company_os.test.keyed_crash",
+            RetryStrategy::None,
+            IdempotencyMode::Keyed,
+        );
+        let ledger = MemoryLedger::default();
+        let mut context = CommandContext::test_default();
+        context.idempotency_key = Some("crashed".into());
+
+        // A prior process claimed the key and died before recording.
+        let crashed = Uuid::new_v4();
+        let input_digest = digest_json(&json!({
+            "operation": operation.id,
+            "version": operation.version,
+            "argv": Vec::<String>::new(),
+        }))
+        .expect("digest");
+        let admitted = ledger
+            .admit(&AdmissionRequest {
+                execution_id: crashed,
+                command_id: operation.id.clone(),
+                command_version: operation.version.clone(),
+                input_digest,
+                company_id: None,
+                actor: None,
+                idempotency_key_digest: Some(digest_text("crashed")),
+                approval_reference: None,
+            })
+            .expect("claim");
+        assert_eq!(admitted, Admission::Execute { approval: None });
+
+        let executor = ScriptedExecutor::success(b"must not run", b"");
+        let runner = CommandRunner::new(executor.clone(), ledger.clone());
+        let result = runner
+            .run_resolved(resolved_operation(operation), Vec::new(), context)
+            .expect("held claim is receipted");
+
+        assert_eq!(result.receipt.status, CommandStatus::ReconciliationRequired);
+        assert!(result
+            .receipt
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains(&crashed.to_string())));
+        assert_eq!(executor.calls(), 0);
+    }
+
+    #[test]
+    fn approval_required_is_refused_without_a_reference_and_verified_by_the_ledger() {
+        let mut operation = test_operation(
+            "company_os.test.deploy",
+            RetryStrategy::None,
+            IdempotencyMode::Inherent,
+        );
+        operation.approval_class = ApprovalClass::Required;
+        operation.authority = Authority::ExternalSideEffect;
+        let executor = ScriptedExecutor::sequence([
+            CommandOutput::exit(0, b"deployed", b""),
+            CommandOutput::exit(0, b"must not run", b""),
+        ]);
+        let ledger = MemoryLedger::default();
+        let runner = CommandRunner::new(executor.clone(), ledger.clone());
+
+        let missing = runner
+            .run_resolved(
+                resolved_operation(operation.clone()),
+                vec!["prod".into()],
+                CommandContext::test_default(),
+            )
+            .expect("missing approval is receipted");
+        assert_eq!(missing.receipt.status, CommandStatus::Refused);
+        assert!(missing
+            .receipt
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("approval")));
+
+        let unknown_id = Uuid::new_v4();
+        let mut context = CommandContext::test_default();
+        context.approval_reference = Some(unknown_id);
+        context.actor = Some("deployer".into());
+        let unknown = runner
+            .run_resolved(
+                resolved_operation(operation.clone()),
+                vec!["prod".into()],
+                context.clone(),
+            )
+            .expect("unknown approval is receipted");
+        assert_eq!(unknown.receipt.status, CommandStatus::Refused);
+        assert_eq!(executor.calls(), 0);
+
+        let approval_id = Uuid::new_v4();
+        let input_digest = digest_json(&json!({
+            "operation": operation.id,
+            "version": operation.version,
+            "argv": ["prod"],
+        }))
+        .expect("digest");
+        ledger.approve(approval_id, &input_digest, "reviewer");
+        context.approval_reference = Some(approval_id);
+
+        let admitted = runner
+            .run_resolved(
+                resolved_operation(operation.clone()),
+                vec!["prod".into()],
+                context.clone(),
+            )
+            .expect("approved run");
+        assert_eq!(admitted.receipt.status, CommandStatus::Succeeded);
+        assert_eq!(admitted.receipt.approval_id, Some(approval_id));
+        assert_eq!(executor.calls(), 1);
+
+        let consumed = runner
+            .run_resolved(resolved_operation(operation), vec!["prod".into()], context)
+            .expect("consumed approval is receipted");
+        assert_eq!(consumed.receipt.status, CommandStatus::Refused);
+        assert_eq!(executor.calls(), 1);
+    }
+
+    #[test]
+    fn file_ledger_claims_atomically_and_refuses_approvals() {
+        let root = std::env::temp_dir().join(format!("hsm-command-ledger-{}", Uuid::new_v4()));
+        let ledger = FileLedger::new(&root).expect("ledger");
+        let operation = test_operation(
+            "company_os.test.file_keyed",
+            RetryStrategy::None,
+            IdempotencyMode::Keyed,
+        );
+        let executor = ScriptedExecutor::sequence([
+            CommandOutput::exit(0, b"first", b""),
+            CommandOutput::exit(0, b"must not run", b""),
+        ]);
+        let runner = CommandRunner::new(executor.clone(), ledger);
+        let mut context = CommandContext::test_default();
+        context.idempotency_key = Some("file-key".into());
+
+        let first = runner
+            .run_resolved(resolved_operation(operation.clone()), Vec::new(), context.clone())
+            .expect("first");
+        let second = runner
+            .run_resolved(resolved_operation(operation.clone()), Vec::new(), context.clone())
+            .expect("second");
+        assert_eq!(first.receipt.status, CommandStatus::Succeeded);
+        assert_eq!(second.receipt.status, CommandStatus::Replayed);
+        assert_eq!(executor.calls(), 1);
+
+        let mut gated = operation;
+        gated.approval_class = ApprovalClass::Required;
+        gated.idempotency.mode = IdempotencyMode::Inherent;
+        context.approval_reference = Some(Uuid::new_v4());
+        let refused = runner
+            .run_resolved(resolved_operation(gated), Vec::new(), context)
+            .expect("refused");
+        assert_eq!(refused.receipt.status, CommandStatus::Refused);
+        assert!(refused
+            .receipt
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("no approvals authority")));
+        assert_eq!(executor.calls(), 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn dispatcher_resolves_checked_in_pack_operations_by_id_and_legacy_path() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .expect("repository root");
+        let dispatcher = Dispatcher::load(&root).expect("checked-in registry validates");
+
+        let (by_id, args) = dispatcher
+            .resolve(
+                &OperationSelector::Operation("company_os.pack.validate".into()),
+                &["packs/example".into()],
+            )
+            .expect("resolve by id");
+        assert_eq!(by_id.operation.id, "company_os.pack.validate");
+        assert_eq!(by_id.legacy_path, "scripts/company-os-pack");
+        assert_eq!(args, vec!["packs/example".to_string()]);
+
+        let (by_path, args) = dispatcher
+            .resolve(
+                &OperationSelector::LegacyPath("scripts/company-os-pack".into()),
+                &["validate".into(), "packs/example".into()],
+            )
+            .expect("resolve by legacy path");
+        assert_eq!(by_path.operation.id, by_id.operation.id);
+        assert_eq!(args, vec!["packs/example".to_string()], "the argv prefix is not duplicated");
+
+        assert!(dispatcher
+            .resolve(
+                &OperationSelector::Operation("company_os.pack.nonexistent".into()),
+                &[],
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn cargo_messages_yield_exactly_one_binary_for_the_manifest() {
+        let manifest = Path::new("/repo/crates/tool/Cargo.toml");
+        let messages = concat!(
+            "{\"reason\":\"compiler-artifact\",\"manifest_path\":\"/repo/crates/dep/Cargo.toml\",\"target\":{\"kind\":[\"lib\"]},\"executable\":null}\n",
+            "{\"reason\":\"compiler-artifact\",\"manifest_path\":\"/repo/crates/tool/Cargo.toml\",\"target\":{\"kind\":[\"lib\"]},\"executable\":null}\n",
+            "not json\n",
+            "{\"reason\":\"compiler-artifact\",\"manifest_path\":\"/repo/crates/tool/Cargo.toml\",\"target\":{\"kind\":[\"bin\"]},\"executable\":\"/repo/target/debug/tool\"}\n",
+            "{\"reason\":\"build-finished\",\"success\":true}\n",
+        );
+        let executable =
+            executable_from_cargo_messages(messages.as_bytes(), manifest).expect("executable");
+        assert_eq!(executable, PathBuf::from("/repo/target/debug/tool"));
+
+        let none = executable_from_cargo_messages(b"{\"reason\":\"build-finished\"}\n", manifest);
+        assert!(none.is_err());
+    }
+
+    fn test_operation(
+        id: &str,
+        retry_strategy: RetryStrategy,
+        idempotency_mode: IdempotencyMode,
+    ) -> ExecutionOperation {
+        ExecutionOperation {
+            id: id.into(),
+            version: "1.2.3".into(),
+            argv: vec!["test".into()],
+            inputs: vec!["arguments".into()],
+            outputs: vec!["stdout".into()],
+            side_effects: vec![SideEffect::None],
+            authority: Authority::ReadOnly,
+            approval_class: ApprovalClass::None,
+            timeout: TimeoutPolicy::Fixed { seconds: 1 },
+            retry_policy: RetryPolicy {
+                strategy: retry_strategy,
+                max_attempts: 1,
+            },
+            idempotency: IdempotencyPolicy {
+                mode: idempotency_mode,
+                key_source: Some("test".into()),
+            },
+            receipt_schema: COMMAND_RECEIPT_SCHEMA.into(),
+        }
+    }
+
+    fn resolved_operation(operation: ExecutionOperation) -> ResolvedCommand {
+        ResolvedCommand {
+            legacy_path: "scripts/test-command".into(),
+            typed_target: "crates/test/src/main.rs".into(),
+            operation,
+        }
+    }
+
+    fn prepared(target: &CommandTarget) -> PreparedCommand {
+        PreparedCommand {
+            program: target.typed_target.clone(),
+            argv: target.argv.clone(),
+        }
+    }
+
+    #[derive(Clone)]
+    struct ScriptedExecutor {
+        outputs: Arc<Mutex<VecDeque<CommandOutput>>>,
+        call_count: Arc<Mutex<usize>>,
+    }
+
+    impl ScriptedExecutor {
+        fn success(stdout: &[u8], stderr: &[u8]) -> Self {
+            Self::sequence([CommandOutput::exit(0, stdout, stderr)])
+        }
+
+        fn sequence(outputs: impl IntoIterator<Item = CommandOutput>) -> Self {
+            Self {
+                outputs: Arc::new(Mutex::new(outputs.into_iter().collect())),
+                call_count: Arc::new(Mutex::new(0)),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            *self
+                .call_count
+                .lock()
+                .expect("call counter is not poisoned")
+        }
+    }
+
+    impl CommandExecutor for ScriptedExecutor {
+        fn prepare(&self, target: &CommandTarget) -> Result<PreparedCommand> {
+            Ok(prepared(target))
+        }
+
+        fn execute(&self, _prepared: &PreparedCommand, _timeout: Duration) -> Result<CommandOutput> {
+            *self
+                .call_count
+                .lock()
+                .expect("call counter is not poisoned") += 1;
+            Ok(self
+                .outputs
+                .lock()
+                .expect("scripted output queue is not poisoned")
+                .pop_front()
+                .unwrap_or_else(|| CommandOutput::exit(0, b"", b"")))
+        }
+    }
+
+    struct FailingExecutor;
+
+    impl CommandExecutor for FailingExecutor {
+        fn prepare(&self, target: &CommandTarget) -> Result<PreparedCommand> {
+            Ok(prepared(target))
+        }
+
+        fn execute(&self, _prepared: &PreparedCommand, _timeout: Duration) -> Result<CommandOutput> {
+            bail!("executor channel closed after dispatch")
+        }
+    }
+
+    struct UnpreparableExecutor;
+
+    impl CommandExecutor for UnpreparableExecutor {
+        fn prepare(&self, _target: &CommandTarget) -> Result<PreparedCommand> {
+            bail!("cargo build failed: missing dependency")
+        }
+
+        fn execute(&self, _prepared: &PreparedCommand, _timeout: Duration) -> Result<CommandOutput> {
+            unreachable!("execute must not run after prepare fails")
+        }
+    }
+}

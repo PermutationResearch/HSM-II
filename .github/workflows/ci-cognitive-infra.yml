@@ -61,6 +61,27 @@ jobs:
         run: node scripts/shared-tree-doctor.mjs
       - name: Shared-tree doctor self-proof
         run: node --test scripts/shared-tree-doctor.test.mjs
+      - name: Company command migration ratchet
+        if: ${{ !cancelled() }}
+        run: node scripts/command-ratchet.mjs
+      - name: Company command migration ratchet self-proof
+        if: ${{ !cancelled() }}
+        run: node --test scripts/command-ratchet.test.mjs
+      - name: Company command registry contract
+        if: ${{ !cancelled() }}
+        run: cargo run --quiet -p company-os-core --bin company-os-command-registry -- validate
+      - name: Company command dependency boundaries
+        if: ${{ !cancelled() }}
+        run: node scripts/dependency-boundaries.mjs
+      - name: Company command dependency boundary self-proof
+        if: ${{ !cancelled() }}
+        run: node --test scripts/dependency-boundaries.test.mjs
+      - name: Company command architecture drift
+        if: ${{ !cancelled() }}
+        run: node scripts/command-architecture.mjs --check
+      - name: Company command architecture self-proof
+        if: ${{ !cancelled() }}
+        run: node --test scripts/command-architecture.test.mjs
       # Guarded for the same reason as the three ledger gates below, and now for
       # a sharper one: this contract enforces retirement DEADLINES, so it can go
       # red on a calendar date with no code change at all. Unguarded and ordered

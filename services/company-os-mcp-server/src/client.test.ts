@@ -861,6 +861,62 @@ test("governed task execution forwards the caller-stable idempotency key", async
     resume_if_stale: false,
   });
 });
+test("governed command dispatch posts references only and labels the MCP surface", async () => {
+  const { fetchImpl, requests } = mockFetch({
+    schema: "hsm.company_os.command_dispatch.v1",
+    status: "succeeded",
+    receipt: { execution_id: "exec-1" },
+  });
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({
+      apiBase: "http://company.test",
+      defaultCompanyId: "company-1",
+      principalToken: "principal-secret",
+      principalCompanyId: "company-1",
+      actor: "proof-operator",
+      fetchImpl,
+    }),
+  );
+
+  await tools.company_os_dispatch_command({
+    operation: " company_os.pack.validate ",
+    args: ["packs/example"],
+    idempotency_key: "dispatch:validate:1",
+    approval_id: "5b1e3a7c-1111-4222-8333-444455556666",
+    confirm: true,
+  });
+
+  assert.equal(
+    requests[0].url,
+    "http://company.test/api/company/companies/company-1/commands/dispatch",
+  );
+  assert.equal(requests[0].headers["idempotency-key"], "dispatch:validate:1");
+  assert.equal(requests[0].headers["x-hsm-principal-token"], "principal-secret");
+  assert.deepEqual(requests[0].body, {
+    operation: "company_os.pack.validate",
+    args: ["packs/example"],
+    surface: "mcp",
+    idempotency_key: "dispatch:validate:1",
+    approval_id: "5b1e3a7c-1111-4222-8333-444455556666",
+  });
+});
+
+test("governed command dispatch refuses an empty operation before any request", async () => {
+  const { fetchImpl, requests } = mockFetch({});
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({
+      apiBase: "http://company.test",
+      defaultCompanyId: "company-1",
+      approvalMode: "permissive",
+      fetchImpl,
+    }),
+  );
+  assert.throws(
+    () => tools.company_os_dispatch_command({ operation: "   ", confirm: true }),
+    /operation is required/,
+  );
+  assert.equal(requests.length, 0);
+});
 
 test("task evidence recording requires confirmation and binds verification to the canonical company task", async () => {
   const { fetchImpl, requests } = mockFetch({ ok: true, context_notes: [] });

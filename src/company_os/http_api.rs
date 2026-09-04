@@ -27,6 +27,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(dsh_adaptation_catalog::router())
         .merge(company_skills::router())
         .merge(pack_registry::router())
+        .merge(super::http_commands::router())
         .merge(investor_demo::router())
         .merge(shared_packages::router())
         .merge(gateway::router())

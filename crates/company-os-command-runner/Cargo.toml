@@ -1,0 +1,25 @@
+[package]
+name = "company-os-command-runner"
+version = "0.1.0"
+edition = "2021"
+description = "Canonical typed command admission, execution, and receipt runner"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "company-os-command-runner"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+company-os-core = { path = "../company-os-core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio-native-tls", "postgres"] }
+tokio = { version = "1.36", features = ["rt"] }
+uuid = { version = "1.6", features = ["v4", "serde"] }

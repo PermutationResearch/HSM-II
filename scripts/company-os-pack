@@ -10,4 +10,5 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-exec cargo run --quiet -p company-os-pack-cli -- pack "$@"
+exec cargo run --quiet -p company-os-command-runner -- dispatch \
+  --legacy-path scripts/company-os-pack -- "$@"

@@ -188,6 +188,7 @@ pub use company_goal_tools::CompanyPlanMaterializeTool;
 pub mod company_os_tools;
 /// Company OS human inbox + memory pool HTTP tools.
 pub mod company_papercut;
+mod company_os_command_tool;
 pub(crate) mod company_tool_http;
 pub use company_os_tools::{
     BaseLayerBrowserSessionTool, CompanyAgentMailAckTool, CompanyAgentMailInboxTool,
@@ -205,6 +206,7 @@ pub use company_os_tools::{
     CompanyWorkspaceSessionRunTool, WorkspaceColgrepTool,
 };
 pub use company_papercut::CompanyPapercutTool;
+pub use company_os_command_tool::CompanyOsCommandTool;
 
 /// On-disk SKILL.md: `skills_list`, `skill_md_read` (shared catalog from personal agent).
 pub mod skill_md_tools;
@@ -412,6 +414,10 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         "company_agent_mail_send" | "company_agent_mail_ack" | "agent_channel" => {
             "database_mutation"
         }
+        // Typed registry operations run on the Company OS host through the
+        // command ledger; their declared side effects range up to external
+        // systems, so the tool is classified at that ceiling.
+        "company_os_command" => "external_mutation",
         "write" | "write_file" | "edit" | "edit_file" | "archive_create" | "archive_extract"
         | "git_add" | "git_commit" | "git_checkout" | "git_merge" | "git_reset" | "git_stash"
         | "git_branch" | "git_clone" | "git_pull" | "edit_resolve_apply" => "file_modification",
@@ -1314,6 +1320,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyWebSearchTool::new()));
     registry.register(Arc::new(CompanyWebRunTool::new()));
     registry.register(Arc::new(CompanyPapercutTool::new()));
+    registry.register(Arc::new(CompanyOsCommandTool::new()));
     registry.register(Arc::new(CompanyAgentRunFeedbackTool::new()));
     registry.register(Arc::new(CompanyPromoteFeedbackToTaskTool::new()));
     registry.register(Arc::new(CompanyCreateTaskTool::new()));

@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://company-os.local/schemas/company_os_dependency_boundaries.v1.json",
+  "title": "Company OS dependency boundaries v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "domain_import_rules",
+    "public_import_rules",
+    "production_roots",
+    "capability_roots",
+    "typed_wrapper_markers",
+    "typed_wrapper_line_budgets",
+    "frozen_legacy_wrappers"
+  ],
+  "properties": {
+    "schema": { "const": "hsm.company_os.dependency_boundaries.v1" },
+    "domain_import_rules": { "type": "array", "items": { "$ref": "#/$defs/domainRule" } },
+    "public_import_rules": { "type": "array", "items": { "$ref": "#/$defs/publicRule" } },
+    "production_roots": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "capability_roots": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "typed_wrapper_markers": {
+      "type": "object",
+      "additionalProperties": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+    },
+    "typed_wrapper_line_budgets": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 1 }
+    },
+    "frozen_legacy_wrappers": { "type": "array", "items": { "$ref": "#/$defs/frozenWrapper" } }
+  },
+  "$defs": {
+    "domainRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "root", "forbidden_imports"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "root": { "type": "string", "minLength": 1 },
+        "forbidden_imports": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "publicRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "root", "import_prefix", "allowed_prefixes"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "root": { "type": "string", "minLength": 1 },
+        "import_prefix": { "type": "string", "minLength": 1 },
+        "allowed_prefixes": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "frozenWrapper": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256", "reason"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

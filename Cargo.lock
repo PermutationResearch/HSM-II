@@ -993,6 +993,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "company-os-command-runner"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "company-os-core",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "company-os-core"
 version = "0.1.0"
 dependencies = [
@@ -2920,6 +2936,7 @@ dependencies = [
  "chrono",
  "clap",
  "company-os-api",
+ "company-os-command-runner",
  "company-os-core",
  "company-os-run-capability",
  "cron",

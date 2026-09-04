@@ -63,6 +63,10 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
     assert.ok(executeTaskTool, "canonical governed task execution must be advertised");
     assert.match(executeTaskTool.description ?? "", /caller-stable idempotency key is required/);
     assert.deepEqual(executeTaskTool.inputSchema.required, ["task_id", "idempotency_key"]);
+    const dispatchTool = tools.tools.find((tool) => tool.name === "company_os_dispatch_command");
+    assert.ok(dispatchTool, "governed command dispatch must be advertised");
+    assert.match(dispatchTool.description ?? "", /command registry/);
+    assert.deepEqual(dispatchTool.inputSchema.required, ["operation"]);
     const qualityPackResult = await client.callTool({
       name: "company_os_quality_pack",
       arguments: { section: "evals" },
