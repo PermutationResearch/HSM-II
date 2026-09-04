@@ -8,7 +8,7 @@
       "company_os",
       "companyos"
     ],
-    "expected_count": 114
+    "expected_count": 115
   },
   "verification_profiles": [
     {
@@ -17,33 +17,74 @@
       "commands": [
         {
           "kind": "unit",
-          "argv": ["cargo", "test", "-p", "hsm-agent-runtime", "--lib"],
-          "evidence": ["crates/hsm-agent-runtime/Cargo.toml"]
+          "argv": [
+            "cargo",
+            "test",
+            "-p",
+            "hsm-agent-runtime",
+            "--lib"
+          ],
+          "evidence": [
+            "crates/hsm-agent-runtime/Cargo.toml"
+          ]
         },
         {
           "kind": "contract",
-          "argv": ["bash", "scripts/company-os-acp.test.sh"],
-          "evidence": ["scripts/company-os-acp.test.sh"]
+          "argv": [
+            "bash",
+            "scripts/company-os-acp.test.sh"
+          ],
+          "evidence": [
+            "scripts/company-os-acp.test.sh"
+          ]
         },
         {
           "kind": "integration",
-          "argv": ["cargo", "test", "-p", "hsm-agent-transport", "--test", "stack"],
-          "evidence": ["crates/hsm-agent-transport/tests/stack.rs"]
+          "argv": [
+            "cargo",
+            "test",
+            "-p",
+            "hsm-agent-transport",
+            "--test",
+            "stack"
+          ],
+          "evidence": [
+            "crates/hsm-agent-transport/tests/stack.rs"
+          ]
         },
         {
           "kind": "e2e",
-          "argv": ["bash", "scripts/company-os-e2e-smoke.sh"],
-          "evidence": ["scripts/company-os-e2e-smoke.sh"]
+          "argv": [
+            "bash",
+            "scripts/company-os-e2e-smoke.sh"
+          ],
+          "evidence": [
+            "scripts/company-os-e2e-smoke.sh"
+          ]
         },
         {
           "kind": "replay",
-          "argv": ["cargo", "test", "-p", "hsm-agent-cli", "--test", "replay_streaming_json"],
-          "evidence": ["crates/hsm-agent-cli/tests/replay_streaming_json.rs"]
+          "argv": [
+            "cargo",
+            "test",
+            "-p",
+            "hsm-agent-cli",
+            "--test",
+            "replay_streaming_json"
+          ],
+          "evidence": [
+            "crates/hsm-agent-cli/tests/replay_streaming_json.rs"
+          ]
         },
         {
           "kind": "parity",
-          "argv": ["bash", "scripts/nanocodex-parity-eval.sh"],
-          "evidence": ["scripts/nanocodex-parity-eval.sh"]
+          "argv": [
+            "bash",
+            "scripts/nanocodex-parity-eval.sh"
+          ],
+          "evidence": [
+            "scripts/nanocodex-parity-eval.sh"
+          ]
         }
       ]
     },
@@ -53,33 +94,71 @@
       "commands": [
         {
           "kind": "unit",
-          "argv": ["cargo", "test", "-p", "company-os-core", "guardrail_contract"],
-          "evidence": ["crates/company-os-core/src/guardrail_contract.rs"]
+          "argv": [
+            "cargo",
+            "test",
+            "-p",
+            "company-os-core",
+            "guardrail_contract"
+          ],
+          "evidence": [
+            "crates/company-os-core/src/guardrail_contract.rs"
+          ]
         },
         {
           "kind": "contract",
-          "argv": ["node", "--test", "scripts/company-os-run-admission-audit.test.mjs"],
-          "evidence": ["scripts/company-os-run-admission-audit.test.mjs"]
+          "argv": [
+            "node",
+            "--test",
+            "scripts/company-os-run-admission-audit.test.mjs"
+          ],
+          "evidence": [
+            "scripts/company-os-run-admission-audit.test.mjs"
+          ]
         },
         {
           "kind": "integration",
-          "argv": ["bash", "scripts/company-os-run-capability-grant.test.sh"],
-          "evidence": ["scripts/company-os-run-capability-grant.test.sh"]
+          "argv": [
+            "bash",
+            "scripts/company-os-run-capability-grant.test.sh"
+          ],
+          "evidence": [
+            "scripts/company-os-run-capability-grant.test.sh"
+          ]
         },
         {
           "kind": "e2e",
-          "argv": ["bash", "scripts/company-os-delegation-expiry-alert-e2e.sh"],
-          "evidence": ["scripts/company-os-delegation-expiry-alert-e2e.sh"]
+          "argv": [
+            "bash",
+            "scripts/company-os-delegation-expiry-alert-e2e.sh"
+          ],
+          "evidence": [
+            "scripts/company-os-delegation-expiry-alert-e2e.sh"
+          ]
         },
         {
           "kind": "replay",
-          "argv": ["cargo", "test", "-p", "company-os-core", "replay"],
-          "evidence": ["crates/company-os-core/src/guardrail_contract.rs"]
+          "argv": [
+            "cargo",
+            "test",
+            "-p",
+            "company-os-core",
+            "replay"
+          ],
+          "evidence": [
+            "crates/company-os-core/src/guardrail_contract.rs"
+          ]
         },
         {
           "kind": "parity",
-          "argv": ["node", "--test", "scripts/company-os-paperclip-parity-contract.test.mjs"],
-          "evidence": ["scripts/company-os-paperclip-parity-contract.test.mjs"]
+          "argv": [
+            "node",
+            "--test",
+            "scripts/company-os-paperclip-parity-contract.test.mjs"
+          ],
+          "evidence": [
+            "scripts/company-os-paperclip-parity-contract.test.mjs"
+          ]
         }
       ]
     },
@@ -89,33 +168,71 @@
       "commands": [
         {
           "kind": "unit",
-          "argv": ["cargo", "test", "-p", "company-os-core", "execution_state"],
-          "evidence": ["crates/company-os-core/src/execution_state.rs"]
+          "argv": [
+            "cargo",
+            "test",
+            "-p",
+            "company-os-core",
+            "execution_state"
+          ],
+          "evidence": [
+            "crates/company-os-core/src/execution_state.rs"
+          ]
         },
         {
           "kind": "contract",
-          "argv": ["node", "--test", "scripts/company-os-mutation-receipt-coverage.test.mjs"],
-          "evidence": ["scripts/company-os-mutation-receipt-coverage.test.mjs"]
+          "argv": [
+            "node",
+            "--test",
+            "scripts/company-os-mutation-receipt-coverage.test.mjs"
+          ],
+          "evidence": [
+            "scripts/company-os-mutation-receipt-coverage.test.mjs"
+          ]
         },
         {
           "kind": "integration",
-          "argv": ["bash", "scripts/company-os-gateway-postgres-schema-e2e.sh"],
-          "evidence": ["scripts/company-os-gateway-postgres-schema-e2e.sh"]
+          "argv": [
+            "bash",
+            "scripts/company-os-gateway-postgres-schema-e2e.sh"
+          ],
+          "evidence": [
+            "scripts/company-os-gateway-postgres-schema-e2e.sh"
+          ]
         },
         {
           "kind": "e2e",
-          "argv": ["bash", "scripts/company-os-ledger-role-adversarial.sh"],
-          "evidence": ["scripts/company-os-ledger-role-adversarial.sh"]
+          "argv": [
+            "bash",
+            "scripts/company-os-ledger-role-adversarial.sh"
+          ],
+          "evidence": [
+            "scripts/company-os-ledger-role-adversarial.sh"
+          ]
         },
         {
           "kind": "replay",
-          "argv": ["cargo", "test", "-p", "company-os-core", "replaying"],
-          "evidence": ["crates/company-os-core/src/execution_state.rs"]
+          "argv": [
+            "cargo",
+            "test",
+            "-p",
+            "company-os-core",
+            "replaying"
+          ],
+          "evidence": [
+            "crates/company-os-core/src/execution_state.rs"
+          ]
         },
         {
           "kind": "parity",
-          "argv": ["node", "--test", "scripts/company-os-event-provenance-contract.test.mjs"],
-          "evidence": ["scripts/company-os-event-provenance-contract.test.mjs"]
+          "argv": [
+            "node",
+            "--test",
+            "scripts/company-os-event-provenance-contract.test.mjs"
+          ],
+          "evidence": [
+            "scripts/company-os-event-provenance-contract.test.mjs"
+          ]
         }
       ]
     },
@@ -125,33 +242,65 @@
       "commands": [
         {
           "kind": "unit",
-          "argv": ["python3", "scripts/meta-harness/test_company_os_delta_apply.py"],
-          "evidence": ["scripts/meta-harness/test_company_os_delta_apply.py"]
+          "argv": [
+            "python3",
+            "scripts/meta-harness/test_company_os_delta_apply.py"
+          ],
+          "evidence": [
+            "scripts/meta-harness/test_company_os_delta_apply.py"
+          ]
         },
         {
           "kind": "contract",
-          "argv": ["node", "--test", "scripts/company-os-execution-harness-contract.test.mjs"],
-          "evidence": ["scripts/company-os-execution-harness-contract.test.mjs"]
+          "argv": [
+            "node",
+            "--test",
+            "scripts/company-os-execution-harness-contract.test.mjs"
+          ],
+          "evidence": [
+            "scripts/company-os-execution-harness-contract.test.mjs"
+          ]
         },
         {
           "kind": "integration",
-          "argv": ["python3", "scripts/meta-harness/test_company_os_refiner_pass.py"],
-          "evidence": ["scripts/meta-harness/test_company_os_refiner_pass.py"]
+          "argv": [
+            "python3",
+            "scripts/meta-harness/test_company_os_refiner_pass.py"
+          ],
+          "evidence": [
+            "scripts/meta-harness/test_company_os_refiner_pass.py"
+          ]
         },
         {
           "kind": "e2e",
-          "argv": ["bash", "scripts/company-os-agent-chat-meta-harness-smoke.sh"],
-          "evidence": ["scripts/company-os-agent-chat-meta-harness-smoke.sh"]
+          "argv": [
+            "bash",
+            "scripts/company-os-agent-chat-meta-harness-smoke.sh"
+          ],
+          "evidence": [
+            "scripts/company-os-agent-chat-meta-harness-smoke.sh"
+          ]
         },
         {
           "kind": "replay",
-          "argv": ["node", "--test", "scripts/company-os-five-loop-artifact.test.mjs"],
-          "evidence": ["scripts/company-os-five-loop-artifact.test.mjs"]
+          "argv": [
+            "node",
+            "--test",
+            "scripts/company-os-five-loop-artifact.test.mjs"
+          ],
+          "evidence": [
+            "scripts/company-os-five-loop-artifact.test.mjs"
+          ]
         },
         {
           "kind": "parity",
-          "argv": ["bash", "scripts/claude-harness-parity-audit.sh"],
-          "evidence": ["scripts/claude-harness-parity-audit.sh"]
+          "argv": [
+            "bash",
+            "scripts/claude-harness-parity-audit.sh"
+          ],
+          "evidence": [
+            "scripts/claude-harness-parity-audit.sh"
+          ]
         }
       ]
     },
@@ -161,33 +310,70 @@
       "commands": [
         {
           "kind": "unit",
-          "argv": ["npm", "--prefix", "services/company-os-mcp-server", "test"],
-          "evidence": ["services/company-os-mcp-server/package.json"]
+          "argv": [
+            "npm",
+            "--prefix",
+            "services/company-os-mcp-server",
+            "test"
+          ],
+          "evidence": [
+            "services/company-os-mcp-server/package.json"
+          ]
         },
         {
           "kind": "contract",
-          "argv": ["bash", "scripts/company-os-provider-broker.test.sh"],
-          "evidence": ["scripts/company-os-provider-broker.test.sh"]
+          "argv": [
+            "bash",
+            "scripts/company-os-provider-broker.test.sh"
+          ],
+          "evidence": [
+            "scripts/company-os-provider-broker.test.sh"
+          ]
         },
         {
           "kind": "integration",
-          "argv": ["npm", "--prefix", "services/executor", "test"],
-          "evidence": ["services/executor/package.json"]
+          "argv": [
+            "npm",
+            "--prefix",
+            "services/executor",
+            "test"
+          ],
+          "evidence": [
+            "services/executor/package.json"
+          ]
         },
         {
           "kind": "e2e",
-          "argv": ["bash", "scripts/company-os-reflex-openrouter-smoke.sh"],
-          "evidence": ["scripts/company-os-reflex-openrouter-smoke.sh"]
+          "argv": [
+            "bash",
+            "scripts/company-os-reflex-openrouter-smoke.sh"
+          ],
+          "evidence": [
+            "scripts/company-os-reflex-openrouter-smoke.sh"
+          ]
         },
         {
           "kind": "replay",
-          "argv": ["cargo", "test", "-p", "hsm-agent-transport", "replay"],
-          "evidence": ["crates/hsm-agent-transport/src/replay.rs"]
+          "argv": [
+            "cargo",
+            "test",
+            "-p",
+            "hsm-agent-transport",
+            "replay"
+          ],
+          "evidence": [
+            "crates/hsm-agent-transport/src/replay.rs"
+          ]
         },
         {
           "kind": "parity",
-          "argv": ["node", "scripts/hermes-hsm-parity-audit.mjs"],
-          "evidence": ["scripts/hermes-hsm-parity-audit.mjs"]
+          "argv": [
+            "node",
+            "scripts/hermes-hsm-parity-audit.mjs"
+          ],
+          "evidence": [
+            "scripts/hermes-hsm-parity-audit.mjs"
+          ]
         }
       ]
     },
@@ -197,33 +383,69 @@
       "commands": [
         {
           "kind": "unit",
-          "argv": ["cargo", "test", "-p", "company-os-command-runner", "--lib"],
-          "evidence": ["crates/company-os-command-runner/src/lib.rs"]
+          "argv": [
+            "cargo",
+            "test",
+            "-p",
+            "company-os-command-runner",
+            "--lib"
+          ],
+          "evidence": [
+            "crates/company-os-command-runner/src/lib.rs"
+          ]
         },
         {
           "kind": "contract",
-          "argv": ["bash", "scripts/company-os-pack.test.sh"],
-          "evidence": ["scripts/company-os-pack.test.sh"]
+          "argv": [
+            "bash",
+            "scripts/company-os-pack.test.sh"
+          ],
+          "evidence": [
+            "scripts/company-os-pack.test.sh"
+          ]
         },
         {
           "kind": "integration",
-          "argv": ["bash", "scripts/company-os-first-run-check.sh"],
-          "evidence": ["scripts/company-os-first-run-check.sh"]
+          "argv": [
+            "bash",
+            "scripts/company-os-first-run-check.sh"
+          ],
+          "evidence": [
+            "scripts/company-os-first-run-check.sh"
+          ]
         },
         {
           "kind": "e2e",
-          "argv": ["bash", "scripts/install-company-os-desktop-app.test.sh"],
-          "evidence": ["scripts/install-company-os-desktop-app.test.sh"]
+          "argv": [
+            "bash",
+            "scripts/install-company-os-desktop-app.test.sh"
+          ],
+          "evidence": [
+            "scripts/install-company-os-desktop-app.test.sh"
+          ]
         },
         {
           "kind": "replay",
-          "argv": ["cargo", "test", "-p", "company-os-command-runner", "keyed_idempotency"],
-          "evidence": ["crates/company-os-command-runner/src/lib.rs"]
+          "argv": [
+            "cargo",
+            "test",
+            "-p",
+            "company-os-command-runner",
+            "keyed_idempotency"
+          ],
+          "evidence": [
+            "crates/company-os-command-runner/src/lib.rs"
+          ]
         },
         {
           "kind": "parity",
-          "argv": ["bash", "scripts/company-os-pack.test.sh"],
-          "evidence": ["scripts/company-os-pack.test.sh"]
+          "argv": [
+            "bash",
+            "scripts/company-os-pack.test.sh"
+          ],
+          "evidence": [
+            "scripts/company-os-pack.test.sh"
+          ]
         }
       ]
     }
@@ -1149,6 +1371,51 @@
       "timeout": {
         "mode": "fixed",
         "seconds": 120
+      },
+      "retry_policy": {
+        "strategy": "not-applicable",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "inherent",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "contract",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "test-only",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-database.test.sh",
+      "version": "1.0.0",
+      "path": "scripts/company-os-database.test.sh",
+      "capability": "ledger-evidence-receipts",
+      "classification": "contract-verifier-test",
+      "owner": "company-os-core",
+      "inputs": [
+        "a scratch database and declared test fixtures"
+      ],
+      "outputs": [
+        "exit status and diagnostic output"
+      ],
+      "side_effects": [
+        "filesystem",
+        "database",
+        "process"
+      ],
+      "authority": "not-applicable",
+      "approval_class": "not-applicable",
+      "timeout": {
+        "mode": "fixed",
+        "seconds": 600
       },
       "retry_policy": {
         "strategy": "not-applicable",
@@ -3071,85 +3338,193 @@
         {
           "id": "company_os.pack.validate",
           "version": "1.0.0",
-          "argv": ["pack", "validate"],
-          "inputs": ["pack path"],
-          "outputs": ["JSON result on stdout"],
-          "side_effects": ["none"],
+          "argv": [
+            "pack",
+            "validate"
+          ],
+          "inputs": [
+            "pack path"
+          ],
+          "outputs": [
+            "JSON result on stdout"
+          ],
+          "side_effects": [
+            "none"
+          ],
           "authority": "read-only",
           "approval_class": "none",
-          "timeout": { "mode": "fixed", "seconds": 120 },
-          "retry_policy": { "strategy": "none", "max_attempts": 1 },
-          "idempotency": { "mode": "inherent", "key_source": null },
+          "timeout": {
+            "mode": "fixed",
+            "seconds": 120
+          },
+          "retry_policy": {
+            "strategy": "none",
+            "max_attempts": 1
+          },
+          "idempotency": {
+            "mode": "inherent",
+            "key_source": null
+          },
           "receipt_schema": "hsm.company_os.command_execution_receipt.v1"
         },
         {
           "id": "company_os.pack.preview",
           "version": "1.0.0",
-          "argv": ["pack", "preview"],
-          "inputs": ["pack path and preview options"],
-          "outputs": ["JSON result on stdout"],
-          "side_effects": ["none"],
+          "argv": [
+            "pack",
+            "preview"
+          ],
+          "inputs": [
+            "pack path and preview options"
+          ],
+          "outputs": [
+            "JSON result on stdout"
+          ],
+          "side_effects": [
+            "none"
+          ],
           "authority": "read-only",
           "approval_class": "none",
-          "timeout": { "mode": "fixed", "seconds": 120 },
-          "retry_policy": { "strategy": "none", "max_attempts": 1 },
-          "idempotency": { "mode": "inherent", "key_source": null },
+          "timeout": {
+            "mode": "fixed",
+            "seconds": 120
+          },
+          "retry_policy": {
+            "strategy": "none",
+            "max_attempts": 1
+          },
+          "idempotency": {
+            "mode": "inherent",
+            "key_source": null
+          },
           "receipt_schema": "hsm.company_os.command_execution_receipt.v1"
         },
         {
           "id": "company_os.pack.test",
           "version": "1.0.0",
-          "argv": ["pack", "test"],
-          "inputs": ["pack path"],
-          "outputs": ["JSON result on stdout"],
-          "side_effects": ["none"],
+          "argv": [
+            "pack",
+            "test"
+          ],
+          "inputs": [
+            "pack path"
+          ],
+          "outputs": [
+            "JSON result on stdout"
+          ],
+          "side_effects": [
+            "none"
+          ],
           "authority": "read-only",
           "approval_class": "none",
-          "timeout": { "mode": "fixed", "seconds": 120 },
-          "retry_policy": { "strategy": "none", "max_attempts": 1 },
-          "idempotency": { "mode": "inherent", "key_source": null },
+          "timeout": {
+            "mode": "fixed",
+            "seconds": 120
+          },
+          "retry_policy": {
+            "strategy": "none",
+            "max_attempts": 1
+          },
+          "idempotency": {
+            "mode": "inherent",
+            "key_source": null
+          },
           "receipt_schema": "hsm.company_os.command_execution_receipt.v1"
         },
         {
           "id": "company_os.pack.export",
           "version": "1.0.0",
-          "argv": ["pack", "export"],
-          "inputs": ["pack path and redaction/output options"],
-          "outputs": ["redacted JSON result on stdout or output file"],
-          "side_effects": ["filesystem"],
+          "argv": [
+            "pack",
+            "export"
+          ],
+          "inputs": [
+            "pack path and redaction/output options"
+          ],
+          "outputs": [
+            "redacted JSON result on stdout or output file"
+          ],
+          "side_effects": [
+            "filesystem"
+          ],
           "authority": "local-workspace-write",
           "approval_class": "none",
-          "timeout": { "mode": "fixed", "seconds": 120 },
-          "retry_policy": { "strategy": "none", "max_attempts": 1 },
-          "idempotency": { "mode": "inherent", "key_source": null },
+          "timeout": {
+            "mode": "fixed",
+            "seconds": 120
+          },
+          "retry_policy": {
+            "strategy": "none",
+            "max_attempts": 1
+          },
+          "idempotency": {
+            "mode": "inherent",
+            "key_source": null
+          },
           "receipt_schema": "hsm.company_os.command_execution_receipt.v1"
         },
         {
           "id": "company_os.pack.install",
           "version": "1.0.0",
-          "argv": ["pack", "install"],
-          "inputs": ["pack path"],
-          "outputs": ["JSON or diagnostic result on stdout"],
-          "side_effects": ["external-system"],
+          "argv": [
+            "pack",
+            "install"
+          ],
+          "inputs": [
+            "pack path"
+          ],
+          "outputs": [
+            "JSON or diagnostic result on stdout"
+          ],
+          "side_effects": [
+            "external-system"
+          ],
           "authority": "external-side-effect",
           "approval_class": "required",
-          "timeout": { "mode": "fixed", "seconds": 120 },
-          "retry_policy": { "strategy": "none", "max_attempts": 1 },
-          "idempotency": { "mode": "keyed", "key_source": "caller-provided idempotency key" },
+          "timeout": {
+            "mode": "fixed",
+            "seconds": 120
+          },
+          "retry_policy": {
+            "strategy": "none",
+            "max_attempts": 1
+          },
+          "idempotency": {
+            "mode": "keyed",
+            "key_source": "caller-provided idempotency key"
+          },
           "receipt_schema": "hsm.company_os.command_execution_receipt.v1"
         },
         {
           "id": "company_os.pack.deploy",
           "version": "1.0.0",
-          "argv": ["pack", "deploy"],
-          "inputs": ["pack path"],
-          "outputs": ["JSON or diagnostic result on stdout"],
-          "side_effects": ["external-system"],
+          "argv": [
+            "pack",
+            "deploy"
+          ],
+          "inputs": [
+            "pack path"
+          ],
+          "outputs": [
+            "JSON or diagnostic result on stdout"
+          ],
+          "side_effects": [
+            "external-system"
+          ],
           "authority": "external-side-effect",
           "approval_class": "required",
-          "timeout": { "mode": "fixed", "seconds": 120 },
-          "retry_policy": { "strategy": "none", "max_attempts": 1 },
-          "idempotency": { "mode": "keyed", "key_source": "caller-provided idempotency key" },
+          "timeout": {
+            "mode": "fixed",
+            "seconds": 120
+          },
+          "retry_policy": {
+            "strategy": "none",
+            "max_attempts": 1
+          },
+          "idempotency": {
+            "mode": "keyed",
+            "key_source": "caller-provided idempotency key"
+          },
           "receipt_schema": "hsm.company_os.command_execution_receipt.v1"
         }
       ]
@@ -4487,7 +4862,7 @@
       "version": "1.0.0",
       "path": "scripts/company_os_backup.sh",
       "capability": "ledger-evidence-receipts",
-      "classification": "side-effect-adapter",
+      "classification": "compatibility-wrapper",
       "owner": "company-os-core",
       "inputs": [
         "command-line arguments and declared environment"
@@ -4512,18 +4887,52 @@
         "mode": "delegated",
         "key_source": null
       },
-      "receipt_schema": "none",
+      "receipt_schema": "hsm.company_os.command_execution_receipt.v1",
       "test_tier": "not-applicable",
       "deprecation": {
-        "status": "active",
+        "status": "frozen-compatibility",
         "replacement": null
       },
       "migration": {
-        "status": "script-owned",
-        "typed_target": null,
-        "parity_test": null,
+        "status": "typed-implementation",
+        "typed_target": "crates/company-os-db-cli/src/main.rs",
+        "parity_test": "scripts/company-os-database.test.sh",
         "usage_evidence": null
-      }
+      },
+      "execution": [
+        {
+          "id": "company_os.database.backup",
+          "version": "1.0.0",
+          "argv": [
+            "backup"
+          ],
+          "inputs": [
+            "destination path and the HSM_COMPANY_OS_DATABASE_URL lane"
+          ],
+          "outputs": [
+            "owner-only role artifact and plain SQL dump"
+          ],
+          "side_effects": [
+            "filesystem",
+            "database"
+          ],
+          "authority": "local-workspace-write",
+          "approval_class": "none",
+          "timeout": {
+            "mode": "fixed",
+            "seconds": 3600
+          },
+          "retry_policy": {
+            "strategy": "none",
+            "max_attempts": 1
+          },
+          "idempotency": {
+            "mode": "non-idempotent",
+            "key_source": null
+          },
+          "receipt_schema": "hsm.company_os.command_execution_receipt.v1"
+        }
+      ]
     },
     {
       "id": "script:scripts/company_os_postgres.sh",
@@ -4615,7 +5024,7 @@
       "version": "1.0.0",
       "path": "scripts/company_os_restore.sh",
       "capability": "ledger-evidence-receipts",
-      "classification": "side-effect-adapter",
+      "classification": "compatibility-wrapper",
       "owner": "company-os-core",
       "inputs": [
         "command-line arguments and declared environment"
@@ -4640,18 +5049,52 @@
         "mode": "delegated",
         "key_source": null
       },
-      "receipt_schema": "none",
+      "receipt_schema": "hsm.company_os.command_execution_receipt.v1",
       "test_tier": "not-applicable",
       "deprecation": {
-        "status": "active",
+        "status": "frozen-compatibility",
         "replacement": null
       },
       "migration": {
-        "status": "script-owned",
-        "typed_target": null,
-        "parity_test": null,
+        "status": "typed-implementation",
+        "typed_target": "crates/company-os-db-cli/src/main.rs",
+        "parity_test": "scripts/company-os-database.test.sh",
         "usage_evidence": null
-      }
+      },
+      "execution": [
+        {
+          "id": "company_os.database.restore",
+          "version": "1.0.0",
+          "argv": [
+            "restore"
+          ],
+          "inputs": [
+            "backup artifact path and an empty target database URL"
+          ],
+          "outputs": [
+            "restored cluster roles and data"
+          ],
+          "side_effects": [
+            "filesystem",
+            "database"
+          ],
+          "authority": "ledger-mutation",
+          "approval_class": "required",
+          "timeout": {
+            "mode": "fixed",
+            "seconds": 3600
+          },
+          "retry_policy": {
+            "strategy": "none",
+            "max_attempts": 1
+          },
+          "idempotency": {
+            "mode": "keyed",
+            "key_source": "caller-supplied restore key"
+          },
+          "receipt_schema": "hsm.company_os.command_execution_receipt.v1"
+        }
+      ]
     },
     {
       "id": "script:scripts/lib/company-os-unified-harness.sh",

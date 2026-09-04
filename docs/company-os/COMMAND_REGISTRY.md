@@ -151,6 +151,44 @@ The report also carries a `coverage` block (`operation_migrated_commands`,
 `typed_operations`). Those are progress signals, not gates: `compareRatchet`
 only inspects keys present in the baselines.
 
+## Migrated commands
+
+| Command | Typed target | Operations |
+| --- | --- | --- |
+| `scripts/company-os-pack` | `crates/company-os-pack-cli` | 6 pack operations |
+| `scripts/company_os_backup.sh` | `crates/company-os-db-cli` | `company_os.database.backup` |
+| `scripts/company_os_restore.sh` | `crates/company-os-db-cli` | `company_os.database.restore` |
+
+The database family was migrated as one unit because backup and restore shared
+one invariant. Both carried a verbatim copy of the canonical cluster role graph
+— eleven roles, their eight `pg_roles` attributes, five membership grants with
+their options, and the DDL that ships inside a backup artifact — in shell.
+Three copies of a security-relevant invariant is three chances for them to
+disagree. The graph is now defined once in
+`company_os_core::cluster_roles`, and the DDL written into an artifact is
+generated from the same definition that verifies a cluster before capture and
+after restore. A unit test asserts that generated DDL is byte-identical to the
+artifact the shell produced, so an older backup and a newer one still restore
+the same cluster.
+
+Two behaviors changed deliberately, and both are hardening:
+
+- **The dump is owner-only again.** `pg_dump` truncates an existing `--file`
+  rather than recreating it, so the shell pre-created it at mode 600. A typed
+  implementation that let `pg_dump` create the file would apply the process
+  umask and publish every company's data world-readable. The CLI pre-creates
+  both artifacts owner-only, and a test pins that a truncating writer cannot
+  widen the mode.
+- **Restore is approval-gated and keyed.** The shell accepted a `--yes` flag
+  and discarded it, so there was no confirmation at all. `company_os.database.restore`
+  declares `approval_class: required` and `idempotency: keyed`, so the runner
+  refuses it unless the caller supplies an approval reference the ledger can
+  verify against this exact input and an idempotency key that claims the run.
+
+`scripts/company-os-database.test.sh` proves the contract against a scratch
+database rather than the live ledger: artifact invariants do not depend on dump
+size, and a full ledger dump is multiple gigabytes.
+
 ## Generated architecture view
 
 Regenerate the compact ownership, dependency, risk, migration, test-command,

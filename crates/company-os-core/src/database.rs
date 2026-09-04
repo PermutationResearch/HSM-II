@@ -26,6 +26,23 @@ pub struct CompanyDatabasePools {
     pub read_only: PgPool,
 }
 
+/// Whether the host has configured the full role-separated lane set.
+///
+/// Callers that record ledger state but do not bootstrap the runtime use this
+/// to tell "no Company OS database here" apart from "misconfigured": a partial
+/// lane set is a configuration error for the runtime, but for a side process it
+/// simply means this environment is not a ledger.
+pub fn all_lane_urls_configured() -> bool {
+    [
+        RUNTIME_URL,
+        EXECUTOR_URL,
+        RECONCILIATION_URL,
+        READ_ONLY_URL,
+    ]
+    .iter()
+    .all(|name| configured_url(name).is_some())
+}
+
 /// Connect the Company OS ledger and run migrations when configured.
 pub async fn connect_optional() -> anyhow::Result<Option<PgPool>> {
     let run_migrations = !matches!(

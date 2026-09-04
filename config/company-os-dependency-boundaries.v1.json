@@ -46,6 +46,14 @@
       "allowed_prefixes": [
         "company_os_core::pack"
       ]
+    },
+    {
+      "name": "db-cli-uses-cluster-roles-seam",
+      "root": "crates/company-os-db-cli/src",
+      "import_prefix": "company_os_core::",
+      "allowed_prefixes": [
+        "company_os_core::cluster_roles"
+      ]
     }
   ],
   "production_roots": [
@@ -62,10 +70,18 @@
   "typed_wrapper_markers": {
     "scripts/company-os-pack": [
       "company-os-command-runner"
+    ],
+    "scripts/company_os_backup.sh": [
+      "company-os-command-runner"
+    ],
+    "scripts/company_os_restore.sh": [
+      "company-os-command-runner"
     ]
   },
   "typed_wrapper_line_budgets": {
-    "scripts/company-os-pack": 20
+    "scripts/company-os-pack": 20,
+    "scripts/company_os_backup.sh": 20,
+    "scripts/company_os_restore.sh": 24
   },
   "frozen_legacy_wrappers": [
     {

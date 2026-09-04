@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 #[cfg(test)]
 use std::collections::VecDeque;
 use std::collections::{BTreeMap, HashMap};
+use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -771,13 +772,37 @@ impl PostgresLedger {
         }
     }
 
-    /// Connect the runtime lane when the host configured it. Never applies
-    /// migrations: an unmigrated ledger fails closed on first write.
+    /// Resolve the ledger this process should record into, if any.
+    ///
+    /// Two rules, in order. An explicit `HSM_COMMAND_LEDGER_DATABASE_URL` wins:
+    /// a command's own operand — the database a backup reads, say — must never
+    /// decide where its receipt is recorded, and those two happen to share the
+    /// runtime lane variable. Otherwise the Company OS runtime lane is used,
+    /// but only when the host configured the whole role-separated lane set; a
+    /// partial set means this environment is not a ledger, not that it is a
+    /// broken one. Migrations are never applied here: an unmigrated ledger
+    /// fails closed on the first write.
     pub fn connect_configured() -> Result<Option<Self>> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .context("build ledger runtime")?;
+        if let Some(url) = env::var("HSM_COMMAND_LEDGER_DATABASE_URL")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+        {
+            let pool = runtime
+                .block_on(sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url))
+                .context("connect the configured command ledger (URL redacted)")?;
+            return Ok(Some(Self {
+                pool,
+                runtime: LedgerRuntime::Owned(runtime),
+            }));
+        }
+        if !company_os_core::database::all_lane_urls_configured() {
+            return Ok(None);
+        }
         let pool = runtime.block_on(
             company_os_core::database::connect_optional_with_migrations(false),
         )?;

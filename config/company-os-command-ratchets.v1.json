@@ -2,13 +2,13 @@
   "schema": "hsm.company_os.command_ratchets.v1",
   "registry": "config/company-os-command-registry.v1.json",
   "baselines": {
-    "script_owned": 51,
+    "script_owned": 49,
     "delegated_authority": 25,
-    "implementation_managed_retry": 53,
-    "delegated_timeout": 55,
-    "delegated_approval": 35,
-    "delegated_idempotency": 53,
-    "commands_without_receipts": 113,
+    "implementation_managed_retry": 51,
+    "delegated_timeout": 53,
+    "delegated_approval": 33,
+    "delegated_idempotency": 51,
+    "commands_without_receipts": 112,
     "compatibility_wrappers_without_parity": 4
   },
   "policy": "Every value is a ceiling. Lowering a value is a migration improvement; raising one requires a reviewed ratchet change. The delegated ceilings count only commands that have not been operation-migrated: a wrapper resolving to typed operations is an adapter, and registry validation already forbids delegated policy on every typed operation."

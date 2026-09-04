@@ -1024,6 +1024,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "company-os-db-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "company-os-core",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
 name = "company-os-pack-cli"
 version = "0.1.0"
 dependencies = [

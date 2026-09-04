@@ -1,0 +1,23 @@
+[package]
+name = "company-os-db-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Typed Company OS database backup and restore with a verified canonical role graph"
+license = "MIT"
+
+# The command runner resolves a typed target to exactly one binary artifact per
+# manifest, so this crate stays single-binary on purpose.
+[[bin]]
+name = "company-os-db"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+chrono = { version = "0.4", features = ["clock"] }
+clap = { version = "4.5", features = ["derive"] }
+company-os-core = { path = "../company-os-core" }
+sqlx = { version = "0.8.6", default-features = false, features = [
+    "runtime-tokio-native-tls",
+    "postgres",
+] }
+tokio = { version = "1.36", features = ["rt", "macros"] }

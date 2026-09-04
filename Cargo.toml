@@ -11,6 +11,7 @@ members = [
     "crates/company-os-api",
     "crates/company-os-core",
     "crates/company-os-command-runner",
+    "crates/company-os-db-cli",
     "crates/company-os-pack-cli",
     "crates/company-os-run-capability",
     "external_integrations/hermes/hermes-bridge",
