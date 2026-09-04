@@ -1,168 +1,44 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Local adapter from one secret-free provider-readiness report to the
-# grant-bound Company OS evidence endpoint. Credential values are read only by
-# the short-lived Python process and are never placed in argv or output.
-
+# Compatibility path only. The typed adapter owns credential-file checks,
+# secret-free report validation, bounded HTTP, and response verification; the
+# shared command runner owns admission, idempotency, timeout, and the receipt.
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
-fail() {
-  printf 'Company OS provider evidence recorder: %s\n' "$1" >&2
-  exit 1
+dispatch_through_runner() {
+  cd "$ROOT"
+  exec cargo run --quiet -p company-os-command-runner -- dispatch \
+    --legacy-path scripts/company-os-provider-evidence-recorder -- "$@"
 }
 
-if [[ "$#" -ne 8 || "$1" != "--company-id" || "$3" != "--run-id" \
-      || "$5" != "--provider" || "$7" != "--model" ]]; then
-  fail 'expected --company-id <uuid> --run-id <uuid> --provider <provider> --model <model>'
+if [[ "$#" -eq 8 && "$1" == "--company-id" && "$3" == "--run-id" \
+      && "$5" == "--provider" && "$7" == "--model" ]]; then
+  company_id="$2"
+  run_id="$4"
+  export HSM_COMPANY_ID="$company_id"
+  export HSM_RUN_ID="$run_id"
+  export HSM_COMMAND_SURFACE="${HSM_COMMAND_SURFACE:-acp}"
+  # The readiness report arrives on stdin, so the runner's input digest — which
+  # covers only argv — cannot tell two observations of one run apart. Buffer the
+  # report, bind it into the key, and hand the same bytes on: an identical retry
+  # still replays its receipt, while readiness that changed after admission is a
+  # distinct observation that reaches the ledger instead of being masked by the
+  # earlier record.
+  report="$(cat)"
+  report_digest="$(
+    node - "$report" <<'JS'
+const { createHash } = require("node:crypto");
+
+process.stdout.write(
+  createHash("sha256").update(process.argv[2], "utf8").digest("hex"),
+);
+JS
+  )"
+  export HSM_COMMAND_IDEMPOTENCY_KEY="${HSM_COMMAND_IDEMPOTENCY_KEY:-provider-evidence:$run_id:$report_digest}"
+  auth_root="${HSM_COMPANY_OS_AUTH_HOME:-${HOME:?}/.hsmii}"
+  export HSM_COMMAND_RECEIPT_DIR="${HSM_COMMAND_RECEIPT_DIR:-$auth_root/company-os/command-receipts}"
+  dispatch_through_runner "$@" <<<"$report"
 fi
-company_id="$2"
-run_id="$4"
-provider="$6"
-model="$8"
-uuid_pattern='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
-[[ "$company_id" =~ $uuid_pattern && "$run_id" =~ $uuid_pattern ]] \
-  || fail 'company and run identities must be UUIDs'
-[[ -n "$provider" && -n "$model" && "$provider" != *$'\n'* && "$model" != *$'\n'* ]] \
-  || fail 'provider and model identities are invalid'
 
-IFS= read -r readiness_json || fail 'provider readiness JSON is required on stdin'
-[[ -n "$readiness_json" && ${#readiness_json} -le 65536 ]] \
-  || fail 'provider readiness JSON is empty or too large'
-
-binding_file="$($ROOT/scripts/company-os-resolve-binding.sh "$company_id")"
-auth_root="${HSM_COMPANY_OS_AUTH_HOME:-${HOME:?}/.hsmii}"
-bearer_file="${HSM_COMPANY_API_BEARER_FILE:-$auth_root/company-os-api.bearer}"
-[[ -f "$bearer_file" && ! -L "$bearer_file" ]] \
-  || fail 'protected Company OS bearer file is missing or unsafe'
-python_bin="$(command -v python3 2>/dev/null || true)"
-[[ -n "$python_bin" ]] || fail 'Python 3 is required'
-api_base="${HSM_COMPANY_API_BASE:-http://127.0.0.1:3847}"
-timeout_seconds="${COMPANY_OS_PROVIDER_EVIDENCE_TIMEOUT_SECONDS:-10}"
-
-"$python_bin" - \
-  "$binding_file" "$bearer_file" "$api_base" "$company_id" "$run_id" \
-  "$provider" "$model" "$readiness_json" "$timeout_seconds" <<'PY'
-import datetime
-import json
-import os
-import pathlib
-import stat
-import sys
-import urllib.error
-import urllib.parse
-import urllib.request
-
-(
-    binding_path,
-    bearer_path,
-    api_base,
-    company_id,
-    run_id,
-    provider,
-    model,
-    readiness_text,
-    timeout_text,
-) = sys.argv[1:]
-
-def private_file(path_text):
-    path = pathlib.Path(path_text)
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
-        raise RuntimeError("credential path is not a regular file")
-    if stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.getuid():
-        raise RuntimeError("credential path is not private")
-    return path.read_text(encoding="utf-8")
-
-def env_value(document, key):
-    prefix = key + "="
-    for line in document.splitlines():
-        if line.startswith(prefix):
-            value = line[len(prefix):].strip()
-            return value or None
-    return None
-
-binding = private_file(binding_path)
-if env_value(binding, "HSM_COMPANY_ID") != company_id:
-    raise RuntimeError("principal binding contradicts admitted company")
-principal_token = env_value(binding, "HSM_PRINCIPAL_TOKEN")
-bearer_token = private_file(bearer_path).strip()
-if not principal_token or not bearer_token or any(
-    character in principal_token + bearer_token for character in "\r\n"
-):
-    raise RuntimeError("Company OS credentials are incomplete")
-
-report = json.loads(readiness_text)
-if not isinstance(report, dict) or set(report) != {
-    "schema", "harness", "model", "status", "message", "retryAt"
-}:
-    raise RuntimeError("provider readiness report has an unsupported shape")
-if (
-    report.get("schema") != "hsm.company_os.provider_readiness.v1"
-    or report.get("harness") != provider
-    or report.get("model") != model
-    or report.get("status") not in {"ready", "quota_exhausted", "login_required", "unknown"}
-):
-    raise RuntimeError("provider readiness report contradicts admitted provider/model")
-
-parsed = urllib.parse.urlsplit(api_base)
-if (
-    parsed.scheme != "http"
-    or parsed.hostname not in {"127.0.0.1", "localhost"}
-    or parsed.username is not None
-    or parsed.password is not None
-    or parsed.query
-    or parsed.fragment
-    or parsed.path not in {"", "/"}
-):
-    raise RuntimeError("Company OS API base must be an exact loopback HTTP origin")
-origin = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "", "", ""))
-url = (
-    origin
-    + "/api/company/companies/"
-    + company_id
-    + "/intelligence/resilience/provider-observations"
-)
-evidence_as_of = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
-payload = json.dumps(
-    {"runId": run_id, "evidenceAsOf": evidence_as_of, "report": report},
-    separators=(",", ":"),
-).encode("utf-8")
-request = urllib.request.Request(
-    url,
-    data=payload,
-    method="POST",
-    headers={
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-        "Authorization": "Bearer " + bearer_token,
-        "x-hsm-principal-token": principal_token,
-        "x-hsm-principal-company-id": company_id,
-    },
-)
-try:
-    timeout = min(15.0, max(0.1, float(timeout_text)))
-except Exception:
-    timeout = 10.0
-try:
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(request, timeout=timeout) as response:
-        body = response.read(65537)
-        if len(body) > 65536:
-            raise RuntimeError("Company OS evidence response is too large")
-except urllib.error.HTTPError as error:
-    raise RuntimeError(f"Company OS refused provider evidence with HTTP {error.code}") from None
-except urllib.error.URLError:
-    raise RuntimeError("Company OS provider evidence endpoint is unavailable") from None
-result = json.loads(body)
-if (
-    not isinstance(result, dict)
-    or result.get("ok") is not True
-    or result.get("executionAuthorityCreated") is not False
-    or result.get("record", {}).get("runId") != run_id
-):
-    raise RuntimeError("Company OS provider evidence receipt is invalid")
-PY
-
-unset readiness_json binding_file bearer_file auth_root python_bin api_base timeout_seconds \
-  company_id run_id provider model uuid_pattern
+dispatch_through_runner "$@"

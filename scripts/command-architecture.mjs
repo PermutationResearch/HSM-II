@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import process from "node:process";
-import { readUsage } from "./command-ratchet.mjs";
+import { configuredLedgerDatabaseUrl, readConfiguredUsage } from "./command-ratchet.mjs";
 
 const ROOT = resolve(process.cwd());
 const DEFAULT_REGISTRY = "config/company-os-command-registry.v1.json";
@@ -208,9 +208,12 @@ function main() {
     ROOT,
     process.env.HSM_COMMAND_RECEIPT_DIR ?? "runs/command-receipts",
   );
-  const usage = options.liveUsage ? readUsage(receiptDirectory) : [];
+  const usage = options.liveUsage ? readConfiguredUsage(receiptDirectory) : [];
+  const ledgerUrl = options.liveUsage ? configuredLedgerDatabaseUrl() : null;
   const usageSource = options.liveUsage
-    ? relative(ROOT, receiptDirectory) || receiptDirectory
+    ? ledgerUrl
+      ? "Postgres command ledger"
+      : relative(ROOT, receiptDirectory) || receiptDirectory
     : "checked-in snapshot (runtime receipts excluded for deterministic CI)";
   const rendered = renderArchitecture(
     buildArchitectureModel({ root: ROOT, registry, usage }),

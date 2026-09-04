@@ -5,6 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   compareRatchet,
+  compareBaselineToBase,
+  configuredLedgerDatabaseUrl,
+  readConfiguredUsage,
+  readDatabaseUsage,
   measureCoverage,
   measureRegistry,
   readUsage,
@@ -86,6 +90,27 @@ test("ratchet rejects every new unresolved category", () => {
   ]);
 });
 
+test("ratchet baselines may fall but never rise or disappear", () => {
+  assert.deepEqual(
+    compareBaselineToBase(
+      { script_owned: 0, delegated_timeout: 1 },
+      { script_owned: 1, delegated_timeout: 1 },
+    ),
+    [],
+  );
+  assert.deepEqual(
+    compareBaselineToBase(
+      { script_owned: 2, delegated_timeout: 1 },
+      { script_owned: 1, delegated_timeout: 1 },
+    ),
+    ["ratchet ceiling script_owned increased from base 1 to 2"],
+  );
+  assert.deepEqual(
+    compareBaselineToBase({ script_owned: 1 }, { script_owned: 1, delegated_timeout: 1 }),
+    ["ratchet category delegated_timeout was removed from the current baseline"],
+  );
+});
+
 test("usage telemetry is receipt-backed and excludes raw inputs", () => {
   const directory = mkdtempSync(join(tmpdir(), "hsm-command-usage-"));
   try {
@@ -111,4 +136,45 @@ test("usage telemetry is receipt-backed and excludes raw inputs", () => {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("database usage telemetry is aggregate-only and uses the explicit ledger", () => {
+  let calledWith;
+  const usage = readDatabaseUsage(
+    "postgres://ledger",
+    (url, query) => {
+      calledWith = { url, query };
+      return JSON.stringify([{
+        legacy_path: "scripts/company_os_restore.sh",
+        invocations: 2,
+        statuses: { succeeded: 1, replayed: 1 },
+        command_ids: ["company_os.database.restore"],
+      }]);
+    },
+  );
+  assert.deepEqual(usage[0], {
+    legacy_path: "scripts/company_os_restore.sh",
+    invocations: 2,
+    statuses: { succeeded: 1, replayed: 1 },
+    command_ids: ["company_os.database.restore"],
+  });
+  assert.equal(calledWith.url, "postgres://ledger");
+  assert.match(calledWith.query, /company_command_execution_receipts/);
+  assert.equal(calledWith.query.includes("input_digest"), false);
+
+  assert.equal(
+    configuredLedgerDatabaseUrl({ HSM_COMPANY_OS_DATABASE_URL: "operand" }),
+    null,
+  );
+  assert.equal(
+    configuredLedgerDatabaseUrl({
+      HSM_COMMAND_LEDGER_DATABASE_URL: "explicit-ledger",
+      HSM_COMPANY_OS_DATABASE_URL: "operand",
+    }),
+    "explicit-ledger",
+  );
+  assert.deepEqual(
+    readConfiguredUsage("unused", { HSM_COMMAND_LEDGER_DATABASE_URL: "ledger" }, () => "[]"),
+    [],
+  );
 });

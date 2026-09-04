@@ -230,6 +230,7 @@ pub mod production_readiness;
 mod promotion_gates;
 mod promotion_registry;
 pub mod prompt_receipts;
+pub(crate) mod provider_cassette;
 pub mod provider_recovery;
 mod python_ffi;
 pub mod quality_ratchet;

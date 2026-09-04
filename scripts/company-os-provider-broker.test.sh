@@ -5,9 +5,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REAL_BROKER="$ROOT/scripts/company-os-provider-broker"
 BROKER="$ROOT/scripts/company-os-provider-broker-test-signer"
 REAL_NODE="$(command -v node 2>/dev/null || true)"
+REAL_CARGO="$(command -v cargo 2>/dev/null || true)"
+REAL_TOOLCHAIN_CARGO="$(rustup which cargo 2>/dev/null || true)"
+REAL_CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 REAL_CLAUDE_ACP_LIB="$(find "$HOME/.npm/_npx" -path '*/node_modules/@agentclientprotocol/claude-agent-acp/dist/lib.js' -type f 2>/dev/null | head -1 || true)"
 TEST_TMP="$(mktemp -d)"
 trap 'rm -rf "$TEST_TMP"' EXIT
+TEST_COMMAND_RECEIPTS="$TEST_TMP/command-receipts"
 
 mkdir -p "$TEST_TMP/bin" "$TEST_TMP/home" "$TEST_TMP/codex" "$TEST_TMP/claude"
 mkdir -p "$TEST_TMP/home/.pi/agent"
@@ -16,7 +20,29 @@ if [[ -z "$REAL_NODE" ]]; then
   echo 'company-os-provider-broker tests require Node.js' >&2
   exit 1
 fi
+if [[ -z "$REAL_CARGO" ]]; then
+  echo 'company-os-provider-broker tests require Cargo' >&2
+  exit 1
+fi
+if [[ -z "$REAL_TOOLCHAIN_CARGO" ]]; then
+  echo 'company-os-provider-broker tests require a resolved Rust toolchain' >&2
+  exit 1
+fi
+TEST_PATH="$TEST_TMP/bin:$(dirname -- "$REAL_TOOLCHAIN_CARGO"):/usr/bin:/bin"
 ln -s "$REAL_NODE" "$TEST_TMP/bin/node"
+cat >"$TEST_TMP/bin/cargo" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+export CARGO_HOME=$(printf '%q' "$REAL_CARGO_HOME")
+export RUSTC_WRAPPER=
+export CARGO_NET_OFFLINE=true
+export CARGO_PROFILE_DEV_DEBUG=0
+if [[ -z "\${HSM_COMMAND_RECEIPT_DIR:-}" ]]; then
+  export HSM_COMMAND_RECEIPT_DIR=$(printf '%q' "$TEST_COMMAND_RECEIPTS")
+fi
+exec $(printf '%q' "$REAL_TOOLCHAIN_CARGO") "\$@"
+EOF
+chmod +x "$TEST_TMP/bin/cargo"
 printf '%s\n' 'provider-broker-test-signing-secret' >"$TEST_TMP/home/.hsmii/company-os-api.bearer"
 chmod 600 "$TEST_TMP/home/.hsmii/company-os-api.bearer"
 printf '%s\n' '{"test_provider_login":"must-remain-private"}' >"$TEST_TMP/home/.pi/agent/auth.json"
@@ -291,7 +317,8 @@ assert_readiness() {
   local claude_usage_fixture="${7:-$CLAUDE_READY_FIXTURE}"
   local readiness_output="$TEST_TMP/readiness-$label.json"
   env -i \
-    "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+    "PATH=$TEST_PATH" \
     "HOME=$TEST_TMP/home" \
     "CODEX_HOME=$codex_dir" \
     "CLAUDE_CONFIG_DIR=$claude_dir" \
@@ -335,7 +362,8 @@ assert_readiness claude-opus-ignores-fable-limit claude-code claude-opus-5 ready
   "$TEST_TMP/codex" "$TEST_TMP/claude" "$claude_fable_exhausted_fixture"
 claude_batch_output="$TEST_TMP/readiness-claude-batch.json"
 env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "CLAUDE_CONFIG_DIR=$TEST_TMP/claude" \
   'COMPANY_OS_BROKER_TESTING=1' \
@@ -359,7 +387,8 @@ assert reports["claude-opus-5"]["retryAt"] is None
 PY
 claude_bridge_batch_output="$TEST_TMP/readiness-claude-bridge-batch.json"
 env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "CLAUDE_CONFIG_DIR=$TEST_TMP/missing-claude" \
   "COMPANY_OS_BROKER_READINESS_CACHE_DIR=$TEST_TMP/readiness-bridge-cache" \
@@ -378,7 +407,8 @@ assert reports["claude-opus-5"]["status"] == "ready"
 assert all("secure OMP credential bridge" in report["message"] for report in reports.values())
 PY
 env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "CLAUDE_CONFIG_DIR=$TEST_TMP/claude" \
   'COMPANY_OS_BROKER_TESTING=1' \
@@ -420,7 +450,8 @@ COMPANY_OS_BROKER_USAGE_TIMEOUT_SECONDS=0.2 \
 rm -f "$TEST_TMP/bin/usage-slow"
 
 env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
   "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp" \
@@ -438,7 +469,8 @@ env -i \
 
 output="$TEST_TMP/output"
 env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
   "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp" \
@@ -452,7 +484,11 @@ env -i \
   'COMPANY_OS_BROKER_HOST_MODEL_BINDING_MODEL=openai/gpt-5.5' \
   'COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL=openai/gpt-5.5' \
   "$BROKER" --provider omp --protocol acp >"$output"
-grep -q "adapter provider=absent model=absent company=absent principal=absent scopes=absent run=absent args=--model openai/gpt-5.5 --no-extensions --extension $ROOT/tools/omp-extensions/extensions/company-os-governance.ts acp" "$output"
+grep -q "adapter provider=absent model=absent company=absent principal=absent scopes=absent run=absent args=--model openai/gpt-5.5 --no-extensions --extension $ROOT/tools/omp-extensions/extensions/company-os-governance.ts acp" "$output" || {
+  echo 'unexpected governed OMP adapter output:' >&2
+  cat "$output" >&2
+  exit 1
+}
 grep -q "^native_guard_grant=present native_guard_signature=present native_guard_run=$run_id native_guard_state=.*company-os-native-guard.*\/state$" "$output"
 grep -q '^signer_material=signing: signing_file: verifying: verifying_file:$' "$output"
 grep -q 'provider_key=present company_token=' "$output"
@@ -464,7 +500,8 @@ grep -q 'omp_agent=absent codex_home=absent' "$output"
 # public key, and the historical 32-byte bearer-HMAC signature shape.
 signed_grant_fixture="$TEST_TMP/signed-grant"
 env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "COMPANY_OS_BROKER_TEST_SIGN_ONLY_FILE=$signed_grant_fixture" \
   "COMPANY_OS_BROKER_PROVIDER=omp" \
@@ -485,8 +522,10 @@ JS
 
 validate_grant_fixture() {
   local grant="$1" signature="$2" verifying_key_file="$3"
+  local receipt_dir="${4:-$TEST_COMMAND_RECEIPTS}"
   env -i \
-    "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$receipt_dir" \
+    "PATH=$TEST_PATH" \
     "HOME=$TEST_TMP/home" \
     "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
     "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp" \
@@ -563,9 +602,41 @@ fi
 grep -q 'run capability grant signature is invalid or its claims are unusable' \
   "$TEST_TMP/historical-hmac-error"
 
+# The keyed claim has to stay an idempotency key rather than become a
+# per-invocation nonce: the same admitted invocation replays its first receipt
+# instead of launching a second provider. The tampered grant, wrong verifying
+# key, and historical HMAC cases above all reached the broker's fail-closed
+# checks under the same run id, which is the other half of the contract.
+replay_receipts="$TEST_TMP/replay-receipts"
+validate_grant_fixture \
+  "$valid_grant" "$valid_signature" \
+  "$TEST_TMP/home/.hsmii/company-os-run-capability-signing.pub" \
+  "$replay_receipts"
+validate_grant_fixture \
+  "$valid_grant" "$valid_signature" \
+  "$TEST_TMP/home/.hsmii/company-os-run-capability-signing.pub" \
+  "$replay_receipts"
+/usr/bin/python3 - "$replay_receipts" <<'PY'
+import json
+import pathlib
+import sys
+
+receipts = [
+    json.loads(path.read_text(encoding="utf-8"))
+    for path in pathlib.Path(sys.argv[1]).glob("*.json")
+]
+assert all(
+    receipt["command_id"] == "company_os.provider.launch" for receipt in receipts
+), receipts
+assert sorted(receipt["status"] for receipt in receipts) == ["replayed", "succeeded"], [
+    receipt["status"] for receipt in receipts
+]
+PY
+
 openrouter_output="$TEST_TMP/openrouter-output"
 env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
   "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp" \
@@ -586,7 +657,8 @@ grep -q '^anthropic_oauth= anthropic_api=$' "$openrouter_output"
 
 rm -f "$TEST_TMP/bin/import-seen"
 if env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "CODEX_HOME=$TEST_TMP/missing-codex" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
@@ -611,7 +683,8 @@ grep -q 'Codex subscription login' "$TEST_TMP/missing-codex-error"
 mkdir -p "$TEST_TMP/malformed-codex"
 printf '%s\n' '{"tokens":{"access_token":"not-a-jwt"}}' >"$TEST_TMP/malformed-codex/auth.json"
 if env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "CODEX_HOME=$TEST_TMP/malformed-codex" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
@@ -637,7 +710,8 @@ grep -q 'malformed or has no usable subscription token' "$TEST_TMP/malformed-cod
 
 touch "$TEST_TMP/bin/usage-exhausted"
 env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "CODEX_HOME=$TEST_TMP/codex" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
@@ -661,7 +735,8 @@ rm -f "$TEST_TMP/bin/usage-exhausted"
 
 bridge_output="$TEST_TMP/bridge-output"
 env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "CODEX_HOME=$TEST_TMP/codex" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
@@ -689,7 +764,8 @@ rm -f "$TEST_TMP/bin/import-seen"
 late_model_output="$TEST_TMP/late-model-output"
 late_model_error="$TEST_TMP/late-model-error"
 if env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "CODEX_HOME=$TEST_TMP/codex" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
@@ -710,7 +786,8 @@ grep -q 'signed run capability grant is required' "$late_model_error"
 
 claude_output="$TEST_TMP/claude-output"
 env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "CLAUDE_CONFIG_DIR=$TEST_TMP/claude" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
@@ -742,7 +819,8 @@ if [[ -n "$REAL_NODE" && -n "$REAL_CLAUDE_ACP_LIB" ]]; then
   )
 fi
 env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "CLAUDE_CONFIG_DIR=$TEST_TMP/missing-claude" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
@@ -781,7 +859,8 @@ if grep -q 'sk-ant-oat-omp-bridge-test-token' "$direct_claude_output"; then
 fi
 
 if env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "CLAUDE_CONFIG_DIR=$TEST_TMP/missing-claude" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
@@ -813,7 +892,8 @@ grep -q 'Claude ACP adapter version cannot prove governed hook loading' "$TEST_T
 
 direct_codex_output="$TEST_TMP/direct-codex-output"
 env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "CODEX_HOME=$TEST_TMP/codex" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
@@ -843,7 +923,8 @@ codex_hooks="$(sed -n 's/^native_guard_hook=.* codex_hooks=\([^ ]*\) claude_sett
 [[ -n "$codex_hooks" && ! -e "${codex_hooks%/hooks.json}" ]]
 
 if env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "CODEX_HOME=$TEST_TMP/codex" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
@@ -874,7 +955,8 @@ grep -q 'Codex executable cannot prove broker-vetted hook trust support' "$TEST_
 [[ ! -s "$TEST_TMP/untrusted-codex-output" ]]
 
 if env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
   "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp" \
@@ -899,7 +981,8 @@ grep -q 'native-action extension is not installed' "$TEST_TMP/missing-native-gua
 
 set +e
 env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
   "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp" \
@@ -919,7 +1002,8 @@ set -e
 grep -q 'synthetic provider transport failure' "$TEST_TMP/provider-failure-error"
 
 if env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
   "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp" \
@@ -940,7 +1024,8 @@ fi
 grep -q 'run capability grant provider contradicts the selected provider' "$TEST_TMP/mismatch"
 
 if env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
   "COMPANY_OS_BROKER_OMP_EXECUTABLE=$TEST_TMP/bin/omp" \
@@ -965,7 +1050,8 @@ run_pi_case() {
   local pi_output pi_agent pi_home
   pi_output="$TEST_TMP/pi-output-$label"
   env -i \
-    "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+    "PATH=$TEST_PATH" \
     "HOME=$TEST_TMP/home" \
     "CODEX_HOME=$TEST_TMP/codex" \
     "CLAUDE_CONFIG_DIR=$TEST_TMP/claude" \
@@ -1020,7 +1106,8 @@ for missing_case in codex claude; do
       ;;
   esac
   if env -i \
-    "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+    "PATH=$TEST_PATH" \
     "HOME=$TEST_TMP/home" \
     "CODEX_HOME=$missing_codex" \
     "CLAUDE_CONFIG_DIR=$missing_claude" \
@@ -1075,7 +1162,8 @@ chmod +x "$TEST_TMP/bin/company-os-mcp-test"
 for mcp_provider in claude-code codex pi omp openrouter; do
   mcp_output="$TEST_TMP/mcp-$mcp_provider"
   env -i \
-    "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+    "PATH=$TEST_PATH" \
     "HOME=$TEST_TMP/home" \
     "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
     "COMPANY_OS_BROKER_MCP_SERVER_EXECUTABLE=$TEST_TMP/bin/company-os-mcp-test" \
@@ -1104,7 +1192,8 @@ done
 # issued task-specific grant and are never inferred by the broker.
 : >"$TEST_TMP/default-provider.env"
 env -i \
-  "PATH=$TEST_TMP/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
   "HOME=$TEST_TMP/home" \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/default-provider.env" \
   "COMPANY_OS_BROKER_MCP_SERVER_EXECUTABLE=$TEST_TMP/bin/company-os-mcp-test" \
@@ -1126,5 +1215,31 @@ env -i \
   "HSM_COMPANY_API_BEARER_FILE=$mcp_bearer" \
   "$BROKER" --mcp >"$TEST_TMP/mcp-default-scope"
 grep -q "^scope=company_os_health,company_os_get_company,company_os_dashboard,company_os_list_tasks,company_os_list_task_events,company_os_ps,company_os_inspect,company_os_timeline,company_os_discover_tools,company_os_describe_tool,company_os_quality_context provider_key= company_token= audit_required=1 audit_path=$TEST_TMP/home/.hsmii/company-os/runs/$run_id.mcp.jsonl$" "$TEST_TMP/mcp-default-scope"
+
+# The compatibility path must resolve through the typed runner and leave an
+# immutable operation receipt, even for a secret-free readiness probe.
+runner_receipts="$TEST_TMP/runner-receipts"
+readiness_receipt_output="$TEST_TMP/runner-readiness.json"
+env -i \
+  "HSM_COMMAND_RECEIPT_DIR=$TEST_COMMAND_RECEIPTS" \
+  "PATH=$TEST_PATH" \
+  "HOME=$TEST_TMP/home" \
+  "COMPANY_OS_BROKER_TESTING=1" \
+  "COMPANY_OS_BROKER_TEST_CLAUDE_USAGE_JSON=$CLAUDE_READY_FIXTURE" \
+  "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
+  "HSM_COMMAND_RECEIPT_DIR=$runner_receipts" \
+  "$REAL_BROKER" --readiness omp --model openai-codex/gpt-5.5 >"$readiness_receipt_output"
+receipt_path="$(find "$runner_receipts" -maxdepth 1 -type f -name '*.json' -print -quit)"
+[[ -n "$receipt_path" ]] || { echo 'typed provider broker invocation did not write a receipt' >&2; exit 1; }
+/usr/bin/python3 - "$receipt_path" <<'PY'
+import json
+import sys
+
+receipt = json.load(open(sys.argv[1], encoding="utf-8"))
+assert receipt["schema"] == "hsm.company_os.command_execution_receipt.v1"
+assert receipt["command_id"] == "company_os.provider.readiness"
+assert receipt["legacy_path"] == "scripts/company-os-provider-broker"
+assert receipt["status"] == "succeeded"
+PY
 
 echo 'company-os-provider-broker tests passed'

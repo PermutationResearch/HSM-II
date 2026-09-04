@@ -76,6 +76,9 @@ run_eval_release_matrix() {
     --json
 }
 
+run_step "Command registry" \
+  "$ROOT/scripts/company-os" registry validate
+
 run_step "Company OS status" \
   "$ROOT/scripts/company-os" --status
 

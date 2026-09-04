@@ -12,10 +12,10 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
+use company_os_core::command_ledger::settle_held_claim;
 pub use company_os_core::command_ledger::{
     Admission, AdmissionRequest, ApprovalEvidence, CommandCost, CommandReceipt, CommandStatus,
 };
-use company_os_core::command_ledger::settle_held_claim;
 pub use company_os_core::command_registry::COMMAND_EXECUTION_RECEIPT_SCHEMA as COMMAND_RECEIPT_SCHEMA;
 use company_os_core::command_registry::{
     ApprovalClass, Authority, CommandRegistry, ExecutionOperation, IdempotencyMode,
@@ -30,10 +30,11 @@ use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::collections::{BTreeMap, HashMap};
 use std::env;
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -90,7 +91,8 @@ pub struct CommandTarget {
 }
 
 /// A target whose executable has been resolved. Building happens in
-/// [`CommandExecutor::prepare`], outside the receipted timeout.
+/// [`CommandExecutor::prepare`] under the operation's timeout before the
+/// executable attempt is started.
 #[derive(Clone, Debug)]
 pub struct PreparedCommand {
     pub program: PathBuf,
@@ -103,6 +105,12 @@ pub struct CommandOutput {
     pub stderr: Vec<u8>,
     pub exit_status: Option<i32>,
     pub timed_out: bool,
+    /// Evidence emitted by the trusted executor for this attempt. The runner
+    /// aggregates it across retries; it never infers business side effects
+    /// from a declared policy or invents a cost when the executor did not
+    /// observe one.
+    pub observed_side_effects: Vec<SideEffect>,
+    pub cost: Option<CommandCost>,
 }
 
 impl CommandOutput {
@@ -113,14 +121,28 @@ impl CommandOutput {
             stderr: stderr.to_vec(),
             exit_status: Some(status),
             timed_out: false,
+            observed_side_effects: Vec::new(),
+            cost: None,
         }
+    }
+
+    /// Attach trusted executor evidence to one attempt.
+    #[cfg(test)]
+    fn with_evidence(
+        mut self,
+        observed_side_effects: Vec<SideEffect>,
+        cost: Option<CommandCost>,
+    ) -> Self {
+        self.observed_side_effects = observed_side_effects;
+        self.cost = cost;
+        self
     }
 }
 
 pub trait CommandExecutor {
-    /// Resolve (and if necessary build) the executable. Failures here are
-    /// unambiguous: nothing has run yet.
-    fn prepare(&self, target: &CommandTarget) -> Result<PreparedCommand>;
+    /// Resolve (and if necessary build) the executable under the registry
+    /// timeout. Failures here are unambiguous: nothing has run yet.
+    fn prepare(&self, target: &CommandTarget, timeout: Duration) -> Result<PreparedCommand>;
     /// Run the prepared executable under the registry timeout.
     fn execute(&self, prepared: &PreparedCommand, timeout: Duration) -> Result<CommandOutput>;
 }
@@ -210,6 +232,12 @@ where
             return self.finish(receipt, empty_output(), stopwatch, context.company_id);
         }
 
+        let timeout = match operation.timeout {
+            TimeoutPolicy::Fixed { seconds } => Duration::from_secs(seconds),
+            TimeoutPolicy::Delegated | TimeoutPolicy::NotApplicable => {
+                unreachable!("delegated timeout is rejected before execution")
+            }
+        };
         let requires_approval = !matches!(
             operation.approval_class,
             ApprovalClass::None | ApprovalClass::NotApplicable
@@ -255,27 +283,32 @@ where
             }
         }
 
-        let timeout = match operation.timeout {
-            TimeoutPolicy::Fixed { seconds } => Duration::from_secs(seconds),
-            TimeoutPolicy::Delegated | TimeoutPolicy::NotApplicable => {
-                unreachable!("delegated timeout is rejected before execution")
-            }
-        };
         let target = CommandTarget {
             typed_target: PathBuf::from(&resolved.typed_target),
             argv: operation.argv.iter().cloned().chain(args).collect(),
         };
-        let prepared = match self.executor.prepare(&target) {
+        let prepared = match self.executor.prepare(&target, timeout) {
             Ok(prepared) => prepared,
             Err(error) => {
-                receipt.status = CommandStatus::Failed;
-                receipt.error = Some(format!("typed command target could not be prepared: {error}"));
+                receipt.status = if error.downcast_ref::<CommandPreparationTimedOut>().is_some() {
+                    CommandStatus::TimedOut
+                } else {
+                    CommandStatus::Failed
+                };
+                receipt.error = Some(if receipt.status == CommandStatus::TimedOut {
+                    format!(
+                        "typed command target preparation exceeded its registry timeout: {error}"
+                    )
+                } else {
+                    format!("typed command target could not be prepared: {error}")
+                });
                 return self.finish(receipt, empty_output(), stopwatch, context.company_id);
             }
         };
 
-        // The receipted clock starts once the executable exists: build time is
-        // not command time and must never produce a policy timeout.
+        // Keep the start timestamp tied to the actual executable process, but
+        // the same registry deadline also bounds preparation/build work so a
+        // cargo process cannot outlive the command's policy.
         receipt.started_at = Utc::now();
         let stopwatch = Instant::now();
         let max_attempts = operation.retry_policy.max_attempts.max(1);
@@ -283,11 +316,17 @@ where
         let mut final_output = empty_output();
         let mut status = CommandStatus::Failed;
         let mut error = None;
+        let mut cost_is_consistent = true;
 
         while attempts < max_attempts {
             attempts += 1;
             match self.executor.execute(&prepared, timeout) {
                 Ok(output) => {
+                    accumulate_executor_evidence(
+                        &mut receipt,
+                        &output,
+                        &mut cost_is_consistent,
+                    );
                     let retryable =
                         output.exit_status == Some(TRANSIENT_EXIT_STATUS) && !output.timed_out;
                     if output.timed_out {
@@ -464,9 +503,7 @@ fn policy_refusal(operation: &ExecutionOperation, context: &CommandContext) -> O
         ApprovalClass::None | ApprovalClass::NotApplicable
     ) && context.approval_reference.is_none()
     {
-        return Some(
-            "command approval is required and no approval reference was supplied".into(),
-        );
+        return Some("command approval is required and no approval reference was supplied".into());
     }
     None
 }
@@ -488,6 +525,40 @@ fn empty_output() -> CommandOutput {
         stderr: Vec::new(),
         exit_status: None,
         timed_out: false,
+        observed_side_effects: Vec::new(),
+        cost: None,
+    }
+}
+
+fn accumulate_executor_evidence(
+    receipt: &mut CommandReceipt,
+    output: &CommandOutput,
+    cost_is_consistent: &mut bool,
+) {
+    for effect in &output.observed_side_effects {
+        if !receipt.observed_side_effects.contains(effect) {
+            receipt.observed_side_effects.push(*effect);
+        }
+    }
+
+    if !*cost_is_consistent {
+        return;
+    }
+    match (&mut receipt.cost, &output.cost) {
+        (None, None) | (Some(_), None) => {}
+        (None, Some(next)) => receipt.cost = Some(next.clone()),
+        (Some(previous), Some(next)) if previous.unit == next.unit => {
+            previous.amount_microunits = previous
+                .amount_microunits
+                .saturating_add(next.amount_microunits);
+        }
+        // A receipt cannot truthfully represent two incompatible cost units
+        // in its single cost field. Keep the absence explicit rather than
+        // choosing one and reporting a misleading total.
+        (Some(_), Some(_)) => {
+            receipt.cost = None;
+            *cost_is_consistent = false;
+        }
     }
 }
 
@@ -512,14 +583,22 @@ fn settle_local_claim(
     receipt_for: impl Fn(Uuid) -> Option<CommandReceipt>,
 ) -> Option<Admission> {
     let (holder, held_input) = holder?;
-    let receipt = (held_input == request.input_digest).then(|| receipt_for(holder)).flatten();
+    let receipt = (held_input == request.input_digest)
+        .then(|| receipt_for(holder))
+        .flatten();
     Some(settle_held_claim(request, holder, &held_input, receipt))
 }
 
 fn claim_key(request: &AdmissionRequest, key_digest: &str) -> String {
     format!(
-        "{}@{}:{}",
-        request.command_id, request.command_version, key_digest
+        "{}:{}@{}:{}",
+        request
+            .company_id
+            .map(|company_id| company_id.to_string())
+            .unwrap_or_else(|| "local".into()),
+        request.command_id,
+        request.command_version,
+        key_digest
     )
 }
 
@@ -552,7 +631,10 @@ impl MemoryLedger {
             .lock()
             .expect("ledger mutex is not poisoned")
             .approvals
-            .insert(approval_id, (input_digest.to_owned(), decided_by.to_owned()));
+            .insert(
+                approval_id,
+                (input_digest.to_owned(), decided_by.to_owned()),
+            );
     }
 }
 
@@ -562,6 +644,25 @@ impl CommandLedger for MemoryLedger {
             .inner
             .lock()
             .map_err(|_| anyhow!("ledger mutex is poisoned"))?;
+
+        // Match the Postgres ledger: an existing keyed claim settles before
+        // approval validation. A replay carries the original approval
+        // reference for auditability, but that one-shot grant is already
+        // consumed and must not block a safe replay.
+        if let Some(key_digest) = request.idempotency_key_digest.as_deref() {
+            let key = claim_key(request, key_digest);
+            let holder = state.claims.get(&key).cloned();
+            if let Some(outcome) = settle_local_claim(request, holder, |holder| {
+                state
+                    .receipts
+                    .iter()
+                    .find(|receipt| receipt.execution_id == holder)
+                    .cloned()
+            }) {
+                return Ok(outcome);
+            }
+        }
+
         let approval = match request.approval_reference {
             None => None,
             Some(approval_id) => match state.approvals.get(&approval_id) {
@@ -588,20 +689,10 @@ impl CommandLedger for MemoryLedger {
             },
         };
         if let Some(key_digest) = request.idempotency_key_digest.as_deref() {
-            let key = claim_key(request, key_digest);
-            let holder = state.claims.get(&key).cloned();
-            if let Some(outcome) = settle_local_claim(request, holder, |holder| {
-                state
-                    .receipts
-                    .iter()
-                    .find(|receipt| receipt.execution_id == holder)
-                    .cloned()
-            }) {
-                return Ok(outcome);
-            }
-            state
-                .claims
-                .insert(key, (request.execution_id, request.input_digest.clone()));
+            state.claims.insert(
+                claim_key(request, key_digest),
+                (request.execution_id, request.input_digest.clone()),
+            );
         }
         if let Some(evidence) = &approval {
             state.approvals.remove(&evidence.approval_id);
@@ -645,9 +736,10 @@ impl FileLedger {
     }
 
     fn claim_path(&self, request: &AdmissionRequest, key_digest: &str) -> PathBuf {
-        self.root
-            .join("claims")
-            .join(format!("{}.json", digest_text(&claim_key(request, key_digest))))
+        self.root.join("claims").join(format!(
+            "{}.json",
+            digest_text(&claim_key(request, key_digest))
+        ))
     }
 
     fn receipt_path(&self, execution_id: Uuid) -> PathBuf {
@@ -793,7 +885,11 @@ impl PostgresLedger {
             .filter(|value| !value.is_empty())
         {
             let pool = runtime
-                .block_on(sqlx::postgres::PgPoolOptions::new().max_connections(2).connect(&url))
+                .block_on(
+                    sqlx::postgres::PgPoolOptions::new()
+                        .max_connections(2)
+                        .connect(&url),
+                )
                 .context("connect the configured command ledger (URL redacted)")?;
             return Ok(Some(Self {
                 pool,
@@ -855,7 +951,10 @@ impl Dispatcher {
     /// Load and validate the checked-in registry under `root`.
     pub fn load(root: impl Into<PathBuf>) -> Result<Self> {
         let root = root.into();
-        Self::load_registry(root.clone(), &root.join("config/company-os-command-registry.v1.json"))
+        Self::load_registry(
+            root.clone(),
+            &root.join("config/company-os-command-registry.v1.json"),
+        )
     }
 
     /// Load and validate an explicit registry file against `root`.
@@ -903,8 +1002,11 @@ impl Dispatcher {
         context: CommandContext,
     ) -> Result<CommandResult> {
         let (resolved, operation_args) = self.resolve(selector, args)?;
-        CommandRunner::new(ProcessExecutor::new(&self.root), ledger)
-            .run_resolved(resolved, operation_args, context)
+        CommandRunner::new(ProcessExecutor::new(&self.root), ledger).run_resolved(
+            resolved,
+            operation_args,
+            context,
+        )
     }
 }
 
@@ -912,6 +1014,25 @@ pub struct ProcessExecutor {
     repository_root: PathBuf,
     cargo_program: String,
 }
+
+#[derive(Debug)]
+struct CommandPreparationTimedOut {
+    manifest: PathBuf,
+    timeout: Duration,
+}
+
+impl fmt::Display for CommandPreparationTimedOut {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "cargo build for {} exceeded {:?}",
+            self.manifest.display(),
+            self.timeout
+        )
+    }
+}
+
+impl std::error::Error for CommandPreparationTimedOut {}
 
 #[derive(Deserialize)]
 struct CargoMessage {
@@ -1004,19 +1125,21 @@ impl ProcessExecutor {
 }
 
 impl CommandExecutor for ProcessExecutor {
-    fn prepare(&self, target: &CommandTarget) -> Result<PreparedCommand> {
+    fn prepare(&self, target: &CommandTarget, timeout: Duration) -> Result<PreparedCommand> {
         let manifest = self.manifest_for(&target.typed_target)?;
-        let build = Command::new(&self.cargo_program)
+        let mut command = Command::new(&self.cargo_program);
+        command
             .arg("build")
             .arg("--quiet")
             .arg("--message-format=json-render-diagnostics")
             .arg("--manifest-path")
-            .arg(&manifest)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
+            .arg(&manifest);
+        let build = run_process(&mut command, timeout)
             .with_context(|| format!("spawn cargo build for {}", manifest.display()))?;
-        if !build.status.success() {
+        if build.timed_out {
+            return Err(anyhow!(CommandPreparationTimedOut { manifest, timeout }));
+        }
+        if build.exit_status != Some(0) {
             bail!(
                 "cargo build failed for {}: {}",
                 manifest.display(),
@@ -1031,42 +1154,77 @@ impl CommandExecutor for ProcessExecutor {
     }
 
     fn execute(&self, prepared: &PreparedCommand, timeout: Duration) -> Result<CommandOutput> {
-        let mut child = Command::new(&prepared.program)
+        let mut command = Command::new(&prepared.program);
+        command
             .args(&prepared.argv)
-            .current_dir(&self.repository_root)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .with_context(|| format!("spawn typed command {}", prepared.program.display()))?;
-        let stdout_reader = child.stdout.take();
-        let stderr_reader = child.stderr.take();
-        let stdout_thread = read_pipe_in_thread(stdout_reader);
-        let stderr_thread = read_pipe_in_thread(stderr_reader);
-        let started = Instant::now();
-        let (status, timed_out) = loop {
-            if let Some(status) = child.try_wait()? {
-                break (status, false);
-            }
-            if started.elapsed() >= timeout {
-                let _ = child.kill();
-                let status = child.wait()?;
-                break (status, true);
-            }
-            thread::sleep(Duration::from_millis(10));
-        };
-        let stdout = stdout_thread
-            .join()
-            .map_err(|_| anyhow!("typed command stdout reader panicked"))??;
-        let stderr = stderr_thread
-            .join()
-            .map_err(|_| anyhow!("typed command stderr reader panicked"))??;
-        Ok(CommandOutput {
-            stdout,
-            stderr,
-            exit_status: status.code(),
-            timed_out,
-        })
+            .current_dir(&self.repository_root);
+        run_process(&mut command, timeout)
+            .with_context(|| format!("spawn typed command {}", prepared.program.display()))
     }
+}
+
+fn run_process(command: &mut Command, timeout: Duration) -> Result<CommandOutput> {
+    configure_process_group(command);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let stdout_reader = read_pipe_in_thread(child.stdout.take());
+    let stderr_reader = read_pipe_in_thread(child.stderr.take());
+    let started = Instant::now();
+    let (status, timed_out) = loop {
+        if let Some(status) = child.try_wait()? {
+            break (status, false);
+        }
+        if started.elapsed() >= timeout {
+            terminate_process_group(&mut child);
+            let status = child.wait()?;
+            break (status, true);
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let stdout = stdout_reader
+        .join()
+        .map_err(|_| anyhow!("command stdout reader panicked"))??;
+    let stderr = stderr_reader
+        .join()
+        .map_err(|_| anyhow!("command stderr reader panicked"))??;
+    Ok(CommandOutput {
+        stdout,
+        stderr,
+        exit_status: status.code(),
+        timed_out,
+        observed_side_effects: Vec::new(),
+        cost: None,
+    })
+}
+
+#[cfg(unix)]
+fn configure_process_group(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+
+    // Put cargo/the typed target in a fresh group so a timeout cannot leave a
+    // descendant (provider, psql, or helper shell) running after the receipt
+    // has declared the command timed out.
+    command.process_group(0);
+}
+
+#[cfg(not(unix))]
+fn configure_process_group(_command: &mut Command) {}
+
+#[cfg(unix)]
+fn terminate_process_group(child: &mut Child) {
+    let pid = child.id();
+    if pid <= i32::MAX as u32 {
+        // The negative pid addresses the process group created above.
+        unsafe {
+            let _ = libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+}
+
+#[cfg(not(unix))]
+fn terminate_process_group(child: &mut Child) {
+    let _ = child.kill();
 }
 
 fn read_pipe_in_thread<R>(reader: Option<R>) -> thread::JoinHandle<Result<Vec<u8>>>
@@ -1177,6 +1335,54 @@ mod tests {
         assert_eq!(result.receipt.attempts, 2);
         assert_eq!(result.output.stdout, b"recovered");
         assert_eq!(executor.calls(), 2);
+    }
+
+    #[test]
+    fn retry_evidence_is_unioned_and_same_unit_cost_is_summed() {
+        let mut operation = test_operation(
+            "company_os.test.retry_evidence",
+            RetryStrategy::BoundedFixed,
+            IdempotencyMode::Inherent,
+        );
+        operation.retry_policy.max_attempts = 2;
+        let executor = ScriptedExecutor::sequence([
+            CommandOutput::exit(TRANSIENT_EXIT_STATUS, b"temporary", b"").with_evidence(
+                vec![SideEffect::Database],
+                Some(CommandCost {
+                    amount_microunits: 7,
+                    unit: "request".into(),
+                }),
+            ),
+            CommandOutput::exit(0, b"recovered", b"").with_evidence(
+                vec![SideEffect::Process, SideEffect::Database],
+                Some(CommandCost {
+                    amount_microunits: 11,
+                    unit: "request".into(),
+                }),
+            ),
+        ]);
+
+        let result = CommandRunner::new(executor, MemoryLedger::default())
+            .run_resolved(
+                resolved_operation(operation),
+                Vec::new(),
+                CommandContext::test_default(),
+            )
+            .expect("retry with executor evidence");
+
+        assert_eq!(result.receipt.status, CommandStatus::Succeeded);
+        assert_eq!(result.receipt.attempts, 2);
+        assert_eq!(
+            result.receipt.observed_side_effects,
+            vec![SideEffect::Database, SideEffect::Process]
+        );
+        assert_eq!(
+            result.receipt.cost,
+            Some(CommandCost {
+                amount_microunits: 18,
+                unit: "request".into(),
+            })
+        );
     }
 
     #[test]
@@ -1293,6 +1499,53 @@ mod tests {
     }
 
     #[test]
+    fn preparation_timeout_is_receipted_as_a_timeout() {
+        struct TimedOutPreparationExecutor;
+
+        impl CommandExecutor for TimedOutPreparationExecutor {
+            fn prepare(
+                &self,
+                _target: &CommandTarget,
+                timeout: Duration,
+            ) -> Result<PreparedCommand> {
+                Err(anyhow!(CommandPreparationTimedOut {
+                    manifest: PathBuf::from("crates/test/Cargo.toml"),
+                    timeout,
+                }))
+            }
+
+            fn execute(
+                &self,
+                _prepared: &PreparedCommand,
+                _timeout: Duration,
+            ) -> Result<CommandOutput> {
+                unreachable!("execute must not run after preparation times out")
+            }
+        }
+
+        let operation = test_operation(
+            "company_os.test.prepare_timeout",
+            RetryStrategy::None,
+            IdempotencyMode::Inherent,
+        );
+        let result = CommandRunner::new(TimedOutPreparationExecutor, MemoryLedger::default())
+            .run_resolved(
+                resolved_operation(operation),
+                Vec::new(),
+                CommandContext::test_default(),
+            )
+            .expect("preparation timeout should be receipted");
+
+        assert_eq!(result.receipt.status, CommandStatus::TimedOut);
+        assert_eq!(result.receipt.attempts, 0);
+        assert!(result
+            .receipt
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("preparation exceeded")));
+    }
+
+    #[test]
     fn keyed_idempotency_replays_without_invoking_the_target_again() {
         let operation = test_operation(
             "company_os.test.keyed",
@@ -1341,6 +1594,53 @@ mod tests {
             .is_some_and(|error| error.contains("different inputs")));
         assert_eq!(executor.calls(), 1);
         assert_eq!(ledger.receipts().len(), 3);
+    }
+
+    #[test]
+    fn approved_keyed_retry_replays_after_the_one_shot_approval_is_consumed() {
+        let mut operation = test_operation(
+            "company_os.test.approved_keyed",
+            RetryStrategy::None,
+            IdempotencyMode::Keyed,
+        );
+        operation.approval_class = ApprovalClass::Required;
+        operation.authority = Authority::ExternalSideEffect;
+        let executor = ScriptedExecutor::sequence([
+            CommandOutput::exit(0, b"first", b""),
+            CommandOutput::exit(0, b"must not run", b""),
+        ]);
+        let ledger = MemoryLedger::default();
+        let runner = CommandRunner::new(executor.clone(), ledger.clone());
+        let mut context = CommandContext::test_default();
+        context.idempotency_key = Some("approved-key".into());
+        let approval_id = Uuid::new_v4();
+        context.approval_reference = Some(approval_id);
+
+        let input_digest = digest_json(&json!({
+            "operation": operation.id,
+            "version": operation.version,
+            "argv": Vec::<String>::new(),
+        }))
+        .expect("digest");
+        ledger.approve(approval_id, &input_digest, "reviewer");
+        context.actor = Some("operator".into());
+
+        let first = runner
+            .run_resolved(
+                resolved_operation(operation.clone()),
+                Vec::new(),
+                context.clone(),
+            )
+            .expect("approved keyed run");
+        let second = runner
+            .run_resolved(resolved_operation(operation), Vec::new(), context)
+            .expect("approved keyed replay");
+
+        assert_eq!(first.receipt.status, CommandStatus::Succeeded);
+        assert_eq!(first.receipt.approval_id, Some(approval_id));
+        assert_eq!(second.receipt.status, CommandStatus::Replayed);
+        assert_eq!(second.receipt.result_digest, first.receipt.result_digest);
+        assert_eq!(executor.calls(), 1);
     }
 
     #[test]
@@ -1481,10 +1781,18 @@ mod tests {
         context.idempotency_key = Some("file-key".into());
 
         let first = runner
-            .run_resolved(resolved_operation(operation.clone()), Vec::new(), context.clone())
+            .run_resolved(
+                resolved_operation(operation.clone()),
+                Vec::new(),
+                context.clone(),
+            )
             .expect("first");
         let second = runner
-            .run_resolved(resolved_operation(operation.clone()), Vec::new(), context.clone())
+            .run_resolved(
+                resolved_operation(operation.clone()),
+                Vec::new(),
+                context.clone(),
+            )
             .expect("second");
         assert_eq!(first.receipt.status, CommandStatus::Succeeded);
         assert_eq!(second.receipt.status, CommandStatus::Replayed);
@@ -1532,7 +1840,11 @@ mod tests {
             )
             .expect("resolve by legacy path");
         assert_eq!(by_path.operation.id, by_id.operation.id);
-        assert_eq!(args, vec!["packs/example".to_string()], "the argv prefix is not duplicated");
+        assert_eq!(
+            args,
+            vec!["packs/example".to_string()],
+            "the argv prefix is not duplicated"
+        );
 
         assert!(dispatcher
             .resolve(
@@ -1629,11 +1941,15 @@ mod tests {
     }
 
     impl CommandExecutor for ScriptedExecutor {
-        fn prepare(&self, target: &CommandTarget) -> Result<PreparedCommand> {
+        fn prepare(&self, target: &CommandTarget, _timeout: Duration) -> Result<PreparedCommand> {
             Ok(prepared(target))
         }
 
-        fn execute(&self, _prepared: &PreparedCommand, _timeout: Duration) -> Result<CommandOutput> {
+        fn execute(
+            &self,
+            _prepared: &PreparedCommand,
+            _timeout: Duration,
+        ) -> Result<CommandOutput> {
             *self
                 .call_count
                 .lock()
@@ -1650,11 +1966,15 @@ mod tests {
     struct FailingExecutor;
 
     impl CommandExecutor for FailingExecutor {
-        fn prepare(&self, target: &CommandTarget) -> Result<PreparedCommand> {
+        fn prepare(&self, target: &CommandTarget, _timeout: Duration) -> Result<PreparedCommand> {
             Ok(prepared(target))
         }
 
-        fn execute(&self, _prepared: &PreparedCommand, _timeout: Duration) -> Result<CommandOutput> {
+        fn execute(
+            &self,
+            _prepared: &PreparedCommand,
+            _timeout: Duration,
+        ) -> Result<CommandOutput> {
             bail!("executor channel closed after dispatch")
         }
     }
@@ -1662,11 +1982,15 @@ mod tests {
     struct UnpreparableExecutor;
 
     impl CommandExecutor for UnpreparableExecutor {
-        fn prepare(&self, _target: &CommandTarget) -> Result<PreparedCommand> {
+        fn prepare(&self, _target: &CommandTarget, _timeout: Duration) -> Result<PreparedCommand> {
             bail!("cargo build failed: missing dependency")
         }
 
-        fn execute(&self, _prepared: &PreparedCommand, _timeout: Duration) -> Result<CommandOutput> {
+        fn execute(
+            &self,
+            _prepared: &PreparedCommand,
+            _timeout: Duration,
+        ) -> Result<CommandOutput> {
             unreachable!("execute must not run after prepare fails")
         }
     }

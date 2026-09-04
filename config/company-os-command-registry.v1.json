@@ -3790,7 +3790,7 @@
       "version": "1.0.0",
       "path": "scripts/company-os-provider-broker",
       "capability": "integrations-adapters",
-      "classification": "side-effect-adapter",
+      "classification": "compatibility-wrapper",
       "owner": "hsm-agent-tools",
       "inputs": [
         "command-line arguments and declared environment"
@@ -3804,30 +3804,163 @@
         "external-system"
       ],
       "authority": "external-side-effect",
-      "approval_class": "delegated",
+      "approval_class": "none",
       "timeout": {
-        "mode": "delegated"
+        "mode": "fixed",
+        "seconds": 3600
       },
       "retry_policy": {
-        "strategy": "implementation-managed",
+        "strategy": "none",
         "max_attempts": 1
       },
       "idempotency": {
-        "mode": "delegated",
-        "key_source": null
+        "mode": "keyed",
+        "key_source": "admitted provider run id and a SHA-256 digest of the broker argv, every COMPANY_OS_BROKER_* input including the signed grant and its signature, the selected local login stores, and the effective run-capability verifying key material"
       },
-      "receipt_schema": "none",
+      "receipt_schema": "hsm.company_os.command_execution_receipt.v1",
       "test_tier": "not-applicable",
       "deprecation": {
         "status": "active",
         "replacement": null
       },
       "migration": {
-        "status": "script-owned",
-        "typed_target": null,
-        "parity_test": null,
+        "status": "typed-implementation",
+        "typed_target": "crates/company-os-provider-broker-cli/src/main.rs",
+        "parity_test": "scripts/company-os-provider-broker.test.sh",
         "usage_evidence": null
-      }
+      },
+      "execution": [
+        {
+          "id": "company_os.provider.launch",
+          "version": "1.0.0",
+          "argv": [
+            "--provider"
+          ],
+          "inputs": [
+            "provider, protocol, selected model, and signed run-capability grant"
+          ],
+          "outputs": [
+            "provider ACP stdout, stderr, and exit status"
+          ],
+          "side_effects": [
+            "process",
+            "network",
+            "external-system"
+          ],
+          "authority": "external-side-effect",
+          "approval_class": "none",
+          "timeout": {
+            "mode": "fixed",
+            "seconds": 3600
+          },
+          "retry_policy": {
+            "strategy": "none",
+            "max_attempts": 1
+          },
+          "idempotency": {
+            "mode": "keyed",
+            "key_source": "admitted provider run id and a SHA-256 digest of the broker argv, every COMPANY_OS_BROKER_* input including the signed grant and its signature, the selected local login stores, and the effective run-capability verifying key material"
+          },
+          "receipt_schema": "hsm.company_os.command_execution_receipt.v1"
+        },
+        {
+          "id": "company_os.provider.mcp",
+          "version": "1.0.0",
+          "argv": [
+            "--mcp"
+          ],
+          "inputs": [
+            "provider, selected model, Company OS binding, and signed run-capability grant"
+          ],
+          "outputs": [
+            "governed Company OS MCP stdout, stderr, and exit status"
+          ],
+          "side_effects": [
+            "process",
+            "network",
+            "database"
+          ],
+          "authority": "external-side-effect",
+          "approval_class": "none",
+          "timeout": {
+            "mode": "fixed",
+            "seconds": 3600
+          },
+          "retry_policy": {
+            "strategy": "none",
+            "max_attempts": 1
+          },
+          "idempotency": {
+            "mode": "keyed",
+            "key_source": "admitted provider run id and a SHA-256 digest of the broker argv, every COMPANY_OS_BROKER_* input including the signed grant and its signature, the selected local login stores, and the effective run-capability verifying key material"
+          },
+          "receipt_schema": "hsm.company_os.command_execution_receipt.v1"
+        },
+        {
+          "id": "company_os.provider.readiness",
+          "version": "1.0.0",
+          "argv": [
+            "--readiness"
+          ],
+          "inputs": [
+            "provider and selected model"
+          ],
+          "outputs": [
+            "bounded secret-free provider readiness JSON"
+          ],
+          "side_effects": [
+            "process",
+            "network"
+          ],
+          "authority": "read-only",
+          "approval_class": "none",
+          "timeout": {
+            "mode": "fixed",
+            "seconds": 30
+          },
+          "retry_policy": {
+            "strategy": "none",
+            "max_attempts": 1
+          },
+          "idempotency": {
+            "mode": "non-idempotent",
+            "key_source": null
+          },
+          "receipt_schema": "hsm.company_os.command_execution_receipt.v1"
+        },
+        {
+          "id": "company_os.provider.readiness_batch",
+          "version": "1.0.0",
+          "argv": [
+            "--readiness-batch"
+          ],
+          "inputs": [
+            "provider and selected model list"
+          ],
+          "outputs": [
+            "bounded secret-free provider readiness batch JSON"
+          ],
+          "side_effects": [
+            "process",
+            "network"
+          ],
+          "authority": "read-only",
+          "approval_class": "none",
+          "timeout": {
+            "mode": "fixed",
+            "seconds": 30
+          },
+          "retry_policy": {
+            "strategy": "none",
+            "max_attempts": 1
+          },
+          "idempotency": {
+            "mode": "non-idempotent",
+            "key_source": null
+          },
+          "receipt_schema": "hsm.company_os.command_execution_receipt.v1"
+        }
+      ]
     },
     {
       "id": "script:scripts/company-os-provider-broker-test-signer",
@@ -3964,7 +4097,7 @@
       "version": "1.0.0",
       "path": "scripts/company-os-provider-evidence-recorder",
       "capability": "ledger-evidence-receipts",
-      "classification": "side-effect-adapter",
+      "classification": "compatibility-wrapper",
       "owner": "company-os-core",
       "inputs": [
         "command-line arguments and declared environment"
@@ -3977,30 +4110,66 @@
         "database"
       ],
       "authority": "ledger-mutation",
-      "approval_class": "delegated",
+      "approval_class": "none",
       "timeout": {
-        "mode": "delegated"
+        "mode": "fixed",
+        "seconds": 30
       },
       "retry_policy": {
-        "strategy": "implementation-managed",
+        "strategy": "none",
         "max_attempts": 1
       },
       "idempotency": {
-        "mode": "delegated",
-        "key_source": null
+        "mode": "keyed",
+        "key_source": "admitted provider run id and a SHA-256 digest of the readiness report on stdin"
       },
-      "receipt_schema": "none",
-      "test_tier": "not-applicable",
+      "receipt_schema": "hsm.company_os.command_execution_receipt.v1",
+      "test_tier": "contract",
       "deprecation": {
         "status": "active",
         "replacement": null
       },
       "migration": {
-        "status": "script-owned",
-        "typed_target": null,
-        "parity_test": null,
+        "status": "typed-implementation",
+        "typed_target": "crates/company-os-provider-evidence-cli/src/main.rs",
+        "parity_test": "scripts/company-os-provider-evidence-recorder.test.sh",
         "usage_evidence": null
-      }
+      },
+      "execution": [
+        {
+          "id": "company_os.provider.record_evidence",
+          "version": "1.0.0",
+          "argv": [
+            "--company-id"
+          ],
+          "inputs": [
+            "company, run, provider, model, and secret-free readiness JSON"
+          ],
+          "outputs": [
+            "provider observation receipt and exit status"
+          ],
+          "side_effects": [
+            "filesystem",
+            "network",
+            "database"
+          ],
+          "authority": "ledger-mutation",
+          "approval_class": "none",
+          "timeout": {
+            "mode": "fixed",
+            "seconds": 30
+          },
+          "retry_policy": {
+            "strategy": "none",
+            "max_attempts": 1
+          },
+          "idempotency": {
+            "mode": "keyed",
+            "key_source": "admitted provider run id and a SHA-256 digest of the readiness report on stdin"
+          },
+          "receipt_schema": "hsm.company_os.command_execution_receipt.v1"
+        }
+      ]
     },
     {
       "id": "script:scripts/company-os-provider-evidence-recorder.test.sh",

@@ -46,7 +46,7 @@ impl CommandStatus {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CommandCost {
     pub amount_microunits: u64,
     pub unit: String,
@@ -131,24 +131,19 @@ pub async fn admit_command_execution(
 ) -> Result<Admission, sqlx::Error> {
     let mut tx = pool.begin().await?;
 
-    let approval = match request.approval_reference {
-        None => None,
-        Some(approval_id) => match lock_live_approval(&mut tx, request, approval_id).await? {
-            Ok(evidence) => Some(evidence),
-            Err(reason) => {
-                tx.rollback().await?;
-                return Ok(Admission::Refuse(reason));
-            }
-        },
-    };
-
+    // Claim the key before looking at approval evidence. A retry of an
+    // already-completed approved command carries the same approval reference,
+    // but that one-shot approval is intentionally `consumed` now. Replays do
+    // not execute and therefore must not require (or consume) a second grant.
+    // The claim scope check below also prevents a replay from crossing tenant
+    // boundaries.
     if let Some(key_digest) = request.idempotency_key_digest.as_deref() {
         let inserted = sqlx::query(
             r#"INSERT INTO company_command_execution_claims
                    (command_id, command_version, idempotency_key_digest, input_digest,
                     execution_id, company_id)
                VALUES ($1, $2, $3, $4, $5, $6)
-               ON CONFLICT (command_id, command_version, idempotency_key_digest) DO NOTHING"#,
+               ON CONFLICT DO NOTHING"#,
         )
         .bind(&request.command_id)
         .bind(&request.command_version)
@@ -164,11 +159,14 @@ pub async fn admit_command_execution(
             let existing = sqlx::query(
                 r#"SELECT execution_id, input_digest
                    FROM company_command_execution_claims
-                   WHERE command_id=$1 AND command_version=$2 AND idempotency_key_digest=$3"#,
+                   WHERE command_id=$1 AND command_version=$2
+                     AND idempotency_key_digest=$3
+                     AND company_id IS NOT DISTINCT FROM $4"#,
             )
             .bind(&request.command_id)
             .bind(&request.command_version)
             .bind(key_digest)
+            .bind(request.company_id)
             .fetch_one(&mut *tx)
             .await?;
             let holder: Uuid = existing.get("execution_id");
@@ -182,6 +180,20 @@ pub async fn admit_command_execution(
             return Ok(settle_held_claim(request, holder, &held_input, receipt));
         }
     }
+
+    // Approval is checked only for a new execution. If this succeeds but the
+    // command later fails to record its receipt, the claim remains the durable
+    // signal that reconciliation is required.
+    let approval = match request.approval_reference {
+        None => None,
+        Some(approval_id) => match lock_live_approval(&mut tx, request, approval_id).await? {
+            Ok(evidence) => Some(evidence),
+            Err(reason) => {
+                tx.rollback().await?;
+                return Ok(Admission::Refuse(reason));
+            }
+        },
+    };
 
     if let Some(evidence) = &approval {
         let company_id = request
@@ -286,10 +298,11 @@ async fn load_receipt(
     tx: &mut Transaction<'_, Postgres>,
     execution_id: Uuid,
 ) -> Result<Option<CommandReceipt>, sqlx::Error> {
-    let row = sqlx::query("SELECT receipt FROM company_command_execution_receipts WHERE execution_id=$1")
-        .bind(execution_id)
-        .fetch_optional(&mut **tx)
-        .await?;
+    let row =
+        sqlx::query("SELECT receipt FROM company_command_execution_receipts WHERE execution_id=$1")
+            .bind(execution_id)
+            .fetch_optional(&mut **tx)
+            .await?;
     match row {
         None => Ok(None),
         Some(row) => {
@@ -373,13 +386,21 @@ mod tests {
         include_str!("../../../migrations/20260827160000__native_action_approval_doorbell.sql");
     const LEDGER_MIGRATION: &str =
         include_str!("../../../migrations/20260904010000__company_command_execution_ledger.sql");
+    const CLAIM_SCOPE_MIGRATION: &str = include_str!(
+        "../../../migrations/20260904050000__company_command_execution_claim_scope.sql"
+    );
 
     fn digest(seed: &str) -> String {
         use sha2::{Digest, Sha256};
         format!("sha256:{:x}", Sha256::digest(seed.as_bytes()))
     }
 
-    fn receipt(execution_id: Uuid, key: &str, input: &str, status: CommandStatus) -> CommandReceipt {
+    fn receipt(
+        execution_id: Uuid,
+        key: &str,
+        input: &str,
+        status: CommandStatus,
+    ) -> CommandReceipt {
         CommandReceipt {
             schema: COMMAND_EXECUTION_RECEIPT_SCHEMA.into(),
             execution_id,
@@ -449,6 +470,10 @@ mod tests {
             .execute(pool)
             .await
             .expect("install command execution ledger");
+        sqlx::raw_sql(CLAIM_SCOPE_MIGRATION)
+            .execute(pool)
+            .await
+            .expect("install tenant-scoped command claims");
         sqlx::query_scalar("INSERT INTO companies DEFAULT VALUES RETURNING id")
             .fetch_one(pool)
             .await
@@ -538,6 +563,81 @@ mod tests {
         assert!(
             matches!(&again, Admission::Reconcile { reason, .. } if reason.contains("ended failed")),
             "got {again:?}"
+        );
+    }
+
+    #[sqlx::test]
+    async fn approved_keyed_retry_replays_without_requiring_a_second_approval(pool: PgPool) {
+        let company_id = install(&pool).await;
+        let approval_id = approve(&pool, company_id, "deploy-input", "reviewer").await;
+
+        let first = Uuid::new_v4();
+        let mut admitted = request(first, "key-approved", "deploy-input");
+        admitted.company_id = Some(company_id);
+        admitted.approval_reference = Some(approval_id);
+        assert!(matches!(
+            admit_command_execution(&pool, &admitted).await.expect("first admission"),
+            Admission::Execute { approval: Some(ApprovalEvidence { approval_id: id, .. }) }
+                if id == approval_id
+        ));
+        record_command_receipt(
+            &pool,
+            &receipt(
+                first,
+                "key-approved",
+                "deploy-input",
+                CommandStatus::Succeeded,
+            ),
+            Some(company_id),
+        )
+        .await
+        .expect("record approved receipt");
+
+        let mut retry = admitted;
+        retry.execution_id = Uuid::new_v4();
+        let replayed = admit_command_execution(&pool, &retry)
+            .await
+            .expect("approved keyed retry");
+        assert!(
+            matches!(&replayed, Admission::Replay(previous) if previous.execution_id == first),
+            "a completed approved keyed command must replay, got {replayed:?}"
+        );
+    }
+
+    #[sqlx::test]
+    async fn keyed_claims_are_independent_between_companies(pool: PgPool) {
+        let first_company = install(&pool).await;
+        let second_company: Uuid =
+            sqlx::query_scalar("INSERT INTO companies DEFAULT VALUES RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .expect("seed second company");
+
+        let first = Uuid::new_v4();
+        let mut first_request = request(first, "same-key", "same-input");
+        first_request.company_id = Some(first_company);
+        assert_eq!(
+            admit_command_execution(&pool, &first_request)
+                .await
+                .expect("first company admission"),
+            Admission::Execute { approval: None }
+        );
+        record_command_receipt(
+            &pool,
+            &receipt(first, "same-key", "same-input", CommandStatus::Succeeded),
+            Some(first_company),
+        )
+        .await
+        .expect("record first company receipt");
+
+        let second = Uuid::new_v4();
+        let mut second_request = request(second, "same-key", "same-input");
+        second_request.company_id = Some(second_company);
+        assert_eq!(
+            admit_command_execution(&pool, &second_request)
+                .await
+                .expect("second company admission"),
+            Admission::Execute { approval: None }
         );
     }
 

@@ -1000,6 +1000,7 @@ dependencies = [
  "chrono",
  "clap",
  "company-os-core",
+ "libc",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1049,6 +1050,30 @@ dependencies = [
  "serde_yaml",
  "sha2 0.10.9",
  "walkdir",
+]
+
+[[package]]
+name = "company-os-provider-broker-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
+name = "company-os-provider-evidence-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "futures-util",
+ "libc",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+ "uuid",
 ]
 
 [[package]]

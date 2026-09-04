@@ -19,17 +19,17 @@ Registry v1 recursively discovers files under `scripts/` whose **basename** begi
 - `company_os`
 - `companyos`
 
-This is the reproducible 114-file inventory previously discussed. It intentionally does not guess semantic relatedness from arbitrary path substrings. A new file matching the rule must be registered in the same change.
+This is the reproducible 115-file inventory currently checked into the registry. It intentionally does not guess semantic relatedness from arbitrary path substrings. A new file matching the rule must be registered in the same change.
 
 The current classification is:
 
 | Classification | Count |
 | --- | ---: |
 | Public command | 33 |
-| Compatibility wrapper | 5 |
+| Compatibility wrapper | 7 |
 | Reusable library | 2 |
-| Side-effect adapter | 14 |
-| Contract/verifier test | 42 |
+| Side-effect adapter | 12 |
+| Contract/verifier test | 43 |
 | Integration/e2e test | 16 |
 | One-off migration tool | 2 |
 
@@ -41,7 +41,7 @@ Every entry belongs to exactly one capability:
 | --- | ---: |
 | Runtime/lifecycle | 25 |
 | Governance/admission | 25 |
-| Ledger/evidence/receipts | 18 |
+| Ledger/evidence/receipts | 19 |
 | Evaluation/meta-harness | 24 |
 | Integrations/adapters | 14 |
 | Distribution/operations | 8 |
@@ -84,9 +84,11 @@ whose contract lives in `company_os_core::command_ledger`:
   to an immutable JSON file ledger under `runs/command-receipts` (override with
   `HSM_COMMAND_RECEIPT_DIR`), which has no approvals authority: approval-gated
   operations are refused there, and the refusal is receipted.
-- **Build time is not command time.** The executor builds the typed target
-  first, then starts the receipted clock and the registry timeout on the built
-  executable.
+- **Preparation and execution are both bounded.** The executor applies the
+  registry timeout to the typed-target build and to the built executable. The
+  receipt's execution timestamp remains tied to the executable process, while
+  a build that exceeds the deadline is recorded as a timeout before any target
+  attempt.
 
 The command receipt schema is
 `hsm.company_os.command_execution_receipt.v1`. Receipts contain the operation

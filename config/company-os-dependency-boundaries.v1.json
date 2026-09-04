@@ -76,12 +76,16 @@
     ],
     "scripts/company_os_restore.sh": [
       "company-os-command-runner"
+    ],
+    "scripts/company-os-provider-evidence-recorder": [
+      "company-os-command-runner"
     ]
   },
   "typed_wrapper_line_budgets": {
     "scripts/company-os-pack": 20,
     "scripts/company_os_backup.sh": 20,
-    "scripts/company_os_restore.sh": 24
+    "scripts/company_os_restore.sh": 24,
+    "scripts/company-os-provider-evidence-recorder": 24
   },
   "frozen_legacy_wrappers": [
     {
