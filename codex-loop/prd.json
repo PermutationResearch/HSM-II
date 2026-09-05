@@ -40,7 +40,7 @@
         "RELEASE-LANE-001"
       ],
       "priority": 2,
-      "passes": false,
+      "passes": true,
       "notes": "Completes the recipe portion of hsm-fzy0 but must not perform the operator-only checksum repair."
     },
     {

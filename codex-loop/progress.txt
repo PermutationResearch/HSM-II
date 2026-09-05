@@ -13,3 +13,14 @@
   - Keep database bootstrap invariants behind pure URL parsing/validation seams so release-lane safety can be proven without opening a PostgreSQL connection.
   - Use the exact `database::database_target_tests` filter for this contract; the broader `database` filter includes SQLx-backed integration tests and requires live test-database configuration.
 ---
+
+## 2026-09-05 11:51 EDT - RELEASE-LANE-002
+- Implemented: Added an inert, shell-sourceable five-role release-lane recipe that requires operator-supplied URL-encoded passwords, ignores repository env files, binds distinct runtime/migration/executor/reconciliation/read-only LOGIN principals to one explicit non-operating target, and validates every invariant before exporting the lane. Added a deterministic self-contract that sources with no executable PATH and mutates temporary recipe copies to prove fail-closed behavior.
+- Files changed: `config/company-os-isolated-release-lane.env`, `scripts/company-os-isolated-release-lane-contract.test.mjs`, `docs/company-os/MARKET_READINESS_BASELINE_2026-09-05.md`, `codex-loop/prd.json`, `codex-loop/progress.txt`
+- Checks: RED was proven first: `node scripts/company-os-isolated-release-lane-contract.test.mjs` exited 1 with `ENOENT` for the not-yet-created `config/company-os-isolated-release-lane.env`. GREEN: `bash -n config/company-os-isolated-release-lane.env`; `node --check scripts/company-os-isolated-release-lane-contract.test.mjs`; `node scripts/company-os-isolated-release-lane-contract.test.mjs` (`company-os isolated release-lane recipe contract: PASS`); `node -e "JSON.parse(require('fs').readFileSync('codex-loop/prd.json','utf8'))"`; `git diff --check --` on all five owned paths; `bash scripts/agent-red-squigglies.sh` (`agent red-squigglies: PASS`); `node scripts/shared-tree-doctor.mjs --attribute` (`0 fatal, 0 warning`).
+- Browser verification: not applicable; this story changes only inert config, its contract test, and release documentation.
+- Learnings for future iterations:
+  - Build and validate every lane value before exporting any of them, so a missing input cannot leave a partially configured shell.
+  - Prove declaration-only recipes in a shell with an unusable `PATH`; this makes accidental reliance on PostgreSQL or other external commands fail deterministically.
+  - Keep database provisioning and cleanup authority outside an inert environment recipe; sourcing grants no authority to create, migrate, repair, or drop database state.
+---
