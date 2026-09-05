@@ -186,8 +186,8 @@ The default remote allowlist is read-only:
 ```text
 company_os_health, company_os_list_companies, company_os_get_company,
 company_os_get_document_profile, company_os_dashboard, company_os_list_tasks,
-company_os_get_task,
-company_os_search_memory, company_os_list_run_events,
+company_os_get_task, company_os_list_agent_runs, company_os_run_story,
+company_os_search_memory, company_os_list_approvals, company_os_show_approval,
 company_os_verify_task, company_os_verify_run
 ```
 
@@ -211,6 +211,8 @@ Conceptual xAI Remote MCP configuration:
     "company_os_dashboard",
     "company_os_list_tasks",
     "company_os_get_task",
+    "company_os_list_agent_runs",
+    "company_os_run_story",
     "company_os_search_memory",
     "company_os_verify_task"
   ],
@@ -223,6 +225,27 @@ listener. Non-loopback binds must also set
 `HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_HOSTS`; comma-separated origin allowlisting
 is available through `HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_ORIGINS`. The bridge
 also enforces bounded JSON bodies and a per-source fixed-window request limit.
+
+### Result presentation contract
+
+Every MCP tool call returns both forms of the same disposable projection:
+
+- `structuredContent` uses the checked-in `hsm.company_os.result.v1` envelope
+  (`schemas/company_os_result.v1.json`). Its `data` field contains the redacted
+  canonical Company OS payload; `outcome`, `governance`, `authority`, `bounds`,
+  and `links` make state and next action explicit for an agent or rich client.
+- `content` is a Markdown fallback designed for chat hosts that ignore
+  structured results. It leads with status, summary, verification, explicit
+  evidence references, next action, and a Console link when
+  `HSM_COMPANY_OS_CONSOLE_ORIGIN` is configured.
+
+The envelope is not a second ledger or a second run story. A successful tool
+call is never treated as verification: the result says `not_available` unless
+the canonical payload explicitly reports verification. Waiting, approval
+required, governed refusal, infrastructure failure, and oversized payloads are
+distinct states. Oversized structured payloads become an explicit `partial`
+result with `bounds.truncated=true`; JSON is never cut mid-object. Console links
+are navigation only and grant no authority.
 
 ## Environment
 
@@ -249,6 +272,7 @@ Remote Grok MCP bridge settings:
 - `HSM_COMPANY_OS_REMOTE_MCP_MAX_REQUESTS_PER_MINUTE`: fixed-window request limit per source; defaults to `120`.
 - `HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_HOSTS`: optional exact Host header allowlist for DNS-rebinding protection.
 - `HSM_COMPANY_OS_REMOTE_MCP_ALLOWED_ORIGINS`: optional exact Origin header allowlist.
+- `HSM_COMPANY_OS_CONSOLE_ORIGIN`: optional absolute HTTPS Console origin used for result deep links; links are omitted when unset.
 
 The HTTP bridge requires `HSM_COMPANY_ID`, `HSM_COMPANY_PRINCIPAL_TOKEN`, and
 the matching principal company binding even for its read-only default. It can

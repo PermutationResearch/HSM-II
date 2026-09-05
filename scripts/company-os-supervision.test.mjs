@@ -114,6 +114,26 @@ test("an explicit chat-provider preset replaces stale provider-order fallback", 
   );
 });
 
+test("the selected provider branch pins the complete worker provider order", () => {
+  const providerStart = source.indexOf(
+    'if [[ "${HSM_AGENT_CHAT_PROVIDER}" == "ollama" ]]',
+  );
+  const providerEnd = source.indexOf(
+    "\n  fi\nfi\n\nensure_executor_source_admin_token",
+    providerStart,
+  );
+  assert.notEqual(providerStart, -1);
+  assert.notEqual(providerEnd, -1);
+  const providerContract = source.slice(providerStart, providerEnd);
+  assert.match(providerContract, /export HSM_LLM_PROVIDER_ORDER=ollama/);
+  assert.match(providerContract, /export HSM_LLM_PROVIDER_ORDER=vllm/);
+  assert.match(providerContract, /export HSM_LLM_PROVIDER_ORDER=openrouter/);
+  assert.doesNotMatch(
+    providerContract,
+    /HSM_LLM_PROVIDER_ORDER="\$\{HSM_LLM_PROVIDER_ORDER:-/,
+  );
+});
+
 test("console, UI, projection, and Beads outbox supervision use measured child start times", () => {
   assert.match(source, /HSM_STARTED_AT="\$\(date \+%s\)"/);
   assert.match(source, /NEXT_STARTED_AT="\$\(date \+%s\)"/);

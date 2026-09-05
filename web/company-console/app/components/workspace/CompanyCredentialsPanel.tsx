@@ -20,6 +20,7 @@ import { Textarea } from "@/app/components/ui/textarea";
 import type { HsmCompanyCredential, HsmConnectorAccount } from "@/app/lib/hsm-api-types";
 import { companyOsUrl } from "@/app/lib/company-api-url";
 import { readKnownValue } from "@/app/lib/known-value";
+import { ConnectorBrandMark } from "@/app/components/workspace/ConnectorBrandMark";
 import {
   useConnectorAccounts,
   useExecutorStatus,
@@ -35,6 +36,7 @@ type ProviderPreset = {
   category: string;
   authMode?: "api_key" | "oauth2"; // default api_key
   executorNamespace?: string;      // for oauth2 providers routed via Executor
+  brandKey?: string;
   docsUrl?: string;
   logoText?: string;
 };
@@ -50,8 +52,8 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   // Comms
   { key: "slack",            label: "Slack",               envVar: "SLACK_BOT_TOKEN",        description: "Notifications, triage, and operator escalations.",                           category: "Comms",       docsUrl: "https://api.slack.com/apps",                     logoText: "SL" },
   { key: "resend",           label: "Resend",              envVar: "RESEND_API_KEY",         description: "Transactional comms and outbound operator mail.",                            category: "Comms",       docsUrl: "https://resend.com/api-keys",                    logoText: "RS" },
-  { key: "gmail",            label: "Gmail",               envVar: "GMAIL_OAUTH_TOKEN",      description: "Business inbox triage, draft replies, and owner-confirm send.",              category: "Comms",       authMode: "oauth2", executorNamespace: "gmail_api",         logoText: "GM" },
-  { key: "microsoft_graph",  label: "Microsoft 365",       envVar: "M365_GRAPH_TOKEN",       description: "Outlook/Exchange inbox automation with human approval.",                     category: "Comms",                                                                  logoText: "M3" },
+  { key: "gmail",            label: "Gmail",               envVar: "GMAIL_OAUTH_TOKEN",      description: "Business inbox triage, draft replies, and owner-confirm send.",              category: "Comms",       authMode: "oauth2", executorNamespace: "google_gmail",       logoText: "GM" },
+  { key: "microsoft_graph",  label: "Microsoft 365",       envVar: "M365_GRAPH_TOKEN",       description: "Outlook/Exchange inbox automation with human approval.",                     category: "Comms",       authMode: "oauth2", executorNamespace: "microsoft_mail",    logoText: "M3" },
   { key: "imap_smtp",        label: "IMAP / SMTP",         envVar: "IMAP_SMTP_PASSWORD",     description: "Generic business email mailbox for draft-first response handling.",          category: "Comms",                                                                  logoText: "IM" },
   // Knowledge
   { key: "notion",           label: "Notion",              envVar: "NOTION_API_KEY",         description: "Docs, wiki, CRM, and SOP sync.",                                             category: "Knowledge",   docsUrl: "https://www.notion.so/my-integrations",          logoText: "NO" },
@@ -66,7 +68,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   // Growth
   { key: "google_ads",       label: "Google Ads",          envVar: "GOOGLE_ADS_API_KEY",     description: "Campaign retrieval and spend operations.",                                    category: "Growth",      authMode: "oauth2", executorNamespace: "google_ads",        logoText: "GA" },
   { key: "google_analytics", label: "Google Analytics",    envVar: "GOOGLE_ANALYTICS_TOKEN", description: "Traffic reports, conversion tracking, and audience insights.",               category: "Growth",      authMode: "oauth2", executorNamespace: "google_analytics",  logoText: "AN" },
-  { key: "youtube",          label: "YouTube",             envVar: "YOUTUBE_API_KEY",        description: "Video metadata extraction and channel ops.",                                  category: "Growth",      authMode: "oauth2", executorNamespace: "youtube",           logoText: "YT" },
+  { key: "youtube",          label: "YouTube",             envVar: "YOUTUBE_API_KEY",        description: "Video metadata extraction and channel ops.",                                  category: "Growth",      authMode: "oauth2", executorNamespace: "google_youtube_data", logoText: "YT" },
   { key: "meta_ads",         label: "Meta Ads",            envVar: "META_ACCESS_TOKEN",      description: "Creative, campaign, and ad-account reporting.",                              category: "Growth",                                                                  logoText: "MA" },
   { key: "vimeo",            label: "Vimeo",               envVar: "VIMEO_ACCESS_TOKEN",     description: "Video library extraction and publishing workflows.",                          category: "Growth",      docsUrl: "https://developer.vimeo.com/apps",               logoText: "VI" },
   { key: "tiktok_ads",       label: "TikTok Ads",          envVar: "TIKTOK_ADS_TOKEN",       description: "Creative performance workflows and ads operations.",                         category: "Growth",                                                                  logoText: "TK" },
@@ -80,6 +82,19 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
 ];
 
 const CATEGORIES = ["All", "AI", "Dev", "Comms", "Knowledge", "PM", "Productivity", "Growth", "Finance", "Research"] as const;
+
+function executorNamespaceAliases(namespace: string): readonly string[] {
+  switch (namespace) {
+    case "google_gmail":
+      return ["google_gmail", "gmail_api", "gmail"];
+    case "google_youtube_data":
+      return ["google_youtube_data", "youtube_data", "youtube"];
+    case "microsoft_mail":
+      return ["microsoft_mail", "microsoft_graph", "outlook_mail", "microsoft"];
+    default:
+      return [namespace];
+  }
+}
 
 // ── Category colour accents ───────────────────────────────────────────────────
 
@@ -113,6 +128,8 @@ function OAuthConnectorDrawer({
   const qc = useQueryClient();
   const { data: executorStatus, isLoading: statusLoading } = useExecutorStatus(apiBase);
   const [syncDone, setSyncDone] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
 
   const sync = useMutation({
     mutationFn: async () => {
@@ -138,20 +155,29 @@ function OAuthConnectorDrawer({
     },
   });
 
-  function openExecutor() {
+  async function openExecutor() {
     const ns = provider.executorNamespace ?? "";
     const url = companyOsUrl(
       apiBase,
       `/api/company/connectors/executor/connect-url${ns ? `?namespace=${encodeURIComponent(ns)}` : ""}`,
     );
-    fetch(url)
-      .then((r) => r.json())
-      .then((j: { connect_url?: string }) => {
-        if (j.connect_url) window.open(j.connect_url, "_blank", "noopener,noreferrer");
-      })
-      .catch(() => {
-        window.open("http://127.0.0.1:4788", "_blank", "noopener,noreferrer");
-      });
+    setConnecting(true);
+    setConnectError(null);
+    try {
+      const response = await fetch(url);
+      // SAFETY: the Executor handoff endpoint exposes only this documented optional JSON envelope.
+      const result = (await response.json().catch(() => ({}))) as {
+        connect_url?: string;
+        error?: string;
+      };
+      if (!response.ok) throw new Error(result.error ?? `Company OS returned HTTP ${response.status}`);
+      if (!result.connect_url) throw new Error("Company OS returned no Executor connect URL");
+      window.open(result.connect_url, "_blank", "noopener,noreferrer");
+    } catch (error) {
+      setConnectError(error instanceof Error ? error.message : "Executor handoff failed");
+    } finally {
+      setConnecting(false);
+    }
   }
 
   const connected = !!account || syncDone;
@@ -198,9 +224,13 @@ function OAuthConnectorDrawer({
             )}
           </p>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" onClick={openExecutor}>
-              <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
-              Connect {provider.label} via Google
+            <Button size="sm" disabled={connecting} onClick={() => void openExecutor()}>
+              {connecting ? (
+                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
+              )}
+              {connecting ? "Opening Executor…" : `Connect ${provider.label} via Executor`}
             </Button>
             <Button
               size="sm"
@@ -217,7 +247,7 @@ function OAuthConnectorDrawer({
             </Button>
           </div>
           <p className="text-[10px] text-muted-foreground">
-            1. Click <strong>Connect via Google</strong> → complete OAuth in the Executor tab.
+            1. Click <strong>Connect via Executor</strong> → complete OAuth in the Executor tab.
             <br />
             2. Return here and click <strong>Sync</strong> to import the connection.
           </p>
@@ -227,8 +257,8 @@ function OAuthConnectorDrawer({
         <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-3 space-y-2">
           <p className="text-[11px] text-amber-300 font-medium">Executor is not running</p>
           <p className="text-[10px] text-muted-foreground">
-            Executor manages Google OAuth flows locally. Start it once — all your Google services
-            become available without storing tokens in Company OS.
+            Executor manages OAuth flows locally. Start it once — connected services become
+            available without storing provider tokens in Company OS.
           </p>
           <div className="rounded bg-black/30 px-3 py-2 font-mono text-[10px] text-muted-foreground select-all">
             npm install -g executor && executor web
@@ -243,7 +273,7 @@ function OAuthConnectorDrawer({
             >
               http://127.0.0.1:4788
             </a>{" "}
-            and connect your Google account.
+            and connect your {provider.label} account.
           </p>
         </div>
       )}
@@ -253,6 +283,7 @@ function OAuthConnectorDrawer({
           {sync.error instanceof Error ? sync.error.message : "Sync failed"}
         </p>
       )}
+      {connectError && <p className="text-[11px] text-destructive">{connectError}</p>}
       {syncDone && !sync.isError && (
         <p className="text-[11px] text-emerald-400">
           Synced — {provider.label} tools are now available to agents.
@@ -454,15 +485,12 @@ function ConnectorCard({
     >
       <button type="button" onClick={onToggle} className="w-full text-left px-4 py-3">
         <div className="flex items-center gap-3">
-          <span
-            className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border text-[10px] font-bold tracking-wide ${
-              connected
-                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                : "border-admin-border bg-white/5 text-muted-foreground"
-            }`}
-          >
-            {provider.logoText ?? provider.label.slice(0, 2).toUpperCase()}
-          </span>
+          <ConnectorBrandMark
+            brandKey={provider.brandKey ?? provider.key}
+            label={provider.label}
+            size="sm"
+            className={connected ? "border-emerald-500/40 bg-emerald-500/10" : "border-admin-border bg-white/5"}
+          />
 
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
@@ -628,7 +656,9 @@ export function CompanyCredentialsPanel({
                 (a) =>
                   a.provider === provider.key ||
                   (provider.executorNamespace &&
-                    a.account_ref === `executor:${provider.executorNamespace}`),
+                    executorNamespaceAliases(provider.executorNamespace).some(
+                      (namespace) => a.account_ref === `executor:${namespace}`,
+                    )),
               ) ?? null;
             return (
               <ConnectorCard

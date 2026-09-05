@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use company_os_core::ack::AckLevel;
 use company_os_core::escalation::{
-    EscalationEnvelope, EscalationReason, EscalationSource, RequestedAuthority,
+    EscalationEnvelope, EscalationReason, EscalationScope, EscalationSource, RequestedAuthority,
 };
 
 use crate::console::ConsoleState;
@@ -497,6 +497,35 @@ async fn post_admission(
     })))
 }
 
+/// The tool-receipt streak escalation, as one named seam so the production
+/// path and its test raise the identical envelope (bead
+/// hsm-doctrine-escalation-envelope-66ki).
+///
+/// Below the threshold there is no escalation at all — a single failure is
+/// noise, and an envelope that fires on noise trains operators to ignore it.
+pub(crate) const TOOL_FAILURE_ESCALATION_THRESHOLD: usize = 2;
+
+pub(crate) fn tool_failure_escalation(
+    company_id: Uuid,
+    receipt_id: Uuid,
+    consecutive_failures: usize,
+) -> Option<EscalationEnvelope> {
+    if consecutive_failures < TOOL_FAILURE_ESCALATION_THRESHOLD {
+        return None;
+    }
+    EscalationEnvelope::new(
+        EscalationSource::AgentToolReceipts,
+        EscalationScope::Company,
+        &company_id.to_string(),
+        EscalationReason::ConsecutiveFailureStreak,
+        Some(consecutive_failures as u64),
+        Some(TOOL_FAILURE_ESCALATION_THRESHOLD as u64),
+        &format!("governance_event:{receipt_id}"),
+        RequestedAuthority::Advise,
+    )
+    .ok()
+}
+
 async fn post_receipt(
     State(state): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -681,24 +710,27 @@ async fn post_receipt(
         .iter()
         .take_while(|outcome| outcome.as_str() == "failure")
         .count();
+    let escalation = tool_failure_escalation(company_id, receipt_id, consecutive_failures);
+    if let Some(envelope) = &escalation {
+        insert_agent_hook_event(
+            &mut tx,
+            company_id,
+            &actor,
+            "agent_tool_escalation",
+            body.task_id,
+            envelope.to_json(),
+            "escalated",
+            "warning",
+        )
+        .await?;
+    }
     tx.commit()
         .await
         .map_err(|error| internal("commit agent tool receipt", error))?;
 
-    // The streak escalation now speaks the shared envelope; the legacy
-    // `escalation_reason` string stays for existing harness consumers.
-    let escalation = (consecutive_failures >= 2)
-        .then(|| {
-            EscalationEnvelope::new(
-                EscalationSource::AgentToolReceipts,
-                EscalationReason::ConsecutiveFailureStreak,
-                Some(consecutive_failures as u64),
-                &format!("/api/company/companies/{company_id}/ops/overview"),
-                RequestedAuthority::OperatorReview,
-            )
-            .ok()
-        })
-        .flatten();
+    // The envelope was recorded in the same transaction as the triggering
+    // receipt. CCIR evaluation follows the commit so a trip cannot erase the
+    // immutable observation it acts on.
     // An armed CCIR condition may act on this envelope (raise posture,
     // receipted). Evidence, not control flow: a trip failure is logged and
     // must not fail the receipt that already committed.
@@ -722,11 +754,6 @@ async fn post_receipt(
         "receipt_id": receipt_id,
         "repair": body.outcome == "failure",
         "consecutive_failures": consecutive_failures,
-        "escalation_reason": if consecutive_failures >= 2 {
-            Some("two_or_more_consecutive_tool_failures")
-        } else {
-            None
-        },
         "escalation": escalation.map(|envelope| envelope.to_json()),
         "ccir_trips": ccir_trips
             .iter()

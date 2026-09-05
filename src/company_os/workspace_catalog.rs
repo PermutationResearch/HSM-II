@@ -3934,9 +3934,10 @@ async fn list_connector_templates(
         json!({"key":"vimeo","label":"Vimeo","category":"video","provider_key":"vimeo","auth_mode":"bearer","native_runtime":"http", "recommendation": recommend("video","vimeo")}),
         // ── Email connectors ─────────────────────────────────────────────────
         json!({"key":"gmail_business","label":"Gmail","category":"email","provider_key":"gmail","auth_mode":"oauth2","native_runtime":"executor_mcp",
-               "executor_namespace":"gmail_api","discovery_url":"https://www.googleapis.com/discovery/v1/apis/gmail/v1/rest",
+               "executor_namespace":"google_gmail","discovery_url":"https://www.googleapis.com/discovery/v1/apis/gmail/v1/rest",
                "recommendation": recommend("email","gmail_business")}),
-        json!({"key":"microsoft_365_mail","label":"Microsoft 365 Mail","category":"email","provider_key":"microsoft_graph","auth_mode":"oauth2","native_runtime":"mcp_or_http", "recommendation": recommend("email","microsoft_365_mail")}),
+        json!({"key":"microsoft_365_mail","label":"Microsoft 365 Mail","category":"email","provider_key":"microsoft_graph","auth_mode":"oauth2","native_runtime":"executor_mcp",
+               "executor_namespace":"microsoft_mail","recommendation": recommend("email","microsoft_365_mail")}),
         json!({"key":"imap_smtp","label":"IMAP/SMTP","category":"email","provider_key":"imap_smtp","auth_mode":"password","native_runtime":"http", "recommendation": recommend("email","imap_smtp")}),
         // ── Google Workspace (Executor + Google Discovery) ───────────────────
         json!({"key":"google_drive","label":"Google Drive","category":"storage","provider_key":"google_drive","auth_mode":"oauth2","native_runtime":"executor_mcp",
@@ -3962,7 +3963,7 @@ async fn list_connector_templates(
                "executor_namespace":"google_analytics","discovery_url":"https://www.googleapis.com/discovery/v1/apis/analytics/v3/rest",
                "recommendation": recommend("growth","google_analytics")}),
         json!({"key":"youtube","label":"YouTube","category":"video","provider_key":"youtube","auth_mode":"oauth2","native_runtime":"executor_mcp",
-               "executor_namespace":"youtube","discovery_url":"https://www.googleapis.com/discovery/v1/apis/youtube/v3/rest",
+               "executor_namespace":"google_youtube_data","discovery_url":"https://www.googleapis.com/discovery/v1/apis/youtube/v3/rest",
                "recommendation": recommend("video","youtube")}),
         json!({"key":"tiktok_ads","label":"TikTok Ads","category":"growth","provider_key":"tiktok_ads","auth_mode":"oauth2","native_runtime":"http", "recommendation": recommend("growth","tiktok_ads")}),
         // ── Generic / custom ─────────────────────────────────────────────────

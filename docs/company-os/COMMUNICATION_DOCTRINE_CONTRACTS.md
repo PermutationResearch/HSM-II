@@ -16,15 +16,17 @@ Before this envelope, three escalation sites each invented a shape:
 | Site | Old shape | Now emits |
 | --- | --- | --- |
 | Beads projection health (`flywheel_selector.rs`) | `failure_alarm: bool` at streak ≥ 5 | `escalation` field beside the kept `failure_alarm` |
-| Agent-hook receipts (`agent_hooks.rs`) | `escalation_reason` string at streak ≥ 2 | `escalation` field beside the kept legacy string |
+| Agent-hook receipts (`agent_hooks.rs`) | `escalation_reason` string at streak ≥ 2 | typed `escalation` field; the repository hook validates it |
 | Task SLA job (`http_ops.rs`) | `{"source":"scheduler"}` payload | the envelope as the governance-event payload |
 | Subagent settlement (`subagent_delegation.rs`) | — (new site) | envelope on close-contract violations |
 
-The envelope: `source`, `reason`, optional `streak`, a bounded `evidence`
-pointer, and `requested_authority` — all closed sets. Emitting one changes
-nothing by itself; it is the shared payload of whatever ledger write the
-site already owns. Thresholds stay site-owned (5 for projections, 2 for
-tool receipts): the envelope standardizes the message, not the judgment.
+The envelope: `source`, typed `scope` plus `scope_id`, `reason`, optional
+`streak` plus the triggering `threshold`, a bounded event/task `evidence`
+pointer, and `requested_authority` (`advise`, `pause`, or `halt`) — all closed
+sets. Every emitted envelope is recorded through the producer's existing
+governance path before a CCIR acts on it. Thresholds stay site-owned (5 for
+projections, 2 for tool receipts): the envelope standardizes the message,
+not the judgment.
 
 ## 2. `AckLevel` — the acknowledgement ladder
 
@@ -45,6 +47,12 @@ these; the ladder keeps them apart. Two rules carry the safety weight:
 Wired: agent-hook admission responses report `ack: will_execute`, receipt
 responses report `executed`/`cannot_execute`, and the bead-outbox detail
 projection reports the ladder reading of its operation status.
+
+Timestamped rung history is deliberately deferred from this vocabulary-only
+slice. Existing producer ledgers retain their event timestamps, but a shared
+cross-producer `AckObservation` history and expiry-derived escalation require a
+separate storage/liveness contract rather than pretending one response-time
+field is a ladder history.
 
 ## 3. `hsm.company_os.subagent_close.v1` — the subagent close block
 

@@ -68,6 +68,7 @@ pub mod control_liveness;
 pub mod cow_workspace;
 pub mod mcp_discovery;
 mod mcp_lifecycle;
+mod mcp_registry;
 pub mod mcp_transport;
 mod operator_utilities;
 mod papercuts;
@@ -131,6 +132,10 @@ mod env_flags;
 mod eval_harness;
 mod eval_packs;
 mod event_provenance;
+// One test per escalation-emitting site, calling the same named seams the
+// production paths call (bead hsm-doctrine-escalation-envelope-66ki).
+#[cfg(test)]
+mod escalation_site_tests;
 pub mod event_schema_registry;
 pub mod event_signatures;
 pub mod execution_controller;
@@ -163,8 +168,10 @@ pub(crate) mod flywheel_selector;
 pub mod gateway;
 mod gepa_service;
 pub mod goal_graph;
+pub(crate) mod integration_executor;
 // GOVERNANCE.md is generated and drift-checked by the test suite; it is not a
 // runtime route or authority dependency.
+pub(crate) mod command_dispatch;
 #[cfg(test)]
 pub(crate) mod governance_doc;
 mod governed_analytics;
@@ -177,6 +184,7 @@ mod hitl_scheduler;
 pub mod host_model_binding;
 mod host_model_handoff;
 mod http_api;
+mod http_commands;
 mod http_companies;
 mod http_company_passport;
 mod http_goals;
@@ -185,7 +193,6 @@ mod http_helpers;
 mod http_onboarding;
 mod http_ops;
 mod http_tasks;
-mod http_commands;
 mod http_worker;
 mod human_access;
 pub mod identity;
@@ -210,7 +217,6 @@ pub mod native_runtime_adapter;
 pub mod news_digest;
 pub mod news_digest_generation;
 pub mod news_feed;
-pub(crate) mod command_dispatch;
 pub(crate) mod observed_si_cycle;
 pub mod onboarding_contracts;
 pub(crate) mod pack_registry;

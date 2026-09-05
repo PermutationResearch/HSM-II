@@ -61,6 +61,11 @@ pub struct CompletionEvent {
     /// Used by post-run validation to distinguish meaningful tool output from empty results.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_len: Option<usize>,
+    /// Bounded, already-redacted Company OS MCP result envelope for operator
+    /// presentation. This is a compatibility broadcast field; governance and
+    /// durable truth remain owned by Company OS receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_data: Option<Value>,
     /// Additive model/usage projection retained for compatibility consumers;
     /// durable Company OS receipts also store the complete binding snapshot.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -130,6 +135,7 @@ impl CompletionEvent {
             input: None,
             stream_event: None,
             output_len: None,
+            structured_data: None,
             host_model_binding: None,
             provider: None,
             model: None,
@@ -167,6 +173,7 @@ impl CompletionEvent {
             input: Some(input),
             stream_event: None,
             output_len: None,
+            structured_data: None,
             host_model_binding: None,
             provider: None,
             model: None,
@@ -200,6 +207,7 @@ impl CompletionEvent {
             input: Some(input),
             stream_event: None,
             output_len: None,
+            structured_data: None,
             host_model_binding: None,
             provider: None,
             model: None,
@@ -232,6 +240,7 @@ impl CompletionEvent {
             input: None,
             stream_event: None,
             output_len: None,
+            structured_data: None,
             host_model_binding: None,
             provider: None,
             model: None,
@@ -264,6 +273,7 @@ impl CompletionEvent {
             input: None,
             stream_event: None,
             output_len: None,
+            structured_data: None,
             host_model_binding: None,
             provider: None,
             model: None,
@@ -304,6 +314,7 @@ impl CompletionEvent {
             input: None,
             stream_event: None,
             output_len: Some(output_len),
+            structured_data: None,
             host_model_binding: None,
             provider: None,
             model: None,
@@ -336,6 +347,7 @@ impl CompletionEvent {
             input: None,
             stream_event: None,
             output_len: None,
+            structured_data: None,
             host_model_binding: None,
             provider: None,
             model: None,
@@ -369,6 +381,7 @@ impl CompletionEvent {
             input: None,
             stream_event: Some(event),
             output_len: None,
+            structured_data: None,
             host_model_binding: None,
             provider: None,
             model: None,

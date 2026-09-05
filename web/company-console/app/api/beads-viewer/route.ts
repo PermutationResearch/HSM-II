@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -27,6 +27,13 @@ import {
   type JsonObject,
   type JsonValue,
 } from "@/app/lib/json-value";
+import {
+  GRAPH_EXPORT_ITEM_LIMIT,
+  graphTruncationNotice,
+  summarizeGraphTruncation,
+  type GraphTruncation,
+} from "@/app/lib/beads-graph-truncation";
+import { mapWithConcurrency, resolveTtlMs, SingleflightCache } from "@/app/lib/command-cache";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -38,7 +45,11 @@ const MAX_OUTPUT_BYTES = 768 * 1024;
 const MAX_ERROR_CHARS = 2_000;
 const REPUTATION_TIMEOUT_MS = 2_000;
 const MAX_REPUTATION_CANDIDATES = 12;
-const MAX_GRAPH_EXPORT_ITEMS = 500;
+const MAX_GRAPH_EXPORT_ITEMS = GRAPH_EXPORT_ITEM_LIMIT;
+// Wide modes fan out to two dozen subprocesses; running them all at once trades
+// one bottleneck for another.
+const BEADS_COMMAND_CONCURRENCY = 6;
+const BEADS_COMMAND_CACHE_DEFAULT_MS = 10_000;
 
 type JsonCommandResult = {
   ok: boolean;
@@ -93,6 +104,7 @@ type GraphProjection = {
   source: "bv-robot-graph" | "fallback";
   nodes: GraphNode[];
   edges: GraphEdge[];
+  truncation: GraphTruncation;
   density?: number;
   topological_order?: string[];
   metric_summary?: Record<string, string | number | boolean | string[]>;
@@ -193,37 +205,42 @@ function truncate(value: string, maxChars = MAX_ERROR_CHARS): string {
   return value.length > maxChars ? `${value.slice(0, maxChars)}...` : value;
 }
 
-function parseJsonCommand(command: string, args: string[], cwd: string, okStatuses = [0]): JsonCommandResult {
-  const started = Date.now();
-  const display = [command, ...args].join(" ");
-  const result = spawnSync(command, args, {
-    cwd,
-    encoding: "utf8",
-    maxBuffer: MAX_OUTPUT_BYTES,
-    timeout: COMMAND_TIMEOUT_MS,
-  });
-  const duration_ms = Date.now() - started;
-  const stdout = result.stdout ?? "";
-  const stderr = result.stderr ?? "";
+// Raw process outcome, shared by the sync path (mutations) and the async path
+// (reads). Both shape their results through the same functions below so the two
+// cannot drift apart.
+type RawCommandOutcome = {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  error: Error | null;
+};
 
-  if (result.error) {
+function interpretJsonOutcome(
+  display: string,
+  duration_ms: number,
+  outcome: RawCommandOutcome,
+  okStatuses: number[],
+): JsonCommandResult {
+  const { stdout, stderr } = outcome;
+
+  if (outcome.error) {
     return {
       ok: false,
       command: display,
       duration_ms,
-      status: result.status,
-      error: result.error.message,
+      status: outcome.status,
+      error: outcome.error.message,
       stderr: truncate(stderr),
     };
   }
 
-  if (!okStatuses.includes(result.status ?? -1)) {
+  if (!okStatuses.includes(outcome.status ?? -1)) {
     return {
       ok: false,
       command: display,
       duration_ms,
-      status: result.status,
-      error: `command exited with status ${result.status}`,
+      status: outcome.status,
+      error: `command exited with status ${outcome.status}`,
       stderr: truncate(stderr),
       raw: truncate(stdout),
     };
@@ -234,7 +251,7 @@ function parseJsonCommand(command: string, args: string[], cwd: string, okStatus
       ok: true,
       command: display,
       duration_ms,
-      status: result.status,
+      status: outcome.status,
       data: stdout.trim() ? JSON.parse(stdout) : null,
       stderr: stderr.trim() ? truncate(stderr) : undefined,
     };
@@ -243,7 +260,7 @@ function parseJsonCommand(command: string, args: string[], cwd: string, okStatus
       ok: false,
       command: display,
       duration_ms,
-      status: result.status,
+      status: outcome.status,
       error: error instanceof Error ? error.message : "failed to parse JSON output",
       stderr: truncate(stderr),
       raw: truncate(stdout),
@@ -251,36 +268,31 @@ function parseJsonCommand(command: string, args: string[], cwd: string, okStatus
   }
 }
 
-function parseTextCommand(command: string, args: string[], cwd: string, okStatuses = [0]): JsonCommandResult {
-  const started = Date.now();
-  const display = [command, ...args].join(" ");
-  const result = spawnSync(command, args, {
-    cwd,
-    encoding: "utf8",
-    maxBuffer: MAX_OUTPUT_BYTES,
-    timeout: COMMAND_TIMEOUT_MS,
-  });
-  const duration_ms = Date.now() - started;
-  const stdout = result.stdout ?? "";
-  const stderr = result.stderr ?? "";
+function interpretTextOutcome(
+  display: string,
+  duration_ms: number,
+  outcome: RawCommandOutcome,
+  okStatuses: number[],
+): JsonCommandResult {
+  const { stdout, stderr } = outcome;
 
-  if (result.error) {
+  if (outcome.error) {
     return {
       ok: false,
       command: display,
       duration_ms,
-      status: result.status,
-      error: result.error.message,
+      status: outcome.status,
+      error: outcome.error.message,
       stderr: truncate(stderr),
     };
   }
-  if (!okStatuses.includes(result.status ?? -1)) {
+  if (!okStatuses.includes(outcome.status ?? -1)) {
     return {
       ok: false,
       command: display,
       duration_ms,
-      status: result.status,
-      error: `command exited with status ${result.status}`,
+      status: outcome.status,
+      error: `command exited with status ${outcome.status}`,
       stderr: truncate(stderr),
       raw: truncate(stdout),
     };
@@ -290,11 +302,127 @@ function parseTextCommand(command: string, args: string[], cwd: string, okStatus
     ok: true,
     command: display,
     duration_ms,
-    status: result.status,
+    status: outcome.status,
     raw: truncate(stdout, 24_000),
     stderr: stderr.trim() ? truncate(stderr) : undefined,
   };
 }
+
+// The utf8 encoding passed at every call site is what makes these strings, so
+// the typed parameter carries that instead of asserting it later.
+function syncOutcome(result: SpawnSyncReturns<string>): RawCommandOutcome {
+  return {
+    status: result.status,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+    error: result.error ?? null,
+  };
+}
+
+// Async twin of spawnSync's capture semantics: same timeout, same output cap,
+// same "an error field wins over an exit status" ordering.
+function spawnCapture(command: string, args: string[], cwd: string): Promise<RawCommandOutcome> {
+  return new Promise((settle) => {
+    let stdout = "";
+    let stderr = "";
+    let stdoutBytes = 0;
+    let overflowError: Error | null = null;
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (outcome: RawCommandOutcome) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      settle(outcome);
+    };
+
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(command, args, { cwd });
+    } catch (error) {
+      finish({
+        status: null,
+        stdout: "",
+        stderr: "",
+        error: error instanceof Error ? error : new Error(String(error)),
+      });
+      return;
+    }
+
+    timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      finish({ status: null, stdout, stderr, error: new Error(`command timed out after ${COMMAND_TIMEOUT_MS}ms`) });
+    }, COMMAND_TIMEOUT_MS);
+
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      stdoutBytes += Buffer.byteLength(chunk, "utf8");
+      if (stdoutBytes > MAX_OUTPUT_BYTES) {
+        overflowError ??= new Error(`command output exceeded ${MAX_OUTPUT_BYTES} bytes`);
+        child.kill("SIGTERM");
+        return;
+      }
+      stdout += chunk;
+    });
+    child.stderr?.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.on("error", (error) => finish({ status: null, stdout, stderr, error }));
+    child.on("close", (code) => finish({ status: code, stdout, stderr, error: overflowError }));
+  });
+}
+
+const beadsCommandCache = new SingleflightCache({
+  ttlMs: resolveTtlMs(process.env.HSM_BEADS_VIEWER_CACHE_MS, BEADS_COMMAND_CACHE_DEFAULT_MS),
+});
+
+// Everything the result depends on: where it ran, the exact argv, and which
+// exit statuses count as success.
+function commandCacheKey(cwd: string, command: string, args: string[], okStatuses: number[]): string {
+  return JSON.stringify([cwd, command, args, okStatuses]);
+}
+
+function parseJsonCommand(command: string, args: string[], cwd: string, okStatuses = [0]): JsonCommandResult {
+  const started = Date.now();
+  const display = [command, ...args].join(" ");
+  const result = spawnSync(command, args, {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: MAX_OUTPUT_BYTES,
+    timeout: COMMAND_TIMEOUT_MS,
+  });
+  return interpretJsonOutcome(display, Date.now() - started, syncOutcome(result), okStatuses);
+}
+
+async function readJsonCommand(
+  command: string,
+  args: string[],
+  cwd: string,
+  okStatuses = [0],
+): Promise<JsonCommandResult> {
+  return beadsCommandCache.run(commandCacheKey(cwd, command, args, okStatuses), async () => {
+    const started = Date.now();
+    const outcome = await spawnCapture(command, args, cwd);
+    return interpretJsonOutcome([command, ...args].join(" "), Date.now() - started, outcome, okStatuses);
+  });
+}
+
+async function readTextCommand(
+  command: string,
+  args: string[],
+  cwd: string,
+  okStatuses = [0],
+): Promise<JsonCommandResult> {
+  return beadsCommandCache.run(commandCacheKey(cwd, command, args, okStatuses), async () => {
+    const started = Date.now();
+    const outcome = await spawnCapture(command, args, cwd);
+    return interpretTextOutcome([command, ...args].join(" "), Date.now() - started, outcome, okStatuses);
+  });
+}
+
+
 
 function parseSemver(raw: string | null | undefined): [number, number, number] | null {
   const match = raw?.match(/(\d+)\.(\d+)\.(\d+)/);
@@ -316,9 +444,11 @@ function brCommandAvailable(helpText: string, command: string): boolean {
   return new RegExp(`(^|\\s)${command.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\s|$)`, "m").test(helpText);
 }
 
-function detectBeadsRuntime(cwd: string): BeadsRuntimeCompatibility {
-  const versionResult = parseTextCommand("br", ["--version"], cwd);
-  const helpResult = parseTextCommand("br", ["--help"], cwd);
+async function detectBeadsRuntime(cwd: string): Promise<BeadsRuntimeCompatibility> {
+  const [versionResult, helpResult] = await Promise.all([
+    readTextCommand("br", ["--version"], cwd),
+    readTextCommand("br", ["--help"], cwd),
+  ]);
   const rawVersion = versionResult.ok ? (versionResult.raw ?? "").trim() : null;
   const installedVersion = parseSemver(rawVersion)?.join(".") ?? null;
   const helpText = helpResult.ok ? (helpResult.raw ?? "") : "";
@@ -649,10 +779,12 @@ function commandSpecsForMode(mode: string, format: string): CommandSpec[] {
   return COMMAND_SPECS.filter((spec) => keys.has(spec.key));
 }
 
-function buildCommands(cwd: string, specs: CommandSpec[]): Record<string, JsonCommandResult> {
-  return Object.fromEntries(
-    specs.map((spec) => [spec.key, parseJsonCommand(spec.command, spec.args, cwd, spec.okStatuses)]),
-  );
+async function buildCommands(cwd: string, specs: CommandSpec[]): Promise<Record<string, JsonCommandResult>> {
+  const entries = await mapWithConcurrency(specs, BEADS_COMMAND_CONCURRENCY, async (spec) => {
+    const result = await readJsonCommand(spec.command, spec.args, cwd, spec.okStatuses);
+    return [spec.key, result] as const;
+  });
+  return Object.fromEntries(entries);
 }
 
 function reputationBaseUrl(): string {
@@ -829,49 +961,83 @@ function itemId<T>(value: T): string | null {
   return firstString(record.id, record.bead, record.bead_id, record.task_id, record.key, record.ref);
 }
 
-function addNode(nodes: Map<string, GraphNode>, id: string, label?: string | null, attributes: Record<string, string> = {}) {
-  if (!id || nodes.size >= MAX_GRAPH_EXPORT_ITEMS) return;
-  const existing = nodes.get(id);
+type GraphAccumulator = {
+  nodes: Map<string, GraphNode>;
+  edges: GraphEdge[];
+  // Distinct ids and edge writes the cap refused, so an export can say
+  // "500 of 912" instead of presenting a capped graph as a complete one.
+  omittedNodeIds: Set<string>;
+  omittedEdges: number;
+  // Set when the cap stopped traversal, which makes the totals a lower bound.
+  traversalStopped: boolean;
+};
+
+function newGraphAccumulator(): GraphAccumulator {
+  return { nodes: new Map(), edges: [], omittedNodeIds: new Set(), omittedEdges: 0, traversalStopped: false };
+}
+
+function truncationOf(acc: GraphAccumulator): GraphTruncation {
+  return summarizeGraphTruncation({
+    nodesShown: acc.nodes.size,
+    edgesShown: acc.edges.length,
+    omittedNodes: acc.omittedNodeIds.size,
+    omittedEdges: acc.omittedEdges,
+    totalsExact: !acc.traversalStopped,
+  });
+}
+
+function addNode(acc: GraphAccumulator, id: string, label?: string | null, attributes: Record<string, string> = {}) {
+  if (!id) return;
+  if (acc.nodes.size >= MAX_GRAPH_EXPORT_ITEMS) {
+    // An id already in the map is shown, not dropped; only new ids are losses.
+    if (!acc.nodes.has(id)) acc.omittedNodeIds.add(id);
+    return;
+  }
+  const existing = acc.nodes.get(id);
   if (existing) {
-    nodes.set(id, {
+    acc.nodes.set(id, {
       ...existing,
       label: existing.label || label || id,
       attributes: { ...existing.attributes, ...attributes },
     });
     return;
   }
-  nodes.set(id, { id, label: label || id, attributes });
+  acc.nodes.set(id, { id, label: label || id, attributes });
 }
 
 function addEdge(
-  nodes: Map<string, GraphNode>,
-  edges: GraphEdge[],
+  acc: GraphAccumulator,
   from: string | null,
   relation: string | null,
   to: string | null,
   attributes: Record<string, string> = {},
 ) {
-  if (!from || !to || edges.length >= MAX_GRAPH_EXPORT_ITEMS) return;
+  // A half-specified edge is malformed input, not a capped one.
+  if (!from || !to) return;
+  if (acc.edges.length >= MAX_GRAPH_EXPORT_ITEMS) {
+    acc.omittedEdges += 1;
+    return;
+  }
   const rel = relation || "related_to";
-  addNode(nodes, from);
-  addNode(nodes, to);
-  edges.push({ from, to, relation: rel, attributes });
+  addNode(acc, from);
+  addNode(acc, to);
+  acc.edges.push({ from, to, relation: rel, attributes });
 }
 
-function addArrayEdges(
-  nodes: Map<string, GraphNode>,
-  edges: GraphEdge[],
-  from: string,
-  relation: string,
-  values: JsonValue,
-) {
-  for (const value of asArray(values)) addEdge(nodes, edges, from, relation, itemId(value));
+function addArrayEdges(acc: GraphAccumulator, from: string, relation: string, values: JsonValue) {
+  for (const value of asArray(values)) addEdge(acc, from, relation, itemId(value));
 }
 
-function collectGraphValue<T>(value: T, nodes: Map<string, GraphNode>, edges: GraphEdge[]) {
-  if (!value || nodes.size >= MAX_GRAPH_EXPORT_ITEMS || edges.length >= MAX_GRAPH_EXPORT_ITEMS) return;
+function collectGraphValue<T>(value: T, acc: GraphAccumulator) {
+  if (!value) return;
+  if (acc.nodes.size >= MAX_GRAPH_EXPORT_ITEMS || acc.edges.length >= MAX_GRAPH_EXPORT_ITEMS) {
+    // Traversal stops here exactly as it did before the counters existed, so
+    // the totals it reports are a floor rather than a count.
+    acc.traversalStopped = true;
+    return;
+  }
   if (Array.isArray(value)) {
-    for (const item of value) collectGraphValue(item, nodes, edges);
+    for (const item of value) collectGraphValue(item, acc);
     return;
   }
   const record = asRecord(value);
@@ -880,31 +1046,30 @@ function collectGraphValue<T>(value: T, nodes: Map<string, GraphNode>, edges: Gr
   const id = firstString(record.id, record.bead, record.bead_id, record.task_id, record.key, record.ref);
   if (id) {
     addNode(
-      nodes,
+      acc,
       id,
       firstString(record.title, record.summary, record.name, record.label),
       scalarAttributes(record, ["status", "priority", "score", "issue_type", "type", "assignee", "labels", "label", "parent", "parent_id", "epic", "epic_id", "track"]),
     );
-    addArrayEdges(nodes, edges, id, "blocks", record.blocks ?? record.blocking);
-    addArrayEdges(nodes, edges, id, "depends_on", record.depends_on ?? record.dependencies ?? record.blocked_by);
-    addArrayEdges(nodes, edges, id, "related_to", record.related ?? record.related_to);
-    addArrayEdges(nodes, edges, id, "child_of", record.parents ?? record.parent_ids);
-    addArrayEdges(nodes, edges, id, "parent_of", record.children ?? record.child_ids);
+    addArrayEdges(acc, id, "blocks", record.blocks ?? record.blocking);
+    addArrayEdges(acc, id, "depends_on", record.depends_on ?? record.dependencies ?? record.blocked_by);
+    addArrayEdges(acc, id, "related_to", record.related ?? record.related_to);
+    addArrayEdges(acc, id, "child_of", record.parents ?? record.parent_ids);
+    addArrayEdges(acc, id, "parent_of", record.children ?? record.child_ids);
     const parent = firstString(record.parent, record.parent_id);
-    if (parent) addEdge(nodes, edges, id, "child_of", parent);
+    if (parent) addEdge(acc, id, "child_of", parent);
   }
 
   const from = firstString(record.from, record.source, record.from_id, record.source_id, record.parent, record.blocker);
   const to = firstString(record.to, record.target, record.to_id, record.target_id, record.child, record.blocked);
   const relation = firstString(record.relation, record.rel, record.edge_type, record.kind, record.type);
-  addEdge(nodes, edges, from, relation, to, scalarAttributes(record, ["status", "weight", "score", "reason"]));
+  addEdge(acc, from, relation, to, scalarAttributes(record, ["status", "weight", "score", "reason"]));
 
-  for (const nested of Object.values(record)) collectGraphValue(nested, nodes, edges);
+  for (const nested of Object.values(record)) collectGraphValue(nested, acc);
 }
 
 function buildGraphProjection(commands: Record<string, JsonCommandResult>): GraphProjection {
-  const nodes = new Map<string, GraphNode>();
-  const edges: GraphEdge[] = [];
+  const acc = newGraphAccumulator();
   const graph = asRecord(commands.graph?.data);
   const adjacency = asRecord(graph?.adjacency);
   const insightData = asRecord(commands.insights?.data);
@@ -997,7 +1162,7 @@ function buildGraphProjection(commands: Record<string, JsonCommandResult>): Grap
       attrs.graph_role = role;
       if (cycleMemberIds.has(id)) attrs.cycle_member = "true";
       if (nodeInsights.length > 0) attrs.insight = nodeInsights.join(", ");
-      addNode(nodes, id, firstString(record.title, record.summary, record.name, record.label), attrs);
+      addNode(acc, id, firstString(record.title, record.summary, record.name, record.label), attrs);
     }
 
     for (const item of asArray(adjacency.edges)) {
@@ -1006,13 +1171,14 @@ function buildGraphProjection(commands: Record<string, JsonCommandResult>): Grap
       const from = firstString(record.from, record.source, record.from_id, record.source_id, record.parent, record.blocker);
       const to = firstString(record.to, record.target, record.to_id, record.target_id, record.child, record.blocked);
       const relation = firstString(record.relation, record.rel, record.edge_type, record.kind, record.type, record.label);
-      addEdge(nodes, edges, from, relation, to, scalarAttributes(record, ["status", "weight", "score", "reason"]));
+      addEdge(acc, from, relation, to, scalarAttributes(record, ["status", "weight", "score", "reason"]));
     }
 
   return {
     source: "bv-robot-graph",
-    nodes: Array.from(nodes.values()),
-    edges,
+    nodes: Array.from(acc.nodes.values()),
+    edges: acc.edges,
+    truncation: truncationOf(acc),
     density,
     topological_order: topologicalOrder,
     metric_summary: {
@@ -1032,9 +1198,9 @@ function buildGraphProjection(commands: Record<string, JsonCommandResult>): Grap
   }
 
   for (const key of ["graph", "insights", "plan", "triage", "next", "ready"]) {
-    collectGraphValue(commands[key]?.data, nodes, edges);
+    collectGraphValue(commands[key]?.data, acc);
   }
-  return { source: "fallback", nodes: Array.from(nodes.values()), edges };
+  return { source: "fallback", nodes: Array.from(acc.nodes.values()), edges: acc.edges, truncation: truncationOf(acc) };
 }
 
 function attrsToText(attrs: Record<string, string>): string {
@@ -1051,6 +1217,8 @@ function csvCell(value: string): string {
 
 function renderGraphCsv(projection: GraphProjection): string {
   const rows = ["graph_view;from_label;from_attributes;relation;to_label;to_attributes"];
+  const csvNotice = graphTruncationNotice(projection.truncation);
+  if (csvNotice) rows.push(["note", csvCell(csvNotice), "", "", "", ""].join(";"));
   const nodes = new Map(projection.nodes.map((node) => [node.id, node]));
   for (const edge of projection.edges) {
     const from = nodes.get(edge.from);
@@ -1083,6 +1251,8 @@ function renderGraphDot(projection: GraphProjection): string {
     '  node [shape=box, style="rounded,filled", fillcolor="#eef2ff", color="#334155", fontname="Inter"];',
     '  edge [color="#64748b", fontname="Inter"];',
   ];
+  const dotNotice = graphTruncationNotice(projection.truncation);
+  if (dotNotice) lines.push(`  // ${dotNotice}`, `  label=${dotId(dotNotice)};`, "  labelloc=t;");
   for (const node of projection.nodes) {
     const label = [node.label, attrsToText(node.attributes)].filter(Boolean).join("\\n");
     lines.push(`  ${dotId(node.id)} [label=${dotId(label)}];`);
@@ -1097,6 +1267,8 @@ function renderGraphDot(projection: GraphProjection): string {
 function renderGraphMermaid(projection: GraphProjection): string {
   const clean = (value: string) => value.replace(/[^a-zA-Z0-9_]/g, "_");
   const lines = ["graph LR"];
+  const mermaidNotice = graphTruncationNotice(projection.truncation);
+  if (mermaidNotice) lines.push(`  %% ${mermaidNotice}`);
   for (const node of projection.nodes.slice(0, MAX_GRAPH_EXPORT_ITEMS)) {
     lines.push(`  ${clean(node.id)}["${node.label.replace(/"/g, "'")}"]`);
   }
@@ -1108,6 +1280,8 @@ function renderGraphMermaid(projection: GraphProjection): string {
 
 function renderNeo4jGraphJson(projection: GraphProjection) {
   return {
+    truncation: projection.truncation,
+    truncation_notice: graphTruncationNotice(projection.truncation),
     graph: {
       nodes: projection.nodes.slice(0, MAX_GRAPH_EXPORT_ITEMS).map((node) => ({
         id: node.id,
@@ -1147,6 +1321,11 @@ function statusColor(status: string | undefined): string {
   if (value.includes("progress")) return "#38bdf8";
   if (value.includes("closed") || value.includes("done")) return "#94a3b8";
   return "#34d399";
+}
+
+function truncationBannerHtml(projection: GraphProjection): string {
+  const notice = graphTruncationNotice(projection.truncation);
+  return notice ? `<p class="notice" role="status">${escapeHtml(notice)}</p>` : "";
 }
 
 function _renderStandaloneGraphHtml(
@@ -1300,6 +1479,15 @@ function _renderStandaloneGraphHtml(
       font-size: 11px;
       white-space: nowrap;
     }
+    .notice {
+      margin: 0 0 10px;
+      padding: 8px 12px;
+      border: 1px solid #b45309;
+      border-radius: 6px;
+      background: rgba(245, 158, 11, 0.12);
+      color: var(--text);
+      font-size: 12px;
+    }
     .stage {
       min-height: 0;
       display: grid;
@@ -1363,6 +1551,7 @@ function _renderStandaloneGraphHtml(
         <span class="chip">${stats.unique_relation_count} relations</span>
       </div>
     </header>
+    ${truncationBannerHtml(projection)}
     <section class="stage">
       <svg viewBox="0 0 ${graphWidth} ${graphHeight}" role="img" aria-label="Company OS Beads dependency graph">
         <defs>
@@ -1512,6 +1701,7 @@ function renderD3StandaloneGraphHtml(projection: GraphProjection, stats: ReturnT
     .stats, .intel, .toolbar { display: flex; flex-wrap: wrap; gap: 6px; }
     .chip, select { border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; background: var(--panel); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
     .chip b { margin-right: 6px; color: var(--muted); font-weight: 500; }
+    .notice { margin: 0 0 10px; padding: 8px 12px; border: 1px solid #b45309; border-radius: 6px; background: rgba(245, 158, 11, 0.12); color: var(--text); font-size: 12px; }
     .strip { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: #070707; }
     .shell { display: grid; grid-template-columns: minmax(0, 1fr) 310px; min-height: calc(100vh - 139px); }
     svg { display: block; width: 100%; height: calc(100vh - 139px); min-height: 430px; background: radial-gradient(circle at 50% 45%, #111 0, #050505 58%); }
@@ -1542,6 +1732,7 @@ function renderD3StandaloneGraphHtml(projection: GraphProjection, stats: ReturnT
       <span class="chip">${stats.unique_relation_count} relations</span>
     </div>
   </header>
+  ${truncationBannerHtml(projection)}
   <section class="strip">
     <div class="intel" aria-label="BV graph intelligence">${metricChips}</div>
     <label class="toolbar">Size by
@@ -1703,6 +1894,8 @@ function buildGraphStats(projection: GraphProjection, commands: Record<string, J
   return {
     node_count: projection.nodes.length,
     edge_count: projection.edges.length,
+    truncation: projection.truncation,
+    truncation_notice: graphTruncationNotice(projection.truncation),
     unique_relation_count: Object.keys(relation_counts).length,
     orphan_node_count: projection.nodes.filter((node) => !outgoing.has(node.id) && !incoming.has(node.id)).length,
     command_count: Object.keys(commands).length,
@@ -1895,6 +2088,9 @@ export async function POST(request: Request) {
   }
 
   const result = runBeadsAction(repoRootFromCwd(), spec);
+  // The ledger just changed: serving a cached read after this would show the
+  // operator a board that does not include the write they just made.
+  beadsCommandCache.invalidate();
   if (outboxOperationId) {
     const classification = result.ok ? "applied" : result.status == null ? "ambiguous" : "command_failed";
     const observation: OutboxObservation = {
@@ -1949,10 +2145,10 @@ export async function GET(request: Request) {
   }
 
   const activeSpecs = commandSpecsForMode(mode, format);
-  const commands = buildCommands(cwd, activeSpecs);
+  const commands = await buildCommands(cwd, activeSpecs);
   const projection = buildGraphProjection(commands);
   const stats = buildGraphStats(projection, commands);
-  const runtimeCompatibility = detectBeadsRuntime(cwd);
+  const runtimeCompatibility = await detectBeadsRuntime(cwd);
 
   if (format === "html") {
     return new Response(renderD3StandaloneGraphHtml(projection, stats), {

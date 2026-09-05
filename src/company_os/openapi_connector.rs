@@ -666,8 +666,9 @@ async fn execute_openapi_tool(
     Ok(Json(response))
 }
 
-/// Called from `tool_catalog::call_tool` when `meta.source_kind == "openapi_http"`.
-/// Performs a sandboxed outbound HTTP call with just-in-time credential lookup.
+/// Compatibility entrypoint for the dedicated OpenAPI route. The catalog call
+/// itself is prepared and dispatched by the shared Executor seam so direct
+/// OpenAPI callers and `company_tool_call` cannot grow separate authority paths.
 pub async fn execute_governed_http_tool(
     pool: &sqlx::PgPool,
     headers: &HeaderMap,
@@ -675,31 +676,38 @@ pub async fn execute_governed_http_tool(
     company_id: Uuid,
     tool_key: &str,
     args: Value,
-    mut flow: Value,
+    flow: Value,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
-    if !flow.is_object() {
-        flow = json!({"caller_flow":flow});
-    }
-    let requested_idempotency_key = flow
-        .get("idempotency_key")
-        .and_then(Value::as_str)
-        .or_else(|| args.get("idempotency_key").and_then(Value::as_str))
-        .map(str::to_owned);
-    let prepared = super::governed_effect::prepare_catalog_effect(
+    super::integration_executor::execute_catalog_tool(
         pool,
         headers,
         admission,
         company_id,
         tool_key,
-        &args,
-        &flow,
+        args,
+        flow,
+        Some("openapi_http"),
         super::work_package_governance::SCOPE_OPENAPI,
-        "openapi_auto",
-        "openapi_auto",
-        requested_idempotency_key.as_deref(),
     )
-    .await?;
-    prepared.verify_dispatch(company_id, &args)?;
+    .await
+}
+
+/// OpenAPI is one concrete Executor adapter. Company OS has already prepared
+/// the immutable effect and attached the typed Executor request before this
+/// function is reached; this function only resolves credentials and performs
+/// the provider HTTP call.
+pub(super) async fn execute_prepared_governed_http_tool(
+    pool: &sqlx::PgPool,
+    prepared: &super::governed_effect::PreparedGovernedEffect,
+    args: Value,
+    mut flow: Value,
+    request: &super::integration_executor::ExecutorRequest,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let company_id = prepared.company_id;
+    let tool_key = prepared.tool_key.as_str();
+    if !flow.is_object() {
+        flow = json!({"caller_flow":flow});
+    }
     flow["governance"] = prepared.governance.clone();
     flow["governed_effect"] = json!({
         "execution_id":prepared.execution_id,
@@ -709,6 +717,8 @@ pub async fn execute_governed_http_tool(
         "descriptor_digest":prepared.descriptor_digest.clone(),
         "effect_class":prepared.effect_class.clone(),
     });
+    let requested_idempotency_key =
+        super::integration_executor::requested_idempotency_key(&flow, &args);
     let meta = &prepared.catalog_meta;
     let base_url = meta
         .get("base_url")
@@ -837,6 +847,12 @@ pub async fn execute_governed_http_tool(
             Json(json!({"error":"credential-bearing OpenAPI calls require HTTPS"})),
         ));
     }
+
+    // Captured before any credential is resolved or injected: `api_key_query`
+    // auth rewrites `url` with the live secret below, so the cassette recorder
+    // must never be handed the post-injection URL.
+    let cassette_url = url.clone();
+    let cassette_body = body_obj.clone();
 
     // Resolve credential just-in-time
     let secret = match resolve_credential(pool, company_id, &credential_key, &url).await {
@@ -984,6 +1000,8 @@ pub async fn execute_governed_http_tool(
 
     let http_status = http_resp.status();
     let succeeded = http_status.is_success();
+    // `read_response_capped` consumes the response, so headers are taken first.
+    let cassette_headers = super::provider_cassette::recorded_headers(http_resp.headers());
 
     // Read response body with size cap
     let resp_text = match read_response_capped(http_resp, MAX_RESPONSE_BYTES).await {
@@ -995,6 +1013,18 @@ pub async fn execute_governed_http_tool(
             return Err((StatusCode::BAD_GATEWAY, Json(json!({"error":message}))));
         }
     };
+
+    super::provider_cassette::record_best_effort(
+        tool_key,
+        &method,
+        &cassette_url,
+        &cassette_body,
+        idempotency_key.is_some(),
+        http_status.as_u16(),
+        cassette_headers,
+        &resp_text,
+    )
+    .await;
 
     let result: Value =
         serde_json::from_str(&resp_text).unwrap_or_else(|_| json!({ "raw": resp_text }));
@@ -1044,7 +1074,14 @@ pub async fn execute_governed_http_tool(
             "authored_openapi_tool_executed",
             "tool_execution",
             &execution_id.to_string(),
-            json!({"tool_key":tool_key,"status":exec_status,"settlement_state":settlement_state}),
+            json!({
+                "tool_key":tool_key,
+                "status":exec_status,
+                "settlement_state":settlement_state,
+                "executor_contract": request.schema,
+                "executor_adapter": request.adapter,
+                "provider_key": request.provider_key,
+            }),
             governance,
         )
         .await?;
@@ -1055,6 +1092,23 @@ pub async fn execute_governed_http_tool(
             Json(json!({"error":e.to_string()})),
         )
     })?;
+
+    let executor_response = super::integration_executor::response_value(
+        request,
+        exec_status,
+        Some(public_result.clone()),
+        json!({
+            "adapter": "openapi_http",
+            "sandbox": "outbound_http",
+            "http_status": http_status.as_u16(),
+            "settlement_state": settlement_state,
+        }),
+        if succeeded {
+            None
+        } else {
+            Some(format!("HTTP {}", http_status.as_u16()))
+        },
+    );
 
     Ok((
         if succeeded {
@@ -1067,6 +1121,7 @@ pub async fn execute_governed_http_tool(
             "result": public_result,
             "sandbox": "outbound_http",
             "http_status": http_status.as_u16(),
+            "executor_response": executor_response,
         })),
     ))
 }

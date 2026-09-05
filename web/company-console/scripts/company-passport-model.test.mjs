@@ -7,6 +7,7 @@ import {
   buildOnboardingTranscript,
   canAdvanceFrom,
   documentBrandingMissing,
+  industryPackId,
   identityMissing,
   normalizePassportDraft,
   stageState,
@@ -59,6 +60,11 @@ test("blocked external messaging is stricter than draft-only", () => {
 test("identity readiness requires business facts and an authorized email", () => {
   assert.deepEqual(identityMissing(identity), []);
   assert.ok(identityMissing({ ...identity, ownerEmail: "not-an-email" }).includes("valid owner email"));
+});
+
+test("Gestion Velora selects its dedicated Company OS roster while other property companies keep the generic pack", () => {
+  assert.equal(industryPackId("Property management", "Gestion Velora Inc."), "gestion_velora");
+  assert.equal(industryPackId("Property management", "Other Property Manager"), "property_management");
 });
 
 test("invoice setup makes the baseline explicit and gates unresolved custom requests", () => {

@@ -26,9 +26,9 @@ The current classification is:
 | Classification | Count |
 | --- | ---: |
 | Public command | 33 |
-| Compatibility wrapper | 7 |
+| Compatibility wrapper | 10 |
 | Reusable library | 2 |
-| Side-effect adapter | 12 |
+| Side-effect adapter | 9 |
 | Contract/verifier test | 43 |
 | Integration/e2e test | 16 |
 | One-off migration tool | 2 |

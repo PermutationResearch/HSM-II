@@ -107,6 +107,26 @@ test("industry packs carry a starter roster bound to hireable templates and pack
   }
 });
 
+test("Gestion Velora has a dedicated coordinated operating roster", () => {
+  const pack = packs.packs.find((candidate) => candidate.id === "gestion_velora");
+  assert.ok(pack, "Gestion Velora pack must be present");
+  assert.equal(pack.reference_implementation, "Gestion Velora");
+  assert.deepEqual(
+    pack.starter_roster.map((agent) => agent.template_id),
+    ["vera", "rin", "jordan", "nova", "clara", "alex", "sofia", "elise", "sentinel"],
+  );
+  assert.ok(pack.workflows.includes("portfolio operating review"));
+  assert.ok(pack.workflows.includes("compliance & document stewardship"));
+  assert.ok(pack.workflows.includes("leasing & rental operations"));
+  assert.ok(pack.workflows.includes("growth & partnerships"));
+  assert.ok(pack.workflows.includes("control & verification"));
+  assert.ok(pack.default_controls.includes("external communications require approval"));
+  assert.ok(pack.default_controls.includes("payments require approval"));
+  assert.ok(pack.default_controls.includes("fines and legal notices are blocked"));
+  assert.ok(pack.default_controls.includes("budget and access changes are blocked"));
+  assert.match(pack.first_task.description, /portfolio operating baseline/i);
+});
+
 test("every pack's first task runs without any connector", () => {
   for (const pack of packs.packs) {
     assert.ok(pack.first_task?.title && pack.first_task?.description, `${pack.id} needs a first task`);

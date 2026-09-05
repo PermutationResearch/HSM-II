@@ -43,6 +43,7 @@ test('sandbox-reachable lifecycle routes are host-control authenticated', () => 
   assert.equal(routeRequiresExecutorControl('GET', '/health'), false);
   assert.equal(routeRequiresExecutorControl('POST', '/elicit/check'), false);
   assert.equal(routeRequiresExecutorControl('POST', '/tools/call'), false);
+  assert.equal(routeRequiresExecutorControl('POST', '/mcp'), true);
 });
 
 test('ordinary RLM steps retain their scoped source until the lifecycle owner finishes', () => {

@@ -214,7 +214,7 @@ export function signDeviceRequest(
     format: "der" as const,
     type: "pkcs8" as const,
   };
-  const signature = sign(null, Buffer.from(proof.canonical, "utf8"), privateKey).toString("base64");
+  const signature = sign(null, Uint8Array.from(Buffer.from(proof.canonical, "utf8")), privateKey).toString("base64");
   return {
     "x-hsm-device-id": identity.deviceId,
     "x-hsm-device-timestamp": String(proof.timestamp),

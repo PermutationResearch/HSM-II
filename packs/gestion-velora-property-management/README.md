@@ -30,6 +30,25 @@ bash scripts/company-os pack export packs/gestion-velora-property-management \
 `preview` is diagnostic-only. It compiles a context bundle but does not load
 private memory, issue a token, send a document, or execute a connector.
 
+## Buyer-facing lighthouse
+
+The pack’s first proof case is the replayable board-minutes workflow. It holds
+ten redacted meeting inputs constant and compares the existing/manual process,
+a model-only process, and Company OS on correctness, time, human effort,
+rework, escalation, cost, and knowledge reuse. The result is intentionally
+not populated from fixtures or architecture claims; run it only with private,
+evidence-linked records:
+
+```bash
+node scripts/gestion-velora-lighthouse.mjs --validate
+node scripts/gestion-velora-lighthouse.mjs \
+  --results /path/to/private/gestion-velora-lighthouse-results \
+  --out /path/to/gestion-velora-lighthouse-scorecard.md
+```
+
+See [`docs/company-os/GESTION_VELORA_LIGHTHOUSE.md`](../../docs/company-os/GESTION_VELORA_LIGHTHOUSE.md)
+for the replay boundary, independent review rule, and complete trace.
+
 ## Authority boundary
 
 The manifest declares requirements and approvals. Company OS supplies the

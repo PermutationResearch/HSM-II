@@ -1,0 +1,281 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsmii.local/schemas/gestion_velora_lighthouse.v1.json",
+  "title": "Gestion Velora lighthouse measurement contract",
+  "description": "A replayable, evidence-gated comparison of one business workflow across manual, model-only, and Company OS execution.",
+  "oneOf": [
+    { "$ref": "#/$defs/definition" },
+    { "$ref": "#/$defs/result" }
+  ],
+  "$defs": {
+    "evidenceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "input",
+            "timing",
+            "time_log",
+            "independent_review",
+            "task",
+            "run",
+            "receipt",
+            "rework_log",
+            "escalation",
+            "cost_receipt",
+            "memory",
+            "skill",
+            "source"
+          ]
+        },
+        "id": { "type": "string", "minLength": 1 },
+        "digest": { "type": "string", "minLength": 1 },
+        "uri": { "type": "string", "minLength": 1 }
+      }
+    },
+    "arm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "description"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": ["manual", "model_only", "company_os"]
+        },
+        "label": { "type": "string", "minLength": 1 },
+        "description": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string", "minLength": 1 }
+      }
+    },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "input_ref", "language", "review_focus"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^board_minutes_[0-9]{2}$"
+        },
+        "title": { "type": "string", "minLength": 1 },
+        "input_ref": { "type": "string", "minLength": 1 },
+        "input_digest": { "type": "string", "minLength": 1 },
+        "language": { "type": "string", "enum": ["fr-CA", "en-CA", "bilingual"] },
+        "review_focus": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        }
+      }
+    },
+    "metric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "unit", "source"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": [
+            "correctness_pct",
+            "cycle_time_seconds",
+            "human_minutes",
+            "rework_count",
+            "escalation_count",
+            "model_tool_cost_usd",
+            "knowledge_reused_next_run"
+          ]
+        },
+        "label": { "type": "string", "minLength": 1 },
+        "unit": { "type": "string", "minLength": 1 },
+        "source": { "type": "string", "minLength": 1 },
+        "direction": { "type": "string", "enum": ["higher_is_better", "lower_is_better", "descriptive"] }
+      }
+    },
+    "definition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "schema", "id", "version", "company", "workflow", "arms", "metrics", "cases", "trace_steps"],
+      "properties": {
+        "kind": { "const": "definition" },
+        "schema": { "const": "hsm.company_os.gestion_velora_lighthouse.v1" },
+        "id": { "const": "gestion-velora-board-minutes" },
+        "version": { "type": "string", "minLength": 1 },
+        "company": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "name"],
+          "properties": {
+            "id": { "type": "string", "minLength": 1 },
+            "name": { "const": "Gestion Velora" }
+          }
+        },
+        "workflow": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "version", "title", "source_playbook"],
+          "properties": {
+            "id": { "const": "board-minutes" },
+            "version": { "type": "string", "minLength": 1 },
+            "title": { "type": "string", "minLength": 1 },
+            "source_playbook": { "const": "packs/gestion-velora-property-management/workflows/board-minutes.json" }
+          }
+        },
+        "promise": { "type": "string", "minLength": 1 },
+        "case_contract": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["input_policy", "start_boundary", "end_boundary", "review_dimensions", "review_policy", "cost_policy", "sequence_policy"],
+          "properties": {
+            "input_policy": { "type": "string", "minLength": 1 },
+            "start_boundary": { "type": "string", "minLength": 1 },
+            "end_boundary": { "type": "string", "minLength": 1 },
+            "review_dimensions": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 },
+              "uniqueItems": true
+            },
+            "review_policy": { "type": "string", "minLength": 1 },
+            "cost_policy": { "type": "string", "minLength": 1 },
+            "sequence_policy": { "type": "string", "minLength": 1 }
+          }
+        },
+        "arms": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/arm" }
+        },
+        "metrics": {
+          "type": "array",
+          "minItems": 7,
+          "maxItems": 7,
+          "items": { "$ref": "#/$defs/metric" }
+        },
+        "cases": {
+          "type": "array",
+          "minItems": 10,
+          "maxItems": 10,
+          "items": { "$ref": "#/$defs/case" }
+        },
+        "trace_steps": {
+          "type": "array",
+          "minItems": 6,
+          "maxItems": 6,
+          "items": {
+            "type": "string",
+            "enum": [
+              "real_input",
+              "assigned_agent_and_task",
+              "company_memory_and_tools",
+              "approval_or_escalation",
+              "verified_result",
+              "reusable_memory_or_skill"
+            ]
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "metricValue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "evidence_ref"],
+      "properties": {
+        "value": {
+          "oneOf": [
+            { "type": "number", "minimum": 0 },
+            { "type": "boolean" },
+            { "const": "not_applicable" }
+          ]
+        },
+        "evidence_ref": { "$ref": "#/$defs/evidenceRef" }
+      }
+    },
+    "traceEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "evidence_ref"],
+      "properties": {
+        "step": {
+          "type": "string",
+          "enum": [
+            "real_input",
+            "assigned_agent_and_task",
+            "company_memory_and_tools",
+            "approval_or_escalation",
+            "verified_result",
+            "reusable_memory_or_skill"
+          ]
+        },
+        "label": { "type": "string", "minLength": 1 },
+        "evidence_ref": { "$ref": "#/$defs/evidenceRef" }
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "schema", "lighthouse_id", "case_id", "arm", "run_id", "input_ref", "input_digest", "task_brief_digest", "review_rubric_digest", "reviewer_id", "evidence", "measurements"],
+      "properties": {
+        "kind": { "const": "result" },
+        "schema": { "const": "hsm.company_os.gestion_velora_lighthouse.v1" },
+        "lighthouse_id": { "const": "gestion-velora-board-minutes" },
+        "case_id": { "type": "string", "pattern": "^board_minutes_[0-9]{2}$" },
+        "arm": { "enum": ["manual", "model_only", "company_os"] },
+        "provider": { "type": "string", "minLength": 1 },
+        "run_id": { "type": "string", "minLength": 1 },
+        "input_ref": { "type": "string", "minLength": 1 },
+        "input_digest": { "type": "string", "minLength": 1 },
+        "task_brief_digest": { "type": "string", "minLength": 1 },
+        "review_rubric_digest": { "type": "string", "minLength": 1 },
+        "reviewer_id": { "type": "string", "minLength": 1 },
+        "started_at": { "type": "string", "format": "date-time" },
+        "finished_at": { "type": "string", "format": "date-time" },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/evidenceRef" }
+        },
+        "measurements": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "correctness_pct": { "$ref": "#/$defs/metricValue" },
+            "cycle_time_seconds": { "$ref": "#/$defs/metricValue" },
+            "human_minutes": { "$ref": "#/$defs/metricValue" },
+            "rework_count": { "$ref": "#/$defs/metricValue" },
+            "escalation_count": { "$ref": "#/$defs/metricValue" },
+            "model_tool_cost_usd": { "$ref": "#/$defs/metricValue" },
+            "knowledge_reused_next_run": { "$ref": "#/$defs/metricValue" }
+          }
+        },
+        "trace": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/traceEntry" },
+          "maxItems": 12
+        },
+        "company_os": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["company_id", "task_id", "run_id", "receipt_ids"],
+          "properties": {
+            "company_id": { "type": "string", "minLength": 1 },
+            "task_id": { "type": "string", "minLength": 1 },
+            "run_id": { "type": "string", "minLength": 1 },
+            "agent_id": { "type": "string", "minLength": 1 },
+            "receipt_ids": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 },
+              "uniqueItems": true
+            }
+          }
+        },
+        "notes": { "type": "string" }
+      }
+    }
+  }
+}

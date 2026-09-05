@@ -89,6 +89,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(papercuts::router())
         .merge(ttsr_runtime::router())
         .merge(mcp_lifecycle::router())
+        .merge(mcp_registry::router())
         .merge(run_execution_events::router())
         .merge(vcs_rewind::router())
         .merge(review_artifacts::router())

@@ -764,6 +764,10 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // ordinary task operations. Keeping these under SCOPE_TASKS lets a
     // tasks-only principal create or patch itself into an owner/admin role.
     MutationScopeRule::contains("/agents", SCOPE_POLICY),
+    // Hire-pack materialization uses the same owner/admin lifecycle guard as
+    // direct agent creation, so keep the tenant route in the policy lane
+    // instead of falling through to the global SCOPE_ANY catch-all.
+    MutationScopeRule::contains("/hire-pack", SCOPE_POLICY),
     MutationScopeRule::contains("/agent-runs", SCOPE_TASKS),
     MutationScopeRule::contains("/dri-assignments", SCOPE_TASKS),
     MutationScopeRule::contains("/issue-labels", SCOPE_TASKS),
@@ -1148,6 +1152,28 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template(
         "/api/company/companies/*/connector-sessions/apply-role-template",
     ),
+    // Connector-catalog registry. Each route opens its own transaction, takes
+    // the canonical authority lock, authenticates the governed principal,
+    // writes, and records its receipt before commit. Discovery is the one that
+    // leaves the process: it admits, connects, then re-validates the admitted
+    // principal before writing anything it learned.
+    MutationRoutePattern::template("/api/company/companies/*/connectors/registry"),
+    // Installing a directory entry owns the same short admission transaction.
+    // Leaving it off this list let the central guard hold the authority lock
+    // while the handler waited for it — a deadlock, not a refusal.
+    MutationRoutePattern::template("/api/company/companies/*/connectors/registry/install"),
+    MutationRoutePattern::method_template(
+        "PATCH",
+        "/api/company/companies/*/connectors/registry/*",
+    ),
+    MutationRoutePattern::method_template(
+        "DELETE",
+        "/api/company/companies/*/connectors/registry/*",
+    ),
+    MutationRoutePattern::template("/api/company/companies/*/connectors/registry/*/discover"),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/connectors/registry/*/tools/*/promote",
+    ),
     MutationRoutePattern::template("/api/company/companies/*/trigger-subscriptions"),
     // zwzy: Flywheel evidence/selection and claim preparation already commit
     // through one tenant transaction. They now take the canonical validation
@@ -1454,10 +1480,11 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template(
         "/api/company/companies/*/workflows/*/contract/violations/*/resolve",
     ),
-    // Agent lifecycle: create, patch, delete all authorize through one shared helper that takes
-    // the authority lock and the target-row `FOR UPDATE` inside the handler transaction.
+    // Agent lifecycle: create, patch, delete, and pack hiring all authorize through handler-owned
+    // transactions that take the authority lock and perform their identity checks before DML.
     MutationRoutePattern::template("/api/company/companies/*/agents"),
     MutationRoutePattern::template("/api/company/companies/*/agents/*"),
+    MutationRoutePattern::template("/api/company/companies/*/hire-pack"),
     MutationRoutePattern::template("/api/company/companies/*/packs"),
     // Typed command dispatch admits in its own transaction, releases the lock,
     // runs the command through the command ledger, then records the governed
@@ -2269,7 +2296,26 @@ pub fn start_automation_worker(state: ConsoleState) -> Option<tokio::task::JoinH
 /// Independently supervise expired native-run reclaim. Keeping this outside
 /// the broad automation tick prevents an unrelated automation failure from
 /// delaying crash recovery and gives operators a distinct health signal.
-pub fn start_native_worker_reclaimer(state: ConsoleState) -> Option<tokio::task::JoinHandle<()>> {
+async fn native_worker_reclaim_schema_ready(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    // Keep this probe against information_schema only. In particular, do not
+    // mention the migration-owned columns in a query until we have established
+    // that they exist: this path is intentionally used with auto-migration off
+    // during read-only/recovery launches.
+    let ready: bool = sqlx::query_scalar(
+        r#"SELECT COUNT(*) = 6
+           FROM information_schema.columns
+           WHERE table_schema='public'
+             AND table_name IN ('agent_runs_stored','agent_runs')
+             AND column_name IN ('cancel_requested_at','cancel_requested_by','reclaim_refusals')"#,
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(ready)
+}
+
+pub async fn start_native_worker_reclaimer(
+    state: ConsoleState,
+) -> Option<tokio::task::JoinHandle<()>> {
     if !optional_worker_enabled("HSM_NATIVE_WORKER_RECLAIMER") {
         tracing::info!(target: "hsm_company_automation", "native worker reclaimer disabled by configuration");
         return None;
@@ -2281,6 +2327,25 @@ pub fn start_native_worker_reclaimer(state: ConsoleState) -> Option<tokio::task:
         );
         return None;
     };
+    match native_worker_reclaim_schema_ready(&pool).await {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::warn!(
+                target: "hsm_company_automation",
+                migration = "20260901020000__agent_runs_durable_cancel_and_reclaim_dead_letter.sql",
+                "native worker reclaimer not started: durable cancel/reclaim schema is unavailable; apply the migration before enabling this worker or set HSM_NATIVE_WORKER_RECLAIMER=0"
+            );
+            return None;
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "hsm_company_automation",
+                %error,
+                "native worker reclaimer not started: could not verify the durable cancel/reclaim schema"
+            );
+            return None;
+        }
+    }
     Some(super::worker_supervisor::spawn_supervised_loop(
         "native-worker-reclaimer",
         move || {
@@ -4225,6 +4290,31 @@ async fn process_due_automation_jobs(pool: &PgPool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+/// The SLA deadline escalation, as one named seam so the production path and
+/// its test raise the identical envelope (bead
+/// hsm-doctrine-escalation-envelope-66ki).
+///
+/// Carries no streak: an elapsed deadline is a single fact, not a run of
+/// them, and the envelope constructor refuses a streak on a non-streak
+/// reason rather than storing a number that means nothing.
+pub(crate) fn sla_escalation_envelope(
+    task_id: Uuid,
+) -> Result<
+    company_os_core::escalation::EscalationEnvelope,
+    company_os_core::escalation::EscalationRejection,
+> {
+    company_os_core::escalation::EscalationEnvelope::new(
+        company_os_core::escalation::EscalationSource::TaskSla,
+        company_os_core::escalation::EscalationScope::Task,
+        &task_id.to_string(),
+        company_os_core::escalation::EscalationReason::SlaDeadlineElapsed,
+        None,
+        None,
+        &format!("task:{task_id}"),
+        company_os_core::escalation::RequestedAuthority::Pause,
+    )
+}
+
 async fn run_sla_escalation_job(
     pool: &PgPool,
     company_id: Uuid,
@@ -4256,15 +4346,9 @@ async fn run_sla_escalation_job(
     }
     // The SLA path raises the shared escalation envelope instead of the
     // scheduler-private `{"source":"scheduler"}` payload nothing consumed.
-    let payload = company_os_core::escalation::EscalationEnvelope::new(
-        company_os_core::escalation::EscalationSource::TaskSla,
-        company_os_core::escalation::EscalationReason::SlaDeadlineElapsed,
-        None,
-        &format!("task:{task_id}"),
-        company_os_core::escalation::RequestedAuthority::AdminIntervention,
-    )
-    .map_err(|rejection| rejection.to_string())?
-    .to_json();
+    let payload = sla_escalation_envelope(task_id)
+        .map_err(|rejection| rejection.to_string())?
+        .to_json();
     sqlx::query(
         r#"INSERT INTO governance_events
            (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
@@ -4549,6 +4633,7 @@ async fn stream_runtime_events(
                     input: None,
                     stream_event: None,
                     output_len: None,
+                    structured_data: None,
                     host_model_binding: None,
                     provider: None,
                     model: None,
@@ -7476,10 +7561,17 @@ mod centralized_mutation_admission_tests {
 
     #[test]
     fn document_profile_routes_use_tenant_policy_admission() {
-        let path =
-            "/api/company/companies/11111111-1111-1111-1111-111111111111/document-profile";
+        let path = "/api/company/companies/11111111-1111-1111-1111-111111111111/document-profile";
 
         assert_eq!(mutation_scope(path), SCOPE_POLICY);
+    }
+
+    #[test]
+    fn hire_pack_route_uses_tenant_policy_admission() {
+        let path = "/api/company/companies/11111111-1111-1111-1111-111111111111/hire-pack";
+
+        assert_eq!(mutation_scope(path), SCOPE_POLICY);
+        assert!(handler_owns_admission("POST", path));
     }
 
     #[test]

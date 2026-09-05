@@ -456,8 +456,17 @@ mod governed_agent_chat_prompt_tests {
     }
 }
 
+#[derive(Deserialize)]
+struct ListCompaniesQuery {
+    /// Include rows with `lifecycle = 'fixture'`. Off by default so test
+    /// fixtures never surface next to operating companies.
+    #[serde(default)]
+    include_fixtures: bool,
+}
+
 async fn list_companies(
     State(st): State<ConsoleState>,
+    Query(q): Query<ListCompaniesQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
@@ -466,8 +475,11 @@ async fn list_companies(
         r#"SELECT id, slug, display_name, hsmii_home, issue_key_prefix,
                   context_markdown, webhook_url, attractor_definition,
                   minimum_viable_operating_set, created_at::text
-           FROM companies ORDER BY display_name"#,
+           FROM companies
+           WHERE $1::boolean OR lifecycle = 'production'
+           ORDER BY display_name"#,
     )
+    .bind(q.include_fixtures)
     .fetch_all(pool)
     .await
     .map_err(|e| {
@@ -2325,6 +2337,11 @@ struct CreateCompanyBody {
     display_name: String,
     #[serde(default)]
     hsmii_home: Option<String>,
+    /// `"fixture"` marks the row disposable so it never lists beside operating
+    /// companies. Smoke and proof scripts that run against the runtime database
+    /// must set this. Defaults to `"production"`.
+    #[serde(default)]
+    lifecycle: Option<String>,
 }
 
 async fn create_company(
@@ -2343,6 +2360,13 @@ async fn create_company(
         ));
     }
     let prefix = derive_issue_key_prefix(&slug);
+    let lifecycle = body.lifecycle.as_deref().unwrap_or("production").trim();
+    if !matches!(lifecycle, "production" | "fixture") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "lifecycle must be 'production' or 'fixture'" })),
+        ));
+    }
     let mut tx = pool.begin().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2350,8 +2374,8 @@ async fn create_company(
         )
     })?;
     let row: Result<CompanyRow, sqlx::Error> = sqlx::query_as::<_, CompanyRow>(
-        r#"INSERT INTO companies (slug, display_name, hsmii_home, issue_key_prefix)
-           VALUES ($1, $2, $3, $4)
+        r#"INSERT INTO companies (slug, display_name, hsmii_home, issue_key_prefix, lifecycle)
+           VALUES ($1, $2, $3, $4, $5)
            RETURNING id, slug, display_name, hsmii_home, issue_key_prefix,
                      context_markdown, webhook_url, attractor_definition,
                      minimum_viable_operating_set, created_at::text"#,
@@ -2360,6 +2384,7 @@ async fn create_company(
     .bind(&display_name)
     .bind(&body.hsmii_home)
     .bind(&prefix)
+    .bind(lifecycle)
     .fetch_one(&mut *tx)
     .await;
     match row {
@@ -2543,6 +2568,116 @@ fn bootstrap_pack_for_skill(slug: &str, business_model: &str) -> Option<&'static
     None
 }
 
+fn repo_skill_path(slug: &str) -> PathBuf {
+    repo_root_guess().join("skills").join(slug).join("SKILL.md")
+}
+
+fn web_clone_bootstrap_contract() -> (Value, Value, Vec<String>, Value, Value) {
+    (
+        json!({
+            "contract_version": super::company_skills::COMPANY_SKILL_CONTRACT_VERSION,
+            "capability": "website_reconstruction",
+            "evidence_first": true,
+            "publication": "human_gated",
+            "source_license_review": "required",
+            "trust_state": "reviewed",
+            "enabled": true,
+        }),
+        json!([
+            {"permission": "workspace_read", "required": true},
+            {"permission": "workspace_write", "required": true},
+            {"permission": "network_read", "required": true},
+            {"permission": "browser_visible_capture", "required": true},
+            {"permission": "external_publish", "required": false},
+        ]),
+        vec!["read".into(), "bash".into(), "write".into(), "edit".into()],
+        json!([
+            {"kind": "clone_project", "required": true},
+            {"kind": "source_license_notes", "required": true},
+            {"kind": "recon_evidence", "required": true},
+            {"kind": "clone_report", "required": false},
+            {"kind": "clone_audit", "required": false},
+        ]),
+        json!([{
+            "fixture_id": "web-clone-source-first",
+            "prompt": "Clone a public website into a task-scoped local workspace.",
+            "acceptance": {
+                "requires_source_or_runtime_evidence": true,
+                "requires_license_review": true,
+                "requires_human_gate_before_publish": true,
+            }
+        }]),
+    )
+}
+
+async fn bootstrap_web_clone_skill_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let web_clone_path = repo_skill_path("web-clone");
+    let Ok(raw) = std::fs::read_to_string(&web_clone_path) else {
+        return Ok(false);
+    };
+    let (metadata, permissions, required_tools, expected_artifacts, eval_fixtures) =
+        web_clone_bootstrap_contract();
+    let result = sqlx::query(
+        r#"INSERT INTO company_skills
+           (company_id, slug, name, description, body, skill_path, source,
+            contract_version, version, owner_ref, metadata, permissions,
+            required_tools, expected_artifacts, eval_fixtures,
+            governance_class, lifecycle, import_format)
+           VALUES ($1, 'web-clone', 'Web Clone',
+                   'Source-first website cloning and reconstruction with browser evidence.',
+                   $2, $3, 'company_os_bootstrap:web-clone',
+                   $4, '0.1.0-imported', 'company_os', $5, $6, $7, $8, $9,
+                   'human_gated', 'imported', 'repo_skill')
+           ON CONFLICT (company_id, slug) DO UPDATE
+           SET name = EXCLUDED.name,
+               description = EXCLUDED.description,
+               body = EXCLUDED.body,
+               skill_path = EXCLUDED.skill_path,
+               source = EXCLUDED.source,
+               contract_version = EXCLUDED.contract_version,
+               version = EXCLUDED.version,
+               owner_ref = EXCLUDED.owner_ref,
+               metadata = EXCLUDED.metadata,
+               permissions = EXCLUDED.permissions,
+               required_tools = EXCLUDED.required_tools,
+               expected_artifacts = EXCLUDED.expected_artifacts,
+               eval_fixtures = EXCLUDED.eval_fixtures,
+               governance_class = CASE
+                   WHEN company_skills.lifecycle = 'promoted'
+                   THEN company_skills.governance_class
+                   ELSE EXCLUDED.governance_class
+               END,
+               import_format = EXCLUDED.import_format,
+               updated_at = NOW()
+           WHERE company_skills.lifecycle <> 'promoted'"#,
+    )
+    .bind(company_id)
+    .bind(raw)
+    .bind(web_clone_path.to_string_lossy().to_string())
+    .bind(super::company_skills::COMPANY_SKILL_CONTRACT_VERSION)
+    .bind(SqlxJson(metadata))
+    .bind(SqlxJson(permissions))
+    .bind(required_tools)
+    .bind(SqlxJson(expected_artifacts))
+    .bind(SqlxJson(eval_fixtures))
+    .execute(&mut **tx)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+pub(crate) async fn ensure_web_clone_skill(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let imported = bootstrap_web_clone_skill_tx(&mut tx, company_id).await?;
+    tx.commit().await?;
+    Ok(imported)
+}
+
 pub(crate) async fn bootstrap_company_skills(
     pool: &PgPool,
     company_id: Uuid,
@@ -2552,11 +2687,10 @@ pub(crate) async fn bootstrap_company_skills(
 ) -> Result<usize, sqlx::Error> {
     let business_model = business_model_from_hints(company_slug, display_name, vertical_hint);
     let root = repo_root_guess().join(".claude/skills/hermes-main");
-    if !root.is_dir() {
-        return Ok(0);
-    }
     let mut files = Vec::new();
-    collect_skill_markdowns(&root, &mut files);
+    if root.is_dir() {
+        collect_skill_markdowns(&root, &mut files);
+    }
     let mut imported = 0usize;
     for path in files {
         let slug = skill_slug_from_path(&path);
@@ -2593,9 +2727,17 @@ pub(crate) async fn bootstrap_company_skills(
         .await?;
         imported += 1;
     }
+
+    // The website capability is a repo-local Agent Skill rather than a Hermes
+    // pack. Bootstrap it independently so a missing optional Hermes checkout
+    // does not make the Company OS website workflow disappear for new tenants.
+    if ensure_web_clone_skill(pool, company_id).await? {
+        imported += 1;
+    }
+
     let _ = sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-           VALUES ($1, 'skills_bootstrap', 'bootstrap_hermes_skills', 'company', $2, $3, 'info')"#,
+           VALUES ($1, 'skills_bootstrap', 'bootstrap_company_skills', 'company', $2, $3, 'info')"#,
     )
     .bind(company_id)
     .bind(company_id.to_string())

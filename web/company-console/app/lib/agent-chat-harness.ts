@@ -14,6 +14,8 @@
  *   const items = harness.getItems();       // render
  */
 
+import type { JsonValue } from "@/app/lib/json-value";
+
 /** Mirrors the `RuntimeToolEvent` shape from WorkspaceRightRail — kept loose so both sources work. */
 export type HarnessToolEvent = {
   event_type?: string;
@@ -23,6 +25,7 @@ export type HarnessToolEvent = {
   success?: boolean;
   message?: string;
   input?: unknown;
+  structured_data?: JsonValue;
   ts_ms?: number;
 };
 

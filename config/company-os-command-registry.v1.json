@@ -4390,7 +4390,7 @@
       "version": "1.0.0",
       "path": "scripts/company-os-resolve-binding.sh",
       "capability": "governance-admission",
-      "classification": "side-effect-adapter",
+      "classification": "compatibility-wrapper",
       "owner": "company-os-core",
       "inputs": [
         "command-line arguments and declared environment"
@@ -4414,18 +4414,51 @@
         "mode": "inherent",
         "key_source": null
       },
-      "receipt_schema": "none",
+      "receipt_schema": "hsm.company_os.command_execution_receipt.v1",
       "test_tier": "not-applicable",
       "deprecation": {
         "status": "active",
         "replacement": null
       },
       "migration": {
-        "status": "script-owned",
-        "typed_target": null,
-        "parity_test": null,
+        "status": "typed-implementation",
+        "typed_target": "crates/company-os-credentials/src/main.rs",
+        "parity_test": "scripts/company-os-active-binding.test.sh",
         "usage_evidence": null
-      }
+      },
+      "execution": [
+        {
+          "id": "company_os.credentials.resolve_binding",
+          "version": "1.0.0",
+          "argv": [
+            "resolve-binding"
+          ],
+          "inputs": [
+            "optional admitted company id and protected local binding selection"
+          ],
+          "outputs": [
+            "protected binding path and exit status"
+          ],
+          "side_effects": [
+            "filesystem"
+          ],
+          "authority": "read-only",
+          "approval_class": "none",
+          "timeout": {
+            "mode": "fixed",
+            "seconds": 30
+          },
+          "retry_policy": {
+            "strategy": "none",
+            "max_attempts": 1
+          },
+          "idempotency": {
+            "mode": "non-idempotent",
+            "key_source": null
+          },
+          "receipt_schema": "hsm.company_os.command_execution_receipt.v1"
+        }
+      ]
     },
     {
       "id": "script:scripts/company-os-run-admission-audit.mjs",

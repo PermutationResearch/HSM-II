@@ -9,12 +9,15 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 import {
-  ApprovalRequiredError,
-  CompanyOsMcpApiError,
   CompanyOsMcpClient,
   createCompanyOsToolHandlers,
   type JsonObject,
 } from "./client.js";
+import {
+  COMPANY_OS_RESULT_SCHEMA,
+  createCompanyOsMcpErrorResult,
+  createCompanyOsMcpSuccessResult,
+} from "./mcp-presentation.js";
 import { COMPANY_OS_MCP_OPERATING_CONTRACT } from "./operating-contract.js";
 import { loadCompanyOsAuthFiles } from "./auth-files.js";
 import {
@@ -101,28 +104,45 @@ export function createCompanyOsMcpServer(
     return run;
   }
 
-  function result(value: unknown) {
-    return {
-      content: [
-        {
-          type: "text" as const,
-          text: typeof value === "string" ? value : JSON.stringify(value, null, 2),
-        },
-      ],
-    };
+  const resultOutputSchema = {
+    schema: z.literal(COMPANY_OS_RESULT_SCHEMA),
+    kind: z.string(),
+    outcome: z.object({
+      state: z.enum(["succeeded", "partial", "approval_required", "refused", "failed"]),
+      code: z.string().optional(),
+      message: z.string().optional(),
+    }),
+    subject: z.record(z.unknown()),
+    presentation: z.object({
+      title: z.string(),
+      summary: z.string(),
+      status_label: z.string(),
+      highlights: z.array(z.object({ label: z.string(), value: z.string() })),
+    }),
+    data: z.any(),
+    authority: z.record(z.unknown()),
+    governance: z.record(z.unknown()),
+    bounds: z.record(z.unknown()),
+    links: z.array(z.object({
+      rel: z.string(),
+      label: z.string(),
+      href: z.string(),
+      id: z.string().optional(),
+    })),
+  };
+
+  function result(toolName: string, input: unknown, value: unknown) {
+    return createCompanyOsMcpSuccessResult(toolName, input, value, {
+      companyId: client.defaultCompanyId,
+      consoleOrigin: process.env.HSM_COMPANY_OS_CONSOLE_ORIGIN,
+    });
   }
 
-  function errorResult(error: unknown) {
-    const payload =
-      error instanceof ApprovalRequiredError
-        ? { error: "approval_required", message: error.message }
-        : error instanceof CompanyOsMcpApiError
-          ? { error: "company_os_api_error", status: error.status, message: error.message, body: error.body }
-          : { error: "company_os_mcp_error", message: error instanceof Error ? error.message : String(error) };
-    return {
-      content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
-      isError: true,
-    };
+  function errorResult(toolName: string, input: unknown, error: unknown) {
+    return createCompanyOsMcpErrorResult(toolName, input, error, {
+      companyId: client.defaultCompanyId,
+      consoleOrigin: process.env.HSM_COMPANY_OS_CONSOLE_ORIGIN,
+    });
   }
 
   function tool<I extends z.ZodRawShape>(
@@ -159,13 +179,17 @@ export function createCompanyOsMcpServer(
               });
             }
           }
-          return result(value);
+          return result(name, input, value);
         });
       } catch (error) {
-        return errorResult(error);
+        return errorResult(name, input, error);
       }
     }) as never;
-    server.tool(name, description, schema, callback);
+    server.registerTool(
+      name,
+      { description, inputSchema: schema, outputSchema: resultOutputSchema },
+      callback,
+    );
     registeredTools.add(name);
   }
 
@@ -634,6 +658,7 @@ tool(
     backend: z.string().min(1).max(160).optional(),
     worker_lane: z.string().min(1).max(160).optional(),
     resume_if_stale: z.boolean().optional(),
+    host_model_binding: z.record(z.unknown()).optional(),
     idempotency_key: z.string().min(1).max(256),
     confirm,
   },

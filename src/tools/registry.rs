@@ -915,6 +915,19 @@ fn redact_telemetry_value(value: &Value) -> Value {
     }
 }
 
+/// Only expose the versioned Company OS presentation envelope to live
+/// operator surfaces. Generic tool data can contain secrets or provider
+/// payloads, so it must not be copied into the broadcast completion stream.
+fn bounded_company_os_result_projection(value: Option<&Value>) -> Option<Value> {
+    let value = value?;
+    let object = value.as_object()?;
+    if object.get("schema").and_then(Value::as_str) != Some("hsm.company_os.result.v1") {
+        return None;
+    }
+    let bytes = serde_json::to_vec(value).ok()?;
+    (bytes.len() <= 256 * 1024).then(|| value.clone())
+}
+
 fn redacted_tool_parameters(tool_name: &str, parameters: &Value) -> Value {
     let mut redacted = redact_telemetry_value(parameters);
     if tool_name.eq_ignore_ascii_case("env") && parameters.get("set").is_some_and(Value::is_object)
@@ -2461,15 +2474,16 @@ impl ToolRegistry {
         };
         crate::runtime_control::mark_tool_activity(&tool_name, &call_id, "finish");
         let (telemetry_success, telemetry_message) = result.output.completion_telemetry();
-        crate::runtime_control::publish_completion(
-            crate::runtime_control::CompletionEvent::tool_completion_with_output(
-                &tool_name,
-                &call_id,
-                telemetry_success,
-                crate::harness::redact_secrets(&telemetry_message),
-                result.output.result.len(),
-            ),
+        let mut completion = crate::runtime_control::CompletionEvent::tool_completion_with_output(
+            &tool_name,
+            &call_id,
+            telemetry_success,
+            crate::harness::redact_secrets(&telemetry_message),
+            result.output.result.len(),
         );
+        completion.structured_data =
+            bounded_company_os_result_projection(result.output.data.as_ref());
+        crate::runtime_control::publish_completion(completion);
         result
     }
 

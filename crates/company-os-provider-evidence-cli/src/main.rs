@@ -7,12 +7,14 @@
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
+use company_os_credentials::{
+    binding_paths_from_environment, env_value, private_file, resolve_binding,
+};
 use futures_util::StreamExt;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::env;
-use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -66,11 +68,20 @@ fn run() -> Result<()> {
     let report = read_report()?;
     validate_report(&report, &cli.provider, &cli.model)?;
 
-    let auth_root = auth_root()?;
-    let binding_path = resolve_binding(&auth_root, cli.company_id)?;
-    let binding = private_file(&binding_path)
-        .with_context(|| format!("read protected Company OS binding {}", binding_path.display()))?;
+    let repository_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .context("repository root must exist")?;
+    let binding_paths = binding_paths_from_environment(&repository_root)?;
+    let binding_path = resolve_binding(&binding_paths, Some(cli.company_id))?;
+    let binding = private_file(&binding_path).with_context(|| {
+        format!(
+            "read protected Company OS binding {}",
+            binding_path.display()
+        )
+    })?;
     let bound_company = env_value(&binding, "HSM_COMPANY_ID")
+        .map(|value| value.trim().to_owned())
         .ok_or_else(|| anyhow::anyhow!("Company OS principal binding has no company id"))?;
     if bound_company != cli.company_id.to_string() {
         bail!("principal binding contradicts admitted company");
@@ -82,7 +93,7 @@ fn run() -> Result<()> {
 
     let bearer_path = env::var_os("HSM_COMPANY_API_BEARER_FILE")
         .map(PathBuf::from)
-        .unwrap_or_else(|| auth_root.join("company-os-api.bearer"));
+        .unwrap_or_else(|| binding_paths.auth_root.join("company-os-api.bearer"));
     let bearer_token = private_file(&bearer_path)
         .with_context(|| format!("read protected Company OS bearer {}", bearer_path.display()))?
         .trim()
@@ -160,96 +171,6 @@ fn validate_report(report: &ReadinessReport, provider: &str, model: &str) -> Res
     Ok(())
 }
 
-fn auth_root() -> Result<PathBuf> {
-    env::var_os("HSM_COMPANY_OS_AUTH_HOME")
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".hsmii").into_os_string()))
-        .map(PathBuf::from)
-        .ok_or_else(|| anyhow::anyhow!("Company OS auth home is not configured"))
-}
-
-fn resolve_binding(auth_root: &Path, company_id: Uuid) -> Result<PathBuf> {
-    if let Some(path) = env::var_os("HSM_COMPANY_OS_BINDING_FILE") {
-        return validate_binding_path(PathBuf::from(path), company_id);
-    }
-
-    let active_file = auth_root.join("company-os-active-company.env");
-    if fs::symlink_metadata(&active_file).is_ok() {
-        let active = private_file(&active_file)
-            .with_context(|| format!("read active Company OS selection {}", active_file.display()))?;
-        if env_value(&active, "HSM_ACTIVE_COMPANY_SCHEMA").as_deref()
-            != Some("hsm.company_os.active_company.v1")
-        {
-            bail!("active Company OS selection has an unsupported schema");
-        }
-        let active_company = env_value(&active, "HSM_COMPANY_ID")
-            .ok_or_else(|| anyhow::anyhow!("active Company OS selection has no company id"))?;
-        let active_company = Uuid::parse_str(&active_company)
-            .context("active Company OS selection has an invalid company id")?;
-        return validate_binding_path(
-            auth_root
-                .join("company-os-tenants")
-                .join(active_company.to_string() + ".env"),
-            company_id,
-        );
-    }
-
-    let repository_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .context("repository root must exist")?;
-    let fallback = env::var_os("HSM_BR_BV_BINDING_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| repository_root.join(".env.br-bv.local"));
-    validate_binding_path(fallback, company_id)
-}
-
-fn validate_binding_path(path: PathBuf, company_id: Uuid) -> Result<PathBuf> {
-    let binding = private_file(&path)
-        .with_context(|| format!("read protected Company OS binding {}", path.display()))?;
-    let bound_company = env_value(&binding, "HSM_COMPANY_ID")
-        .ok_or_else(|| anyhow::anyhow!("Company OS principal binding has no company id"))?;
-    if Uuid::parse_str(&bound_company).ok() != Some(company_id) {
-        bail!("Company OS principal binding does not match the admitted company");
-    }
-    if env_value(&binding, "HSM_PRINCIPAL_TOKEN")
-        .as_deref()
-        .is_none_or(str::is_empty)
-    {
-        bail!("Company OS principal binding has no usable credential");
-    }
-    Ok(path)
-}
-
-fn private_file(path: &Path) -> Result<String> {
-    let metadata = fs::symlink_metadata(path)
-        .with_context(|| format!("inspect protected file {}", path.display()))?;
-    if !metadata.file_type().is_file() {
-        bail!("protected credential path is not a regular file");
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        if metadata.permissions().mode() & 0o777 != 0o600 {
-            bail!("protected credential file must have mode 600");
-        }
-        // The process must own the credential material; group/world-readable
-        // files are rejected above even when the current user is privileged.
-        if metadata.uid() != unsafe { libc::geteuid() } {
-            bail!("protected credential file is owned by another user");
-        }
-    }
-    fs::read_to_string(path).context("read protected credential file")
-}
-
-fn env_value(document: &str, key: &str) -> Option<String> {
-    document.lines().find_map(|line| {
-        line.strip_prefix(&(key.to_owned() + "="))
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-    })
-}
-
 fn observation_endpoint(base: &str, company_id: Uuid) -> Result<Url> {
     let parsed = Url::parse(base).context("Company OS API base is not a valid URL")?;
     if parsed.scheme() != "http"
@@ -310,10 +231,14 @@ async fn post_observation(
         .context("Company OS provider evidence endpoint is unavailable")?;
     let status = response.status();
     if !status.is_success() {
-        bail!("Company OS refused provider evidence with HTTP {}", status.as_u16());
+        bail!(
+            "Company OS refused provider evidence with HTTP {}",
+            status.as_u16()
+        );
     }
     let body = read_bounded(response).await?;
-    let result: Value = serde_json::from_slice(&body).context("Company OS evidence response is invalid JSON")?;
+    let result: Value =
+        serde_json::from_slice(&body).context("Company OS evidence response is invalid JSON")?;
     if result.get("ok") != Some(&Value::Bool(true))
         || result.get("executionAuthorityCreated") != Some(&Value::Bool(false))
         || result

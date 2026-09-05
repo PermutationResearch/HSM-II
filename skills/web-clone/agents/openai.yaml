@@ -1,0 +1,4 @@
+interface:
+  display_name: "Web Clone"
+  short_description: "Clone sites from source with browser probes"
+  default_prompt: "Use $web-clone to clone a website into a local project."

@@ -32,7 +32,17 @@ class StubTransport:
                 "receipt_id": "receipt-1",
                 "repair": True,
                 "consecutive_failures": 2,
-                "escalation_reason": "two consecutive tool failures",
+                "escalation": {
+                    "schema": "hsm.company_os.escalation.v1",
+                    "source": "agent_tool_receipts",
+                    "scope": "company",
+                    "scope_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                    "reason": "consecutive_failure_streak",
+                    "streak": 2,
+                    "threshold": 2,
+                    "evidence": "governance_event:receipt-1",
+                    "requested_authority": "advise",
+                },
                 "context_recovery_path": "/api/company/companies/a/ops/overview",
             },
         }

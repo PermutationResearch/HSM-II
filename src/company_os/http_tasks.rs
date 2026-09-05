@@ -1983,6 +1983,56 @@ pub(crate) fn workspace_attachment_paths_json(paths: Option<Vec<String>>) -> Val
 const MAX_CAPABILITY_REFS: usize = 32;
 const MAX_CAPABILITY_REF_LEN: usize = 256;
 
+fn validate_web_clone_source_ref(raw: Option<&str>) -> Result<(), ApiError> {
+    let Some(source_ref) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_web_clone_source_url",
+                "code": "invalid_web_clone_source_url",
+                "message": "web-clone tasks require a public http/https source_ref",
+            })),
+        ));
+    };
+    let url = validate_outbound_url(source_ref).map_err(|message| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_web_clone_source_url",
+                "code": "invalid_web_clone_source_url",
+                "message": message,
+            })),
+        )
+    })?;
+    let sensitive_query = [
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "api_key",
+        "api-key",
+        "access_token",
+        "signature",
+        "auth",
+    ];
+    if url.query_pairs().any(|(key, _)| {
+        let key = key.to_ascii_lowercase();
+        sensitive_query
+            .iter()
+            .any(|candidate| key.contains(candidate))
+    }) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_web_clone_source_url",
+                "code": "invalid_web_clone_source_url",
+                "message": "source_ref must not contain credential-like query parameters",
+            })),
+        ));
+    }
+    Ok(())
+}
+
 /// Normalize task capability links: strings become `{ kind: skill, ref }`; objects require `ref` and optional `kind`.
 pub(crate) fn normalize_capability_refs(raw: Option<Vec<Value>>) -> Result<Value, String> {
     let Some(items) = raw else {
@@ -2298,6 +2348,15 @@ pub(crate) async fn create_task_tx(
     let flat_refs = append_flat_bead_capability_refs(redacted_capability_refs, &flat_intake);
     let caps_json = normalize_capability_refs(Some(flat_refs))
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    let web_clone_requested = super::capability_integrity::required_capability_refs(&caps_json)
+        .iter()
+        .any(|reference| {
+            reference.kind.eq_ignore_ascii_case("skill")
+                && reference.reference.eq_ignore_ascii_case("web-clone")
+        });
+    if web_clone_requested {
+        validate_web_clone_source_ref(body.source_ref.as_deref())?;
+    }
     let priority_val = body.priority.unwrap_or(0).clamp(-1000, 1000);
 
     // Validate checked_out_by against the agent roster

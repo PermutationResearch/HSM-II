@@ -8,6 +8,7 @@
  *   POST /elicit/respond/:executionId   Store user's response (called by Rust/console)
  *   GET  /elicit/pending                List all pending elicitations
  *   POST /tools/call                    Call a tool on a configured source
+ *   POST /mcp                            Company OS model-neutral MCP adapter
  *   GET  /tools/search                  Search available tools
  *   GET  /tools/describe/:name          Full descriptor for one tool
  *   GET  /sources                       List configured sources
@@ -43,6 +44,7 @@ import {
   saveSources,
   searchTools,
   describeTool,
+  listAllTools,
   callTool,
   listPublicSources,
   registerExecutionSource,
@@ -66,6 +68,10 @@ import {
   type TerminalEvidenceBody,
   type ToolCallEvidenceBody,
 } from './execution-boundary.js';
+import {
+  handleCompanyOsMcpRequest,
+  parseCompanyOsExecutorIdentity,
+} from './mcp-http.js';
 import type {
   ExecuteRequest,
   ResumeRequest,
@@ -299,6 +305,42 @@ async function handleElicitRespond(
   json(res, 200, { ok: true });
 }
 
+async function handleCompanyOsMcp(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+): Promise<void> {
+  let request: unknown;
+  try {
+    request = JSON.parse(await readBody(req));
+  } catch {
+    json(res, 400, {
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32700, message: 'Executor MCP request must be valid JSON' },
+    });
+    return;
+  }
+
+  const identity = parseCompanyOsExecutorIdentity(req.headers);
+  const response = await handleCompanyOsMcpRequest(
+    request,
+    identity,
+    {
+      listTools: () => listAllTools(),
+      callTool: (tool, params, recordSource) => {
+        if (!identity) throw new Error('Company OS Executor identity is required');
+        executionSourceRegistry.touch(identity.executionId);
+        return callTool(identity.executionId, tool, params, recordSource);
+      },
+      onError: (error) => {
+        console.error('[executor] Company OS MCP adapter failed:', error);
+      },
+    },
+    executionEvidence,
+  );
+  json(res, 200, response);
+}
+
 export function startServer(): http.Server {
   // Sweep expired elicitations every 5 minutes
   setInterval(() => {
@@ -423,6 +465,10 @@ export function startServer(): http.Server {
           executionEvidence,
         );
         json(res, 200, result);
+
+      // POST /mcp — model-neutral Company OS integration adapter
+      } else if (method === 'POST' && url === '/mcp') {
+        await handleCompanyOsMcp(req, res);
 
       // POST /tools/done — structured terminal boundary for sandboxed code
       } else if (method === 'POST' && url === '/tools/done') {

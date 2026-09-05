@@ -1,0 +1,19 @@
+[package]
+name = "company-os-credentials"
+version = "0.1.0"
+edition = "2021"
+description = "Protected Company OS credential and principal-binding resolution"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "company-os-credentials"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+libc = "0.2"
+uuid = { version = "1.6", features = ["v4"] }

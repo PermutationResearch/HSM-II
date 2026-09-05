@@ -60,8 +60,9 @@ npm run start:http
 
 The default endpoint is `http://127.0.0.1:3850/mcp`; terminate TLS at a
 reverse proxy before exposing it to Grok. The remote default allowlist is
-read-only (health, company list/get, dashboard, task list/get, memory search,
-run events, and task/run verification). Set
+read-only (health, company list/get, document profile, dashboard, task list/get,
+agent-run list, server-authoritative run story, memory search, approval
+visibility, and task/run verification). Set
 `HSM_COMPANY_OS_REMOTE_MCP_TOOLS` to an explicit alternate allowlist. Adding a
 non-read-only tool also requires `HSM_COMPANY_OS_REMOTE_MCP_ALLOW_MUTATIONS=1`,
 and does not bypass Company OS confirmation, approval, governance, verification,
@@ -73,6 +74,17 @@ The bridge enforces bearer authentication, exact tenant binding (including
 nested tool arguments), bounded JSON bodies, rate limits, and optional Host /
 Origin allowlists. See the package README for the full environment-variable
 reference and the xAI Remote MCP request shape.
+
+Every tool call also returns the transport-neutral
+`hsm.company_os.result.v1` envelope in MCP `structuredContent`, with the
+canonical redacted response under `data`, explicit outcome/governance/
+verification/bounds metadata, and navigation-only Console links. The `content`
+fallback is Markdown for Grok hosts that render only text. The envelope is a
+projection, not another authority: a successful call is not proof of
+verification, and missing/oversized data is disclosed rather than silently
+truncated. Configure `HSM_COMPANY_OS_CONSOLE_ORIGIN` with an absolute HTTPS
+origin if Grok should receive clickable Console deep links; links are omitted
+when no trusted origin is configured.
 
 For unattended bidirectional Beads settlement, the normal launcher also starts
 `scripts/company-os-beads-outbox-worker.mjs` when `.env.br-bv.local` contains a

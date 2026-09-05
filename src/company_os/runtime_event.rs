@@ -128,6 +128,7 @@ impl RuntimeEventV2 {
             "input": event.input,
             "stream_event": event.stream_event,
             "output_len": event.output_len,
+            "structured_data": event.structured_data,
         });
         Self {
             schema: RUNTIME_EVENT_SCHEMA_V2.into(),

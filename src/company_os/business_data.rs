@@ -1241,6 +1241,86 @@ async fn ingest_records(
     Ok(Value::Object(counts))
 }
 
+/// Resolves the canonical customer a connector record belongs to, creating one the
+/// first time a source identity is seen.
+///
+/// Resolution order is deliberate.  An existing mirror row wins outright, because it
+/// already records which canonical entity this source id was bound to; only when no
+/// mirror row exists does the external id fall back to the canonical key.  Connector
+/// values never clobber governed ones - they only fill fields the canonical row left
+/// empty - so ingest cannot quietly rewrite a profile a human curated, and the raw
+/// source status stays on the mirror where it is not bound to the governed vocabulary.
+async fn resolve_canonical_customer(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    source_id: Option<Uuid>,
+    external_id: Option<&str>,
+    name: &str,
+    email: Option<&str>,
+    segment: Option<&str>,
+    lifetime_value: Option<f64>,
+) -> Result<Uuid, (StatusCode, Json<Value>)> {
+    if let (Some(source_id), Some(external_id)) = (source_id, external_id) {
+        let bound: Option<Uuid> = sqlx::query_scalar(
+            "SELECT customer_id FROM company_customer_source_records
+             WHERE company_id=$1 AND source_id=$2 AND external_id=$3",
+        )
+        .bind(company_id)
+        .bind(source_id)
+        .bind(external_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| db_err("business_data.resolve_customer.bound", e))?;
+        if let Some(customer_id) = bound {
+            return Ok(customer_id);
+        }
+    }
+
+    if let Some(external_id) = external_id {
+        return sqlx::query_scalar(
+            r#"
+            INSERT INTO company_customers
+                (company_id, external_ref, name, email, segment, lifetime_value)
+            VALUES ($1,$2,$3,$4,$5,$6)
+            ON CONFLICT (company_id, external_ref) WHERE external_ref IS NOT NULL DO UPDATE SET
+                email = COALESCE(company_customers.email, EXCLUDED.email),
+                segment = COALESCE(company_customers.segment, EXCLUDED.segment),
+                lifetime_value = COALESCE(company_customers.lifetime_value, EXCLUDED.lifetime_value),
+                updated_at = now()
+            RETURNING id
+            "#,
+        )
+        .bind(company_id)
+        .bind(external_id)
+        .bind(name)
+        .bind(email)
+        .bind(segment)
+        .bind(lifetime_value)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| db_err("business_data.resolve_customer.canonical", e));
+    }
+
+    // No external identity of any kind, so this record cannot be matched against an
+    // existing customer.  It becomes a canonical row with no mirror behind it.
+    sqlx::query_scalar(
+        r#"
+        INSERT INTO company_customers
+            (company_id, name, email, segment, lifetime_value)
+        VALUES ($1,$2,$3,$4,$5)
+        RETURNING id
+        "#,
+    )
+    .bind(company_id)
+    .bind(name)
+    .bind(email)
+    .bind(segment)
+    .bind(lifetime_value)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| db_err("business_data.resolve_customer.anonymous", e))
+}
+
 async fn ingest_customers(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -1251,12 +1331,39 @@ async fn ingest_customers(
         let name = text_field(record, &["name", "customer_name", "company"])
             .unwrap_or_else(|| "Unknown customer".to_string());
         let external_id = text_field(record, &["external_id", "id", "customer_id"]);
+        let email = text_field(record, &["email", "customer_email"]);
+        let segment = text_field(record, &["segment", "tier"]);
+        let status = text_field(record, &["status", "state"]);
+        let lifetime_value = number_field(record, &["lifetime_value", "ltv", "revenue"]);
+
+        // Canonical entity first: the mirror carries a foreign key to it, so one real
+        // customer stays one canonical row however many sources report it.
+        let customer_id = resolve_canonical_customer(
+            tx,
+            company_id,
+            source_id,
+            external_id.as_deref(),
+            &name,
+            email.as_deref(),
+            segment.as_deref(),
+            lifetime_value,
+        )
+        .await?;
+
+        let (Some(source_id), Some(external_id)) = (source_id, external_id.as_deref()) else {
+            // Without a source and an external id there is no per-source identity to
+            // mirror, and the canonical row above already holds the record.
+            continue;
+        };
+
         sqlx::query(
             r#"
-            INSERT INTO company_customers
-                (company_id, source_id, external_id, name, email, segment, status, lifetime_value, raw)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-            ON CONFLICT (company_id, source_id, external_id) WHERE external_id IS NOT NULL DO UPDATE SET
+            INSERT INTO company_customer_source_records
+                (company_id, customer_id, source_id, external_id, name, email, segment,
+                 status, lifetime_value, raw)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+            ON CONFLICT (company_id, source_id, external_id) DO UPDATE SET
+                customer_id = EXCLUDED.customer_id,
                 name = EXCLUDED.name,
                 email = EXCLUDED.email,
                 segment = EXCLUDED.segment,
@@ -1268,13 +1375,14 @@ async fn ingest_customers(
             "#,
         )
         .bind(company_id)
+        .bind(customer_id)
         .bind(source_id)
         .bind(external_id)
-        .bind(name)
-        .bind(text_field(record, &["email", "customer_email"]))
-        .bind(text_field(record, &["segment", "tier"]))
-        .bind(text_field(record, &["status", "state"]))
-        .bind(number_field(record, &["lifetime_value", "ltv", "revenue"]))
+        .bind(&name)
+        .bind(email.as_deref())
+        .bind(segment.as_deref())
+        .bind(status.as_deref())
+        .bind(lifetime_value)
         .bind(SqlxJson(record.clone()))
         .execute(&mut **tx)
         .await
@@ -1981,5 +2089,203 @@ mod sync_auto_refresh_tests {
         .await
         .expect("quality rows");
         assert_eq!(quality_rows, 0);
+    }
+}
+
+#[cfg(test)]
+mod customer_identity_tests {
+    use super::*;
+    use axum::extract::{Extension, Path, State};
+    use axum::http::{HeaderMap, StatusCode};
+
+    async fn mutation_auth(
+        pool: &PgPool,
+        company_id: Uuid,
+    ) -> (
+        HeaderMap,
+        Extension<super::super::http_api::VerifiedMutationAdmission>,
+    ) {
+        let bootstrap =
+            super::super::work_package_api::bootstrap_owner_principal(pool, company_id, true)
+                .await
+                .expect("bootstrap business-data owner");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            bootstrap["principal_token"]
+                .as_str()
+                .expect("bootstrap token")
+                .parse()
+                .expect("principal header"),
+        );
+        (
+            headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "owner".to_string(),
+                platform_authority: false,
+            }),
+        )
+    }
+
+    async fn sync(
+        pool: &PgPool,
+        company_id: Uuid,
+        source_kind: Option<&str>,
+        records: Value,
+    ) -> StatusCode {
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-customer-identity-test"),
+            Some(pool.clone()),
+        );
+        let (headers, admission) = mutation_auth(pool, company_id).await;
+        let (status, Json(_)) = record_sync_run(
+            State(state),
+            headers,
+            Path(company_id),
+            admission,
+            Json(SyncRunBody {
+                source_id: None,
+                source_kind: source_kind.map(str::to_string),
+                source_name: None,
+                status: Some("succeeded".to_string()),
+                entity_counts: None,
+                sample_payload: None,
+                records: Some(records),
+                _actor: None,
+                error: None,
+            }),
+        )
+        .await
+        .expect("sync run accepted");
+        status
+    }
+
+    async fn count(pool: &PgPool, sql: &str, company_id: Uuid) -> i64 {
+        sqlx::query_scalar(sql)
+            .bind(company_id)
+            .fetch_one(pool)
+            .await
+            .expect("count")
+    }
+
+    /// The defect this guards: `company_customers` once carried two disjoint
+    /// identities, so the same customer arriving through the governed path and
+    /// through a connector became two canonical rows that nothing reconciled.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn connector_ingest_binds_to_the_existing_governed_customer(pool: PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('customer-identity', 'Customer Identity') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+
+        // A customer curated through the governed intake path: canonical key only.
+        let governed_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_customers(company_id,name,email,external_ref,status)
+             VALUES($1,'Jane Doe','jane@example.com','crm-77','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seed governed customer");
+
+        // The same customer arriving from a CRM connector, carrying a source status
+        // that is deliberately outside the governed vocabulary.
+        let status = sync(
+            &pool,
+            company_id,
+            Some("crm"),
+            json!({"customers": [{
+                "external_id": "crm-77",
+                "name": "Jane Doe (CRM)",
+                "email": "jane@example.com",
+                "status": "lead",
+                "lifetime_value": 4200.0
+            }]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM company_customers WHERE company_id=$1",
+                company_id
+            )
+            .await,
+            1,
+            "one real customer must remain exactly one canonical row"
+        );
+
+        let bound: Uuid = sqlx::query_scalar(
+            "SELECT customer_id FROM company_customer_source_records
+             WHERE company_id=$1 AND external_id='crm-77'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("mirror row");
+        assert_eq!(
+            bound, governed_id,
+            "the mirror must bind to the governed customer, not a shadow copy"
+        );
+
+        let canonical_name: String =
+            sqlx::query_scalar("SELECT name FROM company_customers WHERE id=$1")
+                .bind(governed_id)
+                .fetch_one(&pool)
+                .await
+                .expect("canonical name");
+        assert_eq!(
+            canonical_name, "Jane Doe",
+            "connector values must not clobber a curated profile"
+        );
+
+        let mirror_status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM company_customer_source_records WHERE customer_id=$1",
+        )
+        .bind(governed_id)
+        .fetch_one(&pool)
+        .await
+        .expect("mirror status");
+        assert_eq!(
+            mirror_status.as_deref(),
+            Some("lead"),
+            "the raw source status belongs on the mirror, which is not bound to the \
+             governed status vocabulary"
+        );
+    }
+
+    /// Before the split, a sourceless ingest wrote rows whose unique key contained a
+    /// NULL, so no two rows ever conflicted and every replay appended another copy.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn repeated_sourceless_ingest_does_not_multiply_customers(pool: PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('customer-replay', 'Customer Replay') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+
+        let records = json!({"customers": [{"external_id": "erp-9", "name": "Acme Ltd"}]});
+        for _ in 0..3 {
+            assert_eq!(
+                sync(&pool, company_id, None, records.clone()).await,
+                StatusCode::CREATED
+            );
+        }
+
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM company_customers WHERE company_id=$1",
+                company_id
+            )
+            .await,
+            1,
+            "replaying the same record must not append another customer"
+        );
     }
 }

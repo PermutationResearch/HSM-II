@@ -462,7 +462,7 @@ else
   fi
   if [[ "${HSM_AGENT_CHAT_PROVIDER}" == "ollama" ]]; then
     # Worker + thin harness: Ollama only (see ensure_ollama_chat_backend for model tag).
-    export HSM_LLM_PROVIDER_ORDER="${HSM_LLM_PROVIDER_ORDER:-ollama}"
+    export HSM_LLM_PROVIDER_ORDER=ollama
     apply_qwen3_ollama_stack
   elif [[ "${HSM_AGENT_CHAT_PROVIDER}" == "vllm" ]]; then
     # vLLM remains an inference backend behind the canonical OpenAI-compatible
@@ -477,7 +477,7 @@ else
     export DEFAULT_LLM_MODEL="${_vllm_model}"
     export HSM_VLLM_BASE_URL="${HSM_VLLM_BASE_URL:-http://127.0.0.1:8000/v1}"
     export HSM_VLLM_API_KEY="${HSM_VLLM_API_KEY:-local-vllm}"
-    export HSM_LLM_PROVIDER_ORDER="${HSM_LLM_PROVIDER_ORDER:-vllm}"
+    export HSM_LLM_PROVIDER_ORDER=vllm
     if [[ -z "${HSM_MODEL_ROUTING_JSON:-}" ]]; then
       export HSM_MODEL_ROUTING_JSON="{\"low\":\"${_vllm_model}\",\"medium\":\"${_vllm_model}\",\"high\":\"${_vllm_model}\"}"
     fi
@@ -485,7 +485,7 @@ else
   else
     # Force OpenRouter execution lane; ignore stale shell exports from prior Claude sessions.
     _free_model="${HSM_OPENROUTER_FREE_MODEL:-openai/gpt-oss-120b:free}"
-    export HSM_LLM_PROVIDER_ORDER="${HSM_LLM_PROVIDER_ORDER:-openrouter}"
+    export HSM_LLM_PROVIDER_ORDER=openrouter
     export DEFAULT_LLM_MODEL="${DEFAULT_LLM_MODEL:-$_free_model}"
     export HSM_AGENT_CHAT_MODEL="${HSM_AGENT_CHAT_MODEL:-$_free_model}"
     if [[ -z "${HSM_MODEL_ROUTING_JSON:-}" ]]; then

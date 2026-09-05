@@ -6,6 +6,22 @@ This pack keeps the pitch tied to working Company OS surfaces. Use it for founde
 
 AgentChat is the AI control room for company work: people talk, Company OS turns intent into tasks, approvals, evidence, memory, and learning.
 
+## The proof wedge
+
+The buyer should see one measurable workflow before seeing the control-plane
+architecture. The first lighthouse is Gestion Velora board minutes and
+follow-up actions: ten identical redacted cases run through the existing
+process, a model-only process, and Company OS. The scorecard records
+correctness, cycle time, human minutes, rework, escalations, model/tool cost,
+and knowledge reuse, with every number linked to a task, run, receipt, timing
+log, cost record, or independent review.
+
+The scorecard is not complete until the records exist. Do not turn the
+architecture or the current personal Velora experience into a savings claim.
+Use [`GESTION_VELORA_LIGHTHOUSE.md`](GESTION_VELORA_LIGHTHOUSE.md) as the
+replay brief and show one complete evidence-linked Company OS trace alongside
+the numbers.
+
 ## Five-Minute Demo Script
 
 ### 0:00-0:30 - The Problem

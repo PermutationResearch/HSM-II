@@ -1079,3 +1079,60 @@ main button:focus-visible {
 .cf-os-shell [class*="hover:border-[#79b8ff]"]:hover {
   border-color: color-mix(in srgb, var(--primary) 48%, var(--border));
 }
+
+/* Openvid handoff surface: the actual Openvid editor is visible in the primary
+ * work area, while Company OS owns task context and the explicit import lane. */
+.cf-os-shell .openvid-studio__workspace {
+  animation: openvid-studio-reveal 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.cf-os-shell .openvid-studio__editor {
+  background: var(--apple-surface-2);
+}
+
+.cf-os-shell .openvid-studio__signal {
+  animation: openvid-studio-signal 2.4s ease-in-out infinite;
+  box-shadow: 0 0 0 0 rgb(255 91 61 / 0.34);
+}
+
+.cf-os-shell .openvid-studio__embed {
+  animation: openvid-studio-embed-in 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  box-shadow: 0 14px 32px rgb(16 15 13 / 0.1);
+}
+
+.cf-os-shell .openvid-studio__embed iframe {
+  display: block;
+  height: min(720px, 72vh);
+}
+
+@keyframes openvid-studio-reveal {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes openvid-studio-signal {
+  0%, 100% { box-shadow: 0 0 0 0 rgb(255 91 61 / 0.32); }
+  50% { box-shadow: 0 0 0 5px rgb(255 91 61 / 0); }
+}
+
+@keyframes openvid-studio-embed-in {
+  from { opacity: 0; transform: scale(0.995); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+/* Executor catalog: a quiet stagger keeps a large source index legible while
+ * still giving the first render a sense of sequence. */
+.executor-catalog-card {
+  animation: executor-catalog-card-in 560ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes executor-catalog-card-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .executor-catalog-card {
+    animation: none;
+  }
+}

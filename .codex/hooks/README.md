@@ -46,7 +46,9 @@ also require `budget.allowed:true`; VCS calls require
 `execution_lane:"vcs_broker"`; high-stakes calls require a separate verifier
 receipt. The receipt response must include `recorded:true` and `receipt_id`.
 Failures must return `repair:true`; the second consecutive failure must also
-carry `escalation_reason`. A failure must also return the company-scoped
+carry a validated `hsm.company_os.escalation.v1` envelope with company scope,
+streak/threshold evidence, an immutable governance-event pointer, and
+`requested_authority:"advise"`. A failure must also return the company-scoped
 `context_recovery_path`; the post-hook fetches that Postgres-backed overview
 and injects a redacted, bounded repair context into the next agent step.
 

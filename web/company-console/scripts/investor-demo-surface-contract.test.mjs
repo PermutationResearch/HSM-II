@@ -149,6 +149,16 @@ test("demo browser components do not receive or store the opaque session token",
   assert.match(bridge, /headers\.delete\(["']cookie["']\)/);
 });
 
+test("investor workspace starts with a concrete, model-neutral Company OS explanation", () => {
+  const workspace = read("app/components/investor-demo/InvestorDemoWorkspace.tsx");
+
+  assert.match(workspace, /type WorkspaceView = "home" \| WorkflowId/);
+  assert.match(workspace, /Turn everyday requests into work your team can trust/);
+  assert.match(workspace, /Example from the inbox/);
+  assert.match(workspace, /Swap the model\. Keep the company system/);
+  assert.match(workspace, /Choose an example above to open a guided run/);
+});
+
 test("demo database functions do not retain PostgreSQL's default PUBLIC execute grant", () => {
   const migration = readRepo("migrations/20260903020000__company_os_investor_demo.sql");
   for (const signature of [

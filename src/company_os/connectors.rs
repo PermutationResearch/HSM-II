@@ -208,6 +208,7 @@ struct ConnectorTemplate {
     auth_mode: &'static str,
     trigger_kinds: &'static [&'static str],
     native_runtime: &'static str,
+    executor_namespace: Option<&'static str>,
     notes: &'static str,
 }
 
@@ -221,6 +222,7 @@ fn connector_templates() -> Vec<ConnectorTemplate> {
             auth_mode: "bearer",
             trigger_kinds: &["webhook", "poll"],
             native_runtime: "native_or_mcp",
+            executor_namespace: None,
             notes: "Code hosting, PRs, issues, and repo automation.",
         },
         ConnectorTemplate {
@@ -231,6 +233,7 @@ fn connector_templates() -> Vec<ConnectorTemplate> {
             auth_mode: "bearer",
             trigger_kinds: &["webhook", "poll"],
             native_runtime: "mcp_or_http",
+            executor_namespace: None,
             notes: "Messaging, notifications, and incident-room automation.",
         },
         ConnectorTemplate {
@@ -241,6 +244,7 @@ fn connector_templates() -> Vec<ConnectorTemplate> {
             auth_mode: "bearer",
             trigger_kinds: &["poll"],
             native_runtime: "mcp_or_http",
+            executor_namespace: None,
             notes: "Docs, databases, and operational knowledge sync.",
         },
         ConnectorTemplate {
@@ -250,7 +254,8 @@ fn connector_templates() -> Vec<ConnectorTemplate> {
             provider_key: "gmail",
             auth_mode: "oauth2",
             trigger_kinds: &["webhook", "poll"],
-            native_runtime: "mcp_or_http",
+            native_runtime: "executor_mcp",
+            executor_namespace: Some("google_gmail"),
             notes: "Mailbox workflows, operator queues, and outbound email automation.",
         },
         ConnectorTemplate {
@@ -260,7 +265,8 @@ fn connector_templates() -> Vec<ConnectorTemplate> {
             provider_key: "google_ads",
             auth_mode: "oauth2",
             trigger_kinds: &["poll"],
-            native_runtime: "http",
+            native_runtime: "executor_mcp",
+            executor_namespace: Some("google_ads"),
             notes: "Campaign metrics, budget reads, and reporting triggers.",
         },
         ConnectorTemplate {
@@ -271,6 +277,7 @@ fn connector_templates() -> Vec<ConnectorTemplate> {
             auth_mode: "bearer",
             trigger_kinds: &["webhook"],
             native_runtime: "http",
+            executor_namespace: None,
             notes: "Billing events, subscriptions, and payment operations.",
         },
         ConnectorTemplate {
@@ -281,6 +288,7 @@ fn connector_templates() -> Vec<ConnectorTemplate> {
             auth_mode: "api_key",
             trigger_kinds: &["manual"],
             native_runtime: "tool_source",
+            executor_namespace: None,
             notes: "Import custom APIs into the Company OS tool catalog.",
         },
         ConnectorTemplate {
@@ -291,9 +299,53 @@ fn connector_templates() -> Vec<ConnectorTemplate> {
             auth_mode: "api_key",
             trigger_kinds: &["manual", "poll"],
             native_runtime: "provider_api",
+            executor_namespace: None,
             notes: "Self-hosted Chromium sessions via BaseLayer /v1 with CDP connect, release, logs, artifacts, regions, runtime profiles, and idempotency.",
         },
     ]
+}
+
+type ProviderCounts = std::collections::HashMap<String, i64>;
+
+/// Renders the compile-time built-ins in the served catalog shape.
+///
+/// Only reached when the registry table is absent or unseeded; the rows in
+/// `company_mcp_connectors` are the source of truth everywhere else.
+fn static_catalog_templates(
+    connector_map: &ProviderCounts,
+    account_map: &ProviderCounts,
+    tool_map: &ProviderCounts,
+) -> Vec<Value> {
+    connector_templates()
+        .into_iter()
+        .map(|t| {
+            json!({
+                "key": t.key,
+                "label": t.label,
+                "category": t.category,
+                "provider_key": t.provider_key,
+                "auth_mode": t.auth_mode,
+                "trigger_kinds": t.trigger_kinds,
+                "native_runtime": t.native_runtime,
+                "executor_namespace": t.executor_namespace,
+                "notes": t.notes,
+                "endpoint_url": Value::Null,
+                "builtin": true,
+                "scope": "platform",
+                "configured_connectors": connector_map.get(t.provider_key).copied().unwrap_or(0),
+                "linked_accounts": account_map.get(t.provider_key).copied().unwrap_or(0),
+                "catalog_tools": tool_map.get(t.provider_key).copied().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// True when the registry migration has not been applied to this database.
+///
+/// `42P01` is `undefined_table`. Every other database error is a real failure
+/// and must not be answered with a stale catalog.
+fn registry_table_missing(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(db) if db.code().as_deref() == Some("42P01"))
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -617,24 +669,43 @@ async fn get_connector_catalog(
         .map(|r| (r.provider_key, r.tool_count))
         .collect::<std::collections::HashMap<_, _>>();
 
-    let templates = connector_templates()
-        .into_iter()
-        .map(|t| {
-            json!({
-                "key": t.key,
-                "label": t.label,
-                "category": t.category,
-                "provider_key": t.provider_key,
-                "auth_mode": t.auth_mode,
-                "trigger_kinds": t.trigger_kinds,
-                "native_runtime": t.native_runtime,
-                "notes": t.notes,
-                "configured_connectors": connector_map.get(t.provider_key).copied().unwrap_or(0),
-                "linked_accounts": account_map.get(t.provider_key).copied().unwrap_or(0),
-                "catalog_tools": tool_map.get(t.provider_key).copied().unwrap_or(0),
+    // The catalog is rows now — `company_mcp_connectors` carries the platform
+    // built-ins plus every MCP server this company registered, so adding a
+    // connector no longer means shipping a release. `connector_templates()`
+    // survives as the fallback for a database that has not taken the registry
+    // migration yet: a stale catalog is a better answer than a blank page.
+    let registry = super::mcp_registry::connector_catalog_rows(pool, company_id).await;
+    let templates = match registry {
+        Ok(rows) if !rows.is_empty() => rows
+            .into_iter()
+            .map(|row| {
+                json!({
+                    "key": row.connector_key,
+                    "label": row.label,
+                    "category": row.category,
+                    "provider_key": row.provider_key,
+                    "auth_mode": row.auth_mode,
+                    "trigger_kinds": row.trigger_kinds,
+                    "native_runtime": row.native_runtime,
+                    "executor_namespace": row.executor_namespace,
+                    "notes": row.notes,
+                    "endpoint_url": row.endpoint_url,
+                    "builtin": row.builtin,
+                    "scope": if row.builtin { "platform" } else { "company" },
+                    "configured_connectors": connector_map
+                        .get(&row.provider_key).copied().unwrap_or(0),
+                    "linked_accounts": account_map
+                        .get(&row.provider_key).copied().unwrap_or(0),
+                    "catalog_tools": tool_map.get(&row.provider_key).copied().unwrap_or(0),
+                })
             })
-        })
-        .collect::<Vec<_>>();
+            .collect::<Vec<_>>(),
+        Ok(_) => static_catalog_templates(&connector_map, &account_map, &tool_map),
+        Err(error) if registry_table_missing(&error) => {
+            static_catalog_templates(&connector_map, &account_map, &tool_map)
+        }
+        Err(error) => return Err(db_err("connectors", error)),
+    };
 
     Ok(Json(json!({
         "templates": templates,
@@ -1064,6 +1135,67 @@ async fn put_connector_session(
 )]
 mod tests {
     use super::*;
+
+    /// The built-ins exist twice: as Rust structs (the unmigrated-database
+    /// fallback) and as seeded rows (the source of truth). Drift between them
+    /// would show a different catalog depending on migration state, so this
+    /// pins them together.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn seeded_builtin_rows_match_the_compile_time_fallback(pool: sqlx::PgPool) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('builtin-drift', 'Builtin drift') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let rows = super::super::mcp_registry::connector_catalog_rows(&pool, company_id)
+            .await
+            .unwrap();
+        let statics = connector_templates();
+        assert_eq!(
+            rows.len(),
+            statics.len(),
+            "seeded built-in count drifted from the compile-time list"
+        );
+        for template in statics {
+            let row = rows
+                .iter()
+                .find(|row| row.connector_key == template.key)
+                .unwrap_or_else(|| panic!("built-in `{}` is not seeded", template.key));
+            assert_eq!(row.label, template.label, "{} label", template.key);
+            assert_eq!(row.category, template.category, "{} category", template.key);
+            assert_eq!(
+                row.provider_key, template.provider_key,
+                "{} provider_key",
+                template.key
+            );
+            assert_eq!(
+                row.auth_mode, template.auth_mode,
+                "{} auth_mode",
+                template.key
+            );
+            assert_eq!(
+                row.native_runtime, template.native_runtime,
+                "{} native_runtime",
+                template.key
+            );
+            assert_eq!(
+                row.executor_namespace.as_deref(),
+                template.executor_namespace,
+                "{} executor_namespace",
+                template.key
+            );
+            assert_eq!(row.notes, template.notes, "{} notes", template.key);
+            assert_eq!(
+                row.trigger_kinds,
+                template.trigger_kinds.to_vec(),
+                "{} trigger_kinds",
+                template.key
+            );
+            assert!(row.builtin, "{} is a platform row", template.key);
+        }
+    }
 
     async fn credential_env_lock() -> tokio::sync::MutexGuard<'static, ()> {
         super::super::workspace_catalog::credential_env_lock().await

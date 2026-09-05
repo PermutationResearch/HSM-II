@@ -790,18 +790,42 @@ async fn projection_reconciliation_health_preserves_failure_and_recovery(pool: P
     assert_eq!(failed_health["failure_alarm"], false);
     assert!(failed_health["failing_since"].is_string());
 
+    let mut threshold_response = Value::Null;
     for _ in 0..4 {
-        sqlx::query(
-            r#"INSERT INTO company_beads_projection_reconciliation_events
-               (company_id,reconciliation_id,event_type,source_revision,summary,error_class)
-               VALUES($1,$2,'failed',NULL,'{"retryable":true}'::jsonb,'SnapshotUnavailable')"#,
+        let (status, response) = projection_event_request(
+            state.clone(),
+            company_id,
+            json!({
+                "reconciliation_id":Uuid::new_v4(),
+                "event_type":"failed",
+                "summary":{"retryable":true},
+                "error_class":"SnapshotUnavailable",
+            }),
         )
-        .bind(company_id)
-        .bind(Uuid::new_v4())
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        threshold_response = response;
     }
+    let emitted = &threshold_response["escalation"];
+    assert_eq!(emitted["schema"], "hsm.company_os.escalation.v1");
+    assert_eq!(emitted["scope"], "company");
+    assert_eq!(emitted["scope_id"], company_id.to_string());
+    assert_eq!(emitted["streak"], 5);
+    assert_eq!(emitted["threshold"], 5);
+    assert_eq!(emitted["requested_authority"], "advise");
+    assert!(emitted["evidence"]
+        .as_str()
+        .is_some_and(|pointer| pointer.starts_with("projection_reconciliation_event:")));
+    let persisted: SqlxJson<Value> = sqlx::query_scalar(
+        r#"SELECT payload FROM governance_events
+           WHERE company_id=$1 AND action='beads_projection_escalation'
+           ORDER BY created_at DESC,id DESC LIMIT 1"#,
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(persisted.0, *emitted);
     let streak_health = projection_health_request(state.clone(), company_id).await;
     assert_eq!(streak_health["consecutive_failures"], 5);
     assert_eq!(

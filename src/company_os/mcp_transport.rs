@@ -20,14 +20,14 @@
 //!   connection.
 //! - **Bounded lines and bodies.** Every stdio line and HTTP body is capped
 //!   at [`MCP_MAX_RESULT_BYTES`]; over-bound traffic fails closed.
-//! - **Streamable-HTTP JSON subset.** Only single JSON responses are
-//!   accepted (plus 202/204 for notifications). A `text/event-stream` reply
-//!   fails closed with an explicit message: SSE streaming is not part of
-//!   this governed subset until it has its own bounded, reviewed reader.
-//!   The server-issued `mcp-session-id` header is captured after
-//!   `initialize` and echoed on every later request. This subset is pinned
-//!   by the in-repo fixtures; interop with additional real-world servers
-//!   remains part of the bead's monolith-integration evidence.
+//! - **Bounded Streamable HTTP.** Single JSON responses and finite
+//!   `text/event-stream` responses are accepted (plus 202/204 for
+//!   notifications). SSE data is read under the same byte bound as JSON and
+//!   only the JSON-RPC event matching the request id is accepted. The
+//!   server-issued `mcp-session-id` header is captured after `initialize` and
+//!   echoed on every later request. This behavior is pinned by the in-repo
+//!   fixtures; interop with additional real-world servers remains part of the
+//!   bead's monolith-integration evidence.
 //! - **Secrets by explicit reference only.** [`parse_mcp_servers_config`]
 //!   accepts `bearer_token_env` / `header_envs` indirections and has no
 //!   inline secret fields; resolution happens once at connect.
@@ -42,6 +42,7 @@
 //! [`hsm_agent_tools::mcp_protocol`]; these transports only move its bytes.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -49,7 +50,7 @@ use async_trait::async_trait;
 use hsm_agent_tools::mcp_config::{McpBuilder, McpServer, McpServerSet, McpTransport};
 use hsm_agent_tools::mcp_protocol::{
     deferred_entries_for_page, McpClientSession, McpPromptGetResult, McpPromptsPage,
-    McpResourceReadResult, McpResourcesPage, McpToolCallResult, MCP_MAX_RESULT_BYTES,
+    McpResourceReadResult, McpResourcesPage, McpToolCallResult, McpToolsPage, MCP_MAX_RESULT_BYTES,
 };
 use hsm_agent_tools::tool_search::DeferredToolEntry;
 use serde_json::{Map, Value};
@@ -365,10 +366,10 @@ impl StdioMcpConnection {
 }
 
 // ---------------------------------------------------------------------------
-// Streamable-HTTP subset transport
+// Streamable-HTTP transport
 // ---------------------------------------------------------------------------
 
-/// One connected streamable-HTTP MCP server (governed JSON-only subset).
+/// One connected streamable-HTTP MCP server with bounded JSON and SSE reads.
 pub struct HttpMcpConnection {
     client: reqwest::Client,
     url: String,
@@ -388,6 +389,34 @@ pub async fn connect_http(
     server_name: &str,
     config: &McpServer,
     protocol_version: &str,
+) -> Result<(Vec<DeferredToolEntry>, Arc<HttpMcpConnection>), String> {
+    connect_http_inner(server_name, config, protocol_version, None).await
+}
+
+/// Connects using addresses resolved and policy-checked by the registry.
+/// Pinning the hostname to that exact set closes the DNS-rebinding window
+/// between endpoint admission and reqwest's connection attempt.
+pub async fn connect_http_resolved(
+    server_name: &str,
+    config: &McpServer,
+    protocol_version: &str,
+    hostname: &str,
+    addresses: &[SocketAddr],
+) -> Result<(Vec<DeferredToolEntry>, Arc<HttpMcpConnection>), String> {
+    connect_http_inner(
+        server_name,
+        config,
+        protocol_version,
+        Some((hostname, addresses)),
+    )
+    .await
+}
+
+async fn connect_http_inner(
+    server_name: &str,
+    config: &McpServer,
+    protocol_version: &str,
+    resolved_endpoint: Option<(&str, &[SocketAddr])>,
 ) -> Result<(Vec<DeferredToolEntry>, Arc<HttpMcpConnection>), String> {
     let McpTransport::StreamableHttp {
         url,
@@ -422,8 +451,17 @@ pub async fn connect_http(
     }
     let session = McpClientSession::new(protocol_version, CLIENT_NAME, CLIENT_VERSION)
         .map_err(|error| error.to_string())?;
+    let mut client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    if let Some((hostname, addresses)) = resolved_endpoint {
+        client = client.resolve_to_addrs(hostname, addresses);
+    }
     let connection = HttpMcpConnection {
-        client: reqwest::Client::new(),
+        // The registry validates the configured origin before reaching this
+        // adapter. Following redirects here would let that origin bounce the
+        // request to a private or link-local address after validation.
+        client: client
+            .build()
+            .map_err(|error| format!("failed to build MCP HTTP client: {error}"))?,
         url: url.clone(),
         headers: resolved,
         session_id: std::sync::Mutex::new(None),
@@ -513,18 +551,8 @@ impl HttpMcpConnection {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default()
-            .to_owned();
-        if content_type
             .trim()
-            .to_ascii_lowercase()
-            .starts_with("text/event-stream")
-        {
-            return Err(
-                "the MCP server replied with text/event-stream; SSE streaming is not part of \
-                 this governed subset"
-                    .to_owned(),
-            );
-        }
+            .to_ascii_lowercase();
         if status == reqwest::StatusCode::ACCEPTED || status == reqwest::StatusCode::NO_CONTENT {
             return if expect_response {
                 Err(format!("the MCP server returned {status} without a body"))
@@ -535,22 +563,7 @@ impl HttpMcpConnection {
         if !status.is_success() {
             return Err(format!("the MCP server returned HTTP {status}"));
         }
-        // Stream with an explicit cap: the bound must limit ALLOCATION, not
-        // just be checked after an unbounded download (independent-review B1).
-        let mut response = response;
-        let mut body: Vec<u8> = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| format!("failed to read the MCP response body: {error}"))?
-        {
-            if body.len() + chunk.len() > MCP_MAX_RESULT_BYTES {
-                return Err(format!(
-                    "MCP response body exceeds the {MCP_MAX_RESULT_BYTES}-byte bound"
-                ));
-            }
-            body.extend_from_slice(&chunk);
-        }
+        let body = read_http_body_capped(response).await?;
         if body.is_empty() {
             return if expect_response {
                 Err("the MCP server returned an empty body".to_owned())
@@ -558,9 +571,86 @@ impl HttpMcpConnection {
                 Ok(None)
             };
         }
+        if content_type.starts_with("text/event-stream") {
+            return sse_json_rpc_response(&body, message.get("id"), expect_response);
+        }
         serde_json::from_slice(&body)
             .map(Some)
             .map_err(|error| format!("MCP response body is not valid JSON: {error}"))
+    }
+}
+
+/// Reads a finite HTTP response while limiting allocation as bytes arrive.
+async fn read_http_body_capped(mut response: reqwest::Response) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("failed to read the MCP response body: {error}"))?
+    {
+        if body.len() + chunk.len() > MCP_MAX_RESULT_BYTES {
+            return Err(format!(
+                "MCP response body exceeds the {MCP_MAX_RESULT_BYTES}-byte bound"
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// Extracts the JSON-RPC response carried by a finite SSE response. MCP POST
+/// responses can interleave notifications with the response, so matching the
+/// request id is mandatory rather than accepting the first `data:` event.
+fn sse_json_rpc_response(
+    body: &[u8],
+    expected_id: Option<&Value>,
+    expect_response: bool,
+) -> Result<Option<Value>, String> {
+    let text = std::str::from_utf8(body)
+        .map_err(|error| format!("MCP SSE response is not valid UTF-8: {error}"))?;
+    let mut data = String::new();
+    let mut matched = None;
+
+    let flush = |data: &mut String, matched: &mut Option<Value>| -> Result<(), String> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let event: Value = serde_json::from_str(data)
+            .map_err(|error| format!("MCP SSE data event is not valid JSON: {error}"))?;
+        if expected_id.is_some_and(|expected| event.get("id") == Some(expected)) {
+            if matched.is_some() {
+                return Err("MCP SSE response repeated the request id".to_owned());
+            }
+            *matched = Some(event);
+        }
+        data.clear();
+        Ok(())
+    };
+
+    for raw_line in text.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.is_empty() {
+            flush(&mut data, &mut matched)?;
+            continue;
+        }
+        if line.starts_with(':') {
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(value.strip_prefix(' ').unwrap_or(value));
+        }
+    }
+    flush(&mut data, &mut matched)?;
+
+    if expect_response {
+        matched
+            .map(Some)
+            .ok_or_else(|| "MCP SSE stream ended without the matching JSON-RPC response".to_owned())
+    } else {
+        Ok(None)
     }
 }
 
@@ -593,7 +683,18 @@ impl McpToolCaller for HttpMcpConnection {
 }
 
 impl HttpMcpConnection {
-    /// Lists connector resources through the governed JSON-only HTTP session.
+    /// Lists one page of tools through the initialized HTTP session.
+    pub async fn list_tools(&self, cursor: Option<&str>) -> Result<McpToolsPage, String> {
+        let mut session = self.session.lock().await;
+        let request = session.tools_list_request(cursor).map_err(stringify)?;
+        let response = self
+            .post(&request, true)
+            .await?
+            .ok_or_else(|| "the MCP server returned no tools/list response".to_owned())?;
+        session.accept_tools_list(&response).map_err(stringify)
+    }
+
+    /// Lists connector resources through the governed HTTP session.
     pub async fn list_resources(&self, cursor: Option<&str>) -> Result<McpResourcesPage, String> {
         let mut session = self.session.lock().await;
         let request = session.resources_list_request(cursor).map_err(stringify)?;
@@ -1058,10 +1159,15 @@ mod tests {
                         .map(str::to_owned),
                 );
             }
-            if sse_mode {
+            if method != "initialize"
+                && headers
+                    .get("mcp-session-id")
+                    .and_then(|value| value.to_str().ok())
+                    != Some("session-abc")
+            {
                 return (
-                    [("content-type", "text/event-stream")],
-                    "data: {}\n\n".to_owned(),
+                    axum::http::StatusCode::BAD_REQUEST,
+                    "missing MCP session id",
                 )
                     .into_response();
             }
@@ -1094,12 +1200,26 @@ mod tests {
                 }),
                 other => panic!("unexpected method {other}"),
             };
+            let envelope = json!({ "jsonrpc": "2.0", "id": id, "result": result });
+            if sse_mode {
+                return (
+                    [
+                        ("content-type", "text/event-stream"),
+                        ("mcp-session-id", "session-abc"),
+                    ],
+                    format!(
+                        ": executor keepalive\n\nevent: message\ndata: {}\n\n",
+                        envelope
+                    ),
+                )
+                    .into_response();
+            }
             (
                 [
                     ("content-type", "application/json"),
                     ("mcp-session-id", "session-abc"),
                 ],
-                json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string(),
+                envelope.to_string(),
             )
                 .into_response()
         }
@@ -1200,19 +1320,71 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_sse_response_fails_closed_in_the_governed_subset() {
-        let state = Arc::new(Mutex::new(HttpFixtureState::default()));
-        let (address, _server) = http_fixture(state, true).await;
-        let config = McpServer::http(format!("http://{address}/mcp"))
-            .startup_timeout(Duration::from_secs(10));
-        let error = connect_http("httpfix", &config, VERSION)
+    async fn http_transport_never_follows_redirects() {
+        let destination_state = Arc::new(Mutex::new(HttpFixtureState::default()));
+        let (destination, _destination_server) =
+            http_fixture(Arc::clone(&destination_state), false).await;
+        let destination_url = format!("http://{destination}/mcp");
+        let redirector = axum::Router::new().route(
+            "/mcp",
+            post(move || {
+                let destination_url = destination_url.clone();
+                async move { axum::response::Redirect::temporary(&destination_url) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_address = listener.local_addr().unwrap();
+        let _redirect_server = tokio::spawn(async move {
+            axum::serve(listener, redirector).await.unwrap();
+        });
+
+        let config = McpServer::http(format!("http://{redirect_address}/mcp"))
+            .startup_timeout(Duration::from_secs(2));
+        let error = connect_http("redirect", &config, VERSION)
             .await
             .err()
-            .unwrap();
+            .expect("redirect must be a terminal response");
         assert!(
-            error.contains("event-stream"),
-            "SSE must be an explicit refusal: {error}"
+            error.contains("307"),
+            "redirect is surfaced, not followed: {error}"
         );
+        assert!(
+            destination_state.lock().unwrap().methods.is_empty(),
+            "the redirect destination must never receive MCP traffic"
+        );
+    }
+
+    #[tokio::test]
+    async fn executor_style_sse_handshake_discovery_and_call_share_the_session() {
+        let state = Arc::new(Mutex::new(HttpFixtureState::default()));
+        let (address, _server) = http_fixture(Arc::clone(&state), true).await;
+        let config = McpServer::http(format!("http://{address}/mcp"))
+            .startup_timeout(Duration::from_secs(10))
+            .tool_timeout(Duration::from_secs(10));
+        let (entries, connection) = connect_http("httpfix", &config, VERSION)
+            .await
+            .expect("SSE handshake");
+        assert_eq!(entries.len(), 1);
+
+        let mut arguments = Map::new();
+        arguments.insert("message".into(), Value::String("from-sse".into()));
+        let result = connection.call_tool("echo", arguments).await.unwrap();
+        assert_eq!(result.text, "http:from-sse");
+
+        let state = state.lock().unwrap();
+        assert_eq!(
+            state.methods,
+            [
+                "initialize",
+                "notifications/initialized",
+                "tools/list",
+                "tools/call"
+            ]
+        );
+        assert_eq!(state.session_ids[0], None);
+        assert!(state.session_ids[1..]
+            .iter()
+            .all(|value| value.as_deref() == Some("session-abc")));
     }
 
     // ------------------------------------------------------------------

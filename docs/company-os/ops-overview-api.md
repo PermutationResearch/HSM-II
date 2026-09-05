@@ -76,8 +76,9 @@ When `audit.failures` is non-empty, the standard repair path is:
 1. Read the failure entry to identify which phase failed and why
 2. Re-hydrate task context: `GET .../tasks/{task_id}/llm-context`
 3. Re-enter the failed phase with `repair: true` on the task
-4. If two consecutive cycles fail, the task auto-escalates to `approvals` with
-   `escalation_reason` set; this appears in `governance_recent`
+4. If two consecutive cycles fail, the task emits a typed
+   `hsm.company_os.escalation.v1` governance envelope; this appears in
+   `governance_recent`
 
 ## Current limitations
 

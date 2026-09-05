@@ -1094,6 +1094,12 @@ struct CallBody {
     #[serde(default)]
     flow: Option<Value>,
     #[serde(default)]
+    idempotency_key: Option<String>,
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
+    run_id: Option<String>,
+    #[serde(default)]
     dry_run: Option<bool>,
     #[serde(default)]
     simulate_pause: Option<String>,
@@ -1285,6 +1291,26 @@ async fn call_tool_inner(
     verify_company(pool, company_id).await?;
     let (actor, governance) = admit_call_tool(&st, &headers, &admission, company_id).await?;
     let tk = sanitize_tool_key(&tool_key);
+    // A tool discovered from a registered MCP server is not runnable because a
+    // server advertised it. Until an operator promotes it by name it stays
+    // propose-only, and the refusal is recorded by `call_tool`'s receipt wrapper.
+    if let Some(reason) = super::mcp_registry::refuse_unpromoted_tool(pool, company_id, &tk)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": reason,
+                "reason_code": "mcp_tool_not_promoted",
+            })),
+        ));
+    }
     let row: Option<(String, SqlxJson<Value>)> = sqlx::query_as(
         "SELECT tool_key, meta FROM company_tool_catalog WHERE company_id = $1 AND tool_key = $2 AND active = TRUE",
     )
@@ -1306,7 +1332,34 @@ async fn call_tool_inner(
     };
 
     let mut flow = body.flow.unwrap_or_else(|| json!({}));
+    if !flow.is_object() {
+        flow = json!({ "caller_flow": flow });
+    }
     flow["governance"] = governance.clone();
+    if let Some(idempotency_key) = body
+        .idempotency_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        flow["idempotency_key"] = Value::String(idempotency_key.to_string());
+    }
+    if let Some(task_id) = body
+        .task_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        flow["task_id"] = Value::String(task_id.to_string());
+    }
+    if let Some(run_id) = body
+        .run_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        flow["run_id"] = Value::String(run_id.to_string());
+    }
     // `flow` is caller-provided telemetry only. It is never treated as proof
     // that discover/describe or an approval occurred.
 
@@ -1315,24 +1368,31 @@ async fn call_tool_inner(
     let args = body.args.unwrap_or_else(|| json!({}));
     let dry_run = body.dry_run.unwrap_or(false);
 
-    // ── OpenAPI HTTP sandbox execution path ────────────────────────────────
-    // Tools ingested from OpenAPI specs execute as outbound HTTP calls.
-    // Credentials are fetched just-in-time and not retained — the sandbox
-    // property comes from: no local code execution, scope-limited credential
-    // lookup, and a single outbound HTTP call per invocation.
+    // ── Catalog-backed Executor lane ───────────────────────────────────────
+    // OpenAPI and remote MCP integrations are provider adapters behind one
+    // model-neutral, receipt-bearing Executor seam. The adapter may perform
+    // the external call; Company OS retains identity, policy, idempotency,
+    // immutable intent, and bounded evidence.
     let source_kind = meta
         .0
         .get("source_kind")
         .and_then(|v| v.as_str())
         .unwrap_or("");
 
-    if source_kind == "openapi_http" && !dry_run {
+    if super::integration_executor::is_executor_source_kind(source_kind) && !dry_run {
         flow["tool_governance"] = governance.clone();
-        let (status, Json(response)) = super::openapi_connector::execute_governed_http_tool(
-            pool, &headers, &admission, company_id, &tk, args, flow,
+        return super::integration_executor::execute_catalog_tool(
+            pool,
+            &headers,
+            &admission,
+            company_id,
+            &tk,
+            args,
+            flow,
+            Some(source_kind),
+            super::work_package_governance::SCOPE_TOOLS,
         )
-        .await?;
-        return Ok((status, Json(response)));
+        .await;
     }
 
     if body.simulate_pause.is_some() && !cfg!(test) {
@@ -2311,6 +2371,9 @@ mod tests {
             worker,
             Extension(admission),
             Json(CallBody {
+                idempotency_key: None,
+                task_id: None,
+                run_id: None,
                 args: None,
                 flow: None,
                 dry_run: None,
@@ -2616,6 +2679,9 @@ mod tests {
                 platform_authority: false,
             }),
             Json(CallBody {
+                idempotency_key: None,
+                task_id: None,
+                run_id: None,
                 args: Some(args),
                 flow: Some(json!({
                     "discovered_tool_keys": ["billing.charge"],
@@ -2664,6 +2730,9 @@ mod tests {
                 platform_authority: false,
             }),
             Json(CallBody {
+                idempotency_key: None,
+                task_id: None,
+                run_id: None,
                 args: Some(json!({})),
                 flow: Some(json!({
                     "discovered_tool_keys": ["unwired.invoke"],
@@ -2743,6 +2812,9 @@ mod tests {
                 platform_authority: false,
             }),
             Json(CallBody {
+                idempotency_key: None,
+                task_id: None,
+                run_id: None,
                 args: Some(json!({"note":"sk_live_paused_operand_secret_123456789"})),
                 flow: None,
                 dry_run: None,

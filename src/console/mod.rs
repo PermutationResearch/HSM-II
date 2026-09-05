@@ -17,9 +17,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use tokio::sync::{Notify, Semaphore};
 #[cfg(feature = "paperclip-experiments")]
 use tokio::sync::Mutex;
+use tokio::sync::{Notify, Semaphore};
 use tower_http::cors::CorsLayer;
 
 use crate::architecture_blueprint::embedded_blueprint;

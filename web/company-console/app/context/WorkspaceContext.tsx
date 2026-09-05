@@ -149,24 +149,45 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     setCompaniesLoading(true);
-    void fetch("/api/human-access/memberships", { cache: "no-store", credentials: "include" })
-      .then(async (response) => {
-        const raw = await response.json().catch(() => null);
-        const body = isRecordValue(raw) ? raw : {};
-        if (!response.ok) {
-          throw new Error(isStringValue(body.error) ? body.error : `memberships ${response.status}`);
-        }
-        const rows: unknown[] = Array.isArray(body.companies) ? body.companies : [];
-        return rows.flatMap((value): HsmCompanyRow[] => {
-          if (!isRecordValue(value) || !isStringValue(value.id) || !isStringValue(value.display_name)) return [];
-          return [{
-            id: value.id,
-            slug: isStringValue(value.slug) ? value.slug : value.id,
-            display_name: value.display_name,
-            created_at: isStringValue(value.created_at) ? value.created_at : "",
-          }];
+    async function loadMemberships() {
+      let response = await fetch("/api/human-access/memberships", { cache: "no-store", credentials: "include" });
+      let raw: unknown = await response.json().catch(() => null);
+      let body = isRecordValue(raw) ? raw : {};
+
+      if (response.status === 401 && body.error === "This device needs authorization") {
+        const sessionResponse = await fetch("/api/human-session", {
+          method: "POST",
+          cache: "no-store",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
         });
-      })
+        const sessionRaw: unknown = await sessionResponse.json().catch(() => null);
+        const sessionBody = isRecordValue(sessionRaw) ? sessionRaw : {};
+        if (!sessionResponse.ok) {
+          throw new Error(isStringValue(sessionBody.error) ? sessionBody.error : `human session ${sessionResponse.status}`);
+        }
+        response = await fetch("/api/human-access/memberships", { cache: "no-store", credentials: "include" });
+        raw = await response.json().catch(() => null);
+        body = isRecordValue(raw) ? raw : {};
+      }
+
+      if (!response.ok) {
+        throw new Error(isStringValue(body.error) ? body.error : `memberships ${response.status}`);
+      }
+      const rows: unknown[] = Array.isArray(body.companies) ? body.companies : [];
+      return rows.flatMap((value): HsmCompanyRow[] => {
+        if (!isRecordValue(value) || !isStringValue(value.id) || !isStringValue(value.display_name)) return [];
+        return [{
+          id: value.id,
+          slug: isStringValue(value.slug) ? value.slug : value.id,
+          display_name: value.display_name,
+          created_at: isStringValue(value.created_at) ? value.created_at : "",
+        }];
+      });
+    }
+
+    void loadMemberships()
       .then((rows) => {
         if (cancelled) return;
         setCompanies(rows);
@@ -189,7 +210,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (!companiesError) return;
     if (!/unauthorized|operator token|\b401\b/i.test(companiesError.message)) return;
     if (window.location.pathname === "/operator-login") return;
-    window.location.assign("/operator-login");
+    const next = `${window.location.pathname}${window.location.search}`;
+    window.location.assign(`/operator-login?next=${encodeURIComponent(next)}`);
   }, [companiesError]);
 
   useEffect(() => {

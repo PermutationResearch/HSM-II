@@ -7,6 +7,7 @@ Company OS version:
 - Input: a domain, URL, provider name, intent, category, or desired surface.
 - Output: governed integration documents with surfaces, credentials, tool blueprints, policy, install plan, and receipts.
 - Runtime boundary: the first slice is deterministic and seeded. It does not crawl the web, mutate connector accounts, or connect credentials.
+- Execution boundary: executable candidates use the model-neutral Executor contract below; discovery never chooses a model, LLM provider, or inference runtime.
 
 ## API
 
@@ -59,6 +60,7 @@ hsm.company_os.integration_discovery.v1
 - `surfaces`: HTTP, OpenAPI, GraphQL, MCP, CLI, webhook, RSS, or browser lanes.
 - `credentials`: auth kind, env/vault hints, scopes, and whether a secret is required.
 - `toolBlueprints`: Company OS tool/adaptor candidates with permissions, approval mode, install target, and expected receipts.
+- `execution`: the model-neutral Executor request/response contract and credential-reference posture.
 - `policy`: ToolRegistry, reputation, connector account, sandbox, allowed host, max response, and mutation approval guidance.
 - `installPlan`: create account, import surface, attach policy/reputation, run health check, attach to agent.
 - `receipts`: discovery, surface declaration, and policy attachment receipts.
@@ -70,6 +72,48 @@ hsm.company_os.integration_discovery.v1
 - Credentials belong in `connector_accounts`, env, or a vault-backed provider, never in prompts.
 - Risky integrations require approval and reputation-aware routing.
 - Setup and health checks should become Beads so operators can see what is connected and what still needs attention.
+
+## Executor Contract (the `executor.sh` half)
+
+The `integrations.sh` idea is the catalog/discovery half: produce one typed,
+machine-readable record for a provider and its surfaces. Company OS uses the
+`executor.sh` idea for the execution half: adapters perform provider transport
+behind one governed Executor seam.
+
+The canonical records carry:
+
+- `execution.runtime = "executor"`;
+- `execution.requestSchema = "hsm.company_os.integration_executor_request.v1"`;
+- `execution.responseSchema = "hsm.company_os.integration_executor_response.v1"`;
+- `execution.modelAgnostic = true`;
+- `execution.credentialMode = "reference_only"`;
+- `execution.authority = "company_os"`.
+
+The request contains company, principal, task/run correlation, provider/tool
+identity, effect class, input/argument digests, an optional idempotency key,
+and an adapter name. It intentionally contains no `model`, `llm`, or inference
+provider field. The adapter receives provider arguments only after Company OS
+has prepared the immutable effect claim. Company OS remains the owner of
+identity, policy, approval, idempotency, durable effect settlement, refusal
+receipts, and bounded evidence.
+
+Current adapter mapping:
+
+| Surface | Executor adapter | Status |
+|---|---|---|
+| OpenAPI / HTTP | `openapi_http` | governed outbound HTTP path |
+| MCP | `executor_mcp` | governed MCP `tools/call` path |
+| CLI / browser / webhook / future GraphQL | `external_adapter` | discovery/import candidate until a typed adapter is installed |
+
+`HSM_COMPANY_OS_INTEGRATION_EXECUTOR_URL` is the preferred endpoint setting;
+`HSM_EXECUTOR_MCP_URL` and the legacy `HSM_EXECUTOR_URL` remain compatibility
+fallbacks. The endpoint must be an approved MCP-compatible Executor and is
+validated as `http`/`https` without URL credentials. The bundled code-mode
+Executor now also exposes a control-authenticated `/mcp` compatibility
+adapter, while `/execute` and its internal `/tools/call` route remain separate
+code-mode surfaces. This lets the local sidecar and an external Executor share
+the same integration wire contract without giving provider adapters model or
+Company OS authority.
 
 ## What To Copy From integrations.sh
 
@@ -167,7 +211,8 @@ Behavior and boundaries:
   through `PUT /api/company/companies/:company_id/connector-accounts` when a
   `companyId` is given; `skipped` otherwise.
 - Tool blueprints are returned as `planned` candidates; catalog/adapter install
-  stays a governed follow-up lane.
+  stays a governed follow-up lane. Each candidate carries its Executor adapter
+  and request schema, so the plan is executable without binding it to a model.
 - Every step emits a typed receipt: `created`, `planned`, `skipped`, or
   `failed`. Response schema: `hsm.company_os.integration_import_response.v1`.
 

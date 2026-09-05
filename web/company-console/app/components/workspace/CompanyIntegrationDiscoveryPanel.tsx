@@ -10,6 +10,7 @@ import { Label } from "@/app/components/ui/label";
 import type { IntegrationDiscoveryDocument } from "@/app/lib/integration-discovery";
 import type { IntegrationImportReceipt } from "@/app/lib/integration-import";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
+import { ConnectorBrandMark } from "@/app/components/workspace/ConnectorBrandMark";
 
 type Props = {
   companyId: string;
@@ -143,7 +144,8 @@ export function CompanyIntegrationDiscoveryPanel({ companyId }: Props) {
               className="space-y-3 rounded-lg border border-admin-border p-4"
               aria-label={`${document.label} integration`}
             >
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-3">
+                <ConnectorBrandMark brandKey={document.providerKey} label={document.label} size="sm" />
                 <h3 className="text-sm font-semibold">{document.label}</h3>
                 <Badge variant="outline">{document.category}</Badge>
                 <Badge variant={document.policy.riskLevel === "high" ? "destructive" : "secondary"}>

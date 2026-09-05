@@ -119,6 +119,10 @@ test("remote HTTP MCP authenticates, initializes, advertises the safe scope, and
         arguments: { company_id: "company-1" },
       });
       assert.equal(result.isError, undefined);
+      assert.equal((result.structuredContent as { schema?: string }).schema, "hsm.company_os.result.v1");
+      assert.deepEqual((result.structuredContent as { data?: unknown }).data, {
+        company: { id: "company-1" },
+      });
       assert.equal(requests.length, 2, "the tool call and readiness observation should both reach Company OS");
       assert.match(requests[0]?.url ?? "", /\/api\/company\/companies\/company-1$/);
       const headers = new Headers(requests[0]?.init.headers);
@@ -294,6 +298,7 @@ test("remote HTTP MCP with the default scope initializes and serves the verifica
         arguments: { company_id: "company-1", task_id: taskId },
       });
       assert.equal(verified.isError, undefined);
+      assert.equal((verified.structuredContent as { schema?: string }).schema, "hsm.company_os.result.v1");
       assert.match(requests[0]?.url ?? "", new RegExp(`/api/company/companies/company-1/tasks/${taskId}/verify$`));
     } finally {
       await mcpClient.close();

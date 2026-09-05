@@ -399,10 +399,12 @@ async fn create_trial(
         .begin()
         .await
         .map_err(|error| db_err("start investor demo provisioning", error))?;
+    // A demo sandbox is disposable by definition and is provisioned into the
+    // runtime database, so it must declare itself: reads list production only.
     sqlx::query(
         r#"INSERT INTO public.companies
-               (id, slug, display_name, hsmii_home, metadata)
-           VALUES ($1, $2, $3, NULL, $4)"#,
+               (id, slug, display_name, hsmii_home, metadata, lifecycle)
+           VALUES ($1, $2, $3, NULL, $4, 'fixture')"#,
     )
     .bind(company_id)
     .bind(&slug)

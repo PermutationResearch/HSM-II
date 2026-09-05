@@ -1025,6 +1025,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "company-os-credentials"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "uuid",
+]
+
+[[package]]
 name = "company-os-db-cli"
 version = "0.1.0"
 dependencies = [
@@ -1066,6 +1076,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
+ "company-os-credentials",
  "futures-util",
  "libc",
  "reqwest 0.12.28",

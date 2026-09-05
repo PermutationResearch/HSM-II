@@ -24,6 +24,7 @@ import {
 } from "@/app/lib/hsm-queries";
 import type { HsmConnectorAccount } from "@/app/lib/hsm-api-types";
 import { isRecordValue, type JsonObject } from "@/app/lib/json-value";
+import { ConnectorBrandMark } from "@/app/components/workspace/ConnectorBrandMark";
 
 type Props = {
   apiBase: string;
@@ -247,11 +248,16 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId, focusCon
                   key={t.key}
                   className="rounded-xl border border-admin-border bg-card/40 p-3 text-sm shadow-sm"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium">{t.label}</span>
-                    <Badge variant="secondary">{t.auth_mode}</Badge>
+                  <div className="flex items-center gap-3">
+                    <ConnectorBrandMark brandKey={t.provider_key} label={t.label} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-medium">{t.label}</span>
+                        <Badge variant="secondary">{t.auth_mode}</Badge>
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground">{t.category}</p>
+                    </div>
                   </div>
-                  <p className="mt-1 text-xs text-muted-foreground">{t.category}</p>
                   {t.provider_key === "baselayer" ? (
                     <p className="mt-2 rounded border border-admin-border bg-muted/30 px-2 py-1 text-[11px] text-muted-foreground">
                       Agent tool: <code>baselayer_browser_session</code>

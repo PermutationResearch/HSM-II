@@ -26,6 +26,7 @@
 //! under exactly one known name. Arbitrary credential-shaped env passthrough
 //! stays refused.
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use sqlx::PgPool;
@@ -35,6 +36,12 @@ use uuid::Uuid;
 /// providers register as `vendor_cli:<provider>` so one can be disabled without
 /// touching the others.
 pub const VENDOR_CLI_ADAPTER: &str = "vendor_cli";
+/// Explicit host-local Codex subscription credentials.  This is intentionally
+/// not inferred from `HOME`: unattended Company OS work must opt into the
+/// host's subscription file and the file is copied into a disposable run home
+/// before the CLI starts.
+pub const CODEX_SUBSCRIPTION_AUTH_FILE_ENV: &str = "HSM_VENDOR_CLI_CODEX_AUTH_FILE";
+const MAX_CODEX_AUTH_FILE_BYTES: usize = 1024 * 1024;
 
 /// A coding agent this lane can drive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,6 +236,153 @@ impl std::fmt::Display for VendorProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+fn validate_private_regular_metadata(metadata: &std::fs::Metadata) -> Result<(), String> {
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("Codex subscription auth file must be a regular non-symlink file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if metadata.uid() != unsafe { libc::geteuid() } {
+            return Err("Codex subscription auth file must be owned by the current user".into());
+        }
+        if metadata.permissions().mode() & 0o7777 != 0o600 {
+            return Err("Codex subscription auth file must have mode 0600".into());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        return Err("Codex subscription auth staging requires Unix file-mode support".into());
+    }
+    Ok(())
+}
+
+fn validate_private_regular_file(path: &Path) -> Result<std::fs::Metadata, String> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|_| {
+        "Codex subscription auth file is unavailable or could not be inspected".to_string()
+    })?;
+    validate_private_regular_metadata(&metadata)?;
+    Ok(metadata)
+}
+
+/// Read and minimally validate a local Codex subscription login without
+/// returning or logging its token.  The CLI owns the full auth-file schema;
+/// Company OS only requires the subscription token region it must hand off.
+fn read_codex_subscription_auth(path: &Path) -> Result<Vec<u8>, String> {
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        return Err("Codex subscription auth staging requires Unix file-mode support".into());
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|_| {
+                "Codex subscription auth file is unavailable or could not be read".to_string()
+            })?;
+        let metadata = file
+            .metadata()
+            .map_err(|_| "Codex subscription auth file could not be inspected".to_string())?;
+        validate_private_regular_metadata(&metadata)?;
+        if metadata.len() > MAX_CODEX_AUTH_FILE_BYTES as u64 {
+            return Err("Codex subscription auth file exceeds the allowed size".into());
+        }
+        let mut bytes =
+            Vec::with_capacity((metadata.len() as usize).min(MAX_CODEX_AUTH_FILE_BYTES));
+        file.take((MAX_CODEX_AUTH_FILE_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Codex subscription auth file could not be read".to_string())?;
+        if bytes.len() > MAX_CODEX_AUTH_FILE_BYTES {
+            return Err("Codex subscription auth file exceeds the allowed size".into());
+        }
+        let document: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
+            "Codex subscription auth file is malformed or has no usable subscription token"
+                .to_string()
+        })?;
+        let usable_token = document
+            .pointer("/tokens/access_token")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .is_some_and(|token| !token.is_empty());
+        if !usable_token {
+            return Err(
+                "Codex subscription auth file is malformed or has no usable subscription token"
+                    .into(),
+            );
+        }
+        Ok(bytes)
+    }
+}
+
+/// Resolve an explicitly configured local Codex subscription file.  A missing
+/// setting is a normal `None` so the caller can prefer a governed tenant API
+/// key; malformed or unsafe explicit settings fail closed.
+pub fn resolve_codex_subscription_auth_file() -> Result<Option<PathBuf>, String> {
+    let Some(raw) = std::env::var(CODEX_SUBSCRIPTION_AUTH_FILE_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() {
+        return Err("Codex subscription auth file path must be absolute".into());
+    }
+    // Validate the operator-supplied spelling before canonicalizing so a
+    // symlink at the auth-file path is never accepted as a credential source.
+    read_codex_subscription_auth(&path)?;
+    Ok(Some(path))
+}
+
+/// Copy the validated subscription login into the run's isolated Codex home.
+/// The destination is create-new so a stale or unexpected file can never be
+/// silently overwritten.  The returned file contains credentials; callers must
+/// keep it out of manifests, receipts, logs, and task metadata.
+pub fn stage_codex_subscription_auth_file(source: &Path, destination: &Path) -> Result<(), String> {
+    let bytes = read_codex_subscription_auth(source)?;
+    let parent = destination
+        .parent()
+        .ok_or_else(|| "Codex subscription auth destination has no parent".to_string())?;
+    std::fs::create_dir_all(parent)
+        .map_err(|_| "Codex subscription auth directory could not be created".to_string())?;
+    let parent_metadata = std::fs::symlink_metadata(parent)
+        .map_err(|_| "Codex subscription auth directory could not be inspected".to_string())?;
+    if parent_metadata.file_type().is_symlink() || !parent_metadata.is_dir() {
+        return Err("Codex subscription auth directory must be a regular directory".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+            .map_err(|_| "Codex subscription auth directory could not be secured".to_string())?;
+    }
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut file = options
+        .open(destination)
+        .map_err(|_| "Codex subscription auth destination could not be created".to_string())?;
+    file.write_all(&bytes)
+        .map_err(|_| "Codex subscription auth destination could not be written".to_string())?;
+    file.sync_all()
+        .map_err(|_| "Codex subscription auth destination could not be synced".to_string())?;
+    validate_private_regular_file(destination)?;
+    Ok(())
 }
 
 /// Reads and decrypts this provider's API key from the governed company vault.
@@ -475,5 +629,101 @@ mod tests {
                 "{name} should be refused by the generic env allowlist"
             );
         }
+    }
+
+    #[cfg(unix)]
+    fn subscription_auth_fixture(root: &Path, access_token: Option<&str>) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let source = root.join("auth.json");
+        let document = match access_token {
+            Some(token) => format!(r#"{{"tokens":{{"access_token":"{token}"}}}}"#),
+            None => r#"{"tokens":{}}"#.to_string(),
+        };
+        std::fs::write(&source, document).expect("write auth fixture");
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600))
+            .expect("secure auth fixture");
+        source
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_subscription_auth_stages_a_private_regular_file() {
+        let root = std::env::temp_dir().join(format!("hsm-codex-auth-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("create auth test root");
+        let source = subscription_auth_fixture(&root, Some("subscription-token"));
+        let destination = root.join("run-home").join(".codex").join("auth.json");
+
+        stage_codex_subscription_auth_file(&source, &destination).expect("stage auth file");
+
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = std::fs::symlink_metadata(&destination).expect("staged auth metadata");
+        assert!(metadata.file_type().is_file());
+        assert_eq!(metadata.permissions().mode() & 0o7777, 0o600);
+        assert_eq!(
+            std::fs::read_to_string(&destination).expect("read staged auth"),
+            std::fs::read_to_string(&source).expect("read source auth")
+        );
+        std::fs::remove_dir_all(&root).expect("remove auth test root");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_subscription_auth_refuses_existing_destination_without_overwrite() {
+        let root = std::env::temp_dir().join(format!("hsm-codex-auth-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("create auth test root");
+        let source = subscription_auth_fixture(&root, Some("subscription-token"));
+        let destination = root.join("run-home").join(".codex").join("auth.json");
+        std::fs::create_dir_all(destination.parent().expect("destination parent"))
+            .expect("create destination parent");
+        std::fs::write(&destination, "existing").expect("write existing destination");
+
+        let error = stage_codex_subscription_auth_file(&source, &destination)
+            .expect_err("staging must be create-new");
+
+        assert!(error.contains("could not be created"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&destination).expect("read existing destination"),
+            "existing"
+        );
+        std::fs::remove_dir_all(&root).expect("remove auth test root");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_subscription_auth_refuses_symlink_source() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("hsm-codex-auth-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("create auth test root");
+        let target = subscription_auth_fixture(&root, Some("subscription-token"));
+        let source = root.join("auth-link.json");
+        symlink(&target, &source).expect("create auth symlink");
+
+        let error = stage_codex_subscription_auth_file(
+            &source,
+            &root.join("run-home").join(".codex").join("auth.json"),
+        )
+        .expect_err("symlink auth source must be refused");
+
+        assert!(error.contains("regular non-symlink"), "{error}");
+        std::fs::remove_dir_all(&root).expect("remove auth test root");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_subscription_auth_refuses_missing_subscription_token() {
+        let root = std::env::temp_dir().join(format!("hsm-codex-auth-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("create auth test root");
+        let source = subscription_auth_fixture(&root, None);
+
+        let error = stage_codex_subscription_auth_file(
+            &source,
+            &root.join("run-home").join(".codex").join("auth.json"),
+        )
+        .expect_err("auth without a token must be refused");
+
+        assert!(error.contains("no usable subscription token"), "{error}");
+        std::fs::remove_dir_all(&root).expect("remove auth test root");
     }
 }

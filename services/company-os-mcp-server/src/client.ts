@@ -995,6 +995,7 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
           backend?: string;
           worker_lane?: string;
           resume_if_stale?: boolean;
+          host_model_binding?: JsonObject;
           idempotency_key: string;
         },
     ) => {
@@ -1005,13 +1006,14 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
       return client.post(
         `/api/company/tasks/${encode(params.task_id)}/execute-worker`,
         {
-          actor: client.actor,
+          ...(client.actor === "mcp" ? {} : { actor: client.actor }),
           prompt: params.prompt,
           skill_slug: params.skill_slug,
           risk_level: params.risk_level,
           backend: params.backend,
           worker_lane: params.worker_lane,
           resume_if_stale: params.resume_if_stale ?? false,
+          host_model_binding: params.host_model_binding,
         },
         {
           principalCompanyId: companyId,

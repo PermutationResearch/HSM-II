@@ -44,6 +44,15 @@ const securityHeaders = [
   { key: "Permissions-Policy", value: "camera=(), microphone=(self), geolocation=()" },
 ];
 
+const openvidHeaders = securityHeaders.map((header) =>
+  header.key === "Permissions-Policy"
+    ? {
+        key: "Permissions-Policy",
+        value: 'camera=(self "https://openvid.dev"), microphone=(self "https://openvid.dev"), display-capture=(self "https://openvid.dev"), geolocation=()',
+      }
+    : header,
+);
+
 const beadsViewerFrameHeaders = [
   ...securityHeaders.filter((header) => header.key !== "X-Frame-Options"),
   { key: "X-Frame-Options", value: "SAMEORIGIN" },
@@ -84,7 +93,15 @@ const nextConfig = {
         headers: beadsViewerFrameHeaders,
       },
       {
-        source: "/((?!api/beads-viewer).*)",
+        source: "/workspace/openvid",
+        headers: openvidHeaders,
+      },
+      {
+        source: "/workspace/openvid/:path*",
+        headers: openvidHeaders,
+      },
+      {
+        source: "/((?!api/beads-viewer|workspace/openvid(?:/|$)).*)",
         headers: securityHeaders,
       },
     ];

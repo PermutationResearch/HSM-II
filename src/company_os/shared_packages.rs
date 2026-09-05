@@ -204,6 +204,23 @@ async fn active_package_row_tx(
     .await
 }
 
+/// The shared-package catalog is an optional extension to older Company OS
+/// databases. Probe both relations before issuing the real catalog query so a
+/// pre-migration database is treated as having no active package without
+/// poisoning an admission transaction. A partially installed schema remains a
+/// database failure and therefore continues to fail closed.
+async fn shared_package_schema_is_absent_tx(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<bool, sqlx::Error> {
+    let (versions, bindings): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT to_regclass('public.company_shared_package_versions')::text,\
+                to_regclass('public.company_shared_package_bindings')::text",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(versions.is_none() && bindings.is_none())
+}
+
 /// Resolve an exact immutable package identity for a worker envelope. This is
 /// intentionally independent of the mutable rollout binding: recovery must
 /// be able to replay the package that was admitted even after an operator
@@ -385,6 +402,10 @@ pub(crate) async fn resolve_active_for_execution(
     _agent_id: Uuid,
 ) -> Result<Option<ResolvedSharedPackage>, SharedPackageResolutionError> {
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    if shared_package_schema_is_absent_tx(&mut tx).await? {
+        tx.commit().await?;
+        return Ok(None);
+    }
     let row = active_package_row_tx(&mut tx, company_id).await?;
     let resolved = match row {
         Some(row) => Some(resolve_row_tx(&mut tx, company_id, row).await?),
@@ -400,6 +421,9 @@ pub(crate) async fn resolve_active_for_execution_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
 ) -> Result<Option<ResolvedSharedPackage>, SharedPackageResolutionError> {
+    if shared_package_schema_is_absent_tx(tx).await? {
+        return Ok(None);
+    }
     let row = active_package_row_tx(tx, company_id).await?;
     match row {
         Some(row) => Ok(Some(resolve_row_tx(tx, company_id, row).await?)),
@@ -1045,6 +1069,23 @@ mod db_tests {
         let resolved = resolve_active_for_execution_tx(&mut tx, company_id).await;
         tx.rollback().await.unwrap();
         resolved
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn active_resolution_treats_absent_optional_schema_as_no_package(pool: PgPool) {
+        let company_id = seed_company(&pool, "shared-package-schema-absent").await;
+        sqlx::query(
+            "DROP TABLE public.company_shared_package_bindings, public.company_shared_package_versions CASCADE",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        let resolved = resolve_active_for_execution_tx(&mut tx, company_id).await;
+        tx.rollback().await.unwrap();
+
+        assert_eq!(resolved.unwrap(), None);
     }
 
     fn refusal_code(

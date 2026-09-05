@@ -11,8 +11,11 @@ export const DEFAULT_COMPANY_OS_REMOTE_MCP_TOOLS = [
   "company_os_dashboard",
   "company_os_list_tasks",
   "company_os_get_task",
+  "company_os_list_agent_runs",
+  "company_os_run_story",
   "company_os_search_memory",
-  "company_os_list_run_events",
+  "company_os_list_approvals",
+  "company_os_show_approval",
   "company_os_verify_task",
   "company_os_verify_run",
 ] as const;

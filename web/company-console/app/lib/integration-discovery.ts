@@ -14,6 +14,21 @@ export type IntegrationBasis = "declared" | "detected" | "discovered" | "seeded"
 export type IntegrationAuthKind = "api_key" | "oauth2" | "bearer" | "basic" | "none";
 export type IntegrationRiskLevel = "low" | "medium" | "high";
 
+/** The stable Company OS seam behind every executable integration candidate. */
+export const COMPANY_OS_EXECUTOR_REQUEST_SCHEMA = "hsm.company_os.integration_executor_request.v1" as const;
+export const COMPANY_OS_EXECUTOR_RESPONSE_SCHEMA = "hsm.company_os.integration_executor_response.v1" as const;
+
+export type IntegrationExecutorAdapter = "openapi_http" | "executor_mcp" | "external_adapter";
+
+export type IntegrationExecutionContract = {
+  runtime: "executor";
+  requestSchema: typeof COMPANY_OS_EXECUTOR_REQUEST_SCHEMA;
+  responseSchema: typeof COMPANY_OS_EXECUTOR_RESPONSE_SCHEMA;
+  modelAgnostic: true;
+  credentialMode: "reference_only";
+  authority: "company_os";
+};
+
 export type IntegrationDiscoveryRequest = {
   query?: string;
   domain?: string;
@@ -50,6 +65,8 @@ export type IntegrationToolBlueprint = {
   description: string;
   surfaceKind: IntegrationSurfaceKind;
   installTarget: "openapi_ingest" | "external_adapter" | "mcp_tool" | "tool_catalog" | "browser_lane";
+  executorAdapter: IntegrationExecutorAdapter;
+  executorRequestSchema: typeof COMPANY_OS_EXECUTOR_REQUEST_SCHEMA;
   requiredPermissions: string[];
   approvalMode: "policy" | "required";
   expectedReceipts: string[];
@@ -70,6 +87,7 @@ export type IntegrationDiscoveryDocument = {
   surfaces: IntegrationSurface[];
   credentials: IntegrationCredentialHint[];
   toolBlueprints: IntegrationToolBlueprint[];
+  execution: IntegrationExecutionContract;
   policy: {
     routeThroughToolRegistry: boolean;
     routeThroughReputation: boolean;
@@ -86,6 +104,7 @@ export type IntegrationDiscoveryDocument = {
     connectorAccount: string;
     toolCatalog: string;
     externalAdapter: string;
+    executor: string;
     beads: string;
     evidence: string;
   };
@@ -371,13 +390,22 @@ export function buildDiscoveryDocument(
     surfaces: selectedSurfaces,
     credentials,
     toolBlueprints: buildToolBlueprints(seed, selectedSurfaces),
+    execution: {
+      runtime: "executor",
+      requestSchema: COMPANY_OS_EXECUTOR_REQUEST_SCHEMA,
+      responseSchema: COMPANY_OS_EXECUTOR_RESPONSE_SCHEMA,
+      modelAgnostic: true,
+      credentialMode: "reference_only",
+      authority: "company_os",
+    },
     policy: buildPolicy(seed, selectedSurfaces),
     installPlan: buildInstallPlan(seed, selectedSurfaces, credentials),
     receipts: buildReceipts(seed, normalized, selectedSurfaces),
     companyOsFit: {
       connectorAccount: "Store credentials in connector_accounts or an env/vault-backed credential provider; never inline secrets in prompts.",
       toolCatalog: "Import supported surfaces into company_tool_catalog so AgentChat can discover, describe, and call them with receipts.",
-      externalAdapter: "Treat MCP, CLI, browser, and remote-agent surfaces as external adapters routed through policy and reputation.",
+      externalAdapter: "Treat MCP, CLI, browser, and remote-agent surfaces as Executor adapters routed through policy and reputation.",
+      executor: "Every executable adapter receives the model-neutral Company OS Executor contract; model/provider selection stays outside the integration record.",
       beads: "Create Beads for connection setup, health checks, owner approval, and follow-up automation.",
       evidence: "Every call should produce policy_decision, tool_call_started, tool_call_completed, and integration_health_check receipts.",
     },
@@ -476,10 +504,18 @@ function buildToolBlueprints(seed: IntegrationSeed, surfaces: IntegrationSurface
     description: `Governed ${surface.kind} surface for ${seed.label}: ${seed.notes}`,
     surfaceKind: surface.kind,
     installTarget: installTargetForSurface(surface.kind),
+    executorAdapter: executorAdapterForSurface(surface.kind),
+    executorRequestSchema: COMPANY_OS_EXECUTOR_REQUEST_SCHEMA,
     requiredPermissions: permissionsForSurface(surface.kind, seed.riskLevel),
     approvalMode: seed.riskLevel === "high" || ["webhook", "cli", "browser"].includes(surface.kind) ? "required" : "policy",
     expectedReceipts: ["integration_discovery", "policy_decision", "tool_call_started", "tool_call_completed"],
   }));
+}
+
+function executorAdapterForSurface(kind: IntegrationSurfaceKind): IntegrationExecutorAdapter {
+  if (kind === "openapi" || kind === "http") return "openapi_http";
+  if (kind === "mcp") return "executor_mcp";
+  return "external_adapter";
 }
 
 function installTargetForSurface(kind: IntegrationSurfaceKind): IntegrationToolBlueprint["installTarget"] {
@@ -546,9 +582,14 @@ function buildInstallPlan(
     {
       step: "Import surfaces",
       why: availableSurfaces.length > 0
-        ? `Register ${availableSurfaces.map((surface) => surface.kind).join(", ")} surfaces as Company OS tools or adapters.`
+        ? `Register ${availableSurfaces.map((surface) => surface.kind).join(", ")} surfaces as Executor-backed Company OS tools or adapters.`
         : "No discovered surface has an executable runtime, so there is nothing to import.",
       target: "company_tool_catalog",
+    },
+    {
+      step: "Bind the Executor contract",
+      why: "Keep provider transport behind the model-neutral Executor request/response seam; Company OS retains identity, policy, idempotency, receipts, and bounded evidence.",
+      target: "executor",
     },
     {
       step: "Attach policy and reputation",
@@ -592,7 +633,11 @@ function buildReceipts(
     {
       type: "integration_surfaces_declared",
       summary: `${availableCount} executable surface(s) prepared for Company OS import; ${unavailableCount} unavailable surface(s) remain informational.`,
-      payload: { surfaces: surfaces.map((surface) => surface.kind) },
+      payload: {
+        surfaces: surfaces.map((surface) => surface.kind),
+        executor_request_schema: COMPANY_OS_EXECUTOR_REQUEST_SCHEMA,
+        model_agnostic: true,
+      },
     },
   ];
   if (availableCount > 0) receipts.push({

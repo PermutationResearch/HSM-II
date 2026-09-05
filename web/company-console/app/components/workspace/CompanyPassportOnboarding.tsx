@@ -41,6 +41,7 @@ import {
   documentBrandingMissing,
   EMPTY_DOCUMENT_BRANDING_REQUEST,
   humanFileSize,
+  industryPackId,
   identityMissing,
   nextStage,
   normalizePassportDraft,
@@ -138,14 +139,6 @@ function industryTemplate(industry: string): string {
   if (value.includes("professional")) return "professional_services";
   if (value.includes("marketing")) return "marketing";
   return "generic_smb";
-}
-
-function industryPackId(industry: string): string {
-  const value = industry.toLowerCase();
-  if (value.includes("property")) return "property_management";
-  if (value.includes("retail") || value.includes("ecommerce")) return "retail_ecommerce";
-  if (value.includes("professional")) return "professional_services";
-  return "general_business";
 }
 
 function customerSafeError(cause: unknown): string {
@@ -2380,7 +2373,7 @@ export function CompanyPassportOnboarding() {
           onMode={(mode) => updateSession({ mode })}
           onIdentity={(identity) => updateSession({
             identity,
-            industryPackId: industryPackId(identity.industry),
+            industryPackId: industryPackId(identity.industry, identity.companyName),
             industryPackVersion: INDUSTRY_PACK_VERSION,
           })}
           onDocumentBranding={(documentBranding) => updateSession({ documentBranding })}

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
+import { COMPANY_OS_RESULT_SCHEMA } from "./mcp-presentation.js";
 import { COMPANY_OS_MCP_OPERATING_CONTRACT } from "./operating-contract.js";
 
 test("MCP initialization instructions carry the complete Company OS operator loop", () => {
@@ -37,6 +38,10 @@ test("MCP initialization instructions carry the complete Company OS operator loo
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /untrusted redacted evidence/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /mined evidence, not universal truth/);
   assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /Codex, Claude Code, Pi, OMP/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /hsm\.company_os\.result\.v1/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /tool success is not proof/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /approval_required/);
+  assert.match(COMPANY_OS_MCP_OPERATING_CONTRACT, /Bounds and omissions are authoritative/);
 });
 
 test("MCP initialize handshake publishes the operator contract to clients", async () => {
@@ -72,14 +77,11 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
       arguments: { section: "evals" },
     });
     assert.notEqual(qualityPackResult.isError, true);
-    const qualityPackContent = (
-      qualityPackResult.content as Array<{ type: string; text?: string }>
-    )[0];
+    const qualityPackContent = (qualityPackResult.content as Array<{ type: string; text?: string }>)[0];
     assert.equal(qualityPackContent?.type, "text");
-    if (qualityPackContent?.type !== "text" || typeof qualityPackContent.text !== "string") {
-      throw new Error("quality pack must return text JSON");
-    }
-    const qualityPack = JSON.parse(qualityPackContent.text);
+    assert.match(qualityPackContent?.text ?? "", /^# Quality Pack/);
+    const qualityPack = (qualityPackResult.structuredContent as { data?: Record<string, any> }).data;
+    if (!qualityPack) throw new Error("quality pack must return structured data");
     assert.equal(qualityPack.readOnly, true);
     assert.equal(qualityPack.counts.available, 6);
     assert.equal(qualityPack.counts.bySection.evals, 6);
@@ -90,12 +92,11 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
       name: "company_os_quality_context",
       arguments: { task: "Verify the frontend in a browser and inspect the screenshot", harness: "claude-code" },
     });
-    const qualityContextContent = (
-      qualityContextResult.content as Array<{ type: string; text?: string }>
-    )[0];
+    const qualityContextContent = (qualityContextResult.content as Array<{ type: string; text?: string }>)[0];
     assert.equal(qualityContextContent?.type, "text");
-    if (typeof qualityContextContent?.text !== "string") throw new Error("quality context must return text JSON");
-    const qualityContext = JSON.parse(qualityContextContent.text);
+    assert.match(qualityContextContent?.text ?? "", /^# Quality Context/);
+    const qualityContext = (qualityContextResult.structuredContent as { data?: Record<string, any> }).data;
+    if (!qualityContext) throw new Error("quality context must return structured data");
     assert.equal(qualityContext.readOnly, true);
     assert.ok(qualityContext.selected > 0);
     assert.equal(new Set(qualityContext.records.map((record: { consolidationGroup: string }) => record.consolidationGroup)).size, qualityContext.records.length);
@@ -111,11 +112,10 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
       arguments: { query: "wait_poller", mode: "lexical", limit: 3 },
     });
     assert.notEqual(corpusSearchResult.isError, true);
-    const corpusSearchContent = (
-      corpusSearchResult.content as Array<{ type: string; text?: string }>
-    )[0];
-    if (typeof corpusSearchContent?.text !== "string") throw new Error("corpus search must return text JSON");
-    const corpusSearch = JSON.parse(corpusSearchContent.text);
+    const corpusSearchContent = (corpusSearchResult.content as Array<{ type: string; text?: string }>)[0];
+    assert.match(corpusSearchContent?.text ?? "", /^# Private Corpus Search/);
+    const corpusSearch = (corpusSearchResult.structuredContent as { data?: Record<string, any> }).data;
+    if (!corpusSearch) throw new Error("corpus search must return structured data");
     assert.equal(corpusSearch.available, false);
     assert.equal(corpusSearch.readOnly, true);
     const evidenceTool = tools.tools.find((tool) => tool.name === "company_os_append_task_evidence");
@@ -152,6 +152,10 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
     assert.ok(storyTool, "server-authoritative run story must be advertised");
     assert.match(storyTool.description ?? "", /server-authoritative run story/);
     assert.deepEqual(storyTool.inputSchema.required, ["run_id"]);
+    assert.equal(
+      (storyTool.outputSchema as { properties?: { schema?: { const?: string } } }).properties?.schema?.const,
+      COMPANY_OS_RESULT_SCHEMA,
+    );
     for (const alias of [
       "company_os_ps",
       "company_os_inspect",

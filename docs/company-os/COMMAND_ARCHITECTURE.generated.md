@@ -8,9 +8,9 @@
 | Metric | Count |
 | --- | ---: |
 | Registered compatibility paths | 115 |
-| Typed execution operations | 13 |
-| Script-owned implementations | 47 |
-| Commands without receipt schemas | 110 |
+| Typed execution operations | 14 |
+| Script-owned implementations | 46 |
+| Commands without receipt schemas | 109 |
 | Commands declaring risky side effects | 66 |
 | Deprecated or frozen compatibility paths | 7 |
 
@@ -19,7 +19,7 @@
 | Capability | Owner | Commands | Typed | Script-owned | Risky | Missing receipts | Inferred package dependencies |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | runtime-lifecycle | hsm-agent-runtime | 25 | 0 | 9 | 14 | 25 | crates/hsm-agent-runtime, services/agent-chat-harness, services/claude-harness, services/executor, web/company-console |
-| governance-admission | company-os-core | 25 | 0 | 11 | 8 | 25 | crates/company-os-api, crates/company-os-core, crates/hsm-agent-core, crates/hsm-agent-runtime, crates/hsm-agent-transport, web/company-console |
+| governance-admission | company-os-core | 25 | 1 | 10 | 8 | 24 | crates/company-os-api, crates/company-os-core, crates/company-os-credentials, crates/hsm-agent-core, crates/hsm-agent-runtime, crates/hsm-agent-transport, web/company-console |
 | ledger-evidence-receipts | company-os-core | 19 | 3 | 4 | 11 | 16 | crates/company-os-core, crates/company-os-db-cli, crates/company-os-db-cli., crates/company-os-provider-evidence-cli |
 | evaluation-meta-harness | hsm-eval | 24 | 0 | 16 | 20 | 24 | research/hsm-research, services/company-os-mcp-server, web/company-console |
 | integrations-adapters | hsm-agent-tools | 14 | 1 | 6 | 9 | 13 | crates/company-os-api, crates/company-os-provider-broker-cli, crates/hsm-agent-tools, services/company-os-mcp-server, web/company-console |
@@ -51,6 +51,7 @@
 | company_os.provider.readiness@1.0.0 | scripts/company-os-provider-broker | crates/company-os-provider-broker-cli/src/main.rs | read-only | process, network | hsm.company_os.command_execution_receipt.v1 |
 | company_os.provider.readiness_batch@1.0.0 | scripts/company-os-provider-broker | crates/company-os-provider-broker-cli/src/main.rs | read-only | process, network | hsm.company_os.command_execution_receipt.v1 |
 | company_os.provider.record_evidence@1.0.0 | scripts/company-os-provider-evidence-recorder | crates/company-os-provider-evidence-cli/src/main.rs | ledger-mutation | filesystem, network, database | hsm.company_os.command_execution_receipt.v1 |
+| company_os.credentials.resolve_binding@1.0.0 | scripts/company-os-resolve-binding.sh | crates/company-os-credentials/src/main.rs | read-only | filesystem | hsm.company_os.command_execution_receipt.v1 |
 | company_os.database.backup@1.0.0 | scripts/company_os_backup.sh | crates/company-os-db-cli/src/main.rs | local-workspace-write | filesystem, database | hsm.company_os.command_execution_receipt.v1 |
 | company_os.database.restore@1.0.0 | scripts/company_os_restore.sh | crates/company-os-db-cli/src/main.rs | ledger-mutation | filesystem, database | hsm.company_os.command_execution_receipt.v1 |
 
@@ -64,6 +65,7 @@
 | scripts/company-os-pack | typed-implementation | frozen-compatibility | — | scripts/company-os-pack.test.sh | 0 | — |
 | scripts/company-os-provider-broker | typed-implementation | active | — | scripts/company-os-provider-broker.test.sh | 0 | — |
 | scripts/company-os-provider-evidence-recorder | typed-implementation | active | — | scripts/company-os-provider-evidence-recorder.test.sh | 0 | — |
+| scripts/company-os-resolve-binding.sh | typed-implementation | active | — | scripts/company-os-active-binding.test.sh | 0 | — |
 | scripts/company_os_backup.sh | typed-implementation | frozen-compatibility | — | scripts/company-os-database.test.sh | 0 | — |
 | scripts/company_os_postgres_local.sh | script-owned | frozen-compatibility | — | — | 0 | — |
 | scripts/company_os_restore.sh | typed-implementation | frozen-compatibility | — | scripts/company-os-database.test.sh | 0 | — |

@@ -391,6 +391,7 @@ const BUILD_HEAVY_SKILLS = new Set([
   "perf-analyzer",
   "orchestrate-review",
   "repo-intel",
+  "web-clone",
 ]);
 
 type AgentChatSlashCommand =

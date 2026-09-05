@@ -90,13 +90,20 @@ def post_json(url, body):
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.load(r)
 if not company_id:
-    companies = get_json(base + "/api/company/companies").get("companies", []) if reuse_existing else []
+    # Only ever reuse a fixture company. The default list is production-only,
+    # so reusing companies[0] from it would run this smoke against a real
+    # operating company; ask for fixtures explicitly and keep just those.
+    companies = []
+    if reuse_existing:
+        listed = get_json(base + "/api/company/companies?include_fixtures=true").get("companies", [])
+        companies = [c for c in listed if c.get("slug", "").startswith("new-operator-smoke-")]
     if not companies:
         slug = f"new-operator-smoke-{int(time.time())}-{os.getpid()}"
         created = post_json(base + "/api/company/companies", {
             "slug": slug,
             "display_name": f"New Operator Smoke {int(time.time())}",
             "hsmii_home": os.getcwd(),
+            "lifecycle": "fixture",
         })
         company_id = created.get("company", {}).get("id", "")
     else:

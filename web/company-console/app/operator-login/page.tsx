@@ -13,6 +13,13 @@ export default function OperatorLoginPage() {
   const [busy, setBusy] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
+  function destinationAfterSignIn(): string {
+    const candidate = new URLSearchParams(window.location.search).get("next") ?? "";
+    return candidate.startsWith("/workspace/") && !candidate.startsWith("//")
+      ? candidate
+      : "/workspace/start";
+  }
+
   async function establishHumanSession() {
     const response = await fetch("/api/human-session", {
       method: "POST",
@@ -40,7 +47,7 @@ export default function OperatorLoginPage() {
         return;
       }
       await establishHumanSession();
-      window.location.assign("/workspace/start");
+      window.location.assign(destinationAfterSignIn());
     } catch (error) {
       setError(error instanceof Error ? error.message : "The Console could not be reached. Check that it is running and try again.");
     } finally {
@@ -64,7 +71,7 @@ export default function OperatorLoginPage() {
         return;
       }
       await establishHumanSession();
-      window.location.assign("/workspace/start");
+      window.location.assign(destinationAfterSignIn());
     } catch (error) {
       setError(error instanceof Error ? error.message : "The Console could not be reached. Check that it is running and try again.");
     } finally {

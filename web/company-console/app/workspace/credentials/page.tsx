@@ -9,6 +9,7 @@ import { CompanyCredentialsPanel } from "@/app/components/workspace/CompanyCrede
 import { CompanyConnectorIntegrationsPanel } from "@/app/components/workspace/CompanyConnectorIntegrationsPanel";
 import { CompanyIntegrationDiscoveryPanel } from "@/app/components/workspace/CompanyIntegrationDiscoveryPanel";
 import { PluginConnectorConfigPanel } from "@/app/components/workspace/PluginConnectorConfigPanel";
+import { ExecutorCatalogPanel } from "@/app/components/workspace/ExecutorCatalogPanel";
 import { useCompanyCredentials } from "@/app/lib/hsm-queries";
 
 export default function WorkspaceCredentialsPage() {
@@ -23,7 +24,10 @@ export default function WorkspaceCredentialsPage() {
 function CredentialsContent({ apiBase, companyId }: { apiBase: string; companyId: string | null }) {
   const searchParams = useSearchParams();
   const focusConnector = searchParams.get("connector")?.trim() || undefined;
-  const initialTab = searchParams.get("tab") === "integrations" ? "integrations" : "secrets";
+  const requestedTab = searchParams.get("tab");
+  const initialTab = ["secrets", "integrations", "executor", "discovery", "plugins"].includes(requestedTab ?? "")
+    ? requestedTab ?? "secrets"
+    : "secrets";
   const { data: credentials = [], isLoading, error } = useCompanyCredentials(apiBase, companyId);
 
   if (!companyId) {
@@ -50,12 +54,13 @@ function CredentialsContent({ apiBase, companyId }: { apiBase: string; companyId
       </div>
 
       <Tabs defaultValue={initialTab} className="w-full">
-          <TabsList className="mb-4">
-            <TabsTrigger value="secrets">API secrets</TabsTrigger>
-            <TabsTrigger value="integrations">Accounts &amp; automations</TabsTrigger>
-            <TabsTrigger value="discovery">Discovery</TabsTrigger>
-            <TabsTrigger value="plugins">Plugin config</TabsTrigger>
-          </TabsList>
+        <TabsList className="mb-4">
+          <TabsTrigger value="secrets">API secrets</TabsTrigger>
+          <TabsTrigger value="integrations">Accounts &amp; automations</TabsTrigger>
+          <TabsTrigger value="executor">Executor catalog</TabsTrigger>
+          <TabsTrigger value="discovery">Discovery</TabsTrigger>
+          <TabsTrigger value="plugins">Plugin config</TabsTrigger>
+        </TabsList>
         <TabsContent value="secrets">
           {isLoading ? (
             <Skeleton className="h-80 rounded-3xl" />
@@ -69,6 +74,9 @@ function CredentialsContent({ apiBase, companyId }: { apiBase: string; companyId
             companyId={companyId}
             focusConnector={focusConnector}
           />
+        </TabsContent>
+        <TabsContent value="executor">
+          <ExecutorCatalogPanel apiBase={apiBase} />
         </TabsContent>
         <TabsContent value="discovery">
           <CompanyIntegrationDiscoveryPanel companyId={companyId} />

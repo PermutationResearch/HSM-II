@@ -34,6 +34,12 @@ test("integrations.sh-style discovery is exposed as a Company OS contract", () =
 
   [
     "toolBlueprints",
+    "COMPANY_OS_EXECUTOR_REQUEST_SCHEMA",
+    "integration_executor_request.v1",
+    "modelAgnostic",
+    "credentialMode",
+    "executorAdapter",
+    "Bind the Executor contract",
     "routeThroughToolRegistry",
     "routeThroughReputation",
     "requireApprovalForMutations",
@@ -44,6 +50,7 @@ test("integrations.sh-style discovery is exposed as a Company OS contract", () =
     "connector_accounts",
     "company_tool_catalog",
     "external adapters",
+    "executor",
   ].forEach((needle) => {
     assert.match(`${lib}\n${doc}`, new RegExp(needle), `missing Company OS integration field ${needle}`);
   });
@@ -84,6 +91,8 @@ test("integration import (executor lane) and the Workspace UI caller are wired",
 
   assert.match(importLib, /hsm\.company_os\.integration_import\.v1/, "import lib must emit the import schema");
   assert.match(importLib, /needs_credentials/, "connector draft must be secret-free needs_credentials");
+  assert.match(importLib, /executorRequestSchema/, "import plan must preserve the Executor contract");
+  assert.match(importLib, /modelAgnostic: true/, "import plan must remain model agnostic");
   assert.match(importLib, /buildHealthCheckBeadArgs/, "import lib must build the br create argv");
   assert.match(importRoute, /reviewed=true is required/, "import route must gate on reviewed=true");
   assert.match(importRoute, /secrets are not accepted/, "import route must reject secret-bearing fields");

@@ -82,6 +82,7 @@ import { OPERATOR_CHAT_CLIENT_POLL_MAX_MS } from "@/app/lib/operator-chat-timeou
 import { AgentChatTurnHarness, type HarnessTurnItem } from "@/app/lib/agent-chat-harness";
 import { AgentChatRuntimeBadge } from "@/app/components/console/AgentChatRuntimeBadge";
 import { CommandActivityRow } from "@/app/components/console/CommandActivityRow";
+import { CompanyOsResultCard } from "@/app/components/console/CompanyOsResultCard";
 import { formatLiveAgentTranscriptText } from "@/app/lib/llm-text-content";
 import {
   isWorkerDispatchRoutingStubText,
@@ -103,6 +104,7 @@ import {
   type WorkspaceStigNote as StigNote,
 } from "@/app/components/console/WorkspaceAgentTranscript";
 import { parseRefinementTrigger } from "@/app/lib/agent-chat-refinement.mjs";
+import { parseCompanyOsResult } from "@/app/lib/company-os-result-model";
 
 type RecoveryEvidenceSummary = {
   kind: "recovery_evidence";
@@ -422,23 +424,30 @@ function runFailureHint(summary: string | null | undefined): string | null {
 /** One tool row — shared by legacy transcript merge and Claude Code–style harness card. */
 function OperatorTranscriptToolRow({ event }: { event: RuntimeToolEvent }) {
   const toolName = (event.tool_name ?? "").trim().toLowerCase();
+  const structuredResult = parseCompanyOsResult(
+    event.structured_data ?? event.structuredContent ?? event.structured_content ?? null,
+  );
   const surfaceLink = surfaceForToolEvent(event.tool_name, event.message);
   const memoryCitations = toolName === "company_memory_search"
     ? parseMemorySearchCitations(event.message)
     : [];
   return (
     <div>
-      <div className="flex items-start gap-1">
-        <div className="min-w-0 flex-1"><CommandActivityRow event={event} /></div>
-        {surfaceLink ? (
-          <Link
-            href={surfaceLink.href}
-            className="mt-2 shrink-0 font-sans text-[10px] text-[#79b8ff] underline-offset-2 hover:underline"
-          >
-            {surfaceLink.label} →
-          </Link>
-        ) : null}
-      </div>
+      {structuredResult ? (
+        <CompanyOsResultCard result={structuredResult} className="my-1 w-full max-w-[min(100%,560px)]" />
+      ) : (
+        <div className="flex items-start gap-1">
+          <div className="min-w-0 flex-1"><CommandActivityRow event={event} /></div>
+          {surfaceLink ? (
+            <Link
+              href={surfaceLink.href}
+              className="mt-2 shrink-0 font-sans text-[10px] text-[#79b8ff] underline-offset-2 hover:underline"
+            >
+              {surfaceLink.label} →
+            </Link>
+          ) : null}
+        </div>
+      )}
       {memoryCitations.length > 0 ? (
         <MemorySourceCitations citations={memoryCitations} className="ml-7 mt-1" />
       ) : null}
@@ -477,6 +486,10 @@ function OperatorHarnessTurnCard({
         }
         const isLast = idx === items.length - 1;
         const streamCaret = thinking && isLast;
+        const structuredResult = parseCompanyOsResult(renderText(it.text));
+        if (structuredResult) {
+          return <CompanyOsResultCard key={`h-result-${it.seq}`} result={structuredResult} className="w-full max-w-[min(100%,560px)]" />;
+        }
         return (
           <div key={`h-txt-${it.seq}`} className="chat-bubble chat-bubble--agent">
             <div className="nd-stream-assistant__body">
@@ -570,6 +583,7 @@ function parseRuntimeToolEvent(value: JsonValue): RuntimeToolEvent | null {
     success: isBooleanValue(value.success) ? value.success : undefined,
     message: isStringValue(value.message) ? value.message : undefined,
     input: Object.prototype.hasOwnProperty.call(value, "input") ? value.input : undefined,
+    structured_data: Object.prototype.hasOwnProperty.call(value, "structured_data") ? value.structured_data : undefined,
     ts_ms: isNumberValue(value.ts_ms) ? value.ts_ms : undefined,
   };
 }
@@ -758,6 +772,10 @@ function mergeRuntimeToolGroup(group: RuntimeToolEvent[]): RuntimeToolEvent {
       (x.event_type === "tool_start" || x.event_type === "tool_start_delta") &&
       x.input !== undefined,
   )?.input;
+  const structuredData = [...ordered]
+    .reverse()
+    .map((event) => event.structured_data)
+    .find((value) => value !== undefined && value !== null);
   return {
     event_type: anyErr ? last.event_type : "tool_result",
     tool_name,
@@ -765,6 +783,7 @@ function mergeRuntimeToolGroup(group: RuntimeToolEvent[]): RuntimeToolEvent {
     success: !anyErr,
     message,
     input: firstInput,
+    structured_data: structuredData,
     ts_ms: first.ts_ms,
     task_key: first.task_key,
   };
@@ -1942,6 +1961,7 @@ export function WorkspaceRightRail() {
             success: isBooleanValue(obj.success) ? obj.success : undefined,
             message: isStringValue(obj.message) ? obj.message : undefined,
             input: Object.prototype.hasOwnProperty.call(obj, "input") ? obj.input : undefined,
+            structured_data: Object.prototype.hasOwnProperty.call(obj, "structured_data") ? obj.structured_data : undefined,
             ts_ms: isNumberValue(obj.ts_ms) ? obj.ts_ms : undefined,
           }
         : null;
@@ -2377,6 +2397,7 @@ export function WorkspaceRightRail() {
           success: isBooleanValue(obj.success) ? obj.success : undefined,
           message: isStringValue(obj.message) ? obj.message : undefined,
           input: Object.prototype.hasOwnProperty.call(obj, "input") ? obj.input : undefined,
+          structured_data: Object.prototype.hasOwnProperty.call(obj, "structured_data") ? obj.structured_data : undefined,
           ts_ms: isNumberValue(obj.ts_ms) ? obj.ts_ms : undefined,
         }
       : null;

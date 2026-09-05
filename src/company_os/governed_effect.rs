@@ -205,6 +205,44 @@ pub(crate) async fn prepare_catalog_effect(
             })),
             key,
         )
+    } else if effect_class == "registry_mcp_auto" {
+        let promoted_effect = meta
+            .0
+            .get("effect_class")
+            .and_then(Value::as_str)
+            .unwrap_or("effectful");
+        let effect_class = if promoted_effect == "read_only" {
+            "read_only"
+        } else {
+            "external_mutation"
+        };
+        let key = idempotency_key
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if effect_class == "external_mutation" && key.is_none() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"idempotency_key is required for mutating MCP calls"})),
+            ));
+        }
+        if key.is_some_and(|value| value.len() > 256 || value.chars().any(char::is_control)) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"idempotency_key must be at most 256 printable characters"})),
+            ));
+        }
+        (
+            effect_class.to_string(),
+            canonical_digest(&json!({
+                "adapter":"registry_mcp",
+                "tool_key":tool_key,
+                "connector_id":meta.0.get("connector_id"),
+                "source_digest":meta.0.get("source_digest"),
+                "protocol_version":meta.0.get("protocol_version"),
+                "catalog_digest":catalog_digest.clone(),
+            })),
+            key,
+        )
     } else {
         (
             effect_class.to_string(),

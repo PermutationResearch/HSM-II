@@ -132,8 +132,8 @@ path with its own artifacts.
 1. Failure logged as a stigmergic signal to the hypergraph (`event_type: phase_failure`)
 2. Task re-enters with `repair: true` flag; context re-hydrated from durable memory
 3. `self_improvement.rs` captures the failure pattern for future prevention
-4. If repair fails twice, task is escalated to human via `approvals` table with
-   `escalation_reason` set
+4. If repair fails twice, a typed `hsm.company_os.escalation.v1` envelope is
+   persisted for human review
 
 Repair events appear in `/ops/overview` under `audit.failures` and
 `governance_recent`. They are not suppressed.

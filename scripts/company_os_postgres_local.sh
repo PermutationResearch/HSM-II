@@ -146,6 +146,13 @@ if ! command -v psql &>/dev/null; then
 fi
 
 DB_PORT="${PGPORT:-5432}"
+# Which database to provision. Test harnesses pass hsm_company_os_test so that
+# fixture companies never land in the runtime database next to real ones.
+DB_NAME="${HSM_COMPANY_OS_DB_NAME:-hsm_company_os}"
+if [[ ! "$DB_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ ]]; then
+  echo "Invalid HSM_COMPANY_OS_DB_NAME: expected a PostgreSQL identifier (letters, digits, underscore; max 63 bytes)." >&2
+  exit 1
+fi
 export PGPORT="$DB_PORT"
 
 if ! psql -d postgres -c "SELECT 1" &>/dev/null; then
@@ -168,11 +175,11 @@ END
 $$;
 SQL
 
-if ! psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'hsm_company_os'" | grep -q 1; then
-  psql -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE hsm_company_os OWNER hsm;"
+if ! psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '${DB_NAME}'" | grep -q 1; then
+  psql -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${DB_NAME} OWNER hsm;"
 fi
 
-URL="postgres://hsm:hsm@127.0.0.1:${DB_PORT}/hsm_company_os"
+URL="postgres://hsm:hsm@127.0.0.1:${DB_PORT}/${DB_NAME}"
 echo ""
 echo "Company OS database is ready."
 echo "Add to repo-root .env (or export), then restart hsm_console:"

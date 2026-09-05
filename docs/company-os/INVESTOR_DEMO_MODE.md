@@ -75,8 +75,11 @@ touching any production tenant.
 The investor route tree is intentionally separate from /workspace:
 
 - /investor-demo/accept accepts the one-time invite.
-- /investor-demo/workspace shows the remaining access time and four bounded
-  synthetic workflows.
+- /investor-demo/workspace opens on a Company OS desktop Home view that shows
+  the operating loop in plain language, the active company/pack context, and
+  concrete incoming requests. Selecting a request opens one of four bounded
+  synthetic workflows with its prepared artifact, evidence, receipt, and
+  human-review boundary.
 - /api/investor-demo/redeem exchanges the invite server-side.
 - /api/investor-demo/session returns only safe demo metadata.
 - /api/investor-demo/action runs a fixed fixture and returns a preview plus

@@ -1180,8 +1180,24 @@ def post_tool(data: dict[str, Any], mode: str) -> int:
         raise HookRefusal("Company OS did not confirm an immutable tool receipt")
     if failed and response.get("repair") is not True:
         raise HookRefusal("failed tool receipt did not enter repair mode")
-    if failed and int(response.get("consecutive_failures") or 0) >= 2 and not response.get("escalation_reason"):
-        raise HookRefusal("consecutive failures lack escalation_reason")
+    if failed and int(response.get("consecutive_failures") or 0) >= 2:
+        escalation = response.get("escalation")
+        valid_escalation = (
+            isinstance(escalation, dict)
+            and escalation.get("schema") == "hsm.company_os.escalation.v1"
+            and escalation.get("source") == "agent_tool_receipts"
+            and escalation.get("scope") == "company"
+            and escalation.get("scope_id") == context["company_id"]
+            and escalation.get("reason") == "consecutive_failure_streak"
+            and isinstance(escalation.get("streak"), int)
+            and escalation["streak"] >= 2
+            and escalation.get("threshold") == 2
+            and isinstance(escalation.get("evidence"), str)
+            and escalation["evidence"].startswith("governance_event:")
+            and escalation.get("requested_authority") == "advise"
+        )
+        if not valid_escalation:
+            raise HookRefusal("consecutive failures lack a valid escalation envelope")
     if failed:
         recovery_path = response.get("context_recovery_path")
         if not isinstance(recovery_path, str) or not recovery_path.startswith("/"):

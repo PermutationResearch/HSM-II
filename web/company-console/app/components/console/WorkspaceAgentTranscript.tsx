@@ -3,10 +3,12 @@
 import type { ReactNode, Ref } from "react";
 import { Bot } from "lucide-react";
 
+import { CompanyOsResultCard } from "@/app/components/console/CompanyOsResultCard";
 import { MarkdownWithSourceFootnotes } from "@/app/components/console/MarkdownWithSourceFootnotes";
 import { WorkspaceMarkdownBody } from "@/app/components/console/WorkspaceMarkdownBody";
+import { parseCompanyOsResult } from "@/app/lib/company-os-result-model";
 import { formatLiveAgentTranscriptText } from "@/app/lib/llm-text-content";
-import type { JsonObject } from "@/app/lib/json-value";
+import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 import type { NotebookSource } from "@/app/lib/notebook-sources";
 import { cn } from "@/app/lib/utils";
 
@@ -25,6 +27,13 @@ export type WorkspaceRuntimeToolEvent = {
   success?: boolean;
   message?: string;
   input?: unknown;
+  /** Optional redacted MCP envelope carried by a Company OS completion event. */
+  structured_data?: JsonObject | JsonValue | null;
+  structuredContent?: JsonObject | JsonValue | null;
+  structured_content?: JsonObject | JsonValue | null;
+  data?: JsonObject | JsonValue | null;
+  result?: JsonObject | JsonValue | null;
+  output?: JsonObject | JsonValue | null;
   ts_ms?: number;
 };
 
@@ -96,28 +105,35 @@ export function WorkspaceAgentTranscript({
               ? typeoutNote.text.slice(0, typeoutIndex)
               : formatLiveAgentTranscriptText(typeoutNote.text.slice(0, typeoutIndex))
             : "";
+          const result = !isUser
+            ? parseCompanyOsResult(item.typing ? typingText : renderedText)
+            : null;
           return (
             <div key={item.key} className={cn("flex flex-col", isUser ? "items-end" : "items-start")}>
-              <div className={cn("chat-bubble", isUser ? "chat-bubble--user" : "chat-bubble--agent")}>
-                {item.typing && typeoutNote ? (
-                  <div className="nd-stream-assistant__body">
-                    <div className="min-w-0 flex-1">
-                      {useNotebookFootnotes ? (
-                        <MarkdownWithSourceFootnotes text={typingText} sources={notebookSources} onSourceClick={onSourceClick} />
-                      ) : (
-                        <WorkspaceMarkdownBody text={typingText} />
-                      )}
+              {result ? (
+                <CompanyOsResultCard result={result} className="w-full max-w-[min(100%,560px)]" />
+              ) : (
+                <div className={cn("chat-bubble", isUser ? "chat-bubble--user" : "chat-bubble--agent")}>
+                  {item.typing && typeoutNote ? (
+                    <div className="nd-stream-assistant__body">
+                      <div className="min-w-0 flex-1">
+                        {useNotebookFootnotes ? (
+                          <MarkdownWithSourceFootnotes text={typingText} sources={notebookSources} onSourceClick={onSourceClick} />
+                        ) : (
+                          <WorkspaceMarkdownBody text={typingText} />
+                        )}
+                      </div>
+                      {typeoutIndex < typeoutNote.text.length ? (
+                        <span className="nd-stream-assistant__caret nd-stream-assistant__caret--pulse" aria-hidden />
+                      ) : null}
                     </div>
-                    {typeoutIndex < typeoutNote.text.length ? (
-                      <span className="nd-stream-assistant__caret nd-stream-assistant__caret--pulse" aria-hidden />
-                    ) : null}
-                  </div>
-                ) : useNotebookFootnotes ? (
-                  <MarkdownWithSourceFootnotes text={renderedText} sources={notebookSources} onSourceClick={onSourceClick} />
-                ) : (
-                  <WorkspaceMarkdownBody text={renderedText} />
-                )}
-              </div>
+                  ) : useNotebookFootnotes ? (
+                    <MarkdownWithSourceFootnotes text={renderedText} sources={notebookSources} onSourceClick={onSourceClick} />
+                  ) : (
+                    <WorkspaceMarkdownBody text={renderedText} />
+                  )}
+                </div>
+              )}
               {note.at ? (
                 <p className={cn("chat-bubble__time", isUser && "chat-bubble__time--right")}>
                   {note.at.slice(11, 16)}

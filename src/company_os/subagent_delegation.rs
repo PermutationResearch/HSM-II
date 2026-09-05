@@ -293,7 +293,7 @@ pub(crate) fn review_subagent_close(
     payload: Option<&Value>,
 ) -> SubagentCloseReview {
     use company_os_core::escalation::{
-        EscalationEnvelope, EscalationReason, EscalationSource, RequestedAuthority,
+        EscalationEnvelope, EscalationReason, EscalationScope, EscalationSource, RequestedAuthority,
     };
     use company_os_core::subagent_close::SubagentClose;
 
@@ -325,10 +325,13 @@ pub(crate) fn review_subagent_close(
     let escalation = violation.and_then(|_| {
         EscalationEnvelope::new(
             EscalationSource::SubagentSettlement,
+            EscalationScope::Lane,
+            "subagent_settlement",
             EscalationReason::CloseContractViolation,
             None,
+            None,
             &format!("spawn:{spawn_id}"),
-            RequestedAuthority::OperatorReview,
+            RequestedAuthority::Advise,
         )
         .ok()
         .map(|envelope| envelope.to_json())

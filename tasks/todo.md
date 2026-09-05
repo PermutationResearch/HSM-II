@@ -21869,3 +21869,425 @@ Risk 1: another session changes files during staging -> freeze active agents, in
 Risk 2: secrets or private runtime artifacts enter the commit -> scan staged paths and exclude credentials, caches, and `.codex-worktrees/`.
 Risk 3: the mixed snapshot contains an unbuildable cross-session seam -> run `git diff --check` and rely on the recorded compile/test evidence; report any unverified or failing checks explicitly.
 Abort if: Git reports a lock/conflict or the staged diff includes an unreviewed private/generated artifact.
+
+## PREFLIGHT — Company OS remaining-work audit (2026-09-03)
+
+Goal: produce an evidence-backed list of unfinished Company OS work, grouped by priority and confidence.
+Risk 1: shared-tree changes could make status look misleading -> inspect attribution and avoid modifying code.
+Risk 2: task docs may be stale -> cross-check against Beads status and canonical plans.
+Risk 3: broad repo search may surface unrelated work -> keep only Company OS/runtime/console/ledger items in scope.
+Abort if: the ledger or repo state is unavailable enough that I cannot distinguish open work from historical notes.
+
+## PREFLIGHT — Openvid Company OS integration discovery (2026-09-03)
+
+Goal: establish an evidence-backed integration boundary for Openvid presentation recording/editing and define a safe, implementable first slice.
+Risk 1: Openvid may expose no stable embed/API contract -> treat it as a browser-side capability and do not invent server control endpoints.
+Risk 2: screen/camera/audio capture may cross tenant/privacy boundaries -> keep capture user-mediated and keep Company OS responsible for artifact linkage, policy, and receipts.
+Risk 3: shared-tree work may overlap the extension center -> inspect only and avoid implementation changes until the exact first slice is agreed.
+Abort if: the repository lacks a viable extension/session/artifact seam or the target Openvid product cannot be identified with enough confidence to implement safely.
+
+## OUTCOME — Openvid Company OS integration discovery (2026-09-03)
+
+The target needs disambiguation. `openvid.dev` is a browser-based recorder/editor with tab/window/screen capture, camera/audio, presentation-friendly editing, zooms, crops, mockups, overlays, multi-track audio, and local export. Its guide shows an explicit user-mediated capture flow; its privacy page says processing is browser-local and videos are only temporary. The separate ClawHub/OpenClaw `OpenVid` skill is a paid external prompt+public-URL video-generation API with x402 payment and seven-day remote storage; it is not the recorder/editor.
+
+The repository already provides the correct Company OS seams: universal extension manifests and lifecycle negotiation, deny-by-default host dispatch, tenant-scoped CAS state, governed artifact registration, and blob/workspace artifact routes. It does not currently contain an Openvid adapter or a host renderer for extension UI surfaces. Recommended first slice: a browser-side `openvid-studio` surface with explicit user capture permission, task/run linkage, and an explicit exported-video import into the Company OS artifact ledger. Keep any paid generator as a separate `openvid-render` capability with public-URL-only input, payment/human-approval gates, and reconciliation evidence. No product code was changed in this discovery pass.
+
+## PREFLIGHT — implement Openvid Studio MVP (2026-09-03)
+
+Goal: ship a discoverable Company Console Openvid Studio route that launches the browser recorder with task context and imports exported video files through the existing governed workspace upload seam.
+Risk 1: Openvid has no stable embed/API surface -> use a user-visible external studio launch and avoid inventing remote control or silent capture endpoints.
+Risk 2: large video files or unsupported media could fail upload -> use the existing workspace upload contract, validate accepted video types client-side, and surface server errors without claiming artifact completion.
+Risk 3: shared sessions are editing Console/runtime files -> restrict edits to the new route/component, navigation metadata, focused tests, and task trail; preserve all existing dirty files.
+Abort if: the implementation would require bypassing company session admission, hidden capture permissions, automatic external uploads, or destructive shared-tree operations.
+
+## OUTCOME — implement Openvid Studio MVP (2026-09-03)
+
+Added the Company Console `/workspace/openvid` surface using the real public
+Openvid browser editor at `https://openvid.dev/en/editor?mode=video`, rather
+than recreating its interface. The editor is embedded with explicit camera,
+microphone, display-capture, and fullscreen permissions scoped to the Openvid
+origin, and a visible new-tab fallback is available. Company OS supplies task
+selection, a copyable task brief, task-scoped workspace destination, export
+validation, and explicit MP4/WebM/MOV import through the existing governed
+workspace upload lane with `autoIndex: false`. Capture remains user-mediated;
+no silent browser capture or automatic upload to Openvid was added.
+
+Verification: `npm run test:openvid` passed 10/10; TypeScript passed with
+`./node_modules/.bin/tsc --noEmit`; the corrected targeted Oxlint invocation
+passed with `NODE_OPTIONS='--experimental-strip-types --disable-warning=ExperimentalWarning'`;
+`git diff --check` passed; `bash scripts/agent-red-squigglies.sh` passed; and
+`node scripts/shared-tree-doctor.mjs --attribute` reported 0 fatal and 0
+warning. A first direct Oxlint invocation failed because the config imports a
+TypeScript plugin without the required Node strip-types runtime; the corrected
+invocation passed. The isolated 3051 browser check showed the actual Openvid
+editor controls and Openvid branding inside Company OS, and browser console
+errors/warnings were empty. `curl -I` confirmed the Openvid route grants the
+scoped media policy while `/workspace/dashboard` retains the restrictive
+default policy.
+
+## PREFLIGHT — Continue Gestion Velora agent-pack materialization (2026-09-03)
+
+Goal: verify the timed-out tenant-scoped hire request left Gestion Velora unchanged, clear or explain the advisory-lock contention using safe runtime evidence, then materialize and independently verify the nine-agent roster, collaboration squad, baseline task, and receipt trail.
+Risk 1: the timeout may have committed a partial roster -> re-read the tenant-authoritative agent list before any retry and never delete agents automatically.
+Risk 2: the advisory lock may belong to another session or tenant -> inspect process/stack evidence without killing unidentified processes, keep the mismatched Beads sidecar disabled, and stop on tenant ambiguity.
+Risk 3: a governed mutation may be rejected or require additional approval -> preserve the refusal receipt, do not broaden platform authority, and report the exact next safe action.
+Abort if: tenant identity, authority, or post-action state is ambiguous; unpublished migrations would be applied; credentials would be exposed; or a mutation would target any tenant other than Gestion Velora.
+
+## OUTCOME — Gestion Velora agent-pack materialization (2026-09-03)
+
+- [x] Re-read the canonical tenant before mutation: `Gestion Velora Inc.` (`083b7e62-ff0b-47aa-9c89-bf9e09ffd883`) had the three pre-existing agents and no squads.
+- [x] Rebuilt and restarted the API with `HSM_COMPANY_OS_AUTO_MIGRATE=0`; authenticated health showed Postgres healthy. The health surface remains degraded only because local disk is at 3.0%, below the 10.0% threshold.
+- [x] Materialized the `gestion_velora` v2 starter roster through the tenant-scoped hire-pack route: Vera, Rin, Jordan, Nova, Clara, Alex, Sofia, Elise, and Sentinel. The authenticated receipt projection contains one `company_pack_roster_materialized` receipt with all nine names and `skipped_existing=[]`.
+- [x] Created/reused squad `gestion-velora-operations` (`ca153006-9b7e-4a7d-acd7-5ec15dc258cf`) with Vera as leader and eight unique active specialist members: Rin, Jordan, Nova, Clara, Alex, Sofia, Elise, and Sentinel.
+- [x] Created the open baseline task `Establish the Gestion Velora portfolio operating baseline` (`bd1fe54d-50ce-4a96-be94-1540ce427e57`) exactly once. Its durable specification contains the source checklist, specialist coordination contract, Sentinel verification boundary, and no-send/no-pay/no-change safety boundary; its capability links point to the pack, squad label, and all ten named personas.
+
+Live evidence: the authenticated readback returned 12 total tenant agents (the nine new workers plus the three pre-existing agents), one squad with `member_count=8`, one exact-title baseline task, one pack-materialization receipt, nine agent-creation receipts, one squad-create receipt, eight unique active member rows, and one task-created receipt. A retry of Rin's member upsert produced a second immutable `squad_member_upserted` receipt for the same member after the first shell loop stopped on a formatter error; the final squad projection remains eight unique active members and no duplicate member row.
+
+Verification: `git diff --check` passed; `bash scripts/cargo-reliable.sh build --bin hsm_console` passed with one existing dead-code warning; `node scripts/shared-tree-doctor.mjs --attribute` reported 0 fatal and 0 warning; `bash scripts/agent-red-squigglies.sh` reported one pre-existing onboarding/front-door browser-smoke warning. The focused Rust test remains unrun because the repository low-disk guard requires approximately 24 GiB while the host has approximately 9.6 GiB available. No migration was applied and no platform-wide authority was enabled.
+
+## PREFLIGHT — run the Gestion Velora collaborating-agent baseline (2026-09-03)
+
+Goal: execute the existing Velora portfolio-baseline task through the governed task/subagent seams so all nine Velora agents contribute observable ledger handoffs, the specialist outputs are synthesized, and Sentinel records an independent verification outcome.
+Risk 1: a run could dispatch to the wrong tenant or duplicate work -> re-read the exact Velora task, squad, and agent roster immediately before dispatch; use only company-bound task APIs and stop on any company mismatch.
+Risk 2: agent dialogue or execution could imply unauthorized external effects -> keep the run read-only/evidence-first, require approval for all communications, payments, contracts, legal notices, fines, budget, access, or other consequential changes, and stop before any connector action.
+Risk 3: provider/runtime or disk limits could make completion ambiguous -> preserve the exact failure/run state and receipts, do not claim resolution without durable evidence, and report the smallest safe retry.
+Abort if: tenant binding, principal authority, task lineage, agent assignment, or receipt evidence is ambiguous; or if the workflow requires migrations, platform authority, credential exposure, or unapproved external action.
+
+## OUTCOME — authorized Codex vendor dispatch attempt (2026-09-03)
+
+The operator explicitly authorized sending the Gestion Velora baseline context to
+the Codex subscription vendor lane. The governed MCP dispatch was still refused
+before run creation because the keyed wrapper supplied actor `mcp`, which did
+not match the authenticated `owner` principal (`execution_intent_actor_claim_mismatch`).
+The repository CLI retry could not authenticate to the long-lived API (`401
+valid Company OS transport bearer required`) and the browser surface had no
+selected company. Final readback: the baseline task remains open with no run,
+no child tasks, and only its original `created` task event. OpenRouter was not
+used. The papercut fallback also could not write because `~/.omp/agent/papercuts.md`
+was not writable.
+
+## PREFLIGHT — deploy THE WEBSITE to Vercel enticy1160 (2026-09-03)
+
+Goal: deploy the current `web_interface/` static site to the exact Vercel project `enticy1160` and verify the resulting deployment serves the expected Company OS page.
+Risk 1: the CLI could be authenticated to the wrong Vercel account or project -> verify identity and exact project resolution before deployment; stop if either is ambiguous.
+Risk 2: the shared worktree contains unrelated dirty changes -> deploy only `web_interface/`, without staging, committing, or modifying unrelated files.
+Risk 3: the static output or production deployment could fail -> verify the deployment URL and expected title/content over HTTP and report the exact failure instead of claiming success.
+Abort if: authentication is missing, project `enticy1160` cannot be proven as the target, or the CLI would deploy to another project/domain.
+
+## OUTCOME — Vercel deployment target unresolved (2026-09-03)
+
+The authenticated Vercel CLI reports user `enticy1160-1726` and team scope `arnaud15`; no project or scope named `enticy1160` exists, so deployment was not attempted. The existing matching project is `arnaud15/hsm-website` (`prj_B7mVEmSlx7Row6bhBDs4MZOeZ6VC`), with root directory `.` and production URL `https://www.companyhsm.com`. Waiting for confirmation that `hsm-website` is the intended target.
+
+## OUTCOME — deploy THE WEBSITE to Vercel hsm-website (2026-09-03)
+
+After the operator confirmed `https://vercel.com/arnaud15/hsm-website`, linked only `web_interface/` to `arnaud15/hsm-website` and deployed Production. Vercel reports deployment `dpl_ApvDcckMvhCKTvu9a56UXz3iBMY5` as `Ready`, with aliases `https://www.companyhsm.com`, `https://companyhsm.com`, `https://hsm-website-arnaud15.vercel.app`, and `https://hsm-website-three.vercel.app`. The public custom domain returned HTTP 200; the root served the expected Company OS title and the `/website-ii.html` route returned HTTP 200 with its expected title. The deployment-specific URL redirects unauthenticated curl requests to Vercel SSO, but the authenticated CLI verified the deployment record and the public custom-domain aliases served successfully.
+
+## PREFLIGHT — fix keyed Company OS MCP execution identity (2026-09-03)
+
+Goal: make the default MCP execution request valid for the authenticated Company OS principal while preserving explicit actor claims, then rerun and independently verify the authorized Gestion Velora baseline collaboration.
+Risk 1: the regression test could reveal other callers depend on the generic `mcp` claim -> scope the change to keyed task execution and preserve explicit actors everywhere else.
+Risk 2: the rebuilt client may not be the runtime actually serving MCP requests -> prove the build output and reconnect/retry through the governed Company OS tool surface without restarting the existing API.
+Risk 3: a successful parent run could still contain incomplete or unsafe specialist work -> require durable child lineage, handoffs, synthesis, and Sentinel verification, keeping the run read-only/evidence-first.
+Abort if: the fix requires bypassing authenticated principal binding, exposing credentials, applying migrations, changing platform authority, or performing an unapproved external action.
+
+## PREFLIGHT — repair missing Gestion Velora pack capability after identity fix (2026-09-03)
+
+Goal: resolve the authoritative `required_capability_unresolved` refusal for the existing Velora baseline task by restoring the tenant-scoped `gestion_velora` pack capability through its governed catalog seam, then rerun the authorized Codex collaboration.
+Risk 1: the pack may be a stale metadata reference rather than a materialized catalog entry -> inspect the canonical capability/industry-pack projection and task events before changing anything.
+Risk 2: a repair could broaden authority or affect another tenant -> bind every read and mutation to `083b7e62-ff0b-47aa-9c89-bf9e09ffd883`, require explicit confirmation, and refuse any platform-wide change.
+Risk 3: the provider lane may be healthy while the task remains incomplete -> preserve the refusal receipt, use a stable retry identity only after the capability state is verified, and independently read back the resulting run.
+Abort if: no governed pack-registration seam exists, the pack cannot be proven tenant-scoped, or repair requires migrations, credentials, platform authority, or an external business action.
+
+## PREFLIGHT — make optional shared-package resolution backward-compatible (2026-09-03)
+
+Goal: allow a fresh top-level worker dispatch to proceed as an authoritative
+"no active shared package" when the optional shared-package schema is not yet
+installed, while preserving fail-closed behavior for permission, connection,
+integrity, and exact-package-snapshot failures.
+Risk 1: a database failure could be misclassified as schema absence -> probe
+the two known relations before querying them and only treat both absent as no
+package; propagate every other database error unchanged.
+Risk 2: probing after a failed query could leave the admission transaction
+aborted -> perform the relation probe before the package query in both the
+standalone and admission-transaction resolvers.
+Risk 3: recovery could lose an admitted package snapshot -> change only active
+package discovery; exact package-id resolution must continue to fail closed if
+its catalog is unavailable.
+Abort if: the fix requires applying migrations, changing grants, weakening
+tenant binding, bypassing capability resolution, or using an alternate
+provider/runtime path.
+## PREFLIGHT — Investor Demo Mode (2026-09-03)
+
+Goal: provide a one-time invite flow into an isolated synthetic Company OS sandbox with expiring/revocable server-side sessions and a simple investor workspace, without shipping source, private pack content, prompts, credentials, or production-company access.
+Risk 1: the demo boundary could accidentally reuse ordinary company cookies or proxy paths -> keep demo sessions on a dedicated server-side route and allowlist every investor capability.
+Risk 2: provisioning could create a partially initialized or cross-tenant sandbox -> make trial/company/session creation transactional, bind all reads to the trial row, and fail closed on expiry/revocation.
+Risk 3: the investor UI could imply real external effects -> use synthetic data and simulated outputs, label the sandbox clearly, and block sending, connector setup, export of pack/runtime content, and production access.
+Abort if: the implementation requires browser-visible transport/principal credentials, real connector credentials, silent external actions, destructive cleanup of existing companies, or a migration conflict with shared-tree work.
+
+- [ ] Add durable trial, session, and append-only demo-event schema.
+- [ ] Add Rust provisioning, one-time redemption, session validation, status, revocation, and bounded demo-action routes.
+- [ ] Add server-only Next routes and a simple investor demo workspace.
+- [ ] Add focused security/model tests and run targeted verification.
+
+## PREFLIGHT — resolve Gestion Velora host-model authority and run baseline (2026-09-03)
+
+Goal: produce one successful, evidenced baseline run through the governed `vendor_cli:codex` lane with Vera coordinating the eight Gestion Velora specialists, including durable child lineage, handoffs, synthesis, Sentinel verification, and task evidence.
+
+Risk 1: stale or ambiguous runtime binding -> recheck Company OS health, canonical company/task identity, active-model state, and host binding before retrying.
+Risk 2: the provider lane could imply unauthorized external effects -> keep the bounded baseline read-only/evidence-first and stop before communications, payments, contracts, legal notices, access changes, or other consequential actions.
+Risk 3: the run could be partial or disk/provider constrained -> preserve the exact run/refusal receipts, verify independently, and report the smallest safe retry without claiming completion.
+Abort if: model authority requires a new human approval, tenant/principal/lineage is ambiguous, or progress requires migrations, direct database writes, credential exposure, or a bypass of Company OS governance.
+
+## PREFLIGHT — canonical Executor lane for Company OS integrations (2026-09-03)
+
+Goal: make the `integrations.sh` catalog / `executor.sh` execution split a
+single model-neutral Company OS integration contract, with discovery remaining
+read-only, reviewed import producing an executable plan, and live integration
+calls routed through one governed Executor boundary with typed receipts and
+focused behavior/contract coverage.
+
+Risk 1: the shared tree contains unrelated active work -> if this happens,
+limit edits to the integration discovery/import, Executor bridge, tool catalog,
+and scoped tests; inspect the diff before and after every coherent slice.
+Risk 2: no live Executor or credentials are available -> if this happens,
+build the boundary around injectable HTTP/MCP IO and prove refusal, dry-run, and
+successful mock execution without claiming a live provider call.
+Risk 3: centralizing execution could bypass existing policy, sandbox,
+approval, idempotency, or refusal receipts -> if this happens, reuse the
+existing governed-effect/tool-registry seams and add a regression test before
+changing the caller.
+Abort if: the canonical path requires a migration, secret-bearing request
+payloads, direct database writes from an integration adapter, or an unapproved
+external side effect.
+
+Plan:
+
+1. Define the versioned Executor request/response contract and a small
+   provider-neutral client/adapter boundary. Keep catalog discovery separate
+   from execution and make the executor implementation replaceable (local
+   `services/executor`, remote Executor MCP, or another approved runner).
+2. Route reviewed integration execution/import through that boundary, carrying
+   company/principal/task/run identity, semantic tool/provider identity,
+   effect class, input digest, idempotency key, and bounded credentials by
+   reference only. Keep `connector_accounts` and `company_tool_catalog` as
+   projections, not alternate authority stores.
+3. Preserve the existing OpenAPI and Google Executor paths as compatibility
+   adapters behind the common boundary, or explicitly mark any path that
+   cannot yet conform instead of silently treating it as canonical.
+4. Add focused behavior and contract tests for dry-run, successful execution,
+   missing executor, provider refusal, secret rejection, policy/approval
+   metadata, bounded response, and receipt propagation. Run scoped TypeScript,
+   Rust, and red-squiggle checks; report any unavailable live-provider proof.
+
+Outcome (2026-09-03):
+
+- Implemented the versioned, model-neutral Company OS Executor request/response
+  seam; routed OpenAPI and MCP catalog calls through it; preserved credentials
+  as references; and added the bundled Executor `/mcp` JSON-RPC adapter with
+  control-bearer auth, identity binding, evidence scopes, bounded results, and
+  model/inference-field rejection.
+- Added refusal settlement for immutable dispatch mismatches and Executor
+  request-metadata persistence failures so prepared effects do not remain
+  silently `running`.
+- Verification passed: `bash scripts/cargo-reliable.sh check --lib`,
+  `cargo fmt --all -- --check`, `git diff --check`, Executor `npm run typecheck`,
+  the focused Executor MCP tests (5/5), Company Console integration discovery
+  contract/behavior tests (11/11), `bash scripts/agent-red-squigglies.sh`,
+  and `node scripts/shared-tree-doctor.mjs --attribute` (0 fatal, 0 warning).
+- Focused Rust test linking was not run: the repository guard refused it with
+  5.4 GiB available versus its 24 GiB minimum. No live provider/Executor HTTP
+  call was proven in this session.
+
+## PREFLIGHT — repair Velora governed workspace and rerun baseline (2026-09-03)
+
+Goal: provision one valid broker-backed parent workspace, bind it to the existing
+Gestion Velora baseline task, and obtain an independently verified successful
+Codex vendor-lane run with specialist dialogue, Vera synthesis, and Sentinel
+verification.
+
+Risk 1: the existing local supervisor is stale or bound to a different tenant ->
+stop/restart only the local Company OS stack with an isolated Velora auth home
+and re-read the canonical company/task/run state before dispatch.
+Risk 2: workspace publication or VCS evidence is incomplete -> use the governed
+broker path and refuse to continue until the exact workspace, task, run, and
+publication identities agree; do not fabricate ledger rows or use a shared-root
+fallback.
+Risk 3: the Codex vendor/provider lane fails or requests consequential effects ->
+preserve refusal receipts, keep the baseline read-only/evidence-first, and report
+the terminal evidence without claiming agent completion.
+Abort if: tenant/principal/lineage remains ambiguous, a required human approval
+appears, credentials would need to be exposed, direct database writes would be
+needed, or governance would need to be bypassed.
+
+## PREFLIGHT — Grok agent payloads and operator presentation audit (2026-09-03)
+
+Goal: verify the implemented Grok/Company OS boundary end to end and define or
+implement the smallest shared presentation contract that lets agents return
+structured, evidence-linked, human-readable work inside Grok while preserving
+Company OS governance and a high-quality Console/operator experience.
+
+Risk 1: Grok Remote MCP may support only protocol/tool results, not arbitrary
+embedded UI -> if this happens, keep MCP responses transport-safe and move rich
+presentation into a versioned bounded result envelope plus Console deep links.
+Risk 2: a new format could duplicate the Company OS ledger or imply completion
+without proof -> if this happens, make receipts, verification state, approval
+state, and next action first-class fields and preserve raw evidence separately.
+Risk 3: shared-tree edits may overlap the MCP, agent-chat, or Console surfaces
+-> if this happens, attribute current changes, make only scoped edits, and
+inspect the diff before and after each coherent slice.
+Abort if: the requested “Grok plugin” requires undocumented xAI UI extension
+APIs, browser-visible Company OS credentials, a second authority for tasks or
+receipts, or an external side effect without an explicit governed approval.
+
+Plan:
+
+1. Verify the authenticated Remote MCP result contract and keep the canonical
+   payload under a bounded, redacted `data` field.
+2. Add a small Console parser/card seam for structured results, Markdown
+   fallback text, runtime completion events, and explicit next-action guidance.
+3. Run focused Console/MCP checks plus the shared-tree, red-squiggle, and diff
+   guards; report baseline or environment failures without masking them.
+
+- [x] Verify the versioned MCP envelope, Markdown fallback, governance states,
+  bounds, evidence references, and HTTPS Console links.
+- [x] Render structured results in transcript/tool surfaces with progressive
+  disclosure and an explicit operator next action.
+- [x] Preserve the bounded envelope through runtime completion and durable
+  runtime-event compatibility projections.
+- [x] Add focused parser coverage for direct, nested, fenced, invalid, unsafe,
+  verification, and truncated result shapes.
+- [x] Run focused and package verification plus repository safety checks.
+
+Outcome (2026-09-03):
+
+- Added the checked-in `hsm.company_os.result.v1` schema and the authenticated
+  Remote MCP presentation path. Grok receives `structuredContent` plus a
+  Markdown fallback; the projection is redacted/bounded, carries explicit
+  outcome/governance/verification/evidence/bounds state, and links only to a
+  configured HTTPS Console origin. No second ledger or authority was added.
+- Added the Console result model/card. Transcript, tool-event, and harness
+  surfaces now show the same result with status tone, evidence/verification,
+  governance/refusal/approval messaging, next action, safe Console navigation,
+  and expandable canonical data. Runtime completion events preserve the
+  bounded envelope under `structured_data`.
+- Verification passed: Console `tsc --noEmit`, focused oxlint on all changed
+  Console files, the five-case `company-os-result-model` test, MCP package
+  build/typecheck, the five MCP presentation tests, elevated HTTP MCP tests
+  (5/5), `git diff --check`, `bash scripts/agent-red-squigglies.sh`, and
+  `node scripts/shared-tree-doctor.mjs --attribute` (0 fatal, 0 warning).
+- The Console production build compiled and finished TypeScript but failed
+  during static generation at the pre-existing `/workspace/hire`
+  `useSearchParams()`-without-Suspense error. Whole Console lint still fails
+  on existing unrelated violations in NewsDigestPanel, RunLiveAttachPane,
+  trace-router-calibration, run-story-model, company-access-broker,
+  web-clone-model/WebCloneStudioPanel, and CompanyPassportOnboarding; the
+  changed result-model/card/runtime files are clean under focused lint. The
+  first full MCP test run was 124/128 because four loopback listeners were
+  sandbox-blocked with `listen EPERM`; the permitted rerun of the five HTTP
+  tests passed. No live Grok/xAI request was performed.
+
+## PREFLIGHT — audit executor.sh GitHub connector inventory (2026-09-03)
+
+Goal: identify the upstream `executor.sh` GitHub repository and enumerate its
+implemented/configured connectors from primary source files, distinguishing
+shipped support from documentation or inferred compatibility so Company OS can
+prioritize its Executor adapter coverage.
+Risk 1: multiple repositories or forks use the same name -> verify the
+canonical repository identity and cite the exact source paths before counting
+connectors.
+Risk 2: connector names appear in docs but are not executable -> classify each
+entry as runtime, configuration/example, or documentation-only and report the
+distinction.
+Risk 3: external source state may change during lookup -> capture the commit or
+API response timestamp and avoid claiming a live connector call.
+Abort if: the repository cannot be identified from primary GitHub sources,
+access requires credentials, or the lookup would mutate external state.
+
+Outcome:
+
+- [x] Canonical upstream identified as `UsefulSoftwareCo/executor`, audited at
+  commit `5e4da2af3d1391cbebd0c3d9f2217e4ba41d6104`.
+- [x] Primary-source inventory recorded in
+  `docs/company-os/executor-sh-connector-inventory.md`: MCP, OpenAPI/Google
+  Discovery, GraphQL, named presets, provider slices, Codex cards, and secret
+  or governance plugins are classified separately.
+- [x] Captured `integrations.sh/api.json` counts: 5,517 total records; 1,297
+  MCP, 3,505 OpenAPI, 116 GraphQL, 599 CLI-only; 4,918 connectable records
+  across 2,946 unique connectable domains.
+- [x] Captured the separate domain index as 3,358 rows and recorded its older
+  `generatedAt` timestamp rather than conflating it with the detailed export.
+- [!] A direct GitHub API re-check could not resolve `api.github.com` in this
+  environment; no live provider or connector call was performed.
+
+## PREFLIGHT — make web-clone a Company OS website capability (2026-09-03)
+
+Goal: make the supplied source-first web-clone workflow discoverable and executable for company website work through the existing Company OS skill catalog, with an operator-facing entry point and clear artifact/governance boundaries.
+Risk 1: the external skill may be portable instructions only, not a Company OS contract -> preserve its evidence-first workflow and add only the minimum native metadata/adapter needed for discovery.
+Risk 2: website cloning can copy protected branding, trackers, or unsafe code -> require source/license review, strip tracking, keep artifacts tenant-scoped, and require human review before publication or external effects.
+Risk 3: shared Console/runtime files already contain concurrent edits -> scope changes to the new skill/capability surface and verify the focused files without reverting unrelated work.
+Abort if: implementation requires external credentials, an unapproved deployment, hidden browser capture, destructive worktree changes, or a second task/artifact authority.
+
+- [x] Add the portable web-clone skill and its Company OS artifact/governance contract.
+- [x] Make the skill available to company workspaces, including lazy bootstrap for older tenants, and provide a Website Studio task entry point.
+- [x] Add focused contract/model tests and run Console/Rust/static verification plus shared-tree checks.
+
+Outcome (2026-09-03):
+
+- Added the vendored source-first `web-clone` skill, Company OS contract metadata, task-scoped `website-clones/<slug>-clone` artifacts, and human-gated publication boundary.
+- Added Website Studio at `/workspace/web-clone`; it validates public source URLs, creates a canonical task with `skill:web-clone`, and requires an explicit second action to dispatch the worker.
+- Added lazy web-clone skill bootstrap for existing companies while preserving already-promoted skill rows.
+- Added server-side source-ref validation so direct API callers cannot bypass the public URL, private-host, credential, or sensitive-query boundary.
+- Verification passed: `npm run test:web-clone` (7/7), `npx tsc --noEmit --pretty false`, `bash scripts/cargo-reliable.sh check --lib`, `git diff --check`, `bash scripts/agent-red-squigglies.sh`, and `node scripts/shared-tree-doctor.mjs --attribute` (0 fatal, 0 warning).
+- [!] `cargo fmt --all -- --check` remains blocked by an unrelated existing formatting diff in `src/tools/registry.rs`; the web-clone additions are formatted. `npm run build` compiled and type-checked, then failed during prerender of unrelated `/workspace/hire` because `useSearchParams()` is not wrapped in Suspense.
+## Connector catalog polish — 2026-09-03
+
+PREFLIGHT: goal=make the Connectors page show a polished, searchable Executor-compatible catalog with real brand marks and safe fallbacks; risks=remote logo URLs can fail or leak layout quality -> use deterministic local/inline fallbacks and never make logos required for execution; repository is broadly dirty from parallel work -> touch only scoped connector UI/assets/tests and preserve unrelated changes; dynamic catalog data may have incomplete fields -> validate/normalize at the UI boundary and show protocol/status metadata honestly; abort if the existing Company OS API contract cannot expose enough catalog data without changing governance or credential boundaries.
+
+Outcome: the scoped connector UI now has Executor-style logo-led catalog cards and shared brand marks across credentials, discovery, and connected integrations. Final closing checks passed: `npx tsc --noEmit --pretty false`, focused Oxlint with the Console plugin-loader options, `bash scripts/agent-red-squigglies.sh` (PASS), `node scripts/shared-tree-doctor.mjs --attribute` (0 fatal, 0 warning), and scoped `git diff --check`. Earlier catalog-shape and browser logo-endpoint checks are carried forward from the implementation pass; no live provider or credentialed Executor call was performed. The first npm TypeScript invocation only printed compiler help and was not treated as verification.
+
+## PREFLIGHT — align native Zeron connector presentation — 2026-09-03
+
+Goal: make the installed native Zeron Connectors screen visibly match the Executor-style Company OS catalog direction, with recognizable local brand marks and honest fallback behavior while preserving the server-authoritative connector projection.
+Risk 1: the nested native desktop checkout contains concurrent work -> touch only the connector presentation/assets and tests, inspect scoped diffs, and do not stage, reset, or revert unrelated changes.
+Risk 2: native projection data is smaller than the web catalog -> add presentation-only identity mapping and keep unknown/custom connectors on a neutral fallback; do not change connector discovery, credentials, or governance contracts.
+Risk 3: new embedded assets or GPUI layout changes could break the native build -> keep the asset set bounded, run focused native tests/build checks, and report any existing build or disk constraint precisely.
+Abort if: aligning the visible native page requires a projection schema migration, direct credential access, a provider call, destructive worktree operations, or a second connector authority.
+
+- [x] Confirm the current native source already contains the bounded provider-mark mapping and embedded SVG assets for the visible connector registry.
+- [x] Rebuilt the native app from current source and launched the fresh arm64 debug binary; the existing installed app was left untouched.
+- [x] Native scoped `git diff --check`, `cargo build -p company-os-desktop`, and `node scripts/shared-tree-doctor.mjs --attribute` passed (0 fatal, 0 warning); the papercut fallback could not write because `/Users/cno/.omp/agent/papercuts.md` is not writable.
+
+Outcome: the screenshot was the older installed Company OS/Zeron binary, not the current native source. The source has `connector_brand_icon` plus embedded GitHub, Slack, Notion, Gmail, Google Ads, Stripe, OpenAPI, BaseLayer, and neutral connector SVG assets, while the installed app was timestamped before those assets. With explicit approval, the ignored shared Cargo target was cleaned (`cargo clean`, 9.4 GiB), the current native build passed (`cargo build -p company-os-desktop`), and the fresh binary at `/Users/cno/hyper-stigmergic-morphogenesisII/target/debug/company-os-desktop` was launched and observed running as PID 82306. The old installed process remained running and was not replaced. No credential access or provider call was performed.
+
+## PREFLIGHT — configure Grok with the Company OS Remote MCP endpoint (2026-09-03)
+
+Goal: establish a verified, tenant-bound Company OS Remote MCP endpoint and configure it in the user's Grok Bot connector surface, with read-only tools as the initial scope.
+
+Risk 1: Grok cannot reach a loopback listener -> keep the bridge read-only and identify the required stable HTTPS deployment or approved private-network path; do not register localhost as if it were reachable.
+Risk 2: the Grok account is signed out or lacks the connector control -> leave the browser at the correct sign-in/setup surface and require the user to authenticate interactively; never handle or request credentials in chat.
+Risk 3: local tenant bindings disagree -> use the canonical Company OS principal binding and refuse to start or configure across tenants; never print tokens or broaden the allowlist.
+Abort if: a public tunnel, production deployment, secret transmission, or mutation-enabled tool scope would be required without an explicit target and approval.
+
+Status (2026-09-03): blocked pending interactive Grok sign-in and a stable
+HTTPS/private-network route to the MCP bridge. The repo-side bridge and
+read-only result contract are present, but the local API and bridge were not
+running in this session; no Grok account change, token transmission, public
+tunnel, or production deployment was performed.
+
+## PREFLIGHT — execute Gestion Velora governed Codex collaboration run — 2026-09-03
+
+Goal: run the existing Gestion Velora baseline task through the authorized local Codex subscription lane and verify tenant-bound specialist collaboration, Vera synthesis, Sentinel verification, terminal settlement, refusal receipts, and durable task evidence.
+Risk 1: the runner can misread the MCP result envelope or reuse a prior dispatch key -> if this happens, patch only the disposable runner, use the fresh v4 idempotency key, and stop before dispatch until the readback is correct.
+Risk 2: the isolated supervisor can inherit OpenRouter or an unrelated tenant binding -> if this happens, stop the stack, restart with env-file isolation and explicit Ollama background settings plus the Velora binding, and refuse to dispatch.
+Risk 3: live execution can fail or produce incomplete lineage -> if this happens, preserve the ledger state, inspect the refusal/terminal receipts and task events, and report the exact evidence without claiming collaboration succeeded.
+Abort if: credentials would be printed or copied into task data, any tenant other than Gestion Velora would be mutated, the baseline task would require destructive/external business effects, or the Codex binding cannot be verified as subscription-backed with fallback denied.
+
+Rollback: stop only the disposable isolated supervisor/executor processes and remove only its temporary scratch/auth staging; do not delete tenant agents, tasks, or ledger evidence.
+
+## PREFLIGHT — skeptical-client evidence audit (2026-09-03)
+
+Goal: identify what the existing examples make observable versus what they leave unmeasured for a skeptical client, with file-backed evidence and no runtime or external-system mutations.
+Risk 1: static fixtures may look like live product proof -> label fixtures, contract tests, benchmarks, and real workflow evidence separately.
+Risk 2: current shared-tree edits may be mistaken for this review -> use read-only inspection and attribute claims to exact files/lines only.
+Risk 3: existing pitch claims may lack preserved provenance -> cross-check exact claims against artifacts and report unsupported or ambiguous claims explicitly.
+Abort if: answering requires running a mutating demo, accessing credentials, or treating synthetic output as customer evidence.

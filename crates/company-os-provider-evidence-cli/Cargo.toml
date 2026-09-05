@@ -13,6 +13,7 @@ path = "src/main.rs"
 anyhow = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive"] }
+company-os-credentials = { path = "../company-os-credentials" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 libc = "0.2"
 reqwest = { version = "0.12", features = ["json", "stream"] }

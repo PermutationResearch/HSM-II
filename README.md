@@ -63,7 +63,7 @@ Signal → Frame → Execute → Gate → Compound
 | **Gate** | A *different* agent verifies; nothing ships with open approvals | Verifier signed off; separate-verifier enforced on handoffs, promotions, email approve, eval review, and self-improvement apply |
 | **Compound** | Successful traces promoted to memory and versioned skills | Skill upserted; task closed as `completed` |
 
-When any phase fails, **Repair** re-hydrates context from Postgres and re-enters with `repair: true`. Two consecutive failures auto-escalate to governance with `escalation_reason` set — visible in the operator console immediately.
+When any phase fails, **Repair** re-hydrates context from Postgres and re-enters with `repair: true`. Two consecutive failures emit and persist a typed `hsm.company_os.escalation.v1` governance envelope — visible in the operator console immediately.
 
 Context is rebuilt from durable storage on every entry. The system does not rely on in-memory state surviving between runs.
 

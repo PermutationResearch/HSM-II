@@ -276,6 +276,22 @@ export const EMPTY_DOCUMENT_BRANDING_REQUEST: DocumentBrandingRequest = {
 /** Version of the server-authored industry pack manifest this client understands. */
 export const INDUSTRY_PACK_VERSION = 2;
 
+/** Resolve the server-authored starter roster for a company identity. */
+export function industryPackId(industry: string, companyName = ""): string {
+  const normalizedCompanyName = companyName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  if (normalizedCompanyName === "gestion velora" || normalizedCompanyName === "gestion velora inc") {
+    return "gestion_velora";
+  }
+  const value = industry.toLowerCase();
+  if (value.includes("property")) return "property_management";
+  if (value.includes("retail") || value.includes("ecommerce")) return "retail_ecommerce";
+  if (value.includes("professional")) return "professional_services";
+  return "general_business";
+}
+
 export const SAFE_DEFAULT_DECISIONS: PassportDecisions = {
   externalMessages: "draft_only",
   paymentsAndRefunds: "human_approval",

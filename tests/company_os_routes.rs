@@ -266,6 +266,15 @@ async fn route_executor_connect_url() {
 }
 
 #[tokio::test]
+async fn route_executor_connections() {
+    assert_route_exists(
+        "GET",
+        "/api/company/connectors/executor/connections?integration=google_gmail",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn route_executor_sync() {
     assert_route_exists(
         "POST",

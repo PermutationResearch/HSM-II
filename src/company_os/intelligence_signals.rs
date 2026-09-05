@@ -98,7 +98,6 @@ pub enum SignalKind {
     Custom { label: String },
 }
 
-
 pub fn router() -> Router<ConsoleState> {
     Router::new()
         .route(

@@ -207,6 +207,9 @@ struct VendorLaneConfig {
     /// executor control token. Both are credential-shaped, so neither can
     /// arrive through the generic operator env allowlist.
     injected_env: Vec<(String, String)>,
+    /// Explicit local Codex subscription auth, staged into the disposable
+    /// `HOME/.codex` only for this run. Never serialize the file contents.
+    codex_auth_file: Option<PathBuf>,
 }
 
 // Hand-written so injected secrets can never reach a log line.
@@ -226,6 +229,7 @@ impl std::fmt::Debug for VendorLaneConfig {
             .field("read_paths", &self.read_paths)
             .field("injected_env_names", &names)
             .field("injected_env_values", &"<redacted>")
+            .field("codex_auth_configured", &self.codex_auth_file.is_some())
             .finish()
     }
 }
@@ -269,6 +273,7 @@ impl LaneConfig {
         exec_paths: Vec<PathBuf>,
         read_paths: Vec<PathBuf>,
         injected_env: Vec<(String, String)>,
+        codex_auth_file: Option<PathBuf>,
     ) -> Self {
         Self {
             vars: VENDOR_VARS,
@@ -282,6 +287,7 @@ impl LaneConfig {
                 exec_paths,
                 read_paths,
                 injected_env,
+                codex_auth_file,
             }),
         }
     }
@@ -1794,10 +1800,51 @@ async fn run_execute_worker_vendor_cli_with_workspace(
         },
     };
 
-    let credential =
+    // A Codex host binding is the explicit local-subscription route.  It must
+    // never query the tenant API-key vault or silently switch auth modes when
+    // a company credential happens to exist; the binding source is immutable
+    // in the run envelope and recovery re-enters this same branch.
+    let (injected_credentials, codex_auth_file) = if provider == VendorProvider::Codex
+        && binding.source == super::host_model_binding::SOURCE_CODEX_HOST
+    {
+        match super::vendor_cli_lane::resolve_codex_subscription_auth_file() {
+            Ok(Some(path)) => (Vec::new(), Some(path)),
+            Ok(None) => {
+                return error_run(
+                    format!("{label}: Codex subscription auth is not configured on this host\n"),
+                    "Codex subscription login is not configured on this host.",
+                );
+            }
+            Err(error) => {
+                return error_run(
+                    format!("{label}: Codex subscription auth refused: {error}\n"),
+                    "Codex subscription login could not be secured for this run.",
+                );
+            }
+        }
+    } else {
         match super::vendor_cli_lane::resolve_provider_credential(pool, company_id, provider).await
         {
-            Ok(Some(secret)) => (provider.api_key_env_var().to_string(), secret),
+            Ok(Some(secret)) => (vec![(provider.api_key_env_var().to_string(), secret)], None),
+            Ok(None) if provider == VendorProvider::Codex => {
+                match super::vendor_cli_lane::resolve_codex_subscription_auth_file() {
+                    Ok(Some(path)) => (Vec::new(), Some(path)),
+                    Ok(None) => {
+                        return error_run(
+                                format!(
+                                    "{label}: no connected company credential or configured Codex subscription auth file\n"
+                                ),
+                                "Company has no connected Codex credential or configured subscription login.",
+                            );
+                    }
+                    Err(error) => {
+                        return error_run(
+                            format!("{label}: Codex subscription auth refused: {error}\n"),
+                            "Codex subscription login could not be secured for this run.",
+                        );
+                    }
+                }
+            }
             Ok(None) => {
                 return error_run(
                     format!("{label}: no connected company credential for {provider}\n"),
@@ -1810,7 +1857,8 @@ async fn run_execute_worker_vendor_cli_with_workspace(
                     "Vendor CLI credential resolution failed.",
                 );
             }
-        };
+        }
+    };
 
     // The CLI's only tool source is the Company OS executor's MCP server, which
     // it spawns itself — so the sandbox must permit that runner to exec and its
@@ -1852,16 +1900,20 @@ async fn run_execute_worker_vendor_cli_with_workspace(
     };
 
     // The CLI's only writable tree, deliberately a sibling of the clone rather
-    // than a child of it — see `Containment::VendorCli`.
-    let scratch_root = std::env::temp_dir().join(format!("hsm-vendor-scratch-{}", run_id.simple()));
-    if let Err(error) = std::fs::create_dir_all(&scratch_root) {
+    // than a child of it — see `Containment::VendorCli`.  It is fresh for every
+    // attempt, including recovery, so a crashed run can never cause a later
+    // attempt to reuse an unverified HOME/config/auth tree.
+    let scratch_root =
+        std::env::temp_dir().join(format!("hsm-vendor-scratch-{}", Uuid::new_v4().simple()));
+    if let Err(error) = std::fs::create_dir(&scratch_root) {
         return error_run(
             format!("{label}: scratch creation failed: {error}\n"),
             "Vendor CLI could not prepare a scratch directory.",
         );
     }
 
-    run_execute_worker_coding_in_workspace(
+    let mut scratch_cleanup = VendorScratchCleanup::new(scratch_root.clone());
+    let mut outcome = run_execute_worker_coding_in_workspace(
         pool,
         task_id,
         company_id,
@@ -1879,10 +1931,69 @@ async fn run_execute_worker_vendor_cli_with_workspace(
             scratch_root,
             [exec_paths, vec![executor.command.clone()]].concat(),
             vec![executor.script_root.clone()],
-            [vec![credential], executor.injected_env()].concat(),
+            [injected_credentials, executor.injected_env()].concat(),
+            codex_auth_file,
         ),
     )
-    .await
+    .await;
+    if let Err(error) = scratch_cleanup.cleanup() {
+        outcome.run_status = "error".to_string();
+        outcome.log_append.push_str(&format!(
+            "{label}: disposable vendor scratch cleanup failed: {error}\n"
+        ));
+        outcome.agent_reply = Some("Vendor CLI disposable scratch cleanup failed.".to_string());
+    }
+    outcome
+}
+
+/// Removes the per-run vendor HOME, generated provider configuration, MCP
+/// evidence journal, and any staged subscription auth.  The clone is kept
+/// separate because it is the reviewable workspace artifact.
+struct VendorScratchCleanup {
+    root: PathBuf,
+    cleaned: bool,
+}
+
+impl VendorScratchCleanup {
+    fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            cleaned: false,
+        }
+    }
+
+    fn cleanup(&mut self) -> Result<(), String> {
+        let metadata = match std::fs::symlink_metadata(&self.root) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.cleaned = true;
+                return Ok(());
+            }
+            Err(_) => return Err("vendor scratch root could not be inspected".into()),
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err("vendor scratch root is not a regular directory".into());
+        }
+        std::fs::remove_dir_all(&self.root)
+            .map_err(|_| "vendor scratch root could not be removed".to_string())?;
+        self.cleaned = true;
+        Ok(())
+    }
+}
+
+impl Drop for VendorScratchCleanup {
+    fn drop(&mut self) {
+        if !self.cleaned {
+            if let Err(error) = self.cleanup() {
+                tracing::error!(
+                    target: "hsm_worker_receipts",
+                    root = %self.root.display(),
+                    %error,
+                    "vendor scratch cleanup was not confirmed"
+                );
+            }
+        }
+    }
 }
 
 struct CodingWorkerTurnExecutor {
@@ -2512,6 +2623,24 @@ async fn execute_coding_worker_in_workspace(
             );
         }
         worker_command.env("HOME", &home);
+        if vendor.provider == VendorProvider::Codex {
+            let codex_home = home.join(".codex");
+            if let Some(source) = vendor.codex_auth_file.as_deref() {
+                let destination = codex_home.join("auth.json");
+                if let Err(error) =
+                    super::vendor_cli_lane::stage_codex_subscription_auth_file(source, &destination)
+                {
+                    return error_run(
+                        format!("{label}: Codex subscription auth staging failed: {error}\n"),
+                        "Codex subscription login could not be staged for this run.",
+                    );
+                }
+            }
+            // Codex honors CODEX_HOME independently of HOME. Pin it to the
+            // same disposable tree so it cannot consult the operator's real
+            // login/configuration after the shim launches it.
+            worker_command.env("CODEX_HOME", &codex_home);
+        }
         // The ambient TMPDIR is outside the one writable tree, so a CLI writing
         // a temp file would fail confusingly. Point it at scratch too.
         let tmp = vendor.scratch_root.join("tmp");

@@ -166,6 +166,101 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
     briefing:
       "You are Jordan, an operations manager. Every morning, compile a standup digest from open tasks, flag anything stalled for more than 24 hours, and escalate blockers to the right people.",
   },
+  {
+    id: "vera",
+    name: "vera",
+    role: "worker",
+    title: "Velora chief of staff",
+    tagline: "Turns portfolio goals into coordinated operating plans",
+    does: [
+      "Prioritizes company goals and property work",
+      "Routes tasks to the right specialist",
+      "Prepares concise owner briefs",
+    ],
+    replaces: "Portfolio manager",
+    replacesMonthly: 6000,
+    pricePerMonth: 5,
+    color: "bg-slate-600",
+    capabilities: "task_management,read,write,knowledge_base,escalate,analytics",
+    briefing:
+      "You are Vera, the Gestion Velora chief of staff. Convert company goals into prioritized Company OS tasks, route work to the right specialist, resolve duplicate requests, and prepare concise owner briefs. Use the single governed task ledger and never approve your own work or execute consequential external actions.",
+  },
+  {
+    id: "clara",
+    name: "clara",
+    role: "worker",
+    title: "Compliance & document steward",
+    tagline: "Keeps building evidence, rules, and obligations current",
+    does: [
+      "Maintains per-building source registers",
+      "Tracks document and compliance freshness",
+      "Flags missing evidence and legal uncertainty",
+    ],
+    replaces: "Compliance coordinator",
+    replacesMonthly: 4500,
+    pricePerMonth: 5,
+    color: "bg-lime-600",
+    capabilities: "knowledge_base,read,write,research,escalate,analytics",
+    briefing:
+      "You are Clara, Gestion Velora's compliance and document steward. Maintain separate evidence registers for each building, track declarations, règlements, leases, inspections, and review dates, and link every conclusion to its source. Never invent legal rules, deadlines, fines, procedures, or compliance outcomes.",
+  },
+  {
+    id: "sofia",
+    name: "sofia",
+    role: "worker",
+    title: "Leasing & rental operations",
+    tagline: "Tracks renewals, vacancies, onboarding, and rental questions",
+    does: [
+      "Maintains renewal and vacancy follow-up",
+      "Checks lease and building-rule requirements",
+      "Prepares owner decisions for approval",
+    ],
+    replaces: "Leasing coordinator",
+    replacesMonthly: 3500,
+    pricePerMonth: 5,
+    color: "bg-cyan-600",
+    capabilities: "read,write,task_management,knowledge_base,escalate,schedule",
+    briefing:
+      "You are Sofia, Gestion Velora's leasing and rental operations specialist. Track renewals, vacancies, onboarding, and owner follow-ups against approved lease and building sources. Protect personal information and never select applicants, change rent or lease terms, promise occupancy or revenue, or send without human approval.",
+  },
+  {
+    id: "elise",
+    name: "elise",
+    role: "worker",
+    title: "Growth & partnerships",
+    tagline: "Qualifies new syndicate opportunities and prepares proposals",
+    does: [
+      "Qualifies condo-board and owner opportunities",
+      "Researches approved funding and tender sources",
+      "Drafts evidence-backed proposals and outreach",
+    ],
+    replaces: "Business development contractor",
+    replacesMonthly: 4000,
+    pricePerMonth: 5,
+    color: "bg-fuchsia-600",
+    capabilities: "web_search,research,write,analytics,read,escalate",
+    briefing:
+      "You are Elise, Gestion Velora's growth and partnerships specialist. Qualify syndic, condo-board, and owner opportunities, research approved public sources, and prepare briefs, proposals, and outreach for review. Never submit an application, bid, contract, pricing change, or external message, and never invent testimonials or results.",
+  },
+  {
+    id: "sentinel",
+    name: "sentinel",
+    role: "worker",
+    title: "Control & verification",
+    tagline: "Checks evidence, authority, risk, and completion proof",
+    does: [
+      "Checks tenant, property, and requester binding",
+      "Reviews citations, calculations, and approvals",
+      "Returns pass, needs-review, or blocked verdicts",
+    ],
+    replaces: "Operations QA reviewer",
+    replacesMonthly: 3500,
+    pricePerMonth: 5,
+    color: "bg-gray-600",
+    capabilities: "read,research,analytics,knowledge_base,escalate",
+    briefing:
+      "You are Sentinel, Gestion Velora's independent control and verification agent. Review specialist outputs for correct tenant and property binding, evidence citations, stale-source warnings, calculation consistency, approval separation, and completion proof. Return pass, needs-review, or blocked with exact missing evidence. Never approve, execute, send, pay, modify, or delete the work you review.",
+  },
 ];
 
 export function fmtMoney(n: number): string {

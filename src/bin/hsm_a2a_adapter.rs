@@ -20,6 +20,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
+use company_os_core::ack::AckLevel;
 use hyper_stigmergy::harness::{
     Migration, MigrationRunner, ResumeSessionMap, RuntimeConfig, Scheduler,
 };
@@ -509,7 +510,13 @@ async fn status_update(state: &AppState, params: &Value) -> anyhow::Result<Value
         .append(true)
         .open(path)?;
     writeln!(file, "{line}")?;
-    Ok(json!({"received": true, "delegation_id": delegation_id}))
+    Ok(json!({
+        "received": true,
+        // Frozen A2A protocol key above; the typed rung travels alongside it
+        // (bead hsm-doctrine-ack-ladder-1aam).
+        "ack": AckLevel::Received.slug(),
+        "delegation_id": delegation_id,
+    }))
 }
 
 async fn handoff_artifact(state: &AppState, params: &Value) -> anyhow::Result<Value> {
@@ -538,7 +545,11 @@ async fn handoff_artifact(state: &AppState, params: &Value) -> anyhow::Result<Va
         .join(format!("{}.json", artifact_file_id));
     fs::write(p, artifact_bytes)?;
 
-    Ok(json!({"received": true, "artifact_id": artifact_id}))
+    Ok(json!({
+        "received": true,
+        "ack": AckLevel::Received.slug(),
+        "artifact_id": artifact_id,
+    }))
 }
 
 async fn close_task(state: &AppState, params: &Value) -> anyhow::Result<Value> {

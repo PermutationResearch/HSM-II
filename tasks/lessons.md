@@ -22,6 +22,14 @@ Track repeated mistakes and the guardrails that prevent them.
 - Treat `integrations.sh` as the integration catalog; use `executor.sh` as the way to call or execute catalog entries. Company OS equivalents: `company_integration_discover` (catalog) and `company_integration_import` / `POST /api/integrations-discovery/import` (executor lane).
 - For company-capability questions, do not infer that a capability is unsupported from the Company OS MCP catalog alone. After resolving the canonical company, inspect the repo-local/domain-specific CLI, MCP server and resources, installed skills, dashboard/API surface, scheduler/launchd job, and deployment documentation before reporting absence; distinguish Company OS catalog tools from company-specific MailOps tools.
 
+## 2026-09-03 — Opening the desktop is not build verification
+
+- **Trigger:** The opened native Zeron Connectors screen showed the older eight-connector/monogram UI even though the current source contained newer embedded provider marks.
+- **Root cause:** The installed app bundle was older than the source asset changes; opening it only proved Launch Services could open an app, not that it contained the current build.
+- **Preventive rule:** Before claiming a native UI preview reflects current work, compare the installed executable/build timestamp or hash with the source/build artifact, and rebuild/reopen when stale. Never replace an installed app or clean shared build caches without explicit authorization.
+- **Applied in files/areas:** `external/company-os-desktop/crates/ui/src/company.rs`, `external/company-os-desktop/crates/ui/src/icons.rs`, embedded connector SVG assets, and native build/reopen workflow.
+- **Verification:** Source and installed timestamps were compared; the approved rebuild reached native compilation but produced no binary after shared disk space fell to 1.5 GiB, so the stale preview remains explicitly unverified as a current build.
+
 ## 2026-09-02 — Open-data tender feeds can retain dead notice links
 
 - **Trigger:** A CanadaBuys opportunity returned HTTP 404 even though the open-tenders CSV still listed it as open with a future deadline.
@@ -699,3 +707,36 @@ a held drag beyond the visible window edge against a long rendered response.
   real low-space `cargo test --lib --no-run` exited 78 before invoking Cargo;
   no target files were open, and `cargo clean` removed only 7.4 GiB of
   rebuildable `./target` artifacts. The full root test suite was not rerun.
+
+## 2026-09-03 — Auto-migration-off startup must gate schema-dependent workers
+
+- Evidence: `HSM_COMPANY_OS_AUTO_MIGRATE=0` left the durable native-worker
+  cancel/reclaim columns absent while the reclaimer still started, producing a
+  supervised `column run.reclaim_refusals does not exist` loop.
+- Guardrail: startup probes migration-owned columns through
+  `information_schema` before spawning the native reclaimer. If the schema is
+  unavailable, skip that worker with one actionable migration/configuration
+  warning; never probe a missing column inside the supervised loop. Provider
+  presets likewise replace the complete worker provider order so stale env-file
+  fallbacks cannot silently call other inference services.
+- Verification: `cargo check --bin hsm_console`, `bash -n scripts/company-os-up.sh`,
+  and `node --test scripts/company-os-supervision.test.mjs` passed. The exact
+  launcher run remained blocked before binary startup because no local or Docker
+  Postgres endpoint was available.
+
+## 2026-09-03 — Model defaults are not Company OS product identity
+
+- Evidence: the Bezalel comparison initially treated Bezalel as model-agnostic
+  while under-weighting Company OS's provider-neutral runtime and external-adapter
+  contracts. Company OS currently ships opinionated default provider/model settings,
+  but its control-plane contract is intended to route governed work to approved
+  models and agent runtimes.
+- Guardrail: describe Company OS as a model-agnostic institutional control plane;
+  distinguish model/provider defaults from the product boundary, and compare
+  Bezalel's one-MCP portability against Company OS's model-neutral runtime plus
+  organizational governance.
+- Verification: `docs/company-os/COMPLETE_COMPANY_OS.md` and
+  `docs/company-os/COMPANY_OS_GOVERNANCE_LEDGER_RUNTIME_AND_RESILIENCE.md` document
+  the native provider-neutral runtime, multiple provider protocols, and external
+  adapters; this clarification does not claim every optional provider lane is
+  deployed or equally production-ready.

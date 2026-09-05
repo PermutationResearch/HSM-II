@@ -48,8 +48,18 @@ test("seeded discovery returns a fully-shaped v1 document", () => {
   }
 
   assert.ok(document.toolBlueprints.length > 0);
+  assert.deepEqual(document.execution, {
+    runtime: "executor",
+    requestSchema: "hsm.company_os.integration_executor_request.v1",
+    responseSchema: "hsm.company_os.integration_executor_response.v1",
+    modelAgnostic: true,
+    credentialMode: "reference_only",
+    authority: "company_os",
+  });
   for (const blueprint of document.toolBlueprints) {
     assert.ok(blueprint.toolKey.length > 0);
+    assert.equal(blueprint.executorRequestSchema, document.execution.requestSchema);
+    assert.ok(["openapi_http", "executor_mcp", "external_adapter"].includes(blueprint.executorAdapter));
     assert.ok(["policy", "required"].includes(blueprint.approvalMode));
     assert.ok(Array.isArray(blueprint.expectedReceipts));
   }
@@ -115,6 +125,12 @@ test("import plan is secret-free and bead argv matches the br create contract", 
 
   assert.equal(plan.connectorAccountDraft.status, "needs_credentials");
   assert.equal(plan.connectorAccountDraft.provider, "stripe");
+  assert.equal(plan.execution.modelAgnostic, true);
+  assert.equal(
+    plan.connectorAccountDraft.config_meta.executorRequestSchema,
+    "hsm.company_os.integration_executor_request.v1",
+  );
+  assert.ok(plan.toolCandidates.every((candidate) => candidate.executorAdapter));
   const draftKeys = Object.keys(plan.connectorAccountDraft).map((key) => key.toLowerCase());
   for (const forbidden of ["token", "secret", "password", "auth_state", "refresh_token"]) {
     assert.ok(!draftKeys.includes(forbidden), `draft must not carry ${forbidden}`);
@@ -147,6 +163,8 @@ test("executeIntegrationImport dry run plans everything and performs no IO", asy
   );
   assert.equal(result.dryRun, true);
   assert.equal(result.createdBeadId, null);
+  assert.equal(result.plan.execution.runtime, "executor");
+  assert.equal(result.plan.execution.modelAgnostic, true);
   const statuses = Object.fromEntries(result.receipts.map((receipt) => [receipt.type, receipt.status]));
   assert.equal(statuses.health_check_bead, "planned");
   assert.equal(statuses.connector_account_draft, "planned");

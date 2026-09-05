@@ -391,8 +391,11 @@ async fn ingest_escalation(
         .map_err(|error| bad_request(&format!("malformed escalation envelope: {error}")))?;
     let envelope = EscalationEnvelope::new(
         parsed.source,
+        parsed.scope,
+        &parsed.scope_id,
         parsed.reason,
         parsed.streak,
+        parsed.threshold,
         &parsed.evidence,
         parsed.requested_authority,
     )
@@ -429,15 +432,20 @@ fn bad_request(detail: &str) -> (StatusCode, Json<Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use company_os_core::escalation::{EscalationReason, EscalationSource, RequestedAuthority};
+    use company_os_core::escalation::{
+        EscalationReason, EscalationScope, EscalationSource, RequestedAuthority,
+    };
 
     fn streak_envelope(streak: u64) -> EscalationEnvelope {
         EscalationEnvelope::new(
             EscalationSource::AgentToolReceipts,
+            EscalationScope::Company,
+            "company-test",
             EscalationReason::ConsecutiveFailureStreak,
             Some(streak),
-            "/api/company/companies/test/ops/overview",
-            RequestedAuthority::OperatorReview,
+            Some(2),
+            "governance_event:receipt-test",
+            RequestedAuthority::Advise,
         )
         .unwrap()
     }
@@ -553,10 +561,13 @@ mod tests {
         .await;
         let envelope = EscalationEnvelope::new(
             EscalationSource::TaskSla,
+            EscalationScope::Task,
+            "task-x",
             EscalationReason::SlaDeadlineElapsed,
             None,
+            None,
             "/api/company/tasks/x/sla",
-            RequestedAuthority::AdminIntervention,
+            RequestedAuthority::Pause,
         )
         .unwrap();
         let trips = trip_if_armed(&pool, company_id, &envelope).await.unwrap();

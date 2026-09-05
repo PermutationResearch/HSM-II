@@ -11,6 +11,7 @@ members = [
     "crates/company-os-api",
     "crates/company-os-core",
     "crates/company-os-command-runner",
+    "crates/company-os-credentials",
     "crates/company-os-db-cli",
     "crates/company-os-provider-broker-cli",
     "crates/company-os-provider-evidence-cli",

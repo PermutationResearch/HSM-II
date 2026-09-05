@@ -861,6 +861,7 @@ test("governed task execution forwards the caller-stable idempotency key", async
     resume_if_stale: false,
   });
 });
+
 test("governed command dispatch posts references only and labels the MCP surface", async () => {
   const { fetchImpl, requests } = mockFetch({
     schema: "hsm.company_os.command_dispatch.v1",
@@ -916,6 +917,76 @@ test("governed command dispatch refuses an empty operation before any request", 
     /operation is required/,
   );
   assert.equal(requests.length, 0);
+});
+
+test("default MCP task execution omits the generic actor claim while preserving principal binding", async () => {
+  const { fetchImpl, requests } = mockFetch({ started: true, run_id: "run-1" });
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({
+      apiBase: "http://company.test",
+      defaultCompanyId: "company-1",
+      principalToken: "principal-secret",
+      principalCompanyId: "company-1",
+      actor: "mcp",
+      fetchImpl,
+    }),
+  );
+
+  await tools.company_os_execute_task({
+    task_id: "task-proof",
+    prompt: "Inspect the governed workspace.",
+    idempotency_key: "execute:task-proof:attempt-1",
+    confirm: true,
+  });
+
+  assert.equal(requests[0].headers["idempotency-key"], "execute:task-proof:attempt-1");
+  assert.equal(requests[0].headers["x-hsm-principal-token"], "principal-secret");
+  assert.equal(requests[0].headers["x-hsm-principal-company-id"], "company-1");
+  assert.deepEqual(requests[0].body, {
+    prompt: "Inspect the governed workspace.",
+    resume_if_stale: false,
+  });
+});
+
+test("Codex host model binding is forwarded without changing principal headers", async () => {
+  const { fetchImpl, requests } = mockFetch({ started: true, run_id: "run-1" });
+  const tools = createCompanyOsToolHandlers(
+    new CompanyOsMcpClient({
+      apiBase: "http://company.test",
+      defaultCompanyId: "company-1",
+      principalToken: "principal-secret",
+      principalCompanyId: "company-1",
+      actor: "operator-a",
+      fetchImpl,
+    }),
+  );
+  const hostModelBinding = {
+    schema: "hsm.company_os.host_model_binding.v1",
+    provider: "codex",
+    model: "gpt-5.6-luna",
+    effective_model: "gpt-5.6-luna",
+    source: "codex_host",
+    attestation: { authority: "codex", reference: "sha256:host-attestation" },
+    fallback_policy: "deny",
+  };
+
+  await tools.company_os_execute_task({
+    company_id: "company-1",
+    task_id: "task-proof",
+    backend: "vendor_cli:codex",
+    host_model_binding: hostModelBinding,
+    idempotency_key: "execute:task-proof:codex-host-1",
+    confirm: true,
+  });
+
+  assert.equal(requests[0].headers["x-hsm-principal-token"], "principal-secret");
+  assert.equal(requests[0].headers["x-hsm-principal-company-id"], "company-1");
+  assert.deepEqual(requests[0].body, {
+    actor: "operator-a",
+    backend: "vendor_cli:codex",
+    host_model_binding: hostModelBinding,
+    resume_if_stale: false,
+  });
 });
 
 test("task evidence recording requires confirmation and binds verification to the canonical company task", async () => {

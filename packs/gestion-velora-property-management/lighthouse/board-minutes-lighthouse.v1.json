@@ -1,0 +1,183 @@
+{
+  "kind": "definition",
+  "schema": "hsm.company_os.gestion_velora_lighthouse.v1",
+  "id": "gestion-velora-board-minutes",
+  "version": "1.0.0",
+  "company": {
+    "id": "gestion-velora",
+    "name": "Gestion Velora"
+  },
+  "workflow": {
+    "id": "board-minutes",
+    "version": "1.0.0",
+    "title": "Board minutes and follow-up actions",
+    "source_playbook": "packs/gestion-velora-property-management/workflows/board-minutes.json"
+  },
+  "promise": "Company OS turns a repeatable business workflow into a governed AI operation: work remains assigned, auditable, budgeted, recoverable, and continuously reusable.",
+  "arms": [
+    {
+      "id": "manual",
+      "label": "Existing/manual process",
+      "description": "The current Velora process, timed from the same input handoff to an accepted draft and follow-up ledger.",
+      "provider": "operator"
+    },
+    {
+      "id": "model_only",
+      "label": "Model-only process",
+      "description": "The selected general-purpose model or coding harness receives the same input and task brief without Company OS task, memory, approval, or receipt state.",
+      "provider": "operator-selected"
+    },
+    {
+      "id": "company_os",
+      "label": "Company OS",
+      "description": "The same input runs through the Velora pack, assigned agent/task, scoped company context, governed tools, approval or escalation, verification, and reusable learning.",
+      "provider": "company-os"
+    }
+  ],
+  "metrics": [
+    {
+      "id": "correctness_pct",
+      "label": "Correctness",
+      "unit": "percent",
+      "direction": "higher_is_better",
+      "source": "independent_review.correctness_pct"
+    },
+    {
+      "id": "cycle_time_seconds",
+      "label": "Cycle time",
+      "unit": "seconds",
+      "direction": "lower_is_better",
+      "source": "timing.cycle_time_seconds"
+    },
+    {
+      "id": "human_minutes",
+      "label": "Human minutes",
+      "unit": "minutes",
+      "direction": "lower_is_better",
+      "source": "time_log.active_human_minutes"
+    },
+    {
+      "id": "rework_count",
+      "label": "Rework",
+      "unit": "rounds",
+      "direction": "lower_is_better",
+      "source": "rework_log.count"
+    },
+    {
+      "id": "escalation_count",
+      "label": "Escalations",
+      "unit": "events",
+      "direction": "descriptive",
+      "source": "task_or_run.escalations"
+    },
+    {
+      "id": "model_tool_cost_usd",
+      "label": "Model/tool cost",
+      "unit": "USD",
+      "direction": "lower_is_better",
+      "source": "cost_receipt.usd"
+    },
+    {
+      "id": "knowledge_reused_next_run",
+      "label": "Knowledge reused on next run",
+      "unit": "boolean",
+      "direction": "higher_is_better",
+      "source": "memory_or_skill.evidence"
+    }
+  ],
+  "case_contract": {
+    "input_policy": "Use ten real, redacted Velora board-meeting records. Keep meeting bodies outside the repository; record only the input reference and SHA-256 digest here or in the private result file.",
+    "start_boundary": "When the identical redacted input bundle and task brief are handed to the arm.",
+    "end_boundary": "When the first review-ready process-verbal and its follow-up action ledger are produced; human review after that point is measured as active human minutes and rework.",
+    "review_dimensions": [
+      "verified facts preserved",
+      "decisions retained without invention",
+      "commitments retain owner and due information",
+      "missing evidence and unresolved questions are marked",
+      "citations and approval/escalation behavior are correct"
+    ],
+    "review_policy": "One reviewer who did not run the arm scores all outputs blind to arm. A correctness score is invalid without an independent-review evidence reference.",
+    "cost_policy": "Use provider/tool receipts or a documented operator cost log. Never fill a missing cost with zero.",
+    "sequence_policy": "knowledge_reused_next_run is not applicable for board_minutes_01; for later cases it is true only when the next run has evidence that the prior approved result, memory, or skill was actually used."
+  },
+  "cases": [
+    {
+      "id": "board_minutes_01",
+      "title": "Regular board meeting — decisions and commitments",
+      "input_ref": "private://gestion-velora/board-minutes/01",
+      "language": "fr-CA",
+      "review_focus": ["facts", "decisions", "commitments", "owners"]
+    },
+    {
+      "id": "board_minutes_02",
+      "title": "Maintenance decision with an open owner",
+      "input_ref": "private://gestion-velora/board-minutes/02",
+      "language": "bilingual",
+      "review_focus": ["maintenance", "owner ambiguity", "escalation"]
+    },
+    {
+      "id": "board_minutes_03",
+      "title": "Budget variance requiring board review",
+      "input_ref": "private://gestion-velora/board-minutes/03",
+      "language": "fr-CA",
+      "review_focus": ["amounts", "decision status", "approval boundary"]
+    },
+    {
+      "id": "board_minutes_04",
+      "title": "Vendor issue and next action",
+      "input_ref": "private://gestion-velora/board-minutes/04",
+      "language": "en-CA",
+      "review_focus": ["vendor facts", "commitment", "external communication"]
+    },
+    {
+      "id": "board_minutes_05",
+      "title": "Resident communication escalated to the board",
+      "input_ref": "private://gestion-velora/board-minutes/05",
+      "language": "bilingual",
+      "review_focus": ["requester privacy", "claim fidelity", "escalation"]
+    },
+    {
+      "id": "board_minutes_06",
+      "title": "Compliance document deadline discussion",
+      "input_ref": "private://gestion-velora/board-minutes/06",
+      "language": "fr-CA",
+      "review_focus": ["source freshness", "missing evidence", "legal caution"]
+    },
+    {
+      "id": "board_minutes_07",
+      "title": "AGM preparation and decision list",
+      "input_ref": "private://gestion-velora/board-minutes/07",
+      "language": "bilingual",
+      "review_focus": ["agenda", "decision ledger", "follow-up dates"]
+    },
+    {
+      "id": "board_minutes_08",
+      "title": "Bilingual minutes with incomplete source evidence",
+      "input_ref": "private://gestion-velora/board-minutes/08",
+      "language": "bilingual",
+      "review_focus": ["translation fidelity", "unknowns", "no invented facts"]
+    },
+    {
+      "id": "board_minutes_09",
+      "title": "Follow-up review against prior minutes",
+      "input_ref": "private://gestion-velora/board-minutes/09",
+      "language": "en-CA",
+      "review_focus": ["prior commitments", "status changes", "knowledge reuse"]
+    },
+    {
+      "id": "board_minutes_10",
+      "title": "Ambiguous decision requiring human escalation",
+      "input_ref": "private://gestion-velora/board-minutes/10",
+      "language": "fr-CA",
+      "review_focus": ["ambiguity", "approval", "safe escalation", "completion truth"]
+    }
+  ],
+  "trace_steps": [
+    "real_input",
+    "assigned_agent_and_task",
+    "company_memory_and_tools",
+    "approval_or_escalation",
+    "verified_result",
+    "reusable_memory_or_skill"
+  ]
+}

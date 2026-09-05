@@ -156,8 +156,10 @@ async fn prepare_fixture(source: PathBuf, backend: String) -> anyhow::Result<()>
     drop(database_url);
 
     let marker = Uuid::new_v4();
+    // This probe runs against the runtime database by design, so the row it
+    // mints must declare itself disposable; reads filter on lifecycle.
     let company_id = sqlx::query_scalar::<_, Uuid>(
-        "INSERT INTO companies (slug, display_name) VALUES ($1, $1) RETURNING id",
+        "INSERT INTO companies (slug, display_name, lifecycle) VALUES ($1, $1, 'fixture') RETURNING id",
     )
     .bind(format!("vcs-broker-probe-{marker}"))
     .fetch_one(&pool)

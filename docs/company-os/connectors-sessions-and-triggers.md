@@ -191,13 +191,13 @@ It adds:
 ## Current limitations
 
 - This is a control-plane/product-layer slice, not a full hosted SaaS integration marketplace.
-- OAuth token exchange for Company OS connectors is still only partially wired; the repo already had appliance-style PKCE state machinery, but this slice does not finish provider-specific OAuth flows.
+- Company OS's own provider-specific OAuth token exchange remains partial. Executor-backed connectors use Executor's completed OAuth flow instead: Company OS receives only the connection projection and never the provider credential.
 - Discovery is heuristic and template-based, not yet learned or telemetry-ranked.
 - BaseLayer integration uses the provider API directly; it does not vendor BaseLayer's Docker/Firecracker host runtime into this repo.
 
 ## Related surfaces (same integration plane)
 
-- **Executor bridge (Google MCP):** `GET /api/company/connectors/executor/status`, `connect-url`, `POST .../connectors/executor/sync` — maps Executor MCP tools → `connector_accounts` + tool catalog. See `src/company_os/executor_bridge.rs`.
+- **Executor bridge:** `GET /api/company/connectors/executor/status`, `connect-url`, `connections`, and `POST .../connectors/executor/sync`. Company OS initializes one Streamable HTTP MCP session, preserves Executor's `mcp-session-id`, accepts bounded JSON or SSE responses, and reuses that session for status, handoff, watch, and sync. `connect-url` calls Executor's native `connections.createHandoff`, the native app watches `connections.list` through the bounded `connections` projection, and a newly visible account triggers a provider-scoped sync into `connector_accounts` and the tool catalog. Provider credentials remain inside Executor. See `src/company_os/executor_bridge.rs`.
 - **Email operator queue:** `GET/POST .../email/operator-queue`, propose-reply, decision — human-in-the-loop outbound email. See `workspace_catalog.rs`.
 
 ## Next recommended steps

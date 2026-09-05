@@ -1657,6 +1657,14 @@ async fn record_projection_reconciliation_event(
         }
         (event, false)
     };
+    let escalation = if created && event.event_type == "failed" {
+        let (consecutive_failures, _) = projection_failure_streak_tx(&mut tx, company_id)
+            .await
+            .map_err(|error| db_err("read projection reconciliation failure streak", error))?;
+        projection_failure_escalation(company_id, event.id, consecutive_failures)
+    } else {
+        None
+    };
     if created {
         sqlx::query(
             r#"INSERT INTO governance_events(
@@ -1679,6 +1687,21 @@ async fn record_projection_reconciliation_event(
         .await
         .map_err(|error| db_err("record projection reconciliation executor identity", error))?;
     }
+    if let Some(envelope) = &escalation {
+        sqlx::query(
+            r#"INSERT INTO governance_events(
+                   company_id,actor,action,subject_type,subject_id,payload,severity,origin
+               ) VALUES($1,$2,'beads_projection_escalation',
+                        'beads_projection_reconciliation',$3,$4,'warning','system')"#,
+        )
+        .bind(company_id)
+        .bind(&executor.actor)
+        .bind(body.reconciliation_id.to_string())
+        .bind(SqlxJson(envelope.to_json()))
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("record projection reconciliation escalation", error))?;
+    }
     tx.commit()
         .await
         .map_err(|error| db_err("commit projection reconciliation event", error))?;
@@ -1688,14 +1711,65 @@ async fn record_projection_reconciliation_event(
         } else {
             StatusCode::OK
         },
-        Json(json!({"event":event,"created":created})),
+        Json(json!({
+            "event":event,
+            "created":created,
+            "escalation":escalation.map(|envelope| envelope.to_json()),
+        })),
     ))
 }
 
 /// Failure streak at which projection health raises `failure_alarm`. Low on
 /// purpose: a projection that cannot reconcile five times in a row is broken
 /// (lapsed credential, schema drift), not transiently unlucky.
-const PROJECTION_CONSECUTIVE_FAILURE_ALARM: i64 = 5;
+pub(crate) const PROJECTION_CONSECUTIVE_FAILURE_ALARM: i64 = 5;
+
+async fn projection_failure_streak_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+) -> Result<(i64, Option<chrono::DateTime<Utc>>), sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT count(*), min(created_at)
+           FROM company_beads_projection_reconciliation_events
+           WHERE company_id=$1
+             AND event_type='failed'
+             AND created_at > COALESCE(
+                 (SELECT max(created_at)
+                    FROM company_beads_projection_reconciliation_events
+                   WHERE company_id=$1 AND event_type='succeeded'),
+                 'epoch'::timestamptz)"#,
+    )
+    .bind(company_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// The projection failure-streak escalation, as one named seam so the
+/// production path and its test raise the identical envelope (bead
+/// hsm-doctrine-escalation-envelope-66ki).
+///
+/// The threshold is owned here, so the health projection, persistence path,
+/// and tests cannot drift into three different alarm decisions.
+pub(crate) fn projection_failure_escalation(
+    company_id: Uuid,
+    event_id: Uuid,
+    consecutive_failures: i64,
+) -> Option<company_os_core::escalation::EscalationEnvelope> {
+    if consecutive_failures < PROJECTION_CONSECUTIVE_FAILURE_ALARM {
+        return None;
+    }
+    company_os_core::escalation::EscalationEnvelope::new(
+        company_os_core::escalation::EscalationSource::BeadsProjectionReconciliation,
+        company_os_core::escalation::EscalationScope::Company,
+        &company_id.to_string(),
+        company_os_core::escalation::EscalationReason::ConsecutiveFailureStreak,
+        Some(consecutive_failures.max(0) as u64),
+        Some(PROJECTION_CONSECUTIVE_FAILURE_ALARM as u64),
+        &format!("projection_reconciliation_event:{event_id}"),
+        company_os_core::escalation::RequestedAuthority::Advise,
+    )
+    .ok()
+}
 
 async fn projection_reconciliation_health(
     State(st): State<ConsoleState>,
@@ -1733,20 +1807,7 @@ async fn projection_reconciliation_health(
     // Consecutive failures since the last success, however partial. The
     // 2026-08 beads-projection incident failed 2,002 times in a row while
     // health reported only the latest event; the streak is the alarm signal.
-    let (consecutive_failures, failing_since): (i64, Option<chrono::DateTime<Utc>>) =
-        sqlx::query_as(
-            r#"SELECT count(*), min(created_at)
-               FROM company_beads_projection_reconciliation_events
-               WHERE company_id=$1
-                 AND event_type='failed'
-                 AND created_at > COALESCE(
-                     (SELECT max(created_at)
-                        FROM company_beads_projection_reconciliation_events
-                       WHERE company_id=$1 AND event_type='succeeded'),
-                     'epoch'::timestamptz)"#,
-        )
-        .bind(company_id)
-        .fetch_one(&mut *tx)
+    let (consecutive_failures, failing_since) = projection_failure_streak_tx(&mut tx, company_id)
         .await
         .map_err(|error| db_err("read projection reconciliation failure streak", error))?;
     tx.commit()
@@ -1776,24 +1837,13 @@ async fn projection_reconciliation_health(
         }
         Some(_) => "healthy",
     };
-    let failure_alarm = consecutive_failures >= PROJECTION_CONSECUTIVE_FAILURE_ALARM;
+    let escalation = latest.as_ref().and_then(|event| {
+        projection_failure_escalation(company_id, event.id, consecutive_failures)
+    });
+    let failure_alarm = escalation.is_some();
     // The alarm now speaks the shared escalation vocabulary instead of a
     // shape private to this endpoint; `failure_alarm` stays for existing
     // consumers.
-    let escalation = failure_alarm
-        .then(|| {
-            company_os_core::escalation::EscalationEnvelope::new(
-                company_os_core::escalation::EscalationSource::BeadsProjectionReconciliation,
-                company_os_core::escalation::EscalationReason::ConsecutiveFailureStreak,
-                Some(consecutive_failures.max(0) as u64),
-                &format!(
-                    "/api/company/companies/{company_id}/flywheel/projection-reconciliation/health"
-                ),
-                company_os_core::escalation::RequestedAuthority::OperatorReview,
-            )
-            .ok()
-        })
-        .flatten();
     Ok(Json(json!({
         "schema":"hsm.beads_projection.health.v1",
         "company_id":company_id,

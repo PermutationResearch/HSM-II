@@ -1,4 +1,9 @@
-import type { IntegrationDiscoveryDocument } from "@/app/lib/integration-discovery";
+import {
+  COMPANY_OS_EXECUTOR_REQUEST_SCHEMA,
+  COMPANY_OS_EXECUTOR_RESPONSE_SCHEMA,
+  type IntegrationDiscoveryDocument,
+  type IntegrationExecutorAdapter,
+} from "@/app/lib/integration-discovery";
 import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 import type { JsonObject, JsonValue } from "@/app/lib/json-value";
 
@@ -142,6 +147,10 @@ export type ConnectorAccountDraft = {
   config_meta: {
     schema: typeof INTEGRATION_IMPORT_SCHEMA;
     source: "integration_discovery";
+    executorRuntime: "executor";
+    executorRequestSchema: typeof COMPANY_OS_EXECUTOR_REQUEST_SCHEMA;
+    executorResponseSchema: typeof COMPANY_OS_EXECUTOR_RESPONSE_SCHEMA;
+    modelAgnostic: true;
     basis: string[];
     envVars: string[];
     surfaces: string[];
@@ -162,11 +171,14 @@ export type IntegrationImportPlan = {
   schema: typeof INTEGRATION_IMPORT_SCHEMA;
   providerKey: string;
   connectorAccountDraft: ConnectorAccountDraft;
+  execution: IntegrationDiscoveryDocument["execution"];
   toolCandidates: Array<{
     toolKey: string;
     displayName: string;
     surfaceKind: string;
     installTarget: string;
+    executorAdapter: IntegrationExecutorAdapter;
+    executorRequestSchema: typeof COMPANY_OS_EXECUTOR_REQUEST_SCHEMA;
     requiredPermissions: string[];
     approvalMode: string;
     expectedReceipts: string[];
@@ -194,6 +206,7 @@ export type IntegrationImportResult = {
   label: string;
   dryRun: boolean;
   ok: boolean;
+  plan: IntegrationImportPlan;
   createdBeadId: string | null;
   receipts: IntegrationImportReceipt[];
 };
@@ -213,6 +226,10 @@ export function buildIntegrationImportPlan(document: IntegrationDiscoveryDocumen
     config_meta: {
       schema: INTEGRATION_IMPORT_SCHEMA,
       source: "integration_discovery",
+      executorRuntime: "executor",
+      executorRequestSchema: COMPANY_OS_EXECUTOR_REQUEST_SCHEMA,
+      executorResponseSchema: COMPANY_OS_EXECUTOR_RESPONSE_SCHEMA,
+      modelAgnostic: true,
       basis: document.basis,
       envVars,
       surfaces: surfaceKinds,
@@ -224,6 +241,7 @@ export function buildIntegrationImportPlan(document: IntegrationDiscoveryDocumen
   const descriptionLines = [
     `Verify the ${document.label} integration end to end before agents rely on it.`,
     `Surfaces: ${surfaceKinds.join(", ") || "none discovered"}.`,
+    "Route provider transport through the model-neutral Company OS Executor contract; model selection is owned by the runtime, not this integration record.",
     envVars.length ? `Credentials expected via env/vault: ${envVars.join(", ")} (never in prompts).` : "No credential env vars discovered.",
     document.docsUrl ? `Docs: ${document.docsUrl}` : "",
     "Close this bead only after a real health check call succeeds and receipts are attached.",
@@ -241,11 +259,14 @@ export function buildIntegrationImportPlan(document: IntegrationDiscoveryDocumen
     schema: INTEGRATION_IMPORT_SCHEMA,
     providerKey: document.providerKey,
     connectorAccountDraft,
+    execution: document.execution,
     toolCandidates: document.toolBlueprints.map((blueprint) => ({
       toolKey: blueprint.toolKey,
       displayName: blueprint.displayName,
       surfaceKind: blueprint.surfaceKind,
       installTarget: blueprint.installTarget,
+      executorAdapter: blueprint.executorAdapter,
+      executorRequestSchema: blueprint.executorRequestSchema,
       requiredPermissions: blueprint.requiredPermissions,
       approvalMode: blueprint.approvalMode,
       expectedReceipts: blueprint.expectedReceipts,
@@ -372,6 +393,7 @@ export async function executeIntegrationImport(
     label: document.label,
     dryRun,
     ok: !receipts.some((receipt) => receipt.status === "failed"),
+    plan,
     createdBeadId,
     receipts,
   };

@@ -55,7 +55,7 @@ pub(crate) struct DomainCoverage {
 const BY_REFERENCE: &str = "no canonical Company OS store; the navigator binds this domain by reference and lowers work into governed tasks that carry the reference";
 
 pub(crate) const DOMAINS: &[DomainCoverage] = &[
-    DomainCoverage { domain: "client", store: "company_customers", status: StoreStatus::Available, reason: "canonical customer profiles; aliases: uuid, email, external id, external ref" },
+    DomainCoverage { domain: "client", store: "company_customers", status: StoreStatus::Available, reason: "canonical customer profiles; aliases: uuid, email, external ref, and every per-source external id in company_customer_source_records" },
     DomainCoverage { domain: "request", store: "customer_requests", status: StoreStatus::Available, reason: "customer requests promoted into tasks; aliases: uuid, source_ref" },
     DomainCoverage { domain: "task", store: "tasks", status: StoreStatus::Available, reason: "canonical task ledger; aliases: uuid, #display_number" },
     DomainCoverage { domain: "message", store: "company_email_operator_queue", status: StoreStatus::Available, reason: "mail items keyed by external message id; client join is by sender address" },
@@ -157,11 +157,30 @@ fn client_json(row: &PgRow) -> Value {
     let email: Option<String> = row.get("email");
     let external_id: Option<String> = row.get("external_id");
     let external_ref: Option<String> = row.get("external_ref");
+    let source_external_ids: SqlxJson<Value> = row.get("source_external_ids");
+    let mirrored = source_external_ids
+        .0
+        .as_array()
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let mut aliases = vec![format!("client:{id}")];
     if let Some(email) = &email {
         aliases.push(format!("client:email:{email}"));
     }
-    for external in [&external_id, &external_ref].into_iter().flatten() {
+    // Every external identity this client is known by: the canonical external_ref,
+    // the retained primary-source external_id, and one per mirror record.
+    for external in [&external_id, &external_ref]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .chain(mirrored.iter().cloned())
+    {
         let alias = format!("client:external:{external}");
         if !aliases.contains(&alias) {
             aliases.push(alias);
@@ -178,6 +197,7 @@ fn client_json(row: &PgRow) -> Value {
         "status": row.get::<Option<String>, _>("status"),
         "external_id": external_id,
         "external_ref": external_ref,
+        "source_external_ids": mirrored,
         "source_id": row.get::<Option<Uuid>, _>("source_id"),
         "updated_at": row.get::<String, _>("updated_at"),
     })
@@ -310,8 +330,11 @@ fn business_json(kind: &str, row: &PgRow) -> Value {
 // Lookups
 // ---------------------------------------------------------------------------
 
-const CLIENT_COLUMNS: &str =
-    "id, name, email, organization, status, external_ref, external_id, source_id, updated_at::text AS updated_at";
+const CLIENT_COLUMNS: &str = "id, name, email, organization, status, external_ref, \
+     external_id, source_id, updated_at::text AS updated_at, \
+     (SELECT COALESCE(jsonb_agg(DISTINCT s.external_id), '[]'::jsonb) \
+        FROM company_customer_source_records s \
+       WHERE s.customer_id = company_customers.id) AS source_external_ids";
 const REQUEST_COLUMNS: &str =
     "id, customer_id, task_id, source, source_ref, title, request_type, status, priority, updated_at::text AS updated_at";
 const TASK_COLUMNS: &str =
@@ -348,8 +371,12 @@ async fn lookup_clients(
          WHERE company_id=$1 AND (
            ($2::uuid IS NOT NULL AND id=$2)
            OR ($3='email' AND lower(email)=lower($4))
-           OR ($3='external' AND (external_id=$4 OR external_ref=$4))
-           OR ($3='any' AND (external_id=$4 OR external_ref=$4 OR lower(email)=lower($4)))
+           OR ($3='external' AND (external_id=$4 OR external_ref=$4
+                OR EXISTS (SELECT 1 FROM company_customer_source_records s
+                            WHERE s.customer_id=company_customers.id AND s.external_id=$4)))
+           OR ($3='any' AND (external_id=$4 OR external_ref=$4 OR lower(email)=lower($4)
+                OR EXISTS (SELECT 1 FROM company_customer_source_records s
+                            WHERE s.customer_id=company_customers.id AND s.external_id=$4)))
          )
          ORDER BY updated_at DESC LIMIT $5"
     );
@@ -648,7 +675,10 @@ async fn clients_by_external(
 ) -> Result<Vec<Value>, ApiError> {
     let sql = format!(
         "SELECT {CLIENT_COLUMNS} FROM company_customers
-         WHERE company_id=$1 AND (external_id=$2 OR external_ref=$2) ORDER BY updated_at DESC LIMIT $3"
+         WHERE company_id=$1 AND (external_id=$2 OR external_ref=$2
+           OR EXISTS (SELECT 1 FROM company_customer_source_records s
+                       WHERE s.customer_id=company_customers.id AND s.external_id=$2))
+         ORDER BY updated_at DESC LIMIT $3"
     );
     let rows = sqlx::query(&sql)
         .bind(company_id)
@@ -657,7 +687,16 @@ async fn clients_by_external(
         .fetch_all(pool)
         .await
         .map_err(|error| db("navigator context client by external id", error))?;
-    Ok(rows.iter().map(client_json).collect())
+    let mut clients: Vec<Value> = rows.iter().map(client_json).collect();
+    if clients.len() > 1 {
+        // One external string resolving to several canonical clients is a genuine
+        // ambiguity, not a ranking problem. Say so, rather than let a caller quietly
+        // take the first row and traverse into the wrong customer's history.
+        for client in &mut clients {
+            client["ambiguous_external_ref"] = json!(external);
+        }
+    }
+    Ok(clients)
 }
 
 async fn clients_by_emails(

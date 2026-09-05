@@ -75,6 +75,8 @@ export interface CompletionEvent {
   input?: unknown;
   stream_event?: unknown;
   output_len?: number;
+  /** Bounded redacted hsm.company_os.result.v1 projection for operator UIs. */
+  structured_data?: JsonValue;
   /** Canonical HarnessV1 state emitted by claude-harness. */
   harness_state?: HarnessState;
   /** Blocking interaction kind when waiting on external input. */

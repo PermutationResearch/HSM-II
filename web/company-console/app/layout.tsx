@@ -10,8 +10,8 @@ import { Providers } from "./providers";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "HSM Agent Console",
-  description: "Trail, memory, and agent KPIs",
+  title: "Company OS",
+  description: "A company-aware operating layer for useful, governed work",
 };
 
 const suppressWalletExtensionNoise = `

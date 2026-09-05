@@ -27,6 +27,9 @@ export function routeRequiresExecutorControl(method: string, url: string): boole
   if (url === '/code-mode/session' || url.startsWith('/code-mode/session/')) {
     return true;
   }
+  // Company OS integration calls carry their own tenant/execution identity,
+  // but the host-to-sidecar channel still requires the dedicated bearer.
+  if (method === 'POST' && url === '/mcp') return true;
   return (
     (method === 'POST' &&
       (url === '/execute' ||

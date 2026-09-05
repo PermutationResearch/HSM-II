@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  ARM_IDS,
+  DEFAULT_DEFINITION_PATH,
+  METRIC_IDS,
+  TRACE_STEPS,
+  aggregateResults,
+  loadDefinition,
+  renderScorecard,
+  validateDefinition,
+  validateResult,
+} from "./gestion-velora-lighthouse.mjs";
+
+const definition = loadDefinition(DEFAULT_DEFINITION_PATH);
+
+function ref(type, id, digest = `sha256-${id}`) {
+  return { type, id, digest };
+}
+
+function completeResult(arm, caseId, index, withTrace = false) {
+  const prefix = `${arm}-${caseId}`;
+  const inputRef = definition.cases.find((item) => item.id === caseId).input_ref;
+  const inputDigest = `sha256-frozen-input-${caseId}`;
+  const evidence = [
+    ref("input", inputRef, inputDigest),
+    ref("timing", `${prefix}-timing`),
+    ref("time_log", `${prefix}-time`),
+    ref("independent_review", `${prefix}-review`),
+    ref("rework_log", `${prefix}-rework`),
+    ref("escalation", `${prefix}-escalation`),
+    ref("cost_receipt", `${prefix}-cost`),
+    ref("memory", `${prefix}-memory`),
+  ];
+  const byType = Object.fromEntries(evidence.map((item) => [item.type, item]));
+  const offset = arm === "manual" ? 0 : arm === "model_only" ? 4 : 9;
+  const measurements = {
+    correctness_pct: { value: 80 + offset + (index % 3), evidence_ref: byType.independent_review },
+    cycle_time_seconds: { value: 900 - offset * 12 + index, evidence_ref: byType.timing },
+    human_minutes: { value: 18 - offset / 3 + index / 10, evidence_ref: byType.time_log },
+    rework_count: { value: Math.max(0, 2 - Math.floor(offset / 5)), evidence_ref: byType.rework_log },
+    escalation_count: { value: index % 2, evidence_ref: byType.escalation },
+    model_tool_cost_usd: { value: arm === "manual" ? 0 : 0.02 + index / 100, evidence_ref: byType.cost_receipt },
+    knowledge_reused_next_run: {
+      value: caseId === "board_minutes_01" ? "not_applicable" : arm === "company_os" || index % 2 === 0,
+      evidence_ref: byType.memory,
+    },
+  };
+  const runId = `${prefix}-run`;
+  const result = {
+    kind: "result",
+    schema: "hsm.company_os.gestion_velora_lighthouse.v1",
+    lighthouse_id: definition.id,
+    case_id: caseId,
+    arm,
+    provider: arm === "model_only" ? "test-model" : arm,
+    run_id: runId,
+    input_ref: inputRef,
+    input_digest: inputDigest,
+    task_brief_digest: `sha256-frozen-task-brief-${caseId}`,
+    review_rubric_digest: "sha256-frozen-review-rubric-v1",
+    reviewer_id: "independent-reviewer-1",
+    evidence,
+    measurements,
+  };
+  if (arm === "company_os") {
+    result.company_os = {
+      company_id: "gestion-velora-test-tenant",
+      task_id: `${prefix}-task`,
+      run_id: runId,
+      receipt_ids: [`${prefix}-receipt`],
+    };
+  }
+  if (withTrace) {
+    const traceRefs = [byType.input, byType.task ?? ref("task", `${prefix}-task`), byType.memory, byType.escalation, byType.independent_review, ref("skill", `${prefix}-skill`)];
+    result.evidence.push(traceRefs[1], traceRefs[5]);
+    result.trace = TRACE_STEPS.map((step, traceIndex) => ({
+      step,
+      label: `${step} evidence`,
+      evidence_ref: traceRefs[traceIndex],
+    }));
+  }
+  return result;
+}
+
+test("the Velora definition is exactly ten cases, seven metrics, and three arms", () => {
+  const validation = validateDefinition(definition);
+  assert.deepEqual(validation.errors, []);
+  assert.equal(definition.cases.length, 10);
+  assert.deepEqual(definition.arms.map((arm) => arm.id), ARM_IDS);
+  assert.deepEqual(definition.metrics.map((metric) => metric.id), METRIC_IDS);
+  assert.deepEqual(definition.trace_steps, TRACE_STEPS);
+});
+
+test("an empty run set renders unknowns and cannot imply a buyer result", () => {
+  const aggregate = aggregateResults(definition, []);
+  assert.equal(aggregate.ready, false);
+  assert.equal(aggregate.arms.manual.completeCases, 0);
+  const report = renderScorecard(definition, aggregate, { generatedAt: "2026-09-03T00:00:00.000Z" });
+  assert.match(report, /Status: NOT_READY/);
+  assert.match(report, /No buyer-facing performance claim is emitted yet/);
+  assert.match(report, /\| Existing\/manual process \| 0\/10 \| — \|/);
+  assert.match(report, /\*\*Not recorded\.\*\*/);
+});
+
+test("a supplied number without its allowed evidence reference is invalid", () => {
+  const result = completeResult("manual", "board_minutes_01", 0);
+  result.measurements.correctness_pct.evidence_ref = ref("timing", "wrong-evidence-type");
+  const validation = validateResult(result, definition);
+  assert.equal(validation.status, "invalid");
+  assert.ok(validation.errors.some((error) => error.includes("correctness_pct.evidence_ref.type")));
+});
+
+test("the full three-arm matrix becomes buyer-reviewable only with a complete Company OS trace", () => {
+  const results = [];
+  for (const arm of ARM_IDS) {
+    for (const [index, item] of definition.cases.entries()) {
+      results.push(completeResult(arm, item.id, index, arm === "company_os" && index === 0));
+    }
+  }
+  const aggregate = aggregateResults(definition, results);
+  assert.deepEqual(aggregate.errors, []);
+  assert.equal(aggregate.ready, true);
+  assert.equal(aggregate.arms.manual.completeCases, 10);
+  assert.equal(aggregate.arms.model_only.completeCases, 10);
+  assert.equal(aggregate.arms.company_os.completeCases, 10);
+  assert.equal(aggregate.arms.company_os.traceCount, 1);
+  assert.equal(aggregate.arms.company_os.metrics.correctness_pct.count, 10);
+  const report = renderScorecard(definition, aggregate, { generatedAt: "2026-09-03T00:00:00.000Z" });
+  assert.match(report, /Status: READY_FOR_BUYER_REVIEW/);
+  assert.match(report, /Manual versus Company OS/);
+  assert.match(report, /task `company_os-board_minutes_01-task`/);
+  assert.match(report, /Company OS − manual/);
+});
+
+test("partial evidence stays partial and never becomes a zero", () => {
+  const result = completeResult("company_os", "board_minutes_01", 0);
+  delete result.measurements.cycle_time_seconds;
+  delete result.measurements.model_tool_cost_usd;
+  const validation = validateResult(result, definition);
+  assert.equal(validation.status, "partial");
+  const aggregate = aggregateResults(definition, [result]);
+  assert.equal(aggregate.ready, false);
+  assert.equal(aggregate.arms.company_os.metrics.cycle_time_seconds.count, 0);
+  assert.equal(aggregate.arms.company_os.metrics.model_tool_cost_usd.count, 0);
+  const report = renderScorecard(definition, aggregate, { generatedAt: "2026-09-03T00:00:00.000Z" });
+  assert.match(report, /\| Company OS \| 0\/10 \| 89\.0 \(n=1\) \| — \|/);
+  assert.match(report, /No buyer-facing performance claim is emitted yet/);
+});
+
+test("duplicate arm/case records invalidate readiness rather than selecting a winner", () => {
+  const first = completeResult("manual", "board_minutes_01", 0);
+  const duplicate = completeResult("manual", "board_minutes_01", 0);
+  const aggregate = aggregateResults(definition, [first, duplicate]);
+  assert.equal(aggregate.ready, false);
+  assert.ok(aggregate.errors.some((error) => error.includes("duplicate arm/case record")));
+});
+
+test("cross-arm input, task brief, rubric, and reviewer drift invalidate readiness", () => {
+  const manual = completeResult("manual", "board_minutes_01", 0);
+  const modelOnly = completeResult("model_only", "board_minutes_01", 0);
+  modelOnly.input_digest = "sha256-different-input";
+  modelOnly.task_brief_digest = "sha256-different-task-brief";
+  modelOnly.review_rubric_digest = "sha256-different-rubric";
+  modelOnly.reviewer_id = "different-reviewer";
+
+  const aggregate = aggregateResults(definition, [manual, modelOnly]);
+  assert.equal(aggregate.ready, false);
+  for (const field of [
+    "input_digest",
+    "task_brief_digest",
+    "review_rubric_digest",
+    "reviewer_id",
+  ]) {
+    assert.ok(aggregate.errors.some((error) => error.includes(field)), field);
+  }
+});

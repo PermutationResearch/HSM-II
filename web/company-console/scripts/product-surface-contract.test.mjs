@@ -441,7 +441,11 @@ test("world-model red flags have fail-closed runtime contracts", () => {
   const runtimePolicy = read("src/company_os/runtime_policy_activation.rs");
   const registry = read("src/tools/registry.rs");
 
-  assert.match(agents, /company_task_llm_context_manifest_with_content/, "llm-context sections need exact digests");
+  assert.match(
+    agents,
+    /company_task_llm_context_manifest_with_(?:content|sections)\(/,
+    "llm-context sections need exact digests",
+  );
   assert.match(agents, /capability_resolution/, "llm-context must expose capability resolution");
   assert.match(grounding, /verify_high_risk_answer/, "high-risk answers need a provenance verifier");
   assert.match(worker, /grounded_answer_refused/, "ungrounded high-risk answers must produce governance evidence");
@@ -762,7 +766,7 @@ test("connector auth, routines, notifications, sync, and plugin config have prod
   const secrets = read("web/company-console/app/components/workspace/SecretBindingPicker.tsx");
 
   assert.match(credentials, /OAuthConnectorDrawer/);
-  assert.match(credentials, /Connect via Google/);
+  assert.match(credentials, /Connect .* via Executor/);
   assert.match(credentials, /connect-url/);
   assert.match(credentials, /executor\/sync/);
 

@@ -805,12 +805,43 @@ fn parse_state_first_worker_proposal(
 /// `persisted_binding` is `Some(Value::Null)` for a resumed envelope that has
 /// no binding at all.  That sentinel is intentional: a legacy envelope must
 /// not be silently upgraded by selecting a new model during recovery.  A
-/// fresh unattended run may use only the currently adopted company model.
+/// A fresh unattended run may use only the currently adopted company model;
+/// the attended Codex subscription exception is selected by the typed policy
+/// used at the authenticated top-level Console boundary below.
+#[cfg(test)]
 fn resolve_native_worker_host_model_binding(
     requested_binding: Option<Value>,
     persisted_binding: Option<Value>,
     active_company_model: Option<&str>,
     server_mediated_parent_binding: Option<Value>,
+) -> Result<Value, String> {
+    resolve_native_worker_host_model_binding_with_policy(
+        requested_binding,
+        persisted_binding,
+        active_company_model,
+        server_mediated_parent_binding,
+        NativeWorkerHostModelPolicy::StrictUnattended,
+    )
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NativeWorkerHostModelPolicy {
+    StrictUnattended,
+    FreshAuthenticatedCodex,
+    RecoveredCodex,
+}
+
+/// Resolve host model authority with the one explicit exception for the live
+/// attended Codex subscription route.  The caller must prove that this is a
+/// fresh, authenticated, top-level Console request selecting exactly
+/// `vendor_cli:codex`; all scheduler/native/recovery/child callers use the
+/// strict wrapper above and remain fallback-only.
+fn resolve_native_worker_host_model_binding_with_policy(
+    requested_binding: Option<Value>,
+    persisted_binding: Option<Value>,
+    active_company_model: Option<&str>,
+    server_mediated_parent_binding: Option<Value>,
+    policy: NativeWorkerHostModelPolicy,
 ) -> Result<Value, String> {
     let persisted = match persisted_binding {
         Some(value) if value.is_null() => {
@@ -857,6 +888,8 @@ fn resolve_native_worker_host_model_binding(
         return serde_json::to_value(inherited)
             .map_err(|error| format!("serialize host model binding: {error}"));
     }
+    let requested_binding_present = requested.is_some();
+    let persisted_binding_present = persisted.is_some();
     let binding = match (requested, persisted) {
         (Some(requested), Some(persisted)) if requested != persisted => {
             return Err(
@@ -881,7 +914,22 @@ fn resolve_native_worker_host_model_binding(
     // inherited from an older run; doing so would let a caller smuggle a host
     // selection into the scheduler lane.  The explicit company-adopted
     // fallback is the only authority this lane can execute under.
-    if binding.source != super::host_model_binding::SOURCE_COMPANY_ADOPTED_FALLBACK {
+    let is_admitted_attended_codex = match policy {
+        NativeWorkerHostModelPolicy::StrictUnattended => false,
+        NativeWorkerHostModelPolicy::FreshAuthenticatedCodex => {
+            requested_binding_present
+                && !persisted_binding_present
+                && binding.source == super::host_model_binding::SOURCE_CODEX_HOST
+        }
+        NativeWorkerHostModelPolicy::RecoveredCodex => {
+            !requested_binding_present
+                && persisted_binding_present
+                && binding.source == super::host_model_binding::SOURCE_CODEX_HOST
+        }
+    };
+    if binding.source != super::host_model_binding::SOURCE_COMPANY_ADOPTED_FALLBACK
+        && !is_admitted_attended_codex
+    {
         return Err(
             "unattended native worker execution requires a company_adopted_fallback host model binding"
                 .into(),
@@ -4038,6 +4086,26 @@ async fn record_governance_refusal(
     }
 }
 
+fn task_requests_web_clone(capability_refs: &Value) -> bool {
+    capability_refs.as_array().is_some_and(|items| {
+        items.iter().any(|item| match item {
+            Value::String(reference) => reference.trim().eq_ignore_ascii_case("web-clone"),
+            Value::Object(object) => {
+                let kind = object
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("skill");
+                kind.trim().eq_ignore_ascii_case("skill")
+                    && object
+                        .get("ref")
+                        .and_then(Value::as_str)
+                        .is_some_and(|reference| reference.trim().eq_ignore_ascii_case("web-clone"))
+            }
+            _ => false,
+        })
+    })
+}
+
 async fn execute_worker_inner_for_surface_timed(
     st: &ConsoleState,
     authority: run_authority::RunAuthority,
@@ -4159,6 +4227,17 @@ async fn execute_worker_inner_for_surface_timed(
                 "company_id": task.company_id,
             })),
         ));
+    }
+    if task_requests_web_clone(&task.capability_refs) {
+        super::http_companies::ensure_web_clone_skill(pool, task.company_id)
+            .await
+            .map_err(|error| {
+                tracing::error!(target: "hsm.capability_integrity", %task_id, company_id=%task.company_id, %error, "bootstrap web-clone skill");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": "web_clone_skill_bootstrap_failed" })),
+                )
+            })?;
     }
     let capability_resolution = super::capability_integrity::required_capability_resolution(
         pool,
@@ -4335,6 +4414,12 @@ async fn execute_worker_inner_for_surface_timed(
         && subagent.is_none()
         && !effective_body.resume_if_stale
         && shared_package.is_none()
+        && effective_body
+            .backend
+            .as_deref()
+            .map(str::trim)
+            .filter(|backend| !backend.is_empty())
+            .is_none()
     {
         if let Some(response) = external_dispatch::try_dispatch(
             pool,
@@ -4426,18 +4511,24 @@ async fn execute_worker_inner_for_surface_timed(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let requested_worker_backend =
-        if super::trace_router::trace_router_enabled() && explicit_backend.is_none() {
-            super::trace_router::backend_from_router_decision(&trace_route)
-        } else {
-            rlm_repl::resolve_execute_worker_backend(
-                effective_body.backend.as_deref(),
-                &base_task,
-                operator_meta,
-                operator_planning,
-                ralph_max,
-            )
-        };
+    let explicit_vendor_selector = explicit_backend
+        .is_some_and(|backend| backend.to_ascii_lowercase().starts_with("vendor_cli:"));
+    let requested_worker_backend = if explicit_vendor_selector {
+        // An explicit vendor selector is authoritative.  Do not let
+        // prompt heuristics, Ralph, or the trace router silently convert
+        // it into a native worker with a different credential boundary.
+        "vendor_cli"
+    } else if super::trace_router::trace_router_enabled() && explicit_backend.is_none() {
+        super::trace_router::backend_from_router_decision(&trace_route)
+    } else {
+        rlm_repl::resolve_execute_worker_backend(
+            effective_body.backend.as_deref(),
+            &base_task,
+            operator_meta,
+            operator_planning,
+            ralph_max,
+        )
+    };
     let task_spec_for_ralph = resumed_envelope
         .as_ref()
         .map(|envelope| envelope.task_spec_for_ralph.clone())
@@ -4486,6 +4577,15 @@ async fn execute_worker_inner_for_surface_timed(
                 .map(|(_, provider)| provider.trim().to_string())
         })
         .filter(|provider| !provider.is_empty());
+    // Keep the provider qualifier in the immutable envelope so recovery can
+    // re-enter the same vendor adapter.  Normalize aliases only after the
+    // fresh request has been admitted; an unknown provider remains visible to
+    // the vendor lane and is refused there rather than becoming a default.
+    let execution_backend_for_envelope = vendor_provider
+        .as_deref()
+        .and_then(|provider| super::vendor_cli_lane::VendorProvider::parse(provider).ok())
+        .map(|provider| format!("vendor_cli:{}", provider.as_str()))
+        .unwrap_or_else(|| execution_backend_label.to_string());
     let runtime_policy_prompt_snapshot = if let Some(envelope) = resumed_envelope.as_ref() {
         envelope.runtime_policy_prompt_snapshot.clone()
     } else {
@@ -4608,8 +4708,22 @@ async fn execute_worker_inner_for_surface_timed(
         Some(dispatch) => Some(load_subagent_parent_host_model_binding(pool, dispatch).await?),
         None => None,
     };
+    let host_model_policy = if turn_context.is_some()
+        && matches!(runtime_surface, RuntimeSurface::Console)
+        && branch.is_none()
+        && subagent.is_none()
+        && vendor_provider.as_deref() == Some("codex")
+    {
+        if resumed_envelope.is_some() {
+            NativeWorkerHostModelPolicy::RecoveredCodex
+        } else {
+            NativeWorkerHostModelPolicy::FreshAuthenticatedCodex
+        }
+    } else {
+        NativeWorkerHostModelPolicy::StrictUnattended
+    };
     let host_model_binding = Some(
-        resolve_native_worker_host_model_binding(
+        resolve_native_worker_host_model_binding_with_policy(
             if resumed_envelope.is_some() {
                 None
             } else {
@@ -4618,6 +4732,7 @@ async fn execute_worker_inner_for_surface_timed(
             persisted_binding,
             active_company_model.as_deref(),
             server_mediated_parent_binding,
+            host_model_policy,
         )
         .map_err(|error| {
             (
@@ -4646,7 +4761,7 @@ async fn execute_worker_inner_for_surface_timed(
                 ralph_iterations: ralph_max,
                 risk_level: effective_body.risk_level.clone(),
                 worker_lane: worker_lane.as_str().into(),
-                execution_backend: execution_backend_label.into(),
+                execution_backend: execution_backend_for_envelope,
                 task_spec_for_ralph: task_spec_for_ralph.clone(),
                 high_risk,
                 context_prefix: context_prefix.clone(),
@@ -8383,6 +8498,60 @@ mod host_model_binding_resolver_tests {
         )
         .expect_err("unattended native workers cannot consume attended host authority");
         assert!(error.contains("company_adopted_fallback"));
+    }
+
+    #[test]
+    fn fresh_authenticated_codex_console_can_use_only_explicit_codex_host_policy() {
+        let binding = HostModelBinding::host_selected(
+            super::host_model_binding::SOURCE_CODEX_HOST,
+            "codex",
+            "gpt-5.6-luna",
+            "sha256:codex-host-attestation",
+        )
+        .expect("valid Codex host binding");
+        let value = serde_json::to_value(&binding).expect("serializable Codex binding");
+
+        let error = resolve_native_worker_host_model_binding(
+            Some(value.clone()),
+            None,
+            Some("openrouter/qwen3-coder"),
+            None,
+        )
+        .expect_err("the strict unattended resolver must refuse Codex host authority");
+        assert!(error.contains("company_adopted_fallback"));
+
+        let resolved = resolve_native_worker_host_model_binding_with_policy(
+            Some(value),
+            None,
+            Some("openrouter/qwen3-coder"),
+            None,
+            NativeWorkerHostModelPolicy::FreshAuthenticatedCodex,
+        )
+        .expect("the explicitly admitted attended Codex route should resolve");
+        assert_eq!(
+            resolved,
+            serde_json::to_value(binding).expect("binding serializes")
+        );
+    }
+
+    #[test]
+    fn recovered_codex_policy_reuses_persisted_codex_authority() {
+        let binding = HostModelBinding::host_selected(
+            super::host_model_binding::SOURCE_CODEX_HOST,
+            "codex",
+            "gpt-5.6-luna",
+            "sha256:codex-host-attestation",
+        )
+        .expect("valid Codex host binding");
+        let resolved = resolve_native_worker_host_model_binding_with_policy(
+            None,
+            Some(serde_json::to_value(binding).expect("binding serializes")),
+            Some("openrouter/qwen3-coder"),
+            None,
+            NativeWorkerHostModelPolicy::RecoveredCodex,
+        )
+        .expect("recovery must reuse the persisted Codex host authority");
+        assert_eq!(resolved["source"], "codex_host");
     }
 
     #[test]

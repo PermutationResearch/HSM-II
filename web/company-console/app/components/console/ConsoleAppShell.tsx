@@ -27,6 +27,7 @@ import {
   PanelRight,
   PanelRightClose,
   Search,
+  UsersRound,
   Zap,
   type LucideIcon,
 } from "lucide-react";
@@ -65,6 +66,7 @@ type PendingCompanyAccessRequest = {
 /** Short primary list — everyday surfaces only (Apple-style shallow nav). */
 const WORKSPACE_NAV_PRIMARY: NavItem[] = [
   { href: "/workspace/start", label: "Chat", icon: MessagesSquare, title: "The front door — tell the company what needs to happen" },
+  { href: "/workspace/together", label: "Together", icon: UsersRound, title: "Your shared project — invite a partner, follow the work, and review together" },
   { href: "/workspace/radar", label: "Radar", icon: Zap, title: "Evidence-backed next moves — decide what deserves attention" },
   { href: "/workspace/issues", label: "Work", icon: FolderKanban, title: "One task ledger — every task, ready work, and approvals" },
   { href: "/workspace/quality", label: "Proof", icon: ClipboardCheck, title: "Receipts, quality, and run history for every task" },
@@ -94,6 +96,8 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
       { href: "/workspace/review", label: "Diff review", title: "Diff review and worktree recovery" },
       { href: "/workspace/search", label: "Search", title: "Company-wide search" },
       { href: "/workspace/files", label: "Files", title: "Workspace files and document evidence" },
+      { href: "/workspace/web-clone", label: "Website studio", title: "Build a company website with the source-first web-clone workflow" },
+      { href: "/workspace/openvid", label: "Presentation studio", title: "Record, edit, and import presentation video with Openvid" },
     ],
   },
   {
@@ -262,6 +266,7 @@ function humanizePackName(name: string): string {
 function breadcrumbsForPath(pathname: string): Crumb[] {
   const root: Crumb = { label: "Workspace", href: "/workspace/dashboard" };
   if (pathname.startsWith("/workspace/start")) return [root, { label: "Start", href: null }];
+  if (pathname.startsWith("/workspace/together")) return [root, { label: "Together", href: null }];
   if (pathname.startsWith("/workspace/radar")) return [root, { label: "Outcome Radar", href: null }];
   if (pathname.startsWith("/workspace/dashboard")) return [root, { label: "Dashboard", href: null }];
   if (/^\/workspace\/companies\/[^/]+\/runs\/[^/]+(?:\/|$)/.test(pathname)) {
@@ -306,6 +311,8 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/playbooks")) return [root, { label: "SOPs", href: null }];
   if (pathname.startsWith("/workspace/my-work")) return [root, { label: "Work", href: "/workspace/issues" }, { label: "Your tasks", href: null }];
   if (pathname.startsWith("/workspace/files")) return [root, { label: "Files", href: null }];
+  if (pathname.startsWith("/workspace/web-clone")) return [root, { label: "Website Studio", href: null }];
+  if (pathname.startsWith("/workspace/openvid")) return [root, { label: "Openvid Studio", href: null }];
   if (pathname.startsWith("/workspace/search")) return [root, { label: "Search", href: null }];
   if (pathname.startsWith("/workspace/voice")) return [root, { label: "Voice", href: null }];
   if (pathname.startsWith("/workspace/review")) return [root, { label: "Review", href: null }];

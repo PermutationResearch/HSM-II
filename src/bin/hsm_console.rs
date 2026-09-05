@@ -269,10 +269,12 @@ async fn run() -> anyhow::Result<()> {
             state.clone(),
         ));
         tracing::info!("Company OS automation worker started");
-        unattended_workers.retain(hyper_stigmergy::company_os::start_native_worker_reclaimer(
-            state.clone(),
-        ));
-        tracing::info!("Company OS native worker reclaimer started");
+        let native_worker_reclaimer =
+            hyper_stigmergy::company_os::start_native_worker_reclaimer(state.clone()).await;
+        if native_worker_reclaimer.is_some() {
+            tracing::info!("Company OS native worker reclaimer started");
+        }
+        unattended_workers.retain(native_worker_reclaimer);
         unattended_workers.retain(hyper_stigmergy::company_os::start_ttsr_worker(
             state.clone(),
         ));

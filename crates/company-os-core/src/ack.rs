@@ -21,6 +21,31 @@
 //! honest rung (an outcome pending reconciliation), the conversion says so
 //! with `None` instead of guessing.
 
+//! ## What is NOT an ack rung
+//!
+//! Three vocabularies in this repo share the words `executing` and
+//! `acknowledged` without sharing the meaning, and conflating them would be
+//! the same mistake as leaving the ladder untyped. A grep for the bare words
+//! will hit all of them; only the first belongs here.
+//!
+//! - **Workflow phases** (`created`, `planning`, `executing`,
+//!   `awaiting_human`, `reviewing`, `complete`, `failed`) in
+//!   `company_os::workflow_state::TRANSITIONS`, and the ledger transitions
+//!   driven from `tools::company_os_tools`. A phase describes where the WORK
+//!   is; a rung describes how far an INSTRUCTION got. A workflow can sit in
+//!   `executing` across many instructions, each with its own rung.
+//! - **Delivery acknowledgement** (`AnnotationDelivery::Acknowledged` in
+//!   `company_os::review_annotation_store`) is already its own closed enum:
+//!   a human confirming receipt of a review annotation, not an executor
+//!   committing to an instruction.
+//! - **External wire fields**, notably the A2A adapter's `{"received": true}`
+//!   response key. That key is a protocol contract with outside clients and
+//!   is frozen; the ladder rung travels alongside it in a separate field.
+//!
+//! Adding a rung-shaped word to one of those vocabularies does not make it a
+//! rung. If a new site genuinely reports how far an instruction got, it uses
+//! this enum.
+
 use serde::{Deserialize, Serialize};
 
 /// One rung of the acknowledgement ladder.
@@ -216,6 +241,57 @@ mod tests {
             Some(AckLevel::CannotExecute)
         );
         assert_eq!(AckLevel::from_hook_outcome("partial"), None);
+    }
+
+    /// The bead's acceptance drive (hsm-doctrine-ack-ladder-1aam): one
+    /// instruction walked the whole positive spine, and one refused partway
+    /// with a reason code. The pairwise tests above check the lattice; this
+    /// checks that a caller can actually *drive* an instruction through it,
+    /// which is the property the ladder exists to give.
+    #[test]
+    fn a_command_drives_the_full_ladder_and_a_refusal_stops_it() {
+        // received -> understood -> will_execute -> executing -> executed
+        let spine = [
+            AckLevel::Received,
+            AckLevel::Understood,
+            AckLevel::WillExecute,
+            AckLevel::Executing,
+            AckLevel::Executed,
+        ];
+        let mut current = spine[0];
+        for next in spine.into_iter().skip(1) {
+            assert!(
+                current.advances_to(next),
+                "{} must advance to {}",
+                current.slug(),
+                next.slug()
+            );
+            current = next;
+        }
+        assert_eq!(current, AckLevel::Executed);
+        assert!(current.is_terminal(), "executed ends the ladder");
+        assert!(
+            !current.advances_to(AckLevel::Executing),
+            "a finished instruction cannot re-enter the ladder"
+        );
+
+        // received -> cannot_execute, carrying the reason the caller acts on.
+        // The rung says the instruction is definitively not running; the
+        // reason code says why, and the two travel together.
+        let refused = AckLevel::Received;
+        assert!(refused.advances_to(AckLevel::CannotExecute));
+        let terminal = AckLevel::CannotExecute;
+        let receipt = serde_json::json!({
+            "ack": terminal,
+            "reason_code": "human_approval_required",
+        });
+        assert_eq!(receipt["ack"], serde_json::json!("cannot_execute"));
+        assert_eq!(receipt["reason_code"], "human_approval_required");
+        assert!(terminal.is_terminal());
+        assert!(
+            !terminal.advances_to(AckLevel::Executing),
+            "a refusal is an answer, not a pause"
+        );
     }
 
     #[test]
