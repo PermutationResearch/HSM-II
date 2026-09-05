@@ -1,0 +1,87 @@
+{
+  "project": "Company OS release lane",
+  "branchName": "fix/company-os-fixture-isolation",
+  "description": "Close hsm-th1.8.1 through a safe isolated database lane, mandatory-tool proof, and one real live-smoke report.",
+  "userStories": [
+    {
+      "id": "RELEASE-LANE-001",
+      "title": "Refuse migration and runtime database target divergence",
+      "description": "As an operator, I need migration startup to compare resolved PostgreSQL targets while allowing distinct least-privilege login credentials, so an isolated runtime can never migrate the operating database through a stale lane URL.",
+      "acceptanceCriteria": [
+        "Migration and runtime URLs are parsed into a target identity that includes server endpoint and database name but excludes login credentials",
+        "connect_optional_for_migration refuses before opening a migration connection when a configured runtime URL and migration URL resolve to different database targets",
+        "auto-migration startup enforces the same invariant before applying any migration",
+        "Focused tests cover same target with distinct credentials, different database, different host or port, malformed URL, and missing runtime URL semantics",
+        "Do not connect to, migrate, repair, or write any live database while implementing or testing this story",
+        "HSM_CARGO_ALLOW_LOW_DISK_TEST=1 CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 bash scripts/cargo-reliable.sh test -p company-os-core database::database_target_tests exits 0",
+        "bash scripts/cargo-reliable.sh check --lib exits 0",
+        "bash scripts/agent-red-squigglies.sh exits 0"
+      ],
+      "dependsOn": [],
+      "priority": 1,
+      "passes": true,
+      "notes": "Maps to the fail-closed code portion of hsm-fzy0. Preserve unrelated dirty files and stage only this story. The original broad `database` test filter was corrected to the pure target-validation module because it also selects pre-existing SQLx tests that require DATABASE_URL and therefore cannot run under this story's no-database constraint."
+    },
+    {
+      "id": "RELEASE-LANE-002",
+      "title": "Provide a five-role isolated release-lane recipe",
+      "description": "As a release operator, I need one checked recipe that binds runtime, migration, executor, reconciliation, and read-only roles to one explicitly named non-operating database without inheriting repository env files.",
+      "acceptanceCriteria": [
+        "The recipe sets HSM_COMPANY_OS_IGNORE_ENV_FILES=1 and all five HSM_COMPANY_OS_*DATABASE_URL values",
+        "All five URLs resolve to one explicit non-operating database while retaining the required distinct login principals",
+        "The recipe refuses the operating database name and refuses partial lane configuration before starting or migrating anything",
+        "A deterministic contract test validates the recipe without connecting to or mutating PostgreSQL",
+        "Existing release-readiness documentation contains the exact invocation and rollback or cleanup boundary",
+        "bash -n on every changed shell script exits 0",
+        "The focused recipe contract test exits 0",
+        "bash scripts/agent-red-squigglies.sh exits 0"
+      ],
+      "dependsOn": [
+        "RELEASE-LANE-001"
+      ],
+      "priority": 2,
+      "passes": false,
+      "notes": "Completes the recipe portion of hsm-fzy0 but must not perform the operator-only checksum repair."
+    },
+    {
+      "id": "RELEASE-LANE-003",
+      "title": "Prove mandatory first-tool execution in the isolated lane",
+      "description": "As a release verifier, I need a governed task whose body requires running sleep 90 to complete under the unattended native worker with a recorded tool execution and a loud terminal reason on refusal.",
+      "acceptanceCriteria": [
+        "Use only the non-operating lane created by RELEASE-LANE-002",
+        "Obtain any required operator authorization before process kill, provider spending, or other destructive external action",
+        "The governed sleep 90 task completes end to end under the unattended native worker",
+        "Durable run evidence records the tool execution and terminal result",
+        "A first mandatory-tool refusal produces a durable reason and cannot silently re-claim until timeout",
+        "Record exact artifact paths and passing commands on hsm-6j5k",
+        "Close hsm-6j5k only if every structured acceptance criterion is evidenced"
+      ],
+      "dependsOn": [
+        "RELEASE-LANE-002"
+      ],
+      "priority": 3,
+      "passes": false,
+      "notes": "This story may stop as operator-blocked; never infer process-kill or provider-spend authority."
+    },
+    {
+      "id": "RELEASE-LANE-004",
+      "title": "Pass status, AgentChat, and mobile browser smoke in one lane",
+      "description": "As a release owner, I need one pinned non-production lane using a real supported model to pass the three live market-readiness checks in the same evidence window.",
+      "acceptanceCriteria": [
+        "The lane adopts a live supported model with durable model identity evidence; openrouter/stealth/ox-alpha is not used",
+        "bash scripts/company-os --status exits 0",
+        "HSM_CONSOLE_URL=http://127.0.0.1:3847 HSM_COMPANY_CONSOLE_URL=http://127.0.0.1:3050 bash scripts/agent-chat-endpoint-check.sh exits 0 and records one real governed turn",
+        "node scripts/company-os-browser-smoke.mjs --base http://127.0.0.1:3050 --report /private/tmp/company-os-browser-smoke.json --width 390 --height 900 exits 0",
+        "A full market-readiness report records Company OS status, AgentChat endpoint gate, and Workspace browser smoke as PASS",
+        "Update docs/company-os/MARKET_READINESS_BASELINE_2026-09-05.md with the lane recipe, model identity, evidence paths, and residual failures",
+        "Record the evidence on hsm-th1.8.1 and close it only when its full acceptance criteria pass"
+      ],
+      "dependsOn": [
+        "RELEASE-LANE-003"
+      ],
+      "priority": 4,
+      "passes": false,
+      "notes": "Do not supply placeholder eval or lighthouse artifacts; their gates remain separate goals."
+    }
+  ]
+}

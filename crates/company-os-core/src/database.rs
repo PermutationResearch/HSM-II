@@ -1,9 +1,10 @@
 //! Company OS Postgres ledger bootstrap.
 
 use crate::runtime_policy::is_production_app_env;
-use sqlx::postgres::PgConnection;
 use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgConnection};
 use sqlx::{Connection, PgPool, Postgres, Transaction};
+use std::str::FromStr;
 use uuid::Uuid;
 
 const RUNTIME_URL: &str = "HSM_COMPANY_OS_DATABASE_URL";
@@ -33,14 +34,9 @@ pub struct CompanyDatabasePools {
 /// lane set is a configuration error for the runtime, but for a side process it
 /// simply means this environment is not a ledger.
 pub fn all_lane_urls_configured() -> bool {
-    [
-        RUNTIME_URL,
-        EXECUTOR_URL,
-        RECONCILIATION_URL,
-        READ_ONLY_URL,
-    ]
-    .iter()
-    .all(|name| configured_url(name).is_some())
+    [RUNTIME_URL, EXECUTOR_URL, RECONCILIATION_URL, READ_ONLY_URL]
+        .iter()
+        .all(|name| configured_url(name).is_some())
 }
 
 /// Connect the Company OS ledger and run migrations when configured.
@@ -84,7 +80,8 @@ pub async fn connect_optional_pools() -> anyhow::Result<Option<CompanyDatabasePo
 /// Connect with the two connections SQLx migration locking/execution requires.
 pub async fn connect_optional_for_migration() -> anyhow::Result<Option<PgPool>> {
     let migration_url = configured_url(MIGRATION_URL);
-    if migration_url.is_none() && configured_url(RUNTIME_URL).is_none() {
+    let runtime_url = configured_url(RUNTIME_URL);
+    if migration_url.is_none() && runtime_url.is_none() {
         return Ok(None);
     }
     let url = migration_url.ok_or_else(|| {
@@ -92,6 +89,7 @@ pub async fn connect_optional_for_migration() -> anyhow::Result<Option<PgPool>> 
             "migration requires {MIGRATION_URL}; runtime credentials are never a fallback"
         )
     })?;
+    ensure_migration_target_matches_runtime(runtime_url.as_deref(), &url)?;
     let pool =
         connect_role_url(MIGRATION_URL, &url, 2, "hsm_company_migration_owner", true).await?;
     let migrator = sqlx::migrate!("../../migrations");
@@ -175,6 +173,7 @@ async fn connect_optional_pools_with_migrations(
         let url = migration_url
             .as_deref()
             .expect("migration URL checked when auto-migration is enabled");
+        ensure_migration_target_matches_runtime(Some(&runtime_url), url)?;
         let migration_pool =
             connect_role_url(MIGRATION_URL, url, 2, "hsm_company_migration_owner", true).await?;
         let migrator = sqlx::migrate!("../../migrations");
@@ -252,6 +251,46 @@ fn configured_url(name: &str) -> Option<String> {
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct DatabaseTarget {
+    host: String,
+    port: u16,
+    database: String,
+}
+
+fn database_target(name: &str, url: &str) -> anyhow::Result<DatabaseTarget> {
+    anyhow::ensure!(
+        url.starts_with("postgres://") || url.starts_with("postgresql://"),
+        "{name} must be a PostgreSQL URL"
+    );
+    let options = PgConnectOptions::from_str(url)
+        .map_err(|_| anyhow::anyhow!("{name} must be a valid PostgreSQL URL"))?;
+    let database = options
+        .get_database()
+        .filter(|database| !database.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("{name} must name an explicit database"))?;
+    Ok(DatabaseTarget {
+        host: options.get_host().to_string(),
+        port: options.get_port(),
+        database: database.to_string(),
+    })
+}
+
+fn ensure_migration_target_matches_runtime(
+    runtime_url: Option<&str>,
+    migration_url: &str,
+) -> anyhow::Result<()> {
+    let migration_target = database_target(MIGRATION_URL, migration_url)?;
+    if let Some(runtime_url) = runtime_url {
+        let runtime_target = database_target(RUNTIME_URL, runtime_url)?;
+        anyhow::ensure!(
+            migration_target == runtime_target,
+            "refusing migration: {MIGRATION_URL} resolves to a different database target than {RUNTIME_URL} (migration={migration_target:?}, runtime={runtime_target:?})"
+        );
+    }
+    Ok(())
 }
 
 fn max_connections(name: &str, fallback: u32) -> u32 {
@@ -755,6 +794,86 @@ mod session_timeout_tests {
                 "{role} must bound idle-in-transaction time"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod database_target_tests {
+    use super::ensure_migration_target_matches_runtime;
+
+    #[test]
+    fn distinct_credentials_can_address_the_same_target() {
+        ensure_migration_target_matches_runtime(
+            Some("postgres://runtime_login:runtime_secret@db.internal:5432/company_lane"),
+            "postgresql://migration_login:migration_secret@db.internal:5432/company_lane",
+        )
+        .expect("login credentials are not part of database target identity");
+    }
+
+    #[test]
+    fn different_database_is_refused() {
+        const RUNTIME_SECRET: &str = "runtime_secret";
+        const MIGRATION_SECRET: &str = "migration_secret";
+        let error = ensure_migration_target_matches_runtime(
+            Some("postgres://runtime:runtime_secret@db.internal:5432/operating"),
+            "postgres://migration:migration_secret@db.internal:5432/release_lane",
+        )
+        .expect_err("migration must not target a different database");
+        let message = error.to_string();
+        assert!(
+            message.contains("different database target"),
+            "unexpected error: {error}"
+        );
+        assert!(
+            !message.contains(RUNTIME_SECRET) && !message.contains(MIGRATION_SECRET),
+            "database target mismatch must not expose credentials: {message}"
+        );
+    }
+
+    #[test]
+    fn different_host_or_port_is_refused() {
+        for migration_url in [
+            "postgres://migration@other.internal:5432/release_lane",
+            "postgres://migration@db.internal:6432/release_lane",
+        ] {
+            let error = ensure_migration_target_matches_runtime(
+                Some("postgres://runtime@db.internal:5432/release_lane"),
+                migration_url,
+            )
+            .expect_err("migration must not target a different server endpoint");
+            assert!(
+                error.to_string().contains("different database target"),
+                "unexpected error for {migration_url}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_url_is_refused() {
+        const SECRET: &str = "migration_parser_secret";
+        let error = ensure_migration_target_matches_runtime(
+            Some("postgres://runtime@db.internal:5432/release_lane"),
+            "postgres://migration:migration_parser_secret@db.internal:5432/release_lane?sslmode=migration_parser_secret",
+        )
+        .expect_err("malformed migration URL must fail before connection");
+        let message = error.to_string();
+        assert!(
+            message.contains("valid PostgreSQL URL"),
+            "unexpected error: {error}"
+        );
+        assert!(
+            !message.contains(SECRET),
+            "credential-like URL values must be redacted: {message}"
+        );
+    }
+
+    #[test]
+    fn migration_only_mode_has_no_runtime_target_to_compare() {
+        ensure_migration_target_matches_runtime(
+            None,
+            "postgres://migration@db.internal:5432/release_lane",
+        )
+        .expect("an explicit migration-only invocation may omit the runtime URL");
     }
 }
 

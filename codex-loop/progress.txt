@@ -1,0 +1,15 @@
+## Codebase Patterns
+
+- The shared checkout may contain unrelated dirty work. Inspect ownership, edit narrowly, stage explicit paths, and never use broad cleanup or staging commands.
+- Company OS live lanes require distinct login principals but one identical PostgreSQL server/database target across runtime, migration, executor, reconciliation, and read-only URLs.
+- Release evidence must fail closed when a runtime, model, credential, or measurement is missing; do not convert absence into a skip.
+
+## 2026-09-05 05:37 EDT - RELEASE-LANE-001
+- Implemented: Added credential-independent PostgreSQL target identity parsing (host, port, and explicit database) and fail-closed equality checks before both explicit migration connections and auto-migration startup.
+- Files changed: `crates/company-os-core/src/database.rs`, `codex-loop/prd.json`, `codex-loop/progress.txt`
+- Checks: RED was proven first: the original broad `bash scripts/cargo-reliable.sh test -p company-os-core database` filter failed the two new divergence assertions before the comparison was implemented; that broad filter also selected two pre-existing SQLx integration tests which failed solely because `DATABASE_URL` was unset, and those were neither claimed nor changed. Review hardening also proved that the SQLx parser error could echo a credential-like invalid option value before the parser detail was redacted. GREEN: `HSM_CARGO_ALLOW_LOW_DISK_TEST=1 CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 bash scripts/cargo-reliable.sh test -p company-os-core database::database_target_tests` (5 passed); `bash scripts/cargo-reliable.sh check --lib` (exit 0, one unrelated pre-existing dead-code warning in `src/company_os/workspace_catalog.rs`); `bash scripts/agent-red-squigglies.sh` (PASS).
+- Browser verification: not applicable
+- Learnings for future iterations:
+  - Keep database bootstrap invariants behind pure URL parsing/validation seams so release-lane safety can be proven without opening a PostgreSQL connection.
+  - Use the exact `database::database_target_tests` filter for this contract; the broader `database` filter includes SQLx-backed integration tests and requires live test-database configuration.
+---
