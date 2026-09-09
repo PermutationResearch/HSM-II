@@ -1,4 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
@@ -14,6 +19,30 @@ import {
 } from "./gestion-velora-lighthouse.mjs";
 
 const definition = loadDefinition(DEFAULT_DEFINITION_PATH);
+const cliPath = fileURLToPath(new URL("./gestion-velora-lighthouse.mjs", import.meta.url));
+
+function scorecardCli(t, results = []) {
+  const dir = mkdtempSync(join(tmpdir(), "hsm-velora-readiness-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const resultsPath = join(dir, "results");
+  const reportPath = join(dir, "scorecard.md");
+  mkdirSync(resultsPath);
+  if (results.length) writeFileSync(join(resultsPath, "cases.json"), JSON.stringify(results));
+  return (...flags) => {
+    const result = spawnSync(process.execPath, [
+      cliPath, "--results", resultsPath, "--out", reportPath, ...flags,
+    ], { cwd: dir, encoding: "utf8", timeout: 10_000, maxBuffer: 1024 * 1024 });
+    assert.ifError(result.error);
+    assert.equal(result.signal, null, result.stderr);
+    return { ...result, report: existsSync(reportPath) ? readFileSync(reportPath, "utf8") : null };
+  };
+}
+
+function completeMatrix(withTrace = true) {
+  return ARM_IDS.flatMap((arm) => definition.cases.map((item, index) =>
+    completeResult(arm, item.id, index, withTrace && arm === "company_os" && index === 0),
+  ));
+}
 
 function ref(type, id, digest = `sha256-${id}`) {
   return { type, id, digest };
@@ -175,4 +204,61 @@ test("cross-arm input, task brief, rubric, and reviewer drift invalidate readine
   ]) {
     assert.ok(aggregate.errors.some((error) => error.includes(field)), field);
   }
+});
+
+test("strict CLI rejects an empty results directory while preserving the diagnostic report", (t) => {
+  const result = scorecardCli(t)("--require-ready");
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.report, /Status: NOT_READY/);
+  assert.match(result.report, /\| Existing\/manual process \| 0\/10 \|/);
+  assert.match(result.stderr, /NOT_READY/);
+});
+
+test("strict CLI rejects partial case coverage", (t) => {
+  const result = scorecardCli(t, [completeResult("manual", "board_minutes_01", 0)])("--require-ready");
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.report, /Status: NOT_READY/);
+});
+
+test("strict CLI rejects a complete matrix without a Company OS trace", (t) => {
+  const result = scorecardCli(t, completeMatrix(false))("--require-ready");
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.report, /Status: NOT_READY/);
+  assert.match(result.report, /\*\*Not recorded\.\*\*/);
+});
+
+test("strict CLI accepts a complete matrix with the required trace", (t) => {
+  const result = scorecardCli(t, completeMatrix())("--require-ready");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.report, /Status: READY_FOR_BUYER_REVIEW/);
+  assert.equal(result.stderr, "");
+});
+
+test("strict CLI preserves invalid-evidence errors", (t) => {
+  const invalid = completeResult("manual", "board_minutes_01", 0);
+  delete invalid.input_digest;
+  const result = scorecardCli(t, [invalid])("--require-ready");
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /Evidence input has/);
+  assert.match(result.report, /Status: NOT_READY/);
+});
+
+test("report-only CLI can still generate an incomplete scorecard successfully", (t) => {
+  const result = scorecardCli(t)();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.report, /Status: NOT_READY/);
+  assert.equal(result.stderr, "");
+});
+
+test("definition-only validation remains independent of readiness", (t) => {
+  const result = scorecardCli(t)("--validate");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Definition valid:/);
+});
+
+test("definition-only validation cannot bypass strict readiness", (t) => {
+  const result = scorecardCli(t)("--require-ready", "--validate");
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /cannot combine --validate with --require-ready/);
+  assert.doesNotMatch(result.stdout, /Definition valid:/);
 });

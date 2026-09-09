@@ -76,6 +76,23 @@ run_eval_release_matrix() {
     --json
 }
 
+# The Gestion Velora board-minutes lighthouse is the reference pack's
+# independent evidence. The scorecard tool never infers a missing measurement,
+# so this gate can only pass on operator-collected result records; pointing it
+# at nothing is a failure, not a skip.
+run_velora_lighthouse() {
+  local results="${HSM_VELORA_LIGHTHOUSE_RESULTS:-}"
+  if [[ -z "$results" || ! -d "$results" ]]; then
+    printf '%s\n' \
+      "error: lighthouse evidence is required; set HSM_VELORA_LIGHTHOUSE_RESULTS to the private gestion-velora-lighthouse result records directory" >&2
+    return 1
+  fi
+  node "$ROOT/scripts/gestion-velora-lighthouse.mjs" \
+    --require-ready \
+    --results "$results" \
+    --out "$REPORT_DIR/velora-lighthouse-scorecard.md"
+}
+
 run_step "Command registry" \
   "$ROOT/scripts/company-os" registry validate
 
@@ -96,6 +113,9 @@ run_step "Agent red squigglies" \
 
 run_step "Fixed-budget eval release matrix" \
   run_eval_release_matrix
+
+run_step "Velora lighthouse evidence" \
+  run_velora_lighthouse
 
 run_step "AgentChat endpoint gate" \
   env \

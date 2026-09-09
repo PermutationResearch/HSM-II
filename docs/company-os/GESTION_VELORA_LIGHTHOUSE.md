@@ -45,6 +45,25 @@ an estimate, or a success claim. It becomes ready for buyer review only when
 all 30 case-arm records are complete and one Company OS case has the full trace
 below.
 
+Report-only mode exits successfully when it renders a valid but incomplete
+scorecard; that exit status is not readiness evidence. Automated gates must use
+`--require-ready`, as the market-readiness gate does:
+
+```bash
+node scripts/gestion-velora-lighthouse.mjs \
+  --require-ready \
+  --results /path/to/private/gestion-velora-lighthouse-results \
+  --out /path/to/gestion-velora-lighthouse-scorecard.md
+```
+
+In strict mode, exit `0` means the existing evidence-completeness checks passed,
+exit `1` means `NOT_READY` (including empty results, partial coverage, or a missing
+trace), and exit `2` means invalid input or arguments. The diagnostic scorecard
+is still emitted for incomplete evidence. `--validate` checks only the definition
+and cannot be combined with `--require-ready`. None of these checks establishes
+that Company OS outperformed the comparison arms or independently authenticates
+the submitted evidence.
+
 ## Replay contract
 
 1. Select ten representative Velora board-meeting records. Keep the meeting

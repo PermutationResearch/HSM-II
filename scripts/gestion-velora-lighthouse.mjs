@@ -710,6 +710,7 @@ function usage() {
     "  --definition PATH  benchmark definition (default: Velora board-minutes definition)",
     "  --results PATH     private .json/.jsonl result file or directory",
     "  --out PATH         write the Markdown scorecard to PATH",
+    "  --require-ready    exit 1 when evidence is valid but the scorecard is NOT_READY",
     "  --validate         validate the definition only",
     "  --help             show this help",
   ].join("\n");
@@ -722,6 +723,7 @@ export function main(argv = process.argv.slice(2), io = {}) {
   let resultsPath = null;
   let outPath = null;
   let validateOnly = false;
+  let requireReady = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help") {
@@ -730,6 +732,10 @@ export function main(argv = process.argv.slice(2), io = {}) {
     }
     if (arg === "--validate") {
       validateOnly = true;
+      continue;
+    }
+    if (arg === "--require-ready") {
+      requireReady = true;
       continue;
     }
     if (["--definition", "--results", "--out"].includes(arg)) {
@@ -745,6 +751,11 @@ export function main(argv = process.argv.slice(2), io = {}) {
       continue;
     }
     stderr.write(`Unknown argument: ${arg}\n${usage()}\n`);
+    return 2;
+  }
+
+  if (validateOnly && requireReady) {
+    stderr.write("cannot combine --validate with --require-ready\n");
     return 2;
   }
 
@@ -778,6 +789,10 @@ export function main(argv = process.argv.slice(2), io = {}) {
   if (allErrors.length) {
     stderr.write(`Evidence input has ${allErrors.length} error(s); report remains NOT_READY until corrected:\n${allErrors.map((item) => `- ${item}`).join("\n")}\n`);
     return 2;
+  }
+  if (requireReady && !aggregate.ready) {
+    stderr.write("Lighthouse evidence is NOT_READY: complete all three arms and the required Company OS trace.\n");
+    return 1;
   }
   return 0;
 }
