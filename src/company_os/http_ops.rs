@@ -727,6 +727,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/sentinel", SCOPE_VALIDATION),
     MutationScopeRule::contains("/review-artifacts/", SCOPE_TASKS),
     MutationScopeRule::contains("/papercuts", SCOPE_TASKS),
+    MutationScopeRule::contains("/diagnostics", SCOPE_TASKS),
     MutationScopeRule::contains("/ttsr", SCOPE_POLICY),
     // Prepared run-fork branch execution reuses the task admission transaction
     // before claiming the branch intent, so it belongs to the task lane.
@@ -1340,6 +1341,8 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/papercuts"),
     MutationRoutePattern::template("/api/company/companies/*/papercuts/*/resolve"),
     MutationRoutePattern::template("/api/company/companies/*/papercuts/*/promote-task"),
+    MutationRoutePattern::template("/api/company/companies/*/diagnostics"),
+    MutationRoutePattern::template("/api/company/companies/*/diagnostics/*/annotations"),
     MutationRoutePattern::template("/api/company/companies/*/ttsr/sessions"),
     MutationRoutePattern::template("/api/company/companies/*/ttsr/sessions/*/cancel"),
     MutationRoutePattern::template("/api/company/companies/*/thread-sessions"),

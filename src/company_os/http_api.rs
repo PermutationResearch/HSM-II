@@ -41,6 +41,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(dialogue_api::router())
         .merge(dialogue_continuation::router())
         .merge(desktop_control::router())
+        .merge(diagnostics_store::router())
         .merge(board::router())
         .merge(runtime_daemons::router())
         .merge(runtime_console::router())

@@ -119,6 +119,7 @@ pub mod dead_star;
 pub(crate) mod decision_calibration;
 pub(crate) mod decision_evidence;
 pub mod desktop_control;
+mod diagnostics_store;
 pub mod dialogue_api;
 pub mod dialogue_continuation;
 pub mod dialogue_migration;

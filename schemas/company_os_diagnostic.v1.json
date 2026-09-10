@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://company-os.local/schemas/company_os_diagnostic.v1.json",
+  "title": "Company OS normalized diagnostic",
+  "description": "A revision-bound projection of an authoritative analyzer finding and its Company OS lifecycle.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "id",
+    "fingerprint",
+    "producer",
+    "severity",
+    "message",
+    "primary_span",
+    "source",
+    "lifecycle",
+    "links",
+    "related_spans",
+    "help"
+  ],
+  "properties": {
+    "schema": { "const": "hsm.company_os.diagnostic.v1" },
+    "id": { "type": "string", "format": "uuid" },
+    "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "producer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "rule_id"],
+      "properties": {
+        "name": { "$ref": "#/$defs/identifier" },
+        "version": { "type": ["string", "null"], "maxLength": 128 },
+        "rule_id": { "$ref": "#/$defs/identifier" }
+      }
+    },
+    "severity": { "enum": ["error", "warning", "info", "note"] },
+    "message": { "type": "string", "minLength": 1, "maxLength": 4000 },
+    "primary_span": { "$ref": "#/$defs/span" },
+    "related_spans": {
+      "type": "array",
+      "maxItems": 16,
+      "items": { "$ref": "#/$defs/span" }
+    },
+    "help": {
+      "type": "array",
+      "maxItems": 8,
+      "items": { "type": "string", "minLength": 1, "maxLength": 1000 }
+    },
+    "code_frame": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["start_line", "lines"],
+          "properties": {
+            "start_line": { "type": "integer", "minimum": 1 },
+            "lines": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 21,
+              "items": { "type": "string", "maxLength": 1000 }
+            }
+          }
+        }
+      ]
+    },
+    "root_cause": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["key", "label"],
+          "properties": {
+            "key": { "$ref": "#/$defs/identifier" },
+            "label": { "type": "string", "minLength": 1, "maxLength": 240 }
+          }
+        }
+      ]
+    },
+    "explanation": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["authority", "text"],
+          "properties": {
+            "authority": { "const": "inferred" },
+            "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+            "proposed_patch_ref": { "type": ["string", "null"], "maxLength": 1024 }
+          }
+        }
+      ]
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workspace_ref", "package", "revision", "digest", "observed_at"],
+      "properties": {
+        "workspace_ref": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "package": { "type": "string", "maxLength": 256 },
+        "revision": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "digest": { "$ref": "#/$defs/digest" },
+        "observed_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "lifecycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "first_seen_run_id", "last_seen_run_id", "occurrence_count"],
+      "properties": {
+        "status": { "enum": ["new", "recurring", "regressed", "fixed"] },
+        "first_seen_run_id": { "type": "string", "format": "uuid" },
+        "last_seen_run_id": { "type": "string", "format": "uuid" },
+        "fixed_in_run_id": { "type": ["string", "null"], "format": "uuid" },
+        "occurrence_count": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "links": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["diagnostic_run_id", "raw_output_ref"],
+      "properties": {
+        "diagnostic_run_id": { "type": "string", "format": "uuid" },
+        "agent_run_id": { "type": ["string", "null"], "format": "uuid" },
+        "task_id": { "type": ["string", "null"], "format": "uuid" },
+        "receipt_ref": { "type": ["string", "null"], "maxLength": 1024 },
+        "raw_output_ref": { "type": "string", "minLength": 1, "maxLength": 1024 }
+      }
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "position": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["line", "column"],
+      "properties": {
+        "line": { "type": "integer", "minimum": 1 },
+        "column": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "span": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "digest", "start", "end"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "digest": { "$ref": "#/$defs/digest" },
+        "start": { "$ref": "#/$defs/position" },
+        "end": { "$ref": "#/$defs/position" }
+      }
+    }
+  }
+}

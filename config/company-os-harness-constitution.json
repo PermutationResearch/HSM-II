@@ -27,6 +27,22 @@
     "ambiguous_effect_outcome": "reconciliation_required",
     "file_publication": "atomic_rename"
   },
+  "change_admission": {
+    "benchmark": {
+      "required_status_check": "benchmark",
+      "paired_fail_threshold": 0.1,
+      "historical_cliff_threshold": 0.25,
+      "minimum_samples": 20,
+      "maximum_coefficient_of_variation": 0.15,
+      "threshold_authority": "operator_signed_decision",
+      "agents_may_not": [
+        "delete_workflow",
+        "raise_threshold",
+        "make_check_optional",
+        "rewrite_baseline_after_failed_candidate"
+      ]
+    }
+  },
   "release": {
     "cadence": "one_per_calendar_quarter",
     "minimum_notice_days": 14,

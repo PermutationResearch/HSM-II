@@ -83,6 +83,34 @@ function verify() {
   if (config.max_subagent_spawn_depth !== 1) {
     errors.push("max_subagent_spawn_depth must remain exactly 1");
   }
+  const benchmark = config.change_admission?.benchmark;
+  const requiredBenchmarkPolicy = {
+    required_status_check: "benchmark",
+    paired_fail_threshold: 0.1,
+    historical_cliff_threshold: 0.25,
+    minimum_samples: 20,
+    maximum_coefficient_of_variation: 0.15,
+    threshold_authority: "operator_signed_decision",
+    agents_may_not: [
+      "delete_workflow",
+      "raise_threshold",
+      "make_check_optional",
+      "rewrite_baseline_after_failed_candidate",
+    ],
+  };
+  if (JSON.stringify(benchmark) !== JSON.stringify(requiredBenchmarkPolicy)) {
+    errors.push("change_admission.benchmark must preserve the sealed benchmark admission policy");
+  }
+  for (const file of [
+    ".github/workflows/benchmark.yml",
+    "bench/baseline.json",
+    "scripts/run_bench.py",
+    "scripts/compare_bench.py",
+  ]) {
+    if (!fs.existsSync(path.join(root, file))) {
+      errors.push(`benchmark admission asset is missing: ${file}`);
+    }
+  }
 
   const effective = config.maintainability.effective_configuration;
   if (effective.length > config.maintainability.max_effective_configuration_files) {
@@ -126,6 +154,7 @@ function verify() {
     ok: errors.length === 0,
     tool_ceiling: config.max_model_visible_tools,
     subagent_spawn_depth: config.max_subagent_spawn_depth,
+    benchmark_admission: benchmark ?? null,
     effective_configuration: {
       files: manifest,
       total_files: manifest.length,

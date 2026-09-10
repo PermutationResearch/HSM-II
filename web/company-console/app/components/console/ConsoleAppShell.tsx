@@ -186,6 +186,7 @@ const WORK_FAMILY_TABS: FamilyTab[] = [
 ];
 const PROOF_FAMILY_TABS: FamilyTab[] = [
   { href: "/workspace/quality", label: "Quality" },
+  { href: "/workspace/diagnostics", label: "Diagnostics" },
   { href: "/workspace/quality/decision-calibration", label: "Calibration" },
   { href: "/workspace/runs", label: "Run receipts" },
   { href: "/workspace/trace", label: "Trust trail" },
@@ -302,6 +303,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
     return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Calibration", href: null }];
   }
   if (pathname.startsWith("/workspace/quality")) return [root, { label: "Proof", href: null }];
+  if (pathname.startsWith("/workspace/diagnostics")) return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Diagnostics", href: null }];
   if (pathname.startsWith("/workspace/models")) return [root, { label: "Models", href: null }];
   if (pathname.startsWith("/workspace/costs")) return [root, { label: "Costs", href: null }];
   if (pathname.startsWith("/workspace/graph")) return [root, { label: "Graph", href: null }];
