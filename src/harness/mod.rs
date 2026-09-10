@@ -130,8 +130,9 @@ pub use runtime::HarnessRuntime;
 pub use scheduler::Scheduler;
 pub use session_persist::{append_session_event, load_recent_session_events, session_events_path};
 pub use srt_sandbox::{
-    check_srt_write_allowed, commit_bytes_via_srt, run_srt_argv_blocking, run_srt_bash_blocking,
-    srt_executable, srt_sandbox_enabled, srt_settings_value,
+    check_srt_write_allowed, commit_bytes_via_srt, create_bytes_via_srt, run_srt_argv_blocking,
+    run_srt_argv_bytes_blocking, run_srt_bash_blocking, srt_executable, srt_sandbox_enabled,
+    srt_settings_value,
 };
 pub use store::HarnessStore;
 pub use thread_workspace::{

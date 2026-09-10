@@ -235,6 +235,16 @@ pub fn run_srt_argv_blocking(
     argv: &[String],
     cwd: Option<&Path>,
 ) -> Result<(String, String, i32), String> {
+    let (stdout, stderr, code) = run_srt_argv_bytes_blocking(argv, cwd)?;
+    Ok((String::from_utf8_lossy(&stdout).into_owned(), stderr, code))
+}
+
+/// Byte-preserving variant for file content receipts. The caller must use a
+/// bounded-output command; ordinary text tools retain their lossy conversion.
+pub fn run_srt_argv_bytes_blocking(
+    argv: &[String],
+    cwd: Option<&Path>,
+) -> Result<(Vec<u8>, String, i32), String> {
     if argv.is_empty() || argv[0].is_empty() {
         return Err("argv must be non-empty".into());
     }
@@ -243,8 +253,12 @@ pub fn run_srt_argv_blocking(
 
     let mut cmd = Command::new(srt_executable());
     cmd.arg("--settings").arg(&settings_path);
+    // Stop SRT from treating child flags (notably head -c) as its own CLI options.
+    cmd.arg("--");
     for a in argv {
-        cmd.arg(a);
+        // SRT's positional mode joins arguments with spaces and runs a shell.
+        // Preserve each literal argv element, including quotes and '$' in paths.
+        cmd.arg(format!("'{}'", a.replace('\'', "'\\''")));
     }
     if let Some(d) = cwd {
         cmd.current_dir(d);
@@ -254,16 +268,25 @@ pub fn run_srt_argv_blocking(
         .output()
         .map_err(|e| format!("srt argv failed to spawn (is `srt` installed?): {e}"))?;
     let _ = fs::remove_file(&settings_path);
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     let code = output.status.code().unwrap_or(-1);
-    Ok((stdout, stderr, code))
+    Ok((output.stdout, stderr, code))
 }
 
 /// Stage bytes in host `/tmp`, copy to a sibling staging path inside `srt`,
 /// then atomically rename into `dest` inside `srt`.
 /// Used by `write` / `edit` when [`srt_sandbox_enabled`] so file bytes hit disk only from a sandboxed process.
 pub fn commit_bytes_via_srt(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+    publish_bytes_via_srt(dest, bytes, false)
+}
+
+/// New-file publication: link the staged bytes without replacing a file that
+/// appeared after the revision check. Callers hold the cooperative directory lock.
+pub fn create_bytes_via_srt(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+    publish_bytes_via_srt(dest, bytes, true)
+}
+
+fn publish_bytes_via_srt(dest: &Path, bytes: &[u8], create_only: bool) -> Result<(), String> {
     let tmp = std::env::temp_dir().join(format!("hsm-srt-staging-{}", Uuid::new_v4()));
     fs::write(&tmp, bytes).map_err(|e| format!("host staging write failed: {e}"))?;
     let from = fs::canonicalize(&tmp).map_err(|e| format!("canonicalize staging file: {e}"))?;
@@ -304,18 +327,29 @@ pub fn commit_bytes_via_srt(dest: &Path, bytes: &[u8]) -> Result<(), String> {
             "srt cp failed (exit {code}): stderr={stderr} stdout={stdout}"
         ));
     }
-    let rename_argv = vec![
-        "mv".to_string(),
-        "-f".to_string(),
-        staged_dest.to_string_lossy().into_owned(),
-        dest_canon.to_string_lossy().into_owned(),
-    ];
+    let rename_argv = if create_only {
+        vec![
+            "ln".to_string(),
+            staged_dest.to_string_lossy().into_owned(),
+            dest_canon.to_string_lossy().into_owned(),
+        ]
+    } else {
+        vec![
+            "mv".to_string(),
+            "-f".to_string(),
+            staged_dest.to_string_lossy().into_owned(),
+            dest_canon.to_string_lossy().into_owned(),
+        ]
+    };
     let (stdout, stderr, code) = run_srt_argv_blocking(&rename_argv, None)?;
     if code != 0 {
         let _ = fs::remove_file(&staged_dest);
         return Err(format!(
-            "srt atomic rename failed (exit {code}): stderr={stderr} stdout={stdout}"
+            "srt atomic publication failed (exit {code}): stderr={stderr} stdout={stdout}"
         ));
+    }
+    if create_only {
+        let _ = fs::remove_file(&staged_dest);
     }
     Ok(())
 }
