@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "git_sha": "df65d5afd7487322154284f31857e63928dd03e5",
+  "git_ref": "HEAD",
+  "measured_at": "2026-09-10T14:35:12Z",
+  "runner_os": "Darwin",
+  "runner_arch": "ARM64",
+  "mode": "seed-baseline",
+  "metrics": [
+    {
+      "name": "company_os.workflow_compile.latency_ns",
+      "unit": "ns",
+      "value": 59109.5,
+      "samples": 30,
+      "stddev": 1516.0009088241193,
+      "higher_is_better": false
+    }
+  ]
+}

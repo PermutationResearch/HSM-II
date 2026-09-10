@@ -12,6 +12,10 @@ path = "src/lib.rs"
 name = "company-os-command-registry"
 path = "src/bin/company_os_command_registry.rs"
 
+[[bin]]
+name = "company-os-workflow-benchmark"
+path = "../../bench/workload.rs"
+
 [dependencies]
 anyhow = "1.0"
 chrono = { version = "0.4", features = ["serde"] }

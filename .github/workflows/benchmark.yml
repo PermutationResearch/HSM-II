@@ -1,0 +1,224 @@
+name: Performance benchmark
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  merge_group:
+
+concurrency:
+  group: benchmark-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}
+  cancel-in-progress: true
+
+env:
+  PERF_FAIL_THRESHOLD: ${{ vars.PERF_FAIL_THRESHOLD || '0.10' }}
+  PERF_STORED_THRESHOLD: ${{ vars.PERF_STORED_THRESHOLD || '0.25' }}
+  PERF_BENCH_SAMPLES: "30"
+
+jobs:
+  benchmark:
+    name: benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out head
+        uses: actions/checkout@v4
+        with:
+          path: head
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          fetch-depth: 1
+
+      - name: Check out comparison base
+        uses: actions/checkout@v4
+        with:
+          path: base
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          fetch-depth: 1
+
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install stable
+
+      - name: Cache benchmark build
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/benchmark-target
+          key: benchmark-${{ runner.os }}-${{ hashFiles('head/Cargo.lock') }}
+          restore-keys: benchmark-${{ runner.os }}-
+
+      - name: Measure paired base
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/benchmark-target
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          BASE_REF: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_ref || github.event.before }}
+        shell: bash
+        run: |
+          mkdir -p base/bench/fixtures
+          cp head/bench/workload.rs base/bench/workload.rs
+          cp head/bench/fixtures/workflow.workflow.md base/bench/fixtures/workflow.workflow.md
+          if ! grep -q 'name = "company-os-workflow-benchmark"' base/crates/company-os-core/Cargo.toml; then
+            {
+              echo
+              echo '[[bin]]'
+              echo 'name = "company-os-workflow-benchmark"'
+              echo 'path = "../../bench/workload.rs"'
+            } >> base/crates/company-os-core/Cargo.toml
+          fi
+          python3 head/scripts/run_bench.py \
+            --repo-root base \
+            --fixture base/bench/fixtures/workflow.workflow.md \
+            --out "$RUNNER_TEMP/bench-base.json" \
+            --sha "$BASE_SHA" --ref "$BASE_REF" --mode paired-base
+
+      - name: Measure head
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/benchmark-target
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref || github.event.merge_group.head_ref || github.ref }}
+        shell: bash
+        run: |
+          python3 head/scripts/run_bench.py \
+            --repo-root head \
+            --out "$RUNNER_TEMP/bench-head.json" \
+            --sha "$HEAD_SHA" --ref "$HEAD_REF" \
+            --mode "${{ github.event_name == 'push' && 'main-head' || 'paired-head' }}"
+
+      - name: Compare results
+        run: |
+          python3 head/scripts/compare_bench.py \
+            --base "$RUNNER_TEMP/bench-base.json" \
+            --head "$RUNNER_TEMP/bench-head.json" \
+            --threshold "$PERF_FAIL_THRESHOLD" --min-samples 20 --max-cv 0.15 \
+            --markdown "$RUNNER_TEMP/bench-comment.md" \
+            --json-out "$RUNNER_TEMP/bench-compare.json"
+
+      - name: Download latest accepted main baseline
+        id: historical_base
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow benchmark.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          if [ -n "$run_id" ] && gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name benchmark-baseline --dir "$RUNNER_TEMP/historical-baseline"; then
+            cp "$RUNNER_TEMP/historical-baseline/bench-head.json" "$RUNNER_TEMP/bench-historical.json"
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No prior retained main baseline; paired comparison remains authoritative."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compare historical main cliff
+        if: github.event_name == 'push' && steps.historical_base.outputs.available == 'true'
+        run: |
+          python3 head/scripts/compare_bench.py \
+            --base "$RUNNER_TEMP/bench-historical.json" \
+            --head "$RUNNER_TEMP/bench-head.json" \
+            --threshold "$PERF_STORED_THRESHOLD" --min-samples 20 --max-cv 0.15 \
+            --markdown "$RUNNER_TEMP/bench-history-comment.md" \
+            --json-out "$RUNNER_TEMP/bench-history-compare.json"
+
+      - name: Normalize benchmark evidence for Company OS
+        if: always()
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref || github.event.merge_group.head_ref || github.ref }}
+        run: |
+          if [ ! -f "$RUNNER_TEMP/bench-compare.json" ]; then
+            echo "No complete benchmark comparison is available for diagnostic ingestion."
+            exit 0
+          fi
+          manifest_digest="$(git -C head ls-files -s | sha256sum | cut -d' ' -f1)"
+          observed_at="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          node head/scripts/company-os-diagnostics.mjs \
+            --producer benchmark \
+            --producer-version 1 \
+            --report "$RUNNER_TEMP/bench-compare.json" \
+            --source-root head \
+            --anchor-path bench/workload.rs \
+            --package company-os-core \
+            --workspace-ref "$GITHUB_REPOSITORY" \
+            --source-revision "git:$HEAD_SHA" \
+            --source-digest "sha256:$manifest_digest" \
+            --receipt-ref "github:check:$GITHUB_REPOSITORY:$GITHUB_RUN_ID:benchmark" \
+            --raw-output-ref "github:run:$GITHUB_REPOSITORY:$GITHUB_RUN_ID:artifact:benchmark-results/bench-compare.json" \
+            --idempotency-key "benchmark:$HEAD_SHA:$GITHUB_RUN_ATTEMPT" \
+            --observed-at "$observed_at" \
+            --output "$RUNNER_TEMP/company-os-diagnostics.json"
+
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results
+          path: |
+            ${{ runner.temp }}/bench-head.json
+            ${{ runner.temp }}/bench-base.json
+            ${{ runner.temp }}/bench-compare.json
+            ${{ runner.temp }}/bench-comment.md
+            ${{ runner.temp }}/bench-historical.json
+            ${{ runner.temp }}/bench-history-compare.json
+            ${{ runner.temp }}/bench-history-comment.md
+            ${{ runner.temp }}/company-os-diagnostics.json
+          if-no-files-found: warn
+
+      - name: Publish passing main baseline
+        if: github.event_name == 'push' && success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-baseline
+          path: ${{ runner.temp }}/bench-head.json
+          if-no-files-found: error
+          retention-days: 90
+
+  pr-comment:
+    name: benchmark PR comment
+    if: always() && github.event_name == 'pull_request'
+    needs: benchmark
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    steps:
+      - name: Download benchmark report
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: benchmark-results
+          path: results
+
+      - name: Create or update PR comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = 'results/bench-comment.md';
+            if (!fs.existsSync(path)) return;
+            const marker = '<!-- hsm-performance-gate -->';
+            const body = `${marker}\n## Performance gate\n${fs.readFileSync(path, 'utf8')}`;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(comment => comment.body?.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
