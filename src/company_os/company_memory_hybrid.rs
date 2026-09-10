@@ -59,6 +59,16 @@ fn embed_model() -> String {
     std::env::var("HSM_EMBED_MODEL").unwrap_or_else(|_| "qwen3-embedding:0.6b".to_string())
 }
 
+/// Stable identity for vectors that may be compared with one another.
+pub fn current_embedding_space() -> String {
+    format!(
+        "{}:{}:{}",
+        embed_backend(),
+        embed_model(),
+        embed_dim_target()
+    )
+}
+
 /// Target pgvector width (`memory_chunks.embedding_vec` is `vector(768)`).
 fn embed_dim_target() -> usize {
     std::env::var("HSM_EMBED_DIM")
@@ -209,12 +219,17 @@ async fn openai_compatible_embed_text(client: &Client, text: &str) -> anyhow::Re
 /// skip the Ollama round-trip entirely.
 pub async fn cached_embed_text(client: &Client, text: &str) -> anyhow::Result<Vec<f32>> {
     use crate::embed_cache;
-    if let Some(cached) = embed_cache::get(text) {
+    let cache_key = embedding_cache_key(&current_embedding_space(), text);
+    if let Some(cached) = embed_cache::get(&cache_key) {
         return Ok(cached);
     }
     let emb = ollama_embed_text(client, text).await?;
-    embed_cache::insert(text, emb.clone());
+    embed_cache::insert(&cache_key, emb.clone());
     Ok(emb)
+}
+
+fn embedding_cache_key(space: &str, text: &str) -> String {
+    format!("{space}\0{text}")
 }
 
 fn vector_literal(emb: &[f32]) -> String {
@@ -230,6 +245,10 @@ fn vector_literal(emb: &[f32]) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!("[{values}]")
+}
+
+pub fn pgvector_literal(embedding: &[f32]) -> String {
+    vector_literal(embedding)
 }
 
 pub async fn store_embedding_json(
@@ -3021,6 +3040,17 @@ mod tests {
     fn vector_literal_formats_pgvector_input() {
         let lit = vector_literal(&[0.25, -0.5, 1.0]);
         assert_eq!(lit, "[0.25,-0.5,1]");
+    }
+
+    #[test]
+    fn embedding_cache_identity_includes_the_embedding_space() {
+        let first = embedding_cache_key("ollama:model-a:768", "same text");
+        let second = embedding_cache_key("ollama:model-b:768", "same text");
+        assert_ne!(first, second);
+        assert_eq!(
+            first,
+            embedding_cache_key("ollama:model-a:768", "same text")
+        );
     }
 
     #[test]

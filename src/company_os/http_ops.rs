@@ -726,6 +726,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/flywheel", SCOPE_VALIDATION),
     MutationScopeRule::contains("/sentinel", SCOPE_VALIDATION),
     MutationScopeRule::contains("/review-artifacts/", SCOPE_TASKS),
+    MutationScopeRule::contains("/handbook-proposals", SCOPE_TASKS),
     MutationScopeRule::contains("/papercuts", SCOPE_TASKS),
     MutationScopeRule::contains("/diagnostics", SCOPE_TASKS),
     MutationScopeRule::contains("/ttsr", SCOPE_POLICY),
@@ -982,6 +983,19 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/workflow-approvals/*/decision"),
     MutationRoutePattern::template(
         "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/intelligence/generations",
+    ),
+    MutationRoutePattern::template("/api/company/companies/*/tasks/*/runs/*/handbook-proposals"),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/handbook-proposals/*/decision",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/handbook-proposals/*/revisions",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/handbook-proposals/*/revisions/*/index",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/handbook-proposals/*/revisions/*/revoke",
     ),
     MutationRoutePattern::template(
         "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/intelligence/review-map/focuses/*",

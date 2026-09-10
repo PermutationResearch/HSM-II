@@ -16,6 +16,10 @@ pub struct ExecuteTaskWorkerRequest {
     pub actor: Option<String>,
     #[serde(default)]
     pub prompt: Option<String>,
+    /// Captured reference knowledge, not an approval or capability grant.
+    /// Semantic validation belongs inside authenticated worker admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared_knowledge: Option<Value>,
     #[serde(default)]
     pub skill_slug: Option<String>,
     #[serde(default)]

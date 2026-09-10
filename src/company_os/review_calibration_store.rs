@@ -1,9 +1,9 @@
 //! Append-only persistence and human promotion for review calibration.
 
 use axum::{
-    extract::{Extension, Path, State},
+    extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::post,
+    routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -454,6 +454,67 @@ struct DecisionBody {
     reason: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HandbookProposalBody {
+    submission_key: Uuid,
+    proposal_json: String,
+    proposal_digest: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HandbookDecisionBody {
+    decision_key: Uuid,
+    proposal_digest: String,
+    base_snapshot_digest: String,
+    base_document_digest: String,
+    decision: String,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HandbookRevisionBody {
+    revision_key: Uuid,
+    kind: String,
+    proposal_digest: String,
+    #[serde(default)]
+    expected_revision_id: Option<Uuid>,
+    #[serde(default)]
+    decision_id: Option<Uuid>,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HandbookRevisionRevocationBody {
+    revocation_key: Uuid,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HandbookSearchQuery {
+    q: String,
+    #[serde(default = "default_true")]
+    semantic: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn validate_handbook_search_query(query: &str) -> Result<(), (StatusCode, Json<Value>)> {
+    if query.is_empty() || query.len() > 4096 || query.chars().all(char::is_whitespace) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "handbook search query must contain 1 to 4096 UTF-8 bytes",
+        ));
+    }
+    Ok(())
+}
+
 fn api_error(status: StatusCode, message: impl Into<String>) -> (StatusCode, Json<Value>) {
     (
         status,
@@ -509,6 +570,527 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/tasks/:task_id/runs/:run_id/review-artifacts/:artifact_id/intelligence/calibration-candidates/:candidate_id/promotions/:promotion_id/rollback",
             post(post_rollback),
         )
+        .route(
+            "/api/company/companies/:company_id/tasks/:task_id/runs/:run_id/handbook-proposals",
+            post(post_handbook_proposal),
+        )
+        .route(
+            "/api/company/companies/:company_id/tasks/:task_id/runs/:run_id/handbook-proposals/:proposal_id/decision",
+            post(post_handbook_decision),
+        )
+        .route(
+            "/api/company/companies/:company_id/tasks/:task_id/runs/:run_id/handbook-proposals/:proposal_id/revisions",
+            post(post_handbook_revision),
+        )
+        .route(
+            "/api/company/companies/:company_id/tasks/:task_id/runs/:run_id/handbook-proposals/:proposal_id/revisions/:revision_id/index",
+            post(post_handbook_revision_index),
+        )
+        .route(
+            "/api/company/companies/:company_id/tasks/:task_id/runs/:run_id/handbook-proposals/:proposal_id/revisions/:revision_id/revoke",
+            post(post_handbook_revision_revocation),
+        )
+        .route(
+            "/api/company/companies/:company_id/tasks/:task_id/runs/:run_id/handbook-proposals/:proposal_id/revisions/:revision_id/search",
+            get(get_handbook_revision_search),
+        )
+}
+
+async fn post_handbook_proposal(
+    State(state): State<ConsoleState>,
+    Path((company, task, run)): Path<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<HandbookProposalBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    admission.require_company(company)?;
+    let pool = state.company_db.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "company database not configured",
+        )
+    })?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    lock_mutation_authority_tx(&mut tx, company, SCOPE_TASKS).await?;
+    let (actor, governance) =
+        revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS).await?;
+    let token_id = principal_token_id(&governance)?;
+    let token = principal_token(&headers)?;
+    let proposal_id = sqlx::query_scalar::<_, Uuid>(
+        "SELECT company_handbook_submit_proposal($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    )
+    .bind(company)
+    .bind(task)
+    .bind(run)
+    .bind(body.submission_key)
+    .bind(&body.proposal_json)
+    .bind(&body.proposal_digest)
+    .bind(token_id)
+    .bind(token)
+    .bind(&actor)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::CONFLICT, error.to_string()))?;
+    record_governed_receipt_idempotent_tx(
+        &mut tx,
+        company,
+        &actor,
+        "handbook_proposal_submitted",
+        "company_handbook_proposal",
+        &proposal_id.to_string(),
+        json!({"proposal_id": proposal_id, "task_id": task, "run_id": run}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            json!({"proposal_id": proposal_id, "proposed_by": actor, "status": "draft_not_approved"}),
+        ),
+    ))
+}
+
+async fn post_handbook_decision(
+    State(state): State<ConsoleState>,
+    Path((company, task, run, proposal_id)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<HandbookDecisionBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    admission.require_company(company)?;
+    let pool = state.company_db.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "company database not configured",
+        )
+    })?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    lock_mutation_authority_tx(&mut tx, company, SCOPE_TASKS).await?;
+    let (actor, governance) =
+        revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS).await?;
+    let proposal_bound: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_handbook_proposals \
+         WHERE company_id=$1 AND id=$2 AND task_id=$3 AND run_id=$4)",
+    )
+    .bind(company)
+    .bind(proposal_id)
+    .bind(task)
+    .bind(run)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    if !proposal_bound {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "handbook proposal is not bound to this task and run",
+        ));
+    }
+    let token_id = principal_token_id(&governance)?;
+    let token = principal_token(&headers)?;
+    let decision_id = sqlx::query_scalar::<_, Uuid>(
+        "SELECT company_handbook_decide_proposal($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+    )
+    .bind(company)
+    .bind(proposal_id)
+    .bind(&body.proposal_digest)
+    .bind(&body.base_snapshot_digest)
+    .bind(&body.base_document_digest)
+    .bind(body.decision_key)
+    .bind(&body.decision)
+    .bind(token_id)
+    .bind(token)
+    .bind(&actor)
+    .bind(&body.reason)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::CONFLICT, error.to_string()))?;
+    record_governed_receipt_idempotent_tx(
+        &mut tx,
+        company,
+        &actor,
+        "handbook_proposal_decided",
+        "company_handbook_decision",
+        &decision_id.to_string(),
+        json!({"decision_id": decision_id, "proposal_id": proposal_id, "decision": body.decision}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok(Json(json!({
+        "decision_id": decision_id,
+        "proposal_id": proposal_id,
+        "decision": body.decision,
+        "decided_by": actor,
+    })))
+}
+
+async fn post_handbook_revision(
+    State(state): State<ConsoleState>,
+    Path((company, task, run, proposal_id)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<HandbookRevisionBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    admission.require_company(company)?;
+    let pool = state.company_db.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "company database not configured",
+        )
+    })?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    lock_mutation_authority_tx(&mut tx, company, SCOPE_TASKS).await?;
+    let (actor, governance) =
+        revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS).await?;
+    let token_id = principal_token_id(&governance)?;
+    let token = principal_token(&headers)?;
+    require_human_owner_admin(
+        &mut tx,
+        company,
+        token_id,
+        &actor,
+        "handbook revision publication",
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::FORBIDDEN, error))?;
+    let revision_id = sqlx::query_scalar::<_, Uuid>(
+        "SELECT company_handbook_publish_revision($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+    )
+    .bind(company)
+    .bind(task)
+    .bind(run)
+    .bind(proposal_id)
+    .bind(&body.proposal_digest)
+    .bind(&body.kind)
+    .bind(body.revision_key)
+    .bind(body.expected_revision_id)
+    .bind(body.decision_id)
+    .bind(token_id)
+    .bind(token)
+    .bind(&actor)
+    .bind(&body.reason)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::CONFLICT, error.to_string()))?;
+    record_governed_receipt_idempotent_tx(
+        &mut tx,
+        company,
+        &actor,
+        "handbook_revision_published",
+        "company_handbook_revision",
+        &revision_id.to_string(),
+        json!({
+            "revision_id": revision_id,
+            "proposal_id": proposal_id,
+            "decision_id": body.decision_id,
+            "kind": body.kind,
+            "task_id": task,
+            "run_id": run,
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "revision_id": revision_id,
+            "proposal_id": proposal_id,
+            "decision_id": body.decision_id,
+            "kind": body.kind,
+            "indexing": "pending",
+        })),
+    ))
+}
+
+async fn handbook_revision_chunks_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: (Uuid, Uuid, Uuid, Uuid, Uuid),
+) -> Result<Vec<(i32, String, String)>, (StatusCode, Json<Value>)> {
+    let (company, task, run, proposal, revision) = scope;
+    let bound: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM company_handbook_revisions revision \
+         JOIN company_handbook_proposals proposal ON proposal.company_id=revision.company_id \
+         AND proposal.id=revision.source_proposal_id WHERE revision.company_id=$1 \
+         AND revision.id=$2 AND proposal.id=$3 AND proposal.task_id=$4 AND proposal.run_id=$5)",
+    )
+    .bind(company)
+    .bind(revision)
+    .bind(proposal)
+    .bind(task)
+    .bind(run)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    if !bound {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "handbook revision is not bound to this proposal, task and run",
+        ));
+    }
+    sqlx::query_as(
+        "SELECT chunk_index,content,content_digest FROM company_handbook_chunks($1,$2) ORDER BY chunk_index",
+    )
+    .bind(company)
+    .bind(revision)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| api_error(StatusCode::CONFLICT, error.to_string()))
+}
+
+async fn post_handbook_revision_revocation(
+    State(state): State<ConsoleState>,
+    Path((company, task, run, proposal_id, revision_id)): Path<(Uuid, Uuid, Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+    Json(body): Json<HandbookRevisionRevocationBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    admission.require_company(company)?;
+    let pool = state.company_db.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "company database not configured",
+        )
+    })?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    lock_mutation_authority_tx(&mut tx, company, SCOPE_TASKS).await?;
+    let (actor, governance) =
+        revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS).await?;
+    let token_id = principal_token_id(&governance)?;
+    let token = principal_token(&headers)?;
+    require_human_owner_admin(
+        &mut tx,
+        company,
+        token_id,
+        &actor,
+        "handbook revision emergency revocation",
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::FORBIDDEN, error))?;
+    let revocation_id = sqlx::query_scalar::<_, Uuid>(
+        "SELECT company_handbook_revoke_revision($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+    )
+    .bind(company)
+    .bind(task)
+    .bind(run)
+    .bind(proposal_id)
+    .bind(revision_id)
+    .bind(body.revocation_key)
+    .bind(token_id)
+    .bind(token)
+    .bind(&actor)
+    .bind(&body.reason)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::CONFLICT, error.to_string()))?;
+    record_governed_receipt_idempotent_tx(
+        &mut tx,
+        company,
+        &actor,
+        "handbook_revision_revoked",
+        "company_handbook_revision_revocation",
+        &revocation_id.to_string(),
+        json!({
+            "revocation_id": revocation_id,
+            "revision_id": revision_id,
+            "proposal_id": proposal_id,
+            "task_id": task,
+            "run_id": run,
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok(Json(json!({
+        "revocation_id": revocation_id,
+        "revision_id": revision_id,
+        "status": "revoked",
+        "revoked_by": actor,
+    })))
+}
+
+async fn post_handbook_revision_index(
+    State(state): State<ConsoleState>,
+    Path(scope): Path<(Uuid, Uuid, Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<VerifiedMutationAdmission>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (company, _, _, _, revision) = scope;
+    admission.require_company(company)?;
+    let pool = state.company_db.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "company database not configured",
+        )
+    })?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    lock_mutation_authority_tx(&mut tx, company, SCOPE_TASKS).await?;
+    revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS).await?;
+    let token = principal_token(&headers)?.to_string();
+    let chunks = handbook_revision_chunks_tx(&mut tx, scope).await?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let client = reqwest::Client::new();
+    let mut vectors = Vec::with_capacity(chunks.len());
+    for (index, content, digest) in chunks {
+        let vector = super::company_memory_hybrid::cached_embed_text(&client, &content)
+            .await
+            .map_err(|error| {
+                tracing::warn!(target: "hsm.handbook", %company, %revision, %error, "handbook embedding unavailable");
+                api_error(StatusCode::SERVICE_UNAVAILABLE, "handbook embedding provider unavailable; revision remains current and indexing remains pending")
+            })?;
+        vectors.push((
+            index,
+            digest,
+            super::company_memory_hybrid::pgvector_literal(&vector),
+        ));
+    }
+    let space = super::company_memory_hybrid::current_embedding_space();
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    lock_mutation_authority_tx(&mut tx, company, SCOPE_TASKS).await?;
+    let (actor, governance) =
+        revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TASKS).await?;
+    let token_id = principal_token_id(&governance)?;
+    for (index, digest, vector) in &vectors {
+        sqlx::query("SELECT company_handbook_index_chunk($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+            .bind(company)
+            .bind(revision)
+            .bind(index)
+            .bind(digest)
+            .bind(&space)
+            .bind(vector)
+            .bind(token_id)
+            .bind(&token)
+            .bind(&actor)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| api_error(StatusCode::CONFLICT, error.to_string()))?;
+    }
+    record_governed_receipt_idempotent_tx(
+        &mut tx,
+        company,
+        &actor,
+        "handbook_revision_indexed",
+        "company_handbook_embedding_space",
+        &format!("{revision}:{space}"),
+        json!({"revision_id":revision,"embedding_space":space,"indexed_chunks":vectors.len()}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok(Json(json!({
+        "revision_id": revision,
+        "embedding_space": space,
+        "indexed_chunks": vectors.len(),
+        "semantic_status": "ready",
+    })))
+}
+
+async fn get_handbook_revision_search(
+    State(state): State<ConsoleState>,
+    Path(scope): Path<(Uuid, Uuid, Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Query(query): Query<HandbookSearchQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (company, _, _, _, revision) = scope;
+    validate_handbook_search_query(&query.q)?;
+    let pool = state.company_db.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "company database not configured",
+        )
+    })?;
+    let mut auth = pool
+        .begin()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    super::tool_catalog::require_governed_principal_read_only_tx(
+        &mut auth,
+        company,
+        &headers,
+        SCOPE_TASKS,
+    )
+    .await?;
+    handbook_revision_chunks_tx(&mut auth, scope).await?;
+    auth.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let space = super::company_memory_hybrid::current_embedding_space();
+    let (query_vector, embedding_error) = if query.semantic {
+        match super::company_memory_hybrid::cached_embed_text(&reqwest::Client::new(), &query.q)
+            .await
+        {
+            Ok(vector) => (
+                Some(super::company_memory_hybrid::pgvector_literal(&vector)),
+                None,
+            ),
+            Err(error) => {
+                tracing::warn!(target: "hsm.handbook", %company, %revision, %error, "semantic handbook query unavailable; using lexical retrieval");
+                (None, Some("embedding_provider_unavailable"))
+            }
+        }
+    } else {
+        (None, None)
+    };
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    super::tool_catalog::require_governed_principal_read_only_tx(
+        &mut tx,
+        company,
+        &headers,
+        SCOPE_TASKS,
+    )
+    .await?;
+    handbook_revision_chunks_tx(&mut tx, scope).await?;
+    let mut result: Value = sqlx::query_scalar("SELECT company_handbook_search($1,$2,$3,$4,$5)")
+        .bind(company)
+        .bind(revision)
+        .bind(&query.q)
+        .bind(&space)
+        .bind(query_vector.as_deref())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| api_error(StatusCode::CONFLICT, error.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    if let Some(error) = embedding_error {
+        result["semantic_status"] = json!("unavailable");
+        result["semantic_error"] = json!(error);
+    }
+    Ok(Json(result))
 }
 
 async fn admitted_artifact(

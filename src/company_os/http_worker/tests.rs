@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 mod personal_recovery_tests;
+mod prepared_knowledge_tests;
 mod settlement_projection_regression_tests;
 mod snapshot_tenant_regression_tests;
 mod task_authority_trigger_tests;
@@ -44,6 +45,24 @@ fn execution_intent_payload_excludes_actor_and_recovery_controls() {
     assert_eq!(payload["prompt"], "inspect");
     assert!(payload.get("actor").is_none());
     assert!(payload.get("resume_if_stale").is_none());
+}
+
+#[test]
+fn execution_intent_identity_includes_prepared_knowledge_only_when_supplied() {
+    let mut body = ExecuteTaskWorkerBody::default();
+    let legacy = execute_worker_intent_payload(&body);
+    assert!(
+        legacy.get("prepared_knowledge").is_none(),
+        "preserve historical retry identity"
+    );
+    body.prepared_knowledge = Some(json!({"snapshot_digest":"first"}));
+    let first = execute_worker_intent_payload(&body);
+    assert_eq!(
+        first["prepared_knowledge"],
+        body.prepared_knowledge.clone().unwrap()
+    );
+    body.prepared_knowledge = Some(json!({"snapshot_digest":"second"}));
+    assert_ne!(first, execute_worker_intent_payload(&body));
 }
 
 fn test_worker_execution_intent(
@@ -2677,6 +2696,7 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
             .expect("custom prompt receipt"),
         ),
         runtime_policy_prompt_snapshot: None,
+        prepared_knowledge: None,
         host_model_binding: Some(json!({
             "schema": super::super::host_model_binding::HOST_MODEL_BINDING_SCHEMA_V1,
             "provider": "codex",

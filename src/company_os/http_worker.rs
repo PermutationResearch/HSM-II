@@ -11,6 +11,7 @@ use super::*;
 use crate::console::ConsoleState;
 use axum::extract::Extension;
 use hsm_agent_runtime::RuntimeSurface;
+use hsm_api_contract::prepared_knowledge::{KnowledgeRunEvidence, PreparedKnowledge};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::future::Future;
@@ -40,8 +41,10 @@ const EXECUTION_INTENT_TERMINAL_REPLAY_PROTOCOL: &str =
 const EXECUTION_INTENT_REPLAY_EVIDENCE_INVALID_PROTOCOL: &str =
     "normalized execution intent replay evidence is invalid";
 const SHARED_PACKAGE_ADMISSION_REFUSAL_PREFIX: &str = "shared_package_admission_refused:";
+const HANDBOOK_ADMISSION_REFUSAL_PREFIX: &str = "handbook_admission_refused:";
 
-const NATIVE_WORKER_TASK_LOCK_SQL: &str = r#"SELECT state, requires_human, capability_refs
+const NATIVE_WORKER_TASK_LOCK_SQL: &str = r#"SELECT state, requires_human, capability_refs,
+                                                  COALESCE(step_policy,'{}'::jsonb)
        FROM tasks
        WHERE id=$1 AND company_id=$2
        FOR UPDATE"#;
@@ -124,6 +127,34 @@ fn shared_package_admission_http_error(error: &sqlx::Error) -> Option<(StatusCod
                 detail
             },
             "code": code,
+        })),
+    ))
+}
+
+fn handbook_admission_protocol(code: &'static str, message: &str) -> sqlx::Error {
+    sqlx::Error::Protocol(format!(
+        "{HANDBOOK_ADMISSION_REFUSAL_PREFIX}{code}|{message}"
+    ))
+}
+
+fn handbook_admission_http_error(error: &sqlx::Error) -> Option<(StatusCode, Json<Value>)> {
+    let sqlx::Error::Protocol(message) = error else {
+        return None;
+    };
+    let payload = message.strip_prefix(HANDBOOK_ADMISSION_REFUSAL_PREFIX)?;
+    let (code, detail) = payload
+        .split_once('|')
+        .unwrap_or((payload, "handbook admission refused"));
+    Some((
+        if code == "handbook_admission_lookup_failed" {
+            StatusCode::INTERNAL_SERVER_ERROR
+        } else {
+            StatusCode::CONFLICT
+        },
+        Json(json!({
+            "error": detail,
+            "code": code,
+            "component": "prepared_knowledge",
         })),
     ))
 }
@@ -654,6 +685,10 @@ struct NativeWorkerExecutionEnvelope {
     /// envelope as the prompt and host model authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context_accounting: Option<NativeContextAccounting>,
+    /// Captured reference bytes and their exact interval in `prompt_raw`.
+    /// No inference about model attention, approval, or external completion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prepared_knowledge: Option<KnowledgeRunEvidence>,
 }
 
 impl NativeWorkerExecutionEnvelope {
@@ -703,6 +738,13 @@ impl NativeWorkerExecutionEnvelope {
             .execution_intent
             .as_ref()
             .is_none_or(super::execution_intent::stable_projection_valid);
+        let knowledge_valid = self.prepared_knowledge.as_ref().is_none_or(|evidence| {
+            self.execution_backend == "coding_worker"
+                && self.ralph_iterations == 0
+                && PreparedKnowledge::from_run_evidence(&evidence.input)
+                    .and_then(|prepared| prepared.bind_prompt(&self.prompt_raw))
+                    .is_ok_and(|expected| expected == *evidence)
+        });
         if !schema_valid
             || !backend_valid
             || !prompt_receipt_valid
@@ -710,6 +752,7 @@ impl NativeWorkerExecutionEnvelope {
             || !context_accounting_valid
             || !policy_snapshot_valid
             || !execution_intent_valid
+            || !knowledge_valid
             || self.context_digest
                 != format!(
                     "sha256:{:x}",
@@ -1235,6 +1278,7 @@ fn test_native_worker_execution_envelope(
             .expect("static test prompt receipt"),
         ),
         runtime_policy_prompt_snapshot: None,
+        prepared_knowledge: None,
         capability_resolution: json!({"admission":"eligible","test_fixture":true}),
         workflow_definition_refs: Vec::new(),
         approval_snapshot: json!({"requires_human":false,"test_fixture":true}),
@@ -1416,6 +1460,152 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope(
     .await
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct HandbookAdmissionLineage {
+    revision_id: Uuid,
+    source_proposal_id: Uuid,
+    decision_id: Option<Uuid>,
+    snapshot_digest: String,
+    document_digest: String,
+}
+
+fn handbook_admission_lineage(
+    envelope: &NativeWorkerExecutionEnvelope,
+) -> Result<Option<HandbookAdmissionLineage>, sqlx::Error> {
+    let Some(evidence) = envelope.prepared_knowledge.as_ref() else {
+        return Ok(None);
+    };
+    let Some(binding) = evidence.input.get("handbook_revision") else {
+        return Ok(None);
+    };
+    let parse_uuid = |field: &str| {
+        binding
+            .get(field)
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .ok_or_else(|| {
+                handbook_admission_protocol(
+                    "handbook_lineage_invalid",
+                    "the frozen handbook revision lineage is invalid",
+                )
+            })
+    };
+    let decision_id = match binding.get("decision_id") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .and_then(|value| Uuid::parse_str(value).ok())
+                .ok_or_else(|| {
+                    handbook_admission_protocol(
+                        "handbook_lineage_invalid",
+                        "the frozen handbook decision lineage is invalid",
+                    )
+                })?,
+        ),
+    };
+    let snapshot_digest = evidence
+        .input
+        .get("snapshot_digest")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            handbook_admission_protocol(
+                "handbook_lineage_invalid",
+                "the frozen handbook snapshot digest is missing",
+            )
+        })?;
+    let document_digest = binding
+        .get("document_digest")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            handbook_admission_protocol(
+                "handbook_lineage_invalid",
+                "the frozen handbook document digest is missing",
+            )
+        })?;
+    Ok(Some(HandbookAdmissionLineage {
+        revision_id: parse_uuid("revision_id")?,
+        source_proposal_id: parse_uuid("source_proposal_id")?,
+        decision_id,
+        snapshot_digest: snapshot_digest.to_owned(),
+        document_digest: document_digest.to_owned(),
+    }))
+}
+
+fn requires_current_approved_handbook(step_policy: &Value) -> Result<bool, sqlx::Error> {
+    match step_policy.get("handbookKnowledge") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::String(value)) if value == "required_current" => Ok(true),
+        Some(_) => Err(handbook_admission_protocol(
+            "handbook_policy_invalid",
+            "task handbookKnowledge must equal required_current when declared",
+        )),
+    }
+}
+
+async fn admit_handbook_revision_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    envelope: &NativeWorkerExecutionEnvelope,
+    required: bool,
+    recovery: bool,
+) -> Result<(), sqlx::Error> {
+    let lineage = handbook_admission_lineage(envelope)?;
+    let Some(lineage) = lineage else {
+        return if required {
+            Err(handbook_admission_protocol(
+                "approved_handbook_required",
+                "this workflow requires the current approved handbook revision",
+            ))
+        } else {
+            Ok(())
+        };
+    };
+    let admitted: (String, String, Uuid, Option<Uuid>) = sqlx::query_as(
+        "SELECT snapshot_digest,document_digest,source_proposal_id,decision_id \
+         FROM company_handbook_admit_revision($1,$2,$3)",
+    )
+    .bind(company_id)
+    .bind(lineage.revision_id)
+    .bind(if recovery { "recovery" } else { "fresh" })
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| {
+        let detail = error.to_string();
+        if detail.contains("handbook revision is revoked") {
+            handbook_admission_protocol(
+                "handbook_revision_revoked",
+                "the pinned handbook revision has been revoked",
+            )
+        } else if detail.contains("authoritative base changed or is missing") {
+            handbook_admission_protocol(
+                "handbook_revision_stale",
+                "the selected handbook revision is no longer current",
+            )
+        } else {
+            tracing::error!(target: "hsm.handbook", %company_id, revision_id=%lineage.revision_id, %error, "handbook run admission lookup failed");
+            handbook_admission_protocol(
+                "handbook_admission_lookup_failed",
+                "handbook run admission could not be verified",
+            )
+        }
+    })?;
+    if admitted
+        != (
+            lineage.snapshot_digest,
+            lineage.document_digest,
+            lineage.source_proposal_id,
+            lineage.decision_id,
+        )
+    {
+        return Err(handbook_admission_protocol(
+            "handbook_lineage_mismatch",
+            "the frozen handbook evidence does not match PostgreSQL authority",
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
     pool: &PgPool,
@@ -1474,13 +1664,13 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
             task_id,
         ));
     }
-    let task_context: Option<(String, bool, SqlxJson<Value>)> =
+    let task_context: Option<(String, bool, SqlxJson<Value>, SqlxJson<Value>)> =
         sqlx::query_as(NATIVE_WORKER_TASK_LOCK_SQL)
             .bind(task_id)
             .bind(company_id)
             .fetch_optional(&mut *tx)
             .await?;
-    let Some((task_state, requires_human, capability_refs)) = task_context else {
+    let Some((task_state, requires_human, capability_refs, step_policy)) = task_context else {
         return Err(native_worker_admission_row_not_found(
             "task_context_missing",
             company_id,
@@ -1494,6 +1684,7 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
             task_id,
         ));
     }
+    let handbook_required = requires_current_approved_handbook(&step_policy.0)?;
     if capability_refs.0.as_array().is_some_and(|references| {
         references.iter().any(|reference| {
             reference.get("kind").and_then(Value::as_str) == Some("replanner")
@@ -1639,6 +1830,14 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
         let persisted_envelope_digest =
             persisted_envelope_digest.ok_or(sqlx::Error::RowNotFound)?;
         persisted_envelope.validate(&persisted_envelope_digest)?;
+        admit_handbook_revision_tx(
+            &mut tx,
+            company_id,
+            &persisted_envelope,
+            handbook_required,
+            true,
+        )
+        .await?;
         let proposed_intent = execution_intent
             .map(super::execution_intent::NormalizedExecutionIntent::stable_projection);
         if proposed_intent.as_ref() != persisted_envelope.execution_intent.as_ref() {
@@ -1795,6 +1994,14 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
             task_id,
         ));
     }
+    admit_handbook_revision_tx(
+        &mut tx,
+        company_id,
+        candidate_envelope,
+        handbook_required,
+        false,
+    )
+    .await?;
     let superseded_auto_dispatch_runs: Vec<Uuid> =
         sqlx::query_scalar(NATIVE_WORKER_SUPERSEDE_AUTO_DISPATCH_SQL)
             .bind(task_id)
@@ -4308,9 +4515,33 @@ async fn execute_worker_inner_for_surface_timed(
         None
     };
     let effective_body = if let Some(envelope) = resumed_envelope.as_ref() {
+        if body.prepared_knowledge.as_ref().is_some_and(|requested| {
+            let stored = envelope
+                .prepared_knowledge
+                .as_ref()
+                .map(|evidence| &evidence.input);
+            match requested_handbook_revision(requested) {
+                Ok(Some(revision_id)) => {
+                    stored
+                        .and_then(|input| input.pointer("/handbook_revision/revision_id"))
+                        .and_then(Value::as_str)
+                        .and_then(|value| Uuid::parse_str(value).ok())
+                        != Some(revision_id)
+                }
+                _ => stored != Some(requested),
+            }
+        }) {
+            return Err(knowledge_dispatch_error(
+                "recovery cannot replace the frozen knowledge snapshot",
+            ));
+        }
         ExecuteTaskWorkerBody {
             actor: Some(envelope.actor.clone()),
             prompt: Some(envelope.base_task.clone()),
+            prepared_knowledge: envelope
+                .prepared_knowledge
+                .as_ref()
+                .map(|evidence| evidence.input.clone()),
             skill_slug: Some(envelope.skill_slug.clone()),
             ralph_iterations: Some(envelope.ralph_iterations),
             risk_level: envelope.risk_level.clone(),
@@ -4321,6 +4552,40 @@ async fn execute_worker_inner_for_surface_timed(
         }
     } else {
         body
+    };
+
+    // Validate before the optional external-dispatch shortcut. Only the
+    // canonical coding-worker manifest path currently preserves this contract.
+    // A revision selector is resolved from the current retained database head;
+    // raw prepared snapshots remain reference-only experiment inputs.
+    if effective_body.prepared_knowledge.is_some()
+        && (effective_body
+            .backend
+            .as_deref()
+            .and_then(canonical_execution_backend)
+            != Some("coding_worker")
+            || effective_body.ralph_iterations.unwrap_or(0) != 0)
+    {
+        return Err(knowledge_dispatch_error(
+            "prepared knowledge requires explicit coding_worker backend and zero Ralph iterations",
+        ));
+    }
+    let prepared_knowledge = match effective_body.prepared_knowledge.as_ref() {
+        Some(input) => {
+            match requested_handbook_revision(input).map_err(knowledge_dispatch_error)? {
+                Some(revision_id) => Some(
+                    prepare_current_handbook_revision(pool, task.company_id, revision_id).await?,
+                ),
+                None if resumed_envelope.is_some() => Some(
+                    PreparedKnowledge::from_run_evidence(input)
+                        .map_err(knowledge_dispatch_error)?,
+                ),
+                None => {
+                    Some(PreparedKnowledge::from_request(input).map_err(knowledge_dispatch_error)?)
+                }
+            }
+        }
+        None => None,
     };
 
     let actor = branch
@@ -4562,6 +4827,11 @@ async fn execute_worker_inner_for_surface_timed(
         value if value == HSM_NATIVE_WORKER_ID => HSM_NATIVE_WORKER_ID,
         _ => HSM_NATIVE_WORKER_ID,
     };
+    if prepared_knowledge.is_some() && execution_backend_label != "coding_worker" {
+        return Err(knowledge_dispatch_error(
+            "routing changed the prepared-knowledge backend; no dispatch occurred",
+        ));
+    }
     // Provider for the vendor-CLI lane, carried beside the static backend label
     // (`vendor_cli:codex` → `codex`). Absent for every other backend; a bare
     // `vendor_cli` yields `None` and the lane refuses rather than defaulting.
@@ -4670,6 +4940,12 @@ async fn execute_worker_inner_for_surface_timed(
             &exec_identity,
             &base_task,
         );
+        // The generic controller has already finished shaping. Reference
+        // knowledge enters here intact; policy compilation remains mandatory.
+        let protected_prompt = match prepared_knowledge.as_ref() {
+            Some(knowledge) => knowledge.append_to_prompt(&protected_prompt),
+            None => protected_prompt,
+        };
         let applied = prompt_program::apply_runtime_policy(
             runtime_policy_prompt_snapshot.as_ref(),
             &protected_prompt,
@@ -4685,6 +4961,16 @@ async fn execute_worker_inner_for_surface_timed(
         })?;
         (applied.rendered, Some(applied.receipt))
     };
+    // Bind against post-policy bytes, not the pre-controller context prefix.
+    // This also rejects oversized prompts on the legacy/no-policy path.
+    let knowledge_evidence = prepared_knowledge
+        .as_ref()
+        .map(|knowledge| {
+            knowledge
+                .bind_prompt(&prompt_raw)
+                .map_err(knowledge_dispatch_error)
+        })
+        .transpose()?;
     let active_company_model: Option<String> = sqlx::query_scalar(
         "SELECT model_id FROM company_active_model WHERE company_id=$1",
     )
@@ -4766,6 +5052,7 @@ async fn execute_worker_inner_for_surface_timed(
                 high_risk,
                 context_prefix: context_prefix.clone(),
                 context_digest: context_digest.clone(),
+                prepared_knowledge: knowledge_evidence.clone(),
                 skill_instruction_block: skill_instruction_block.clone(),
                 prompt_digest: format!("sha256:{:x}", Sha256::digest(prompt_raw.as_bytes())),
                 prompt_raw: prompt_raw.clone(),
@@ -4869,6 +5156,9 @@ async fn execute_worker_inner_for_surface_timed(
                 return Err(execution_intent_replay_evidence_invalid());
             }
             if let Some(refusal) = shared_package_admission_http_error(&error) {
+                return Err(refusal);
+            }
+            if let Some(refusal) = handbook_admission_http_error(&error) {
                 return Err(refusal);
             }
             return Err((
@@ -7627,7 +7917,7 @@ struct AdmittedWorkerRequest {
 }
 
 fn execute_worker_intent_payload(body: &ExecuteTaskWorkerBody) -> Value {
-    json!({
+    let mut payload = json!({
         "prompt": body.prompt,
         "skill_slug": body.skill_slug,
         "ralph_iterations": body.ralph_iterations,
@@ -7635,7 +7925,78 @@ fn execute_worker_intent_payload(body: &ExecuteTaskWorkerBody) -> Value {
         "backend": body.backend,
         "worker_lane": body.worker_lane,
         "host_model_binding": body.host_model_binding,
-    })
+    });
+    // Absent knowledge must retain the historical payload fingerprint.
+    if let Some(knowledge) = body.prepared_knowledge.as_ref() {
+        payload["prepared_knowledge"] = knowledge.clone();
+    }
+    payload
+}
+
+fn knowledge_dispatch_error(message: &str) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "error":"runtime_policy_prompt_application_failed",
+            "component":"prepared_knowledge",
+            "message":message,
+        })),
+    )
+}
+
+fn requested_handbook_revision(input: &Value) -> Result<Option<Uuid>, &'static str> {
+    let Some(object) = input.as_object() else {
+        return Ok(None);
+    };
+    let Some(value) = object.get("handbook_revision_id") else {
+        return Ok(None);
+    };
+    if object.len() != 1 {
+        return Err("handbook revision selector has unknown fields");
+    }
+    let revision_id = value
+        .as_str()
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or("handbook revision selector requires a UUID")?;
+    Ok(Some(revision_id))
+}
+
+async fn prepare_current_handbook_revision(
+    pool: &PgPool,
+    company_id: Uuid,
+    revision_id: Uuid,
+) -> Result<PreparedKnowledge, (StatusCode, Json<Value>)> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| {
+            tracing::error!(target: "hsm.handbook", %company_id, %revision_id, %error, "begin handbook revision selection");
+            knowledge_dispatch_error("handbook revision selection failed")
+        })?;
+    let selected: (String, String, String, Uuid, Option<Uuid>) = sqlx::query_as(
+        "SELECT snapshot_json,snapshot_digest,document_digest,source_proposal_id,decision_id \
+         FROM company_handbook_current_revision($1,$2)",
+    )
+    .bind(company_id)
+    .bind(revision_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::warn!(target: "hsm.handbook", %company_id, %revision_id, %error, "refuse stale or unavailable handbook revision");
+        knowledge_dispatch_error("requested handbook revision is unavailable or no longer current")
+    })?;
+    tx.commit().await.map_err(|error| {
+        tracing::error!(target: "hsm.handbook", %company_id, %revision_id, %error, "commit handbook revision selection");
+        knowledge_dispatch_error("handbook revision selection failed")
+    })?;
+    PreparedKnowledge::from_retained_revision(
+        &selected.0,
+        &selected.1,
+        revision_id,
+        selected.3,
+        selected.4,
+        &selected.2,
+    )
+    .map_err(knowledge_dispatch_error)
 }
 
 fn attested_execution_authority_refs(governance: &Value) -> Option<(String, Option<String>)> {

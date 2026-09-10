@@ -4,6 +4,15 @@ use crate::company_os::{
     review_intelligence::tests::{seed_artifact, seed_owner},
 };
 
+#[test]
+fn handbook_search_query_is_bounded_before_external_embedding() {
+    assert!(validate_handbook_search_query("recipient").is_ok());
+    for invalid in [String::new(), " \n\t".to_string(), "é".repeat(2049)] {
+        let (status, _) = validate_handbook_search_query(&invalid).unwrap_err();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}
+
 async fn attest_human(pool: &PgPool, company_id: Uuid, actor: &str) -> Uuid {
     let (token_id, agent_id): (Uuid, Uuid) = sqlx::query_as(
         "SELECT id,principal_id FROM company_principal_tokens WHERE company_id=$1 AND principal=$2",
