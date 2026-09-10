@@ -572,7 +572,7 @@ impl ToolExecutionJournal for RunScopeToolExecutionJournal {
                 key: scope.key().clone(),
                 call_id: call.id.clone(),
                 tool_name: call.name.clone(),
-                status: if result.success {
+                status: if result.success() {
                     "succeeded".to_owned()
                 } else {
                     "failed".to_owned()
@@ -1223,12 +1223,21 @@ mod tests {
             },
         ];
 
+        let hsm_agent_transport::ToolAdmission::Replay(result) =
+            tool_admission_from_records(&key, &call, &records).unwrap()
+        else {
+            panic!("old completed records must decode as an unverified replay");
+        };
+        assert_eq!(result.output, "task-a");
         assert_eq!(
-            tool_admission_from_records(&key, &call, &records).unwrap(),
-            hsm_agent_transport::ToolAdmission::Replay(hsm_agent_tools::ToolExecution::text(
-                "task-a"
-            ))
+            result.outcome,
+            hsm_agent_tools::ToolOutcome::LegacyUnverified {
+                reported_success: true
+            }
         );
+        assert_eq!(result.cleanup, hsm_agent_tools::CleanupStatus::Unspecified);
+        assert!(result.success());
+        assert!(result.requires_reconciliation());
     }
 
     /// Records journal/http ordering and can be told to fail.

@@ -678,6 +678,10 @@ where
         + 'static,
     S::Future: Send,
 {
+    #[allow(
+        clippy::excessive_nesting,
+        reason = "the provider/tool-cycle state machine keeps each failure receipt beside its transition"
+    )]
     async fn execute(
         &mut self,
         prompt: Prompt,
@@ -1025,9 +1029,7 @@ where
                                             })?;
                                             ToolExecution {
                                                 output: spilled.model_text(),
-                                                success: result.success,
-                                                tool_policy: result.tool_policy,
-                                                projection_facts: result.projection_facts,
+                                                ..result
                                             }
                                         } else {
                                             result
@@ -1053,13 +1055,33 @@ where
                         call.name
                     ))
                 };
-                let status = if execution.success {
+                // Both fresh durable results (including spilled previews) and
+                // journal replays pass this gate. Unknown effects must never
+                // become an ordinary model-visible failure and be repeated.
+                if execution.requires_reconciliation() {
+                    drop(events.emit_lazy(AgentEventKind::ToolResult, || {
+                        serde_json::json!({
+                            "call_id": call.id,
+                            "name": call.name,
+                            "status": "reconciliation_required",
+                            "reason_code": "tool_execution_unresolved",
+                            "outcome": execution.outcome,
+                            "cleanup": execution.cleanup,
+                            "tool_policy": execution.tool_policy,
+                        })
+                    }));
+                    return Err(AgentError::ReconciliationRequired(format!(
+                        "tool `{}` call `{}` has unresolved execution or cleanup evidence",
+                        call.name, call.id
+                    )));
+                }
+                let status = if execution.success() {
                     "completed"
                 } else {
                     "failed"
                 };
-                tool_loop.complete(loop_token, execution.success, &execution.output);
-                if execution.success {
+                tool_loop.complete(loop_token, execution.success(), &execution.output);
+                if execution.success() {
                     pending_projection_facts.extend(
                         execution
                             .projection_facts
@@ -1073,6 +1095,8 @@ where
                         "call_id": call.id,
                         "name": call.name,
                         "status": status,
+                        "outcome": execution.outcome,
+                        "cleanup": execution.cleanup,
                         "event_detail": match self.event_detail {
                             EventDetail::Compact => "compact",
                             EventDetail::Full => "full",

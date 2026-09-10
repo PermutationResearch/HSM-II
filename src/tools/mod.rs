@@ -53,6 +53,7 @@ use sha2::{Digest, Sha256};
 pub mod bash_policy;
 pub mod coding_primitives_tools;
 pub mod connector_runtime;
+pub(crate) mod file_revision;
 pub mod file_tools;
 pub mod harness_gate;
 pub mod integrated_executor;

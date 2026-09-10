@@ -85,6 +85,7 @@ On error returns:   { status: "error", error }`,
     return {
       content: [{ type: 'text' as const, text: formatted.text }],
       isError: formatted.isError,
+      structuredContent: formatted.structuredContent,
     };
   },
 );
@@ -117,6 +118,7 @@ waiting_for_interaction result.`,
     return {
       content: [{ type: 'text' as const, text: formatted.text }],
       isError: formatted.isError,
+      structuredContent: formatted.structuredContent,
     };
   },
 );

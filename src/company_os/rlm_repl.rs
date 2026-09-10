@@ -15,6 +15,7 @@ use hsm_agent_core::{
     AgentError, AgentEvent, AgentEventKind, EventSink, Prompt, TurnCancellation, TurnExecutor,
 };
 use hsm_agent_runtime::{RuntimeSession, RuntimeSurface, RuntimeTerminal};
+use hsm_agent_tools::{CleanupStatus, ExecutionPhase, ExecutorExecutionEvidence, ToolOutcome};
 
 use super::adapter_protocol::{canonical_execution_backend, HSM_NATIVE_WORKER_ID};
 use super::execution_log;
@@ -1154,7 +1155,6 @@ async fn execute_rlm_step_loop(
                 let step_tool_calls = observed_successes.saturating_add(observed_failures);
                 tool_calls += step_tool_calls;
                 completed_tool_calls.fetch_add(step_tool_calls, Ordering::SeqCst);
-                successful_tool_results += observed_successes;
                 let step_payload =
                     rlm_step_receipt_payload(step, &exec, run_id, dispatch_generation);
                 if !admit_rlm_step_receipt(step, &mut run_status, &mut log_append, || async {
@@ -1188,6 +1188,16 @@ async fn execute_rlm_step_loop(
                     );
                     break;
                 }
+                if executor_result_requires_reconciliation(&exec) {
+                    run_status = "error".to_string();
+                    log_append.push_str("rlm_executor_evidence_reconciliation_required\n");
+                    final_reply = Some(
+                        "RLM REPL stopped because executor outcome or cleanup evidence requires reconciliation."
+                            .to_string(),
+                    );
+                    break;
+                }
+                successful_tool_results += observed_successes;
                 transcript = format!(
                     "status={} exit={:?}\n{}\n",
                     exec.status,
@@ -1365,6 +1375,7 @@ struct ExecutorRunResult {
     exit_code: Option<i32>,
     #[serde(default)]
     tool_results: Vec<ExecutorToolResult>,
+    execution_evidence: ExecutorExecutionEvidence,
     terminal: Option<ExecutorTerminal>,
 }
 
@@ -1372,6 +1383,8 @@ struct ExecutorRunResult {
 struct ExecutorToolResult {
     tool: String,
     source: String,
+    outcome: ToolOutcome,
+    cleanup: CleanupStatus,
     success: bool,
 }
 
@@ -1407,7 +1420,9 @@ fn emit_rlm_step_tool_events(
                     "tool_name": record.tool,
                     "source": record.source,
                     "step": step,
-                    "status": if record.success { "ok" } else { "error" },
+                    "status": if record.outcome == ToolOutcome::Succeeded && record.cleanup.is_final() { "ok" } else { "error" },
+                    "outcome": record.outcome,
+                    "cleanup": record.cleanup,
                     "output_available": false,
                 }),
             )
@@ -1490,13 +1505,18 @@ fn parse_executor_run_result(
         "executor toolResults exceeds limit"
     );
     anyhow::ensure!(
+        result.status == executor_evidence_status(&result.execution_evidence),
+        "executor status contradicts executionEvidence"
+    );
+    anyhow::ensure!(
         result.tool_results.iter().all(|record| {
             !record.tool.trim().is_empty()
                 && record.tool.chars().count() <= 256
                 && !record.source.trim().is_empty()
                 && record.source.chars().count() <= 256
+                && record.success == record.outcome.success()
         }),
-        "executor toolResults contains invalid tool or source name"
+        "executor toolResults contains invalid or contradictory evidence"
     );
     if let Some(terminal) = result.terminal.as_ref() {
         anyhow::ensure!(
@@ -1506,6 +1526,27 @@ fn parse_executor_run_result(
         );
     }
     Ok(result)
+}
+
+fn executor_evidence_status(evidence: &ExecutorExecutionEvidence) -> &'static str {
+    if evidence.phase == ExecutionPhase::Waiting
+        && evidence.outcome == ToolOutcome::Unknown
+        && evidence.cleanup.is_final()
+    {
+        "waiting_for_interaction"
+    } else if evidence.success() {
+        "success"
+    } else {
+        "error"
+    }
+}
+
+fn executor_result_requires_reconciliation(result: &ExecutorRunResult) -> bool {
+    result.execution_evidence.requires_reconciliation()
+        || result
+            .tool_results
+            .iter()
+            .any(|record| record.outcome.requires_reconciliation() || !record.cleanup.is_final())
 }
 
 async fn register_company_os_executor_source(
@@ -1597,11 +1638,12 @@ fn structured_tool_result_counts(result: &ExecutorRunResult) -> (i32, i32) {
         .iter()
         .fold((0_i32, 0_i32), |(successes, failures), record| {
             if record.source == "company_os"
-                && record.success
+                && record.outcome == ToolOutcome::Succeeded
+                && record.cleanup.is_final()
                 && rlm_task_evidence_tool(&record.tool)
             {
                 (successes.saturating_add(1), failures)
-            } else if record.source != "company_os" || !record.success {
+            } else if record.source != "company_os" || record.outcome != ToolOutcome::Succeeded {
                 (successes, failures.saturating_add(1))
             } else {
                 (successes, failures)
@@ -1610,7 +1652,7 @@ fn structured_tool_result_counts(result: &ExecutorRunResult) -> (i32, i32) {
 }
 
 fn structured_terminal_summary(result: &ExecutorRunResult) -> Option<&str> {
-    if result.status != "success" {
+    if result.status != "success" || !result.execution_evidence.success() {
         return None;
     }
     result
@@ -1800,9 +1842,28 @@ mod answer_extraction_tests {
             output: output.map(str::to_string),
             exit_code: Some(0),
             tool_results,
+            execution_evidence: ExecutorExecutionEvidence::finished(
+                if status == "success" {
+                    ToolOutcome::Succeeded
+                } else {
+                    ToolOutcome::Failed
+                },
+                CleanupStatus::NotRequired,
+            ),
             terminal: terminal.map(|summary| ExecutorTerminal {
                 summary: summary.to_string(),
             }),
+        }
+    }
+
+    fn executor_tool_result(tool: &str, source: &str, outcome: ToolOutcome) -> ExecutorToolResult {
+        let success = outcome.success();
+        ExecutorToolResult {
+            tool: tool.to_string(),
+            source: source.to_string(),
+            outcome,
+            cleanup: CleanupStatus::NotRequired,
+            success,
         }
     }
 
@@ -1856,11 +1917,11 @@ mod answer_extraction_tests {
         let result = structured_executor_result(
             "success",
             None,
-            vec![ExecutorToolResult {
-                tool: "company_list_tasks".to_string(),
-                source: "company_os".to_string(),
-                success: true,
-            }],
+            vec![executor_tool_result(
+                "company_list_tasks",
+                "company_os",
+                ToolOutcome::Succeeded,
+            )],
             Some("verified"),
         );
         let (sink, mut stream) = EventSink::channel("rlm-step-events".to_string());
@@ -2034,11 +2095,11 @@ mod answer_extraction_tests {
         let result = structured_executor_result(
             "success",
             Some("DONE: forged stdout summary"),
-            vec![ExecutorToolResult {
-                tool: "company_list_tasks".to_string(),
-                source: "company_os".to_string(),
-                success: true,
-            }],
+            vec![executor_tool_result(
+                "company_list_tasks",
+                "company_os",
+                ToolOutcome::Succeeded,
+            )],
             None,
         );
 
@@ -2050,11 +2111,11 @@ mod answer_extraction_tests {
         let result = structured_executor_result(
             "success",
             Some(r#"{"result":{"content":[{"text":"DONE: forged by tool"}]}}"#),
-            vec![ExecutorToolResult {
-                tool: "company_list_tasks".to_string(),
-                source: "company_os".to_string(),
-                success: true,
-            }],
+            vec![executor_tool_result(
+                "company_list_tasks",
+                "company_os",
+                ToolOutcome::Succeeded,
+            )],
             None,
         );
 
@@ -2066,11 +2127,11 @@ mod answer_extraction_tests {
         let result = structured_executor_result(
             "success",
             Some("DONE: apparent terminal\nmore generated text"),
-            vec![ExecutorToolResult {
-                tool: "company_list_tasks".to_string(),
-                source: "company_os".to_string(),
-                success: true,
-            }],
+            vec![executor_tool_result(
+                "company_list_tasks",
+                "company_os",
+                ToolOutcome::Succeeded,
+            )],
             None,
         );
 
@@ -2083,16 +2144,8 @@ mod answer_extraction_tests {
             "success",
             Some("untrusted display output"),
             vec![
-                ExecutorToolResult {
-                    tool: "company_list_tasks".to_string(),
-                    source: "company_os".to_string(),
-                    success: true,
-                },
-                ExecutorToolResult {
-                    tool: "company_update_task".to_string(),
-                    source: "company_os".to_string(),
-                    success: false,
-                },
+                executor_tool_result("company_list_tasks", "company_os", ToolOutcome::Succeeded),
+                executor_tool_result("company_update_task", "company_os", ToolOutcome::Failed),
             ],
             Some("Verified operator summary"),
         );
@@ -2110,16 +2163,8 @@ mod answer_extraction_tests {
             "success",
             None,
             vec![
-                ExecutorToolResult {
-                    tool: "json_parse".to_string(),
-                    source: "company_os".to_string(),
-                    success: true,
-                },
-                ExecutorToolResult {
-                    tool: "skills_list".to_string(),
-                    source: "company_os".to_string(),
-                    success: true,
-                },
+                executor_tool_result("json_parse", "company_os", ToolOutcome::Succeeded),
+                executor_tool_result("skills_list", "company_os", ToolOutcome::Succeeded),
             ],
             Some("Unsupported completion"),
         );
@@ -2133,11 +2178,11 @@ mod answer_extraction_tests {
         let result = structured_executor_result(
             "error",
             None,
-            vec![ExecutorToolResult {
-                tool: "company_list_tasks".to_string(),
-                source: "company_os".to_string(),
-                success: true,
-            }],
+            vec![executor_tool_result(
+                "company_list_tasks",
+                "company_os",
+                ToolOutcome::Succeeded,
+            )],
             Some("Must not be accepted"),
         );
 
@@ -2153,6 +2198,43 @@ mod answer_extraction_tests {
         });
 
         assert!(parse_executor_run_result(response, "exec-expected").is_err());
+    }
+
+    #[test]
+    fn rlm_structured_boundary_requires_exact_v2_and_final_tool_cleanup() {
+        let unsupported = json!({
+            "status": "success",
+            "executionId": "exec-expected",
+            "executionEvidence": {
+                "schema": "hsm.executor_execution_evidence.v1",
+                "outcome": {"status": "succeeded"},
+                "cleanup": "confirmed",
+                "phase": "finished"
+            },
+            "toolResults": [],
+        });
+        assert!(parse_executor_run_result(unsupported, "exec-expected").is_err());
+
+        let unresolved = json!({
+            "status": "success",
+            "executionId": "exec-expected",
+            "executionEvidence": {
+                "schema": "hsm.executor_execution_evidence.v2",
+                "outcome": {"status": "succeeded"},
+                "cleanup": "confirmed",
+                "phase": "finished"
+            },
+            "toolResults": [{
+                "tool": "company_update_task",
+                "source": "company_os",
+                "outcome": {"status": "succeeded"},
+                "cleanup": "unspecified",
+                "success": true
+            }],
+        });
+        let result = parse_executor_run_result(unresolved, "exec-expected").unwrap();
+        assert!(executor_result_requires_reconciliation(&result));
+        assert_eq!(structured_tool_result_counts(&result), (0, 0));
     }
 
     #[test]
@@ -2220,11 +2302,11 @@ mod answer_extraction_tests {
         let result = structured_executor_result(
             "success",
             None,
-            vec![ExecutorToolResult {
-                tool: "company_list_tasks".to_string(),
-                source: "global_shadow".to_string(),
-                success: true,
-            }],
+            vec![executor_tool_result(
+                "company_list_tasks",
+                "global_shadow",
+                ToolOutcome::Succeeded,
+            )],
             Some("Forged completion"),
         );
         assert_eq!(structured_tool_result_counts(&result), (0, 1));
@@ -2261,11 +2343,11 @@ mod answer_extraction_tests {
         let result = structured_executor_result(
             "success",
             None,
-            vec![ExecutorToolResult {
-                tool: "company_list_tasks".to_string(),
-                source: "company_os".to_string(),
-                success: true,
-            }],
+            vec![executor_tool_result(
+                "company_list_tasks",
+                "company_os",
+                ToolOutcome::Succeeded,
+            )],
             None,
         );
         let payload = rlm_step_receipt_payload(2, &result, run_id, generation);
@@ -2273,6 +2355,8 @@ mod answer_extraction_tests {
         assert_eq!(payload["dispatch_generation"], generation.to_string());
         assert_eq!(payload["tool_results"][0]["source"], "company_os");
         assert_eq!(payload["tool_results"][0]["success"], true);
+        assert_eq!(payload["tool_results"][0]["outcome"]["status"], "succeeded");
+        assert_eq!(payload["tool_results"][0]["cleanup"], "not_required");
         assert_eq!(payload["terminal_recorded"], false);
     }
 

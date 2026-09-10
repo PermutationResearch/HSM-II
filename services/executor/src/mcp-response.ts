@@ -1,10 +1,15 @@
+import { EXECUTION_EVIDENCE_SCHEMA, executionStatus, readExecutionFacts,
+  normalizeExecutionEvidence, normalizeToolEvidence, type ExecutionFacts } from './execution-outcome.js';
+import type { ExecuteToolResult } from './types.js';
+
 export interface ExecutorToolResultPayload {
   status?: string;
   executionId: string;
   output?: string;
   error?: string;
   interaction?: unknown;
-  toolResults?: Array<{ tool: string; source: string; success: boolean }>;
+  toolResults?: ExecuteToolResult[];
+  executionEvidence?: unknown;
   sandbox?: unknown;
   terminal?: unknown;
 }
@@ -13,25 +18,29 @@ export async function parseExecutorHttpResponse(
   res: Response,
   maxBytes = 1_048_576,
 ): Promise<unknown> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error('invalid executor response byte limit');
   let payload: unknown = {};
   if (res.body) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let text = '';
     let bytes = 0;
-    while (bytes < maxBytes) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const take = value.subarray(0, Math.max(0, maxBytes - bytes));
-      bytes += take.byteLength;
-      text += decoder.decode(take, { stream: bytes < maxBytes });
-      if (take.byteLength < value.byteLength) {
-        await reader.cancel().catch(() => {});
-        throw new Error(`executor response exceeds ${maxBytes} bytes`);
+    let reachedEof = false;
+    try {
+      // Even an exact-limit prefix requires EOF; a following chunk is overflow.
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) { reachedEof = true; break; }
+        if (value.byteLength > maxBytes - bytes) throw new Error(`executor response exceeds ${maxBytes} bytes`);
+        bytes += value.byteLength;
+        text += decoder.decode(value, { stream: true });
       }
+      text += decoder.decode();
+      payload = text.trim() ? JSON.parse(text) : {};
+    } finally {
+      if (!reachedEof) await reader.cancel().catch(() => {});
+      reader.releaseLock();
     }
-    text += decoder.decode();
-    payload = text.trim() ? JSON.parse(text) : {};
   }
   if (!res.ok) {
     const detail = typeof payload === 'object' && payload !== null
@@ -45,24 +54,26 @@ export async function parseExecutorHttpResponse(
   return payload;
 }
 
-export function formatExecutorToolResult(
-  result: ExecutorToolResultPayload,
-): { text: string; isError: boolean } {
-  if (result.status === 'success') {
-    return { text: result.output ?? '(no output)', isError: false };
-  }
-  if (result.status === 'waiting_for_interaction') {
-    return {
-      text: JSON.stringify({
-        status: 'waiting_for_interaction',
-        executionId: result.executionId,
-        interaction: result.interaction,
-      }),
-      isError: false,
-    };
-  }
-  if (result.status === 'error') {
-    return { text: `Error: ${result.error ?? 'unknown'}`, isError: true };
-  }
-  return { text: 'Error: malformed executor response', isError: true };
+export function normalizeExecutorToolResult(result: ExecutorToolResultPayload) {
+  let executionEvidence: ExecutionFacts = readExecutionFacts(result.executionEvidence) ?? {
+    schema: EXECUTION_EVIDENCE_SCHEMA,
+    outcome: { status: 'legacy_unverified', reported_success: result.status === 'success' },
+    cleanup: 'unspecified', phase: 'finished',
+  };
+  const rawTools = Array.isArray(result.toolResults) ? result.toolResults : [];
+  const toolResults = rawTools.slice(0, 256).map(normalizeToolEvidence);
+  executionEvidence = normalizeExecutionEvidence(executionEvidence, { ...result });
+  const status = executionStatus(executionEvidence);
+  return { executionId: result.executionId, status, executionEvidence, toolResults,
+    ...(result.output !== undefined ? { output: result.output } : {}),
+    ...(status === 'error' ? { error: result.error ?? 'execution evidence reconciliation required' } : {}),
+    ...(status === 'waiting_for_interaction' ? { interaction: result.interaction } : {}),
+    ...(result.sandbox !== undefined ? { sandbox: result.sandbox } : {}),
+    ...(status === 'success' && result.terminal !== undefined ? { terminal: result.terminal } : {}),
+  };
+}
+
+export function formatExecutorToolResult(result: ExecutorToolResultPayload) {
+  const structuredContent = normalizeExecutorToolResult(result);
+  return { text: JSON.stringify(structuredContent), isError: structuredContent.status === 'error', structuredContent };
 }

@@ -118,6 +118,8 @@ pub struct DispatchReceipt {
     /// sink persists bounded evidence but never the call arguments.
     pub tool_policy: hsm_agent_tools::ToolPolicyDecision,
     pub decision: DispatchDecision,
+    pub execution_outcome: Option<hsm_agent_tools::ToolOutcome>,
+    pub cleanup: Option<hsm_agent_tools::CleanupStatus>,
 }
 
 /// Sink for per-call capability evidence. The production implementation
@@ -195,7 +197,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
     }
 
     /// Records one dispatch decision. Persistence failure is authoritative:
-    /// callers must refuse admission or surface a failed outcome.
+    /// callers must refuse admission or surface an unresolved outcome.
     async fn receipt(
         &self,
         cell_id: u64,
@@ -203,6 +205,43 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
         tool_name: &str,
         tool_policy: &hsm_agent_tools::ToolPolicyDecision,
         decision: DispatchDecision,
+    ) -> Result<(), String> {
+        let (execution_outcome, cleanup) = match &decision {
+            DispatchDecision::Executed { success } => (
+                Some(if *success {
+                    hsm_agent_tools::ToolOutcome::Succeeded
+                } else {
+                    hsm_agent_tools::ToolOutcome::Failed
+                }),
+                Some(hsm_agent_tools::CleanupStatus::Unspecified),
+            ),
+            DispatchDecision::TransportFailed => (
+                Some(hsm_agent_tools::ToolOutcome::Unknown),
+                Some(hsm_agent_tools::CleanupStatus::Unspecified),
+            ),
+            _ => (None, None),
+        };
+        self.receipt_with_evidence(
+            cell_id,
+            call_id,
+            tool_name,
+            tool_policy,
+            decision,
+            execution_outcome,
+            cleanup,
+        )
+        .await
+    }
+
+    async fn receipt_with_evidence(
+        &self,
+        cell_id: u64,
+        call_id: u64,
+        tool_name: &str,
+        tool_policy: &hsm_agent_tools::ToolPolicyDecision,
+        decision: DispatchDecision,
+        execution_outcome: Option<hsm_agent_tools::ToolOutcome>,
+        cleanup: Option<hsm_agent_tools::CleanupStatus>,
     ) -> Result<(), String> {
         self.receipts
             .record(DispatchReceipt {
@@ -212,6 +251,8 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                 tool_name: tool_name.to_owned(),
                 tool_policy: tool_policy.clone(),
                 decision,
+                execution_outcome,
+                cleanup,
             })
             .await
     }
@@ -506,7 +547,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                 )
                 .await
             {
-                return evidence_failure(cell_id, call_id, &error);
+                return admission_evidence_failure(cell_id, call_id, &error);
             }
             return refusal_result_message(cell_id, call_id, &reason);
         }
@@ -526,13 +567,12 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                         )
                         .await
                     {
-                        return evidence_failure(cell_id, call_id, &receipt_error);
+                        return admission_evidence_failure(cell_id, call_id, &receipt_error);
                     }
-                    return ToolResultMessage::new(
+                    return ToolResultMessage::not_started(
                         cell_id,
                         call_id,
                         Value::String(format!("invalid tool_search arguments: {error}")),
-                        false,
                     );
                 }
             };
@@ -554,13 +594,12 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                     )
                     .await
                 {
-                    return evidence_failure(cell_id, call_id, &receipt_error);
+                    return admission_evidence_failure(cell_id, call_id, &receipt_error);
                 }
-                return ToolResultMessage::new(
+                return ToolResultMessage::not_started(
                     cell_id,
                     call_id,
                     Value::String(format!("invalid tool_search arguments: {message}")),
-                    false,
                 );
             }
             if let Err(error) = self
@@ -573,7 +612,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                 )
                 .await
             {
-                return evidence_failure(cell_id, call_id, &error);
+                return admission_evidence_failure(cell_id, call_id, &error);
             }
             let message = match self.discovery.search(&search.query, search.limit).await {
                 Ok(response) => match serde_json::to_value(&response) {
@@ -601,7 +640,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                 )
                 .await
             {
-                return evidence_failure(cell_id, call_id, &error);
+                return completion_evidence_failure(cell_id, call_id, &error);
             }
             return message;
         }
@@ -630,7 +669,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                     )
                     .await
                 {
-                    return evidence_failure(cell_id, call_id, &error);
+                    return admission_evidence_failure(cell_id, call_id, &error);
                 }
                 return refusal_result_message(
                     cell_id,
@@ -652,15 +691,14 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                     )
                     .await
                 {
-                    return evidence_failure(cell_id, call_id, &error);
+                    return admission_evidence_failure(cell_id, call_id, &error);
                 }
-                return ToolResultMessage::new(
+                return ToolResultMessage::not_started(
                     cell_id,
                     call_id,
                     Value::String(format!(
                         "MCP tool {name} is activated but its server has no governed transport"
                     )),
-                    false,
                 );
             };
             let Value::Object(arguments) = input else {
@@ -674,13 +712,12 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                     )
                     .await
                 {
-                    return evidence_failure(cell_id, call_id, &error);
+                    return admission_evidence_failure(cell_id, call_id, &error);
                 }
-                return ToolResultMessage::new(
+                return ToolResultMessage::not_started(
                     cell_id,
                     call_id,
                     Value::String(format!("MCP tool {name} requires an object argument")),
-                    false,
                 );
             };
             if let Err(error) = self
@@ -693,9 +730,9 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                 )
                 .await
             {
-                return evidence_failure(cell_id, call_id, &error);
+                return admission_evidence_failure(cell_id, call_id, &error);
             }
-            let (value, success, decision) =
+            let (value, outcome, cleanup, decision) =
                 match caller.call_tool(&entry.remote_name, arguments).await {
                     Ok(result) => {
                         let success = !result.is_error;
@@ -705,7 +742,12 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                                 "structuredContent": result.structured_content,
                                 "isError": result.is_error,
                             }),
-                            success,
+                            if success {
+                                hsm_agent_tools::ToolOutcome::Succeeded
+                            } else {
+                                hsm_agent_tools::ToolOutcome::Failed
+                            },
+                            hsm_agent_tools::CleanupStatus::NotRequired,
                             DispatchDecision::Executed { success },
                         )
                     }
@@ -713,17 +755,26 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                     // "executed" (independent-review N3).
                     Err(error) => (
                         Value::String(format!("MCP tool {name} transport failure: {error}")),
-                        false,
+                        hsm_agent_tools::ToolOutcome::Unknown,
+                        hsm_agent_tools::CleanupStatus::Unspecified,
                         DispatchDecision::TransportFailed,
                     ),
                 };
             if let Err(error) = self
-                .receipt(cell_id, call_id, name, &policy_decision, decision)
+                .receipt_with_evidence(
+                    cell_id,
+                    call_id,
+                    name,
+                    &policy_decision,
+                    decision,
+                    Some(outcome.clone()),
+                    Some(cleanup),
+                )
                 .await
             {
-                return evidence_failure(cell_id, call_id, &error);
+                return completion_evidence_failure(cell_id, call_id, &error);
             }
-            return ToolResultMessage::new(cell_id, call_id, value, success);
+            return ToolResultMessage::with_evidence(cell_id, call_id, value, outcome, cleanup);
         }
 
         let Some(tool) = self.tools.get(name).cloned() else {
@@ -737,13 +788,12 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                 )
                 .await
             {
-                return evidence_failure(cell_id, call_id, &error);
+                return admission_evidence_failure(cell_id, call_id, &error);
             }
-            return ToolResultMessage::new(
+            return ToolResultMessage::not_started(
                 cell_id,
                 call_id,
                 Value::String(format!("unknown tool: {name}")),
-                false,
             );
         };
         let tool_input = match ToolInput::function(&input) {
@@ -759,13 +809,12 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                     )
                     .await
                 {
-                    return evidence_failure(cell_id, call_id, &receipt_error);
+                    return admission_evidence_failure(cell_id, call_id, &receipt_error);
                 }
-                return ToolResultMessage::new(
+                return ToolResultMessage::not_started(
                     cell_id,
                     call_id,
                     Value::String(format!("invalid tool arguments: {error}")),
-                    false,
                 );
             }
         };
@@ -779,7 +828,7 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             )
             .await
         {
-            return evidence_failure(cell_id, call_id, &error);
+            return admission_evidence_failure(cell_id, call_id, &error);
         }
         let nested_call_id = format!("code-{cell_id}-{call_id}");
         let execution = tool
@@ -792,24 +841,26 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             )
             .await;
         if let Err(error) = self
-            .receipt(
+            .receipt_with_evidence(
                 cell_id,
                 call_id,
                 name,
                 &policy_decision,
                 DispatchDecision::Executed {
-                    success: execution.success,
+                    success: execution.success(),
                 },
+                Some(execution.outcome.clone()),
+                Some(execution.cleanup),
             )
             .await
         {
-            return evidence_failure(cell_id, call_id, &error);
+            return completion_evidence_failure(cell_id, call_id, &error);
         }
         // Upstream `execution.value()`: JSON output stays JSON, otherwise the
         // raw text travels as a string.
         let value = serde_json::from_str::<Value>(&execution.output)
             .unwrap_or(Value::String(execution.output.clone()));
-        ToolResultMessage::new(cell_id, call_id, value, execution.success)
+        ToolResultMessage::from_execution(cell_id, call_id, value, &execution)
     }
 
     /// Host-level failure: terminate the transport and drop the live cell so
@@ -820,14 +871,23 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
     }
 }
 
-fn evidence_failure(cell_id: u64, call_id: u64, error: &str) -> ToolResultMessage {
-    ToolResultMessage::new(
+fn admission_evidence_failure(cell_id: u64, call_id: u64, error: &str) -> ToolResultMessage {
+    ToolResultMessage::not_started(
         cell_id,
         call_id,
         Value::String(format!(
             "tool call refused because durable dispatch evidence failed: {error}"
         )),
-        false,
+    )
+}
+
+fn completion_evidence_failure(cell_id: u64, call_id: u64, error: &str) -> ToolResultMessage {
+    ToolResultMessage::unknown(
+        cell_id,
+        call_id,
+        Value::String(format!(
+            "tool outcome requires reconciliation because durable completion evidence failed: {error}"
+        )),
     )
 }
 
@@ -1018,6 +1078,21 @@ mod tests {
         }
     }
 
+    struct UnknownReadTool;
+
+    #[async_trait::async_trait]
+    impl Tool for UnknownReadTool {
+        fn name(&self) -> &str {
+            "read"
+        }
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition::function("read", "Reads a file", json!({"type": "object"}))
+        }
+        async fn execute(&self, _input: ToolInput, _context: ToolContext<'_>) -> ToolExecution {
+            ToolExecution::unknown("read transport ended after dispatch")
+        }
+    }
+
     struct RecordingCallIdTool(Arc<std::sync::Mutex<Vec<String>>>);
 
     #[async_trait::async_trait]
@@ -1054,12 +1129,13 @@ mod tests {
     struct RecordingReceipts {
         seen: std::sync::Mutex<Vec<DispatchReceipt>>,
         fail: bool,
+        fail_on: Option<DispatchDecision>,
     }
 
     #[async_trait::async_trait]
     impl DispatchReceipts for RecordingReceipts {
         async fn record(&self, receipt: DispatchReceipt) -> Result<(), String> {
-            if self.fail {
+            if self.fail || self.fail_on.as_ref() == Some(&receipt.decision) {
                 return Err("test evidence store unavailable".to_owned());
             }
             self.seen.lock().expect("receipts mutex").push(receipt);
@@ -1211,6 +1287,8 @@ mod tests {
         assert_eq!(host.outbound[1]["type"], "tool_result");
         assert_eq!(host.outbound[1]["value"], json!({"bytes": 42}));
         assert_eq!(host.outbound[1]["success"], json!(true));
+        assert_eq!(host.outbound[1]["outcome"]["status"], "succeeded");
+        assert_eq!(host.outbound[1]["cleanup"], "unspecified");
     }
 
     #[tokio::test]
@@ -1510,14 +1588,14 @@ mod tests {
 
         let call = &host.outbound[2];
         assert_eq!(call["success"], json!(false));
+        assert_eq!(call["outcome"]["status"], "unknown");
+        assert_eq!(call["cleanup"], "unspecified");
         assert!(call["value"]
             .as_str()
             .unwrap()
             .contains("transport failure"));
-        let decisions: Vec<String> = receipts
-            .seen
-            .lock()
-            .unwrap()
+        let seen = receipts.seen.lock().unwrap();
+        let decisions: Vec<String> = seen
             .iter()
             .filter(|receipt| receipt.tool_name == "mcp__drive__files_search")
             .map(|receipt| format!("{:?}", receipt.decision))
@@ -1526,6 +1604,18 @@ mod tests {
             decisions,
             ["Admitted".to_owned(), "TransportFailed".to_owned()],
             "an unknown remote outcome must never be receipted as executed"
+        );
+        let transport_failure = seen
+            .iter()
+            .find(|receipt| receipt.decision == DispatchDecision::TransportFailed)
+            .unwrap();
+        assert_eq!(
+            transport_failure.execution_outcome,
+            Some(hsm_agent_tools::ToolOutcome::Unknown)
+        );
+        assert_eq!(
+            transport_failure.cleanup,
+            Some(hsm_agent_tools::CleanupStatus::Unspecified)
         );
     }
 
@@ -1833,6 +1923,77 @@ mod tests {
         let outcome = driver.exec("x()").await;
         assert!(outcome.success, "the host handles the refused tool result");
         assert_eq!(counter.load(Ordering::SeqCst), 0);
+        assert_eq!(host.outbound[1]["outcome"]["status"], "not_started");
+        assert_eq!(host.outbound[1]["cleanup"], "not_required");
+    }
+
+    #[tokio::test]
+    async fn local_unknown_execution_preserves_typed_result_and_receipt() {
+        let receipts = Arc::new(RecordingReceipts::default());
+        let mut host = FakeHost::scripted(&[
+            json!({"type": "tool_call", "cell_id": 1, "id": 1, "name": "read", "input": {}}),
+            json!({"type": "done", "cell_id": 1}),
+        ]);
+        let mut driver = CodeModeDriver::new(
+            &mut host,
+            allow_all,
+            Arc::new(Tools::builder().tool(UnknownReadTool).build().unwrap()),
+            McpDiscovery::new(0, Duration::from_secs(1)),
+            "session-1",
+            receipts.clone(),
+        );
+        let outcome = driver.exec("x()").await;
+        assert!(outcome.success, "the host handles the typed unknown result");
+        drop(driver);
+
+        assert_eq!(host.outbound[1]["outcome"]["status"], "unknown");
+        assert_eq!(host.outbound[1]["cleanup"], "unspecified");
+        let seen = receipts.seen.lock().unwrap();
+        let completion = seen
+            .iter()
+            .find(|receipt| matches!(&receipt.decision, DispatchDecision::Executed { .. }))
+            .unwrap();
+        assert_eq!(
+            completion.execution_outcome,
+            Some(hsm_agent_tools::ToolOutcome::Unknown)
+        );
+        assert_eq!(
+            completion.cleanup,
+            Some(hsm_agent_tools::CleanupStatus::Unspecified)
+        );
+    }
+
+    #[tokio::test]
+    async fn completion_receipt_failure_surfaces_unknown_instead_of_known_failure() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let mut host = FakeHost::scripted(&[
+            json!({"type": "tool_call", "cell_id": 1, "id": 1, "name": "read", "input": {}}),
+            json!({"type": "done", "cell_id": 1}),
+        ]);
+        let mut driver = CodeModeDriver::new(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            McpDiscovery::new(0, Duration::from_secs(1)),
+            "session-1",
+            Arc::new(RecordingReceipts {
+                fail_on: Some(DispatchDecision::Executed { success: true }),
+                ..RecordingReceipts::default()
+            }),
+        );
+        let outcome = driver.exec("x()").await;
+        assert!(
+            outcome.success,
+            "the host handles the unresolved tool result"
+        );
+        drop(driver);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        assert_eq!(host.outbound[1]["outcome"]["status"], "unknown");
+        assert_eq!(host.outbound[1]["cleanup"], "unspecified");
+        assert!(host.outbound[1]["value"]
+            .as_str()
+            .unwrap()
+            .contains("durable completion evidence failed"));
     }
 
     /// A runaway cell must not blow the model's context: its output is budgeted

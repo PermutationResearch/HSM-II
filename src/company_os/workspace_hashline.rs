@@ -10,7 +10,9 @@
 //!   evasion dies, per the lease module's documented split);
 //! - publishes are atomic (same-directory temp file + rename) and receipted
 //!   with the [`hsm_hashline::ChangedFileProof`];
-//! - every refusal is receipted as `edit_refused` with no partial mutation.
+//! - pre-publication refusals leave file contents unchanged and are receipted
+//!   as `edit_refused`; a receipt failure after publication explicitly reports
+//!   `file_publication_completed_receipt_failed` and requires reconciliation.
 //!
 //! PROMOTION (bead `hsm-io9`, 2026-07-20): WIRED. The governed coding-worker
 //! lane's `edit` and `write` tools now route through [`governed_edit`] /
@@ -39,6 +41,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::tools::file_revision::{require_revision, PublicationGuard, RevisionError};
 use anyhow::{anyhow, Context, Result};
 use hsm_hashline::{
     apply_edit, take_snapshot, AnchorRef, ChangedFileProof, EditOp, EditPolicy, EditRequest,
@@ -170,6 +173,27 @@ pub async fn apply_hashline_edit(
     agent_id: &str,
     request: &EditRequest,
 ) -> Result<hsm_hashline::ChangedFileProof> {
+    apply_hashline_edit_guarded(
+        pool,
+        workspace_root,
+        company_id,
+        agent_id,
+        request,
+        None,
+        false,
+    )
+    .await
+}
+
+async fn apply_hashline_edit_guarded(
+    pool: &PgPool,
+    workspace_root: &Path,
+    company_id: Uuid,
+    agent_id: &str,
+    request: &EditRequest,
+    held_guard: Option<&PublicationGuard>,
+    allow_create: bool,
+) -> Result<ChangedFileProof> {
     let refused = |reason: String| json!({ "reason": reason });
     let lease = match require_lease(pool, company_id, agent_id, &request.path).await {
         Ok(lease) => lease,
@@ -213,8 +237,29 @@ pub async fn apply_hashline_edit(
     }
 
     let file = resolve_contained(workspace_root, &request.path)?;
-    let current = std::fs::read(&file)
-        .with_context(|| format!("reading {} through the workspace boundary", file.display()))?;
+    let acquired_guard;
+    let guard = match held_guard {
+        Some(guard) => guard,
+        None => {
+            acquired_guard = match PublicationGuard::acquire(&file) {
+                Ok(guard) => guard,
+                Err(error) => return refuse(error.to_string()).await,
+            };
+            &acquired_guard
+        }
+    };
+    if guard.path() != file {
+        return refuse("file_revision_conflict: resolved publication path changed".into()).await;
+    }
+    let current = match guard.read(2 * 1024 * 1024) {
+        Ok(current) => current,
+        Err(error) => return refuse(error.to_string()).await,
+    };
+    if current.is_none() && !allow_create {
+        return refuse("file_revision_conflict: document no longer exists".into()).await;
+    }
+    let created = current.is_none();
+    let current = current.unwrap_or_default();
     let outcome = match apply_edit(
         &current,
         u64::try_from(lease.generation).unwrap_or(0),
@@ -228,11 +273,7 @@ pub async fn apply_hashline_edit(
 
     // Atomic publish: same-directory temp + rename, so readers see either
     // the old bytes or the new bytes, never a torn write.
-    let directory = file.parent().ok_or_else(|| anyhow!("file has no parent"))?;
-    let temp = tempfile::NamedTempFile::new_in(directory)?;
-    std::fs::write(temp.path(), &outcome.new_bytes)?;
-    temp.persist(&file)
-        .map_err(|error| anyhow!("atomic publish failed: {error}"))?;
+    publish_guarded(guard, &outcome.new_bytes, created)?;
 
     edit_receipt(
         pool,
@@ -243,8 +284,31 @@ pub async fn apply_hashline_edit(
         "edit_publish",
         serde_json::to_value(&outcome.proof)?,
     )
-    .await?;
+    .await
+    .context("file_publication_completed_receipt_failed: content was published; reconcile evidence before retrying")?;
     Ok(outcome.proof)
+}
+
+fn publish_guarded(guard: &PublicationGuard, bytes: &[u8], created: bool) -> Result<()> {
+    use std::io::Write;
+    guard.verify_path()?;
+    let file = guard.path();
+    let directory = file.parent().ok_or_else(|| anyhow!("file has no parent"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+    if !created {
+        temp.as_file()
+            .set_permissions(std::fs::metadata(file)?.permissions())?;
+    }
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    if created {
+        temp.persist_noclobber(file)
+            .map_err(|error| anyhow!("atomic create failed: {error}"))?;
+    } else {
+        temp.persist(file)
+            .map_err(|error| anyhow!("atomic publish failed: {error}"))?;
+    }
+    Ok(())
 }
 
 /// TTL for the short-lived exclusive lease auto-acquired around a single
@@ -382,6 +446,7 @@ pub async fn governed_write(
     agent_id: &str,
     path: &str,
     content: &str,
+    expected_file_digest: Option<&str>,
 ) -> Result<GovernedEditResult> {
     governed_write_for_run(
         pool,
@@ -392,7 +457,7 @@ pub async fn governed_write(
         agent_id,
         path,
         content,
-        None,
+        expected_file_digest,
     )
     .await
 }
@@ -454,6 +519,25 @@ pub async fn governed_write_for_run(
         expected_file_digest,
     )
     .await;
+    if let Some(error) = outcome
+        .as_ref()
+        .err()
+        .and_then(|error| error.downcast_ref::<RevisionError>())
+    {
+        if task_id.is_some() {
+            super::pre_write_guardrails::record_revision_refusal(
+                pool,
+                company_id,
+                task_id,
+                run_id,
+                error.code,
+                &error.message,
+            )
+            .await;
+        }
+        edit_receipt(pool, company_id, Some(&lease), path, agent_id, "edit_refused",
+            json!({"reason": error.to_string(), "code": error.code, "file_publication_started": false})).await.ok();
+    }
     // Release regardless of outcome; a leaked lease would block the next edit
     // until TTL expiry. Release failure must not mask the edit result.
     let _ = release(pool, company_id, &lease.fence).await;
@@ -488,86 +572,78 @@ async fn governed_write_locked(
     expected_file_digest: Option<&str>,
 ) -> Result<GovernedEditResult> {
     let file = resolve_contained(workspace_root, path)?;
-    let created = !file.exists();
-    if created {
-        // Materialize an empty file atomically so the snapshot/apply path below
-        // governs the actual content write. The only ungoverned byte movement
-        // is a zero-length create, which carries no content to collide on. If
-        // anything downstream fails, the empty file is removed so a refused
-        // write leaves no residue and no unreceipted mutation (see below).
-        let directory = file.parent().ok_or_else(|| anyhow!("file has no parent"))?;
-        let temp = tempfile::NamedTempFile::new_in(directory)?;
-        temp.persist(&file)
-            .map_err(|error| anyhow!("atomic create failed: {error}"))?;
+    let guard = PublicationGuard::acquire(&file)?;
+    let current = guard.read(2 * 1024 * 1024)?;
+    require_revision(current.as_deref(), expected_file_digest)?;
+    let created = current.is_none();
+    let current = current.unwrap_or_default();
+    let snapshot = take_snapshot(
+        path,
+        &current,
+        u64::try_from(lease.generation).unwrap_or(0),
+        &lease.fence,
+        &SnapshotPolicy::default(),
+    )
+    .map_err(|error| anyhow!("{error}"))?;
+    if let Some(run_id) = run_id {
+        super::pre_write_guardrails::validate_run_pre_write(
+            pool,
+            company_id,
+            run_id,
+            &file,
+            (!created).then_some(current.as_slice()),
+            expected_file_digest,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
     }
-
-    let outcome = async {
-        let snapshot = snapshot_for_edit(pool, workspace_root, company_id, agent_id, path).await?;
-        let current = std::fs::read(&file).with_context(|| {
-            format!("reading {} for the sealed pre-write guard", file.display())
-        })?;
-        if hsm_hashline::file_digest(&current) != snapshot.file_digest {
-            return Err(anyhow!(
-                "file changed between the governed snapshot and pre-write guard"
-            ));
-        }
-        if let Some(run_id) = run_id {
-            super::pre_write_guardrails::validate_run_pre_write(
-                pool,
-                company_id,
-                run_id,
-                &file,
-                (!created).then_some(current.as_slice()),
-                expected_file_digest,
-            )
-            .await
-            .map_err(anyhow::Error::msg)?;
-        }
-        let ops = whole_file_ops(&snapshot, split_content_lines(content));
-        if ops.is_empty() {
-            // Empty content into an empty (typically just-created) file: nothing
-            // for the protocol to apply, but still a governed publish worth
-            // receipting.
-            let proof = ChangedFileProof {
-                path: path.to_owned(),
-                old_file_digest: snapshot.file_digest.clone(),
-                new_file_digest: snapshot.file_digest,
-                old_line_count: 0,
-                new_line_count: 0,
-                ops_applied: 0,
-            };
-            edit_receipt(
-                pool,
-                company_id,
-                Some(lease),
-                path,
-                agent_id,
-                "edit_publish",
-                serde_json::to_value(&proof)?,
-            )
-            .await?;
-            return Ok(GovernedEditResult { proof, created });
-        }
-
-        let request = EditRequest {
+    let ops = whole_file_ops(&snapshot, split_content_lines(content));
+    if ops.is_empty() {
+        // No protocol operations for empty content. A new file is published only
+        // after validation, with no intermediate empty placeholder to roll back.
+        let proof = ChangedFileProof {
             path: path.to_owned(),
-            expected_file_digest: snapshot.file_digest,
-            expected_generation: snapshot.generation,
-            fence: snapshot.fence,
-            ops,
+            old_file_digest: snapshot.file_digest.clone(),
+            new_file_digest: snapshot.file_digest,
+            old_line_count: 0,
+            new_line_count: 0,
+            ops_applied: 0,
         };
-        let proof =
-            apply_hashline_edit(pool, workspace_root, company_id, agent_id, &request).await?;
-        Ok(GovernedEditResult { proof, created })
+        if created {
+            publish_guarded(&guard, b"", true)?;
+        }
+        edit_receipt(
+            pool,
+            company_id,
+            Some(lease),
+            path,
+            agent_id,
+            "edit_publish",
+            serde_json::to_value(&proof)?,
+        )
+        .await
+        .context("file_publication_completed_receipt_failed: content is current; reconcile evidence before retrying")?;
+        return Ok(GovernedEditResult { proof, created });
     }
-    .await;
 
-    if outcome.is_err() && created {
-        // Undo the empty create so a refused write leaves the tree exactly as it
-        // was found — no residual zero-length file, no mutation without a proof.
-        let _ = std::fs::remove_file(&file);
-    }
-    outcome
+    let request = EditRequest {
+        path: path.to_owned(),
+        expected_file_digest: snapshot.file_digest,
+        expected_generation: snapshot.generation,
+        fence: snapshot.fence,
+        ops,
+    };
+    let proof = apply_hashline_edit_guarded(
+        pool,
+        workspace_root,
+        company_id,
+        agent_id,
+        &request,
+        Some(&guard),
+        created,
+    )
+    .await?;
+    Ok(GovernedEditResult { proof, created })
 }
 
 /// Governed substring edit: replace the first occurrence of `old_string` with
@@ -586,6 +662,7 @@ pub async fn governed_edit(
     path: &str,
     old_string: &str,
     new_string: &str,
+    expected_file_digest: Option<&str>,
 ) -> Result<ChangedFileProof> {
     governed_edit_for_run(
         pool,
@@ -597,7 +674,7 @@ pub async fn governed_edit(
         path,
         old_string,
         new_string,
-        None,
+        expected_file_digest,
     )
     .await
 }
@@ -639,6 +716,25 @@ pub async fn governed_edit_for_run(
         expected_file_digest,
     )
     .await;
+    if let Some(error) = outcome
+        .as_ref()
+        .err()
+        .and_then(|error| error.downcast_ref::<RevisionError>())
+    {
+        if task_id.is_some() {
+            super::pre_write_guardrails::record_revision_refusal(
+                pool,
+                company_id,
+                task_id,
+                run_id,
+                error.code,
+                &error.message,
+            )
+            .await;
+        }
+        edit_receipt(pool, company_id, Some(&lease), path, agent_id, "edit_refused",
+            json!({"reason": error.to_string(), "code": error.code, "file_publication_started": false})).await.ok();
+    }
     let _ = release(pool, company_id, &lease.fence).await;
     outcome
 }
@@ -726,8 +822,12 @@ async fn governed_edit_locked(
     expected_file_digest: Option<&str>,
 ) -> Result<ChangedFileProof> {
     let file = resolve_contained(workspace_root, path)?;
-    let current = std::fs::read_to_string(&file)
-        .with_context(|| format!("reading {} through the workspace boundary", file.display()))?;
+    let guard = PublicationGuard::acquire(&file)?;
+    let bytes = guard.read(2 * 1024 * 1024)?;
+    require_revision(bytes.as_deref(), expected_file_digest)?;
+    let current = String::from_utf8(
+        bytes.ok_or_else(|| anyhow!("file_revision_conflict: document no longer exists"))?,
+    )?;
     if !current.contains(old_string) {
         let preview: String = old_string.chars().take(50).collect();
         edit_receipt(
@@ -743,12 +843,14 @@ async fn governed_edit_locked(
         return Err(anyhow!("old string not found in file: {preview:?}"));
     }
 
-    let snapshot = snapshot_for_edit(pool, workspace_root, company_id, agent_id, path).await?;
-    if hsm_hashline::file_digest(current.as_bytes()) != snapshot.file_digest {
-        return Err(anyhow!(
-            "file changed between the governed read and pre-write snapshot"
-        ));
-    }
+    let snapshot = take_snapshot(
+        path,
+        current.as_bytes(),
+        u64::try_from(lease.generation).unwrap_or(0),
+        &lease.fence,
+        &SnapshotPolicy::default(),
+    )
+    .map_err(|error| anyhow!("{error}"))?;
     if let Some(run_id) = run_id {
         super::pre_write_guardrails::validate_run_pre_write(
             pool,
@@ -769,7 +871,16 @@ async fn governed_edit_locked(
         fence: snapshot.fence,
         ops,
     };
-    apply_hashline_edit(pool, workspace_root, company_id, agent_id, &request).await
+    apply_hashline_edit_guarded(
+        pool,
+        workspace_root,
+        company_id,
+        agent_id,
+        &request,
+        Some(&guard),
+        false,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -1105,6 +1216,7 @@ mod tests {
             "rlm_repl",
             "src/new.rs",
             "fn a() {}\nfn b() {}\n",
+            None,
         )
         .await
         .unwrap();
@@ -1138,6 +1250,7 @@ mod tests {
             "rlm_repl",
             "f.txt",
             "x\ny\nz\n",
+            Some(&hsm_hashline::file_digest(b"a\r\nb\r\n")),
         )
         .await
         .unwrap();
@@ -1167,6 +1280,7 @@ mod tests {
             "m.rs",
             "let y = 2;",
             "let y = 42;",
+            Some(&hsm_hashline::file_digest(b"let x = 1;\nlet y = 2;\n")),
         )
         .await
         .unwrap();
@@ -1198,6 +1312,7 @@ mod tests {
             "m.rs",
             "not present",
             "whatever",
+            Some(&hsm_hashline::file_digest(b"let x = 1;\n")),
         )
         .await;
 
@@ -1239,6 +1354,7 @@ mod tests {
             "shared.rs",
             "fn keep() {}",
             "fn changed() {}",
+            Some(&hsm_hashline::file_digest(b"fn keep() {}\n")),
         )
         .await;
 
@@ -1268,6 +1384,7 @@ mod tests {
             "rlm_repl",
             "a/b/c.rs",
             "fn deep() {}\n",
+            None,
         )
         .await
         .unwrap();
@@ -1296,6 +1413,7 @@ mod tests {
             "big.txt",
             "line 250",
             "line 250 CHANGED",
+            Some(&hsm_hashline::file_digest(original.as_bytes())),
         )
         .await
         .unwrap();
@@ -1327,6 +1445,7 @@ mod tests {
             "s.rs",
             "two\nthree",
             "TWO_AND_THREE",
+            Some(&hsm_hashline::file_digest(b"one\ntwo\nthree\nfour\n")),
         )
         .await
         .unwrap();
@@ -1352,6 +1471,7 @@ mod tests {
             "rlm_repl",
             "bad.txt",
             "a\rb",
+            None,
         )
         .await;
         assert!(outcome.is_err(), "lone CR content must be refused");
@@ -1359,5 +1479,81 @@ mod tests {
             !root.path().join("bad.txt").exists(),
             "a refused create must not leave a residual empty file"
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn governed_stale_revision_is_refused_even_without_a_run_contract(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id: Uuid = sqlx::query_scalar("INSERT INTO tasks(company_id,title,display_number) VALUES($1,'Revision task',1) RETURNING id")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("handbook.md");
+        std::fs::write(&path, "instructions\nreviewed addition\n").unwrap();
+        let stale = hsm_hashline::file_digest(b"instructions\n");
+        let result = governed_edit_for_run(
+            &pool,
+            root.path(),
+            company_id,
+            Some(task_id),
+            None,
+            "reviewer",
+            "handbook.md",
+            "instructions",
+            "rules",
+            Some(&stale),
+        )
+        .await;
+        assert!(
+            result.is_err(),
+            "stale edit must refuse without a sealed contract too"
+        );
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "instructions\nreviewed addition\n"
+        );
+        let code: String = sqlx::query_scalar("SELECT detail->>'code' FROM company_os_agent_file_lease_events WHERE company_id=$1 AND event='edit_refused' ORDER BY id DESC LIMIT 1")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(code, "file_revision_conflict");
+        let task_code: String = sqlx::query_scalar("SELECT payload->>'code' FROM task_events WHERE task_id=$1 AND company_id=$2 AND event_type='dispatch_refused' ORDER BY seq DESC LIMIT 1")
+            .bind(task_id).bind(company_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(task_code, "file_revision_conflict");
+        assert_eq!(
+            active_lease_count(&pool, company_id, "handbook.md").await,
+            0
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn governed_write_respects_native_publication_guard(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("handbook.md");
+        std::fs::write(&path, "instructions").unwrap();
+        let guard = PublicationGuard::acquire(&path).unwrap();
+        let result = governed_write_for_run(
+            &pool,
+            root.path(),
+            company_id,
+            None,
+            None,
+            "reviewer",
+            "handbook.md",
+            "changed",
+            Some(&hsm_hashline::file_digest(b"instructions")),
+        )
+        .await;
+        assert!(
+            result.is_err(),
+            "DB lease must not bypass a native publication guard"
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "instructions");
+        let code: String = sqlx::query_scalar("SELECT detail->>'code' FROM company_os_agent_file_lease_events WHERE company_id=$1 AND event='edit_refused' ORDER BY id DESC LIMIT 1")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(code, "file_revision_busy");
+        assert_eq!(
+            active_lease_count(&pool, company_id, "handbook.md").await,
+            0
+        );
+        drop(guard);
     }
 }

@@ -1,4 +1,5 @@
 import type { SandboxAttestation } from './kernel-sandbox.js';
+import type { CleanupStatus, ExecutionFacts, ToolOutcome } from './execution-outcome.js';
 
 // ─── Execution types ─────────────────────────────────────────────────────────
 
@@ -23,6 +24,8 @@ export interface ExecuteToolResult {
   tool: string;
   source: string;
   success: boolean;
+  outcome?: ToolOutcome;
+  cleanup?: CleanupStatus;
 }
 
 export interface ExecuteTerminal {
@@ -30,6 +33,8 @@ export interface ExecuteTerminal {
 }
 
 export interface ExecuteResult {
+  /** Host-owned run finality; backend-provided values are not trusted. */
+  executionEvidence?: ExecutionFacts;
   status: ExecuteStatus;
   executionId: string;
   /** Combined stdout + stderr on success. */

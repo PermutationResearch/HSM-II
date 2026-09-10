@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { writeFile, unlink } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { writeFile, unlink, mkdtemp, rm, readdir } from 'node:fs/promises';
+import { readFileSync, readdirSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -17,6 +17,150 @@ import {
   runSubprocess,
   validateSandboxUserCode,
 } from './sandbox.js';
+
+test('local sandbox attests cleanup after actual child closure and temporary removal', async () => {
+  await withTemporaryExecutorRoot(async (root) => {
+    const cleanup: string[] = [];
+    const result = await executeCode(
+      { executionId: 'exec-owned-cleanup', code: 'console.log("completed");', timeout: 2_000 },
+      'http://127.0.0.1:9', 'cleanup-evidence-token', undefined, undefined,
+      (status) => {
+        assert.deepEqual(readdirSync(root), [], 'temporary files must be removed before attestation');
+        cleanup.push(status);
+      },
+    );
+    assert.equal(result.status, 'success', JSON.stringify(result));
+    assert.deepEqual(cleanup, ['confirmed']);
+  });
+});
+
+async function withTemporaryExecutorRoot(run: (root: string) => Promise<void>): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), 'hsm-cleanup-proof-'));
+  const previous = process.env['TMPDIR'];
+  process.env['TMPDIR'] = root;
+  try { await run(root); }
+  finally {
+    if (previous === undefined) delete process.env['TMPDIR'];
+    else process.env['TMPDIR'] = previous;
+    for (const child of await readdir(root)) chmodSync(join(root, child), 0o700);
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+test('temporary removal failure never attests confirmed cleanup', {
+  skip: process.getuid?.() === 0,
+}, async () => {
+  await withTemporaryExecutorRoot(async (root) => {
+    const cleanup: string[] = [];
+    await assert.rejects(executeCode(
+      { executionId: 'exec-cleanup-failed', code: 'console.log("effect completed");', timeout: 2_000 },
+      'http://127.0.0.1:9', 'cleanup-evidence-token', undefined,
+      () => {
+        const temporary = readdirSync(root);
+        assert.equal(temporary.length, 1);
+        // A real host filesystem refusal at the owned resource boundary.
+        chmodSync(join(root, temporary[0]!), 0o500);
+      },
+      (status) => cleanup.push(status),
+    ), /EACCES|EPERM/);
+    assert.deepEqual(cleanup, []);
+  });
+});
+
+test('temporary cleanup failure preserves the original host observer error', {
+  skip: process.getuid?.() === 0,
+}, async () => {
+  await withTemporaryExecutorRoot(async (root) => {
+    const original = new Error('host sandbox receipt observer failed');
+    const cleanup: string[] = [];
+    await assert.rejects(executeCode(
+      { executionId: 'exec-two-failures', code: 'console.log("effect completed");', timeout: 2_000 },
+      'http://127.0.0.1:9', 'cleanup-evidence-token', undefined,
+      () => {
+        chmodSync(join(root, readdirSync(root)[0]!), 0o500);
+        throw original;
+      },
+      (status) => cleanup.push(status),
+    ), (error) => error === original);
+    assert.deepEqual(cleanup, []);
+  });
+});
+
+test('sandbox policy refusal attests that no resource cleanup was required', async () => {
+  const cleanup: string[] = [];
+  const result = await executeCode(
+    { executionId: 'exec-policy-cleanup', code: 'await fetch("https://example.invalid");' },
+    'http://127.0.0.1:9', 'cleanup-evidence-token', undefined, undefined,
+    (status) => cleanup.push(status),
+  );
+  assert.equal(result.status, 'error');
+  assert.match(result.error ?? '', /policy rejected/);
+  assert.deepEqual(cleanup, ['not_required']);
+});
+
+test('disabled sandbox backend attests that no resource cleanup was required', async () => {
+  const previous = process.env['HSM_EXECUTOR_SANDBOX_BACKEND'];
+  process.env['HSM_EXECUTOR_SANDBOX_BACKEND'] = 'smolvm';
+  try {
+    const cleanup: string[] = [];
+    const result = await executeCode(
+      { executionId: 'exec-disabled-cleanup', code: 'console.log("not executed");' },
+      'http://127.0.0.1:9', 'cleanup-evidence-token', undefined, undefined,
+      (status) => cleanup.push(status),
+    );
+    assert.equal(result.status, 'error');
+    assert.match(result.error ?? '', /disabled/);
+    assert.deepEqual(cleanup, ['not_required']);
+  } finally {
+    if (previous === undefined) delete process.env['HSM_EXECUTOR_SANDBOX_BACKEND'];
+    else process.env['HSM_EXECUTOR_SANDBOX_BACKEND'] = previous;
+  }
+});
+
+test('sandbox spawn failure waits for closed pipes before attesting cleanup and unknown effects', {
+  skip: process.getuid?.() === 0,
+}, async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'hsm-unsearchable-cwd-'));
+  chmodSync(cwd, 0o000);
+  try {
+    const evidence = new ExecutionEvidenceStore();
+    const result = await runExecutionWithEvidence(
+      { executionId: 'exec-spawn-error-cleanup', cwd, code: 'console.log("unreachable");', timeout: 1_000 },
+      (request, token, signal, sandbox, cleanup) => executeCode(request, 'http://127.0.0.1:9', token, signal, sandbox, cleanup),
+      evidence,
+    );
+    assert.equal(result.status, 'error');
+    assert.match(result.error ?? '', /EACCES/);
+    assert.equal(result.executionEvidence?.outcome.status, 'unknown');
+    assert.equal(result.executionEvidence?.cleanup, 'confirmed');
+  } finally {
+    chmodSync(cwd, 0o700);
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test('governed local success retains trusted resource cleanup evidence', async () => {
+  const result = await runExecutionWithEvidence(
+    { executionId: 'exec-governed-cleanup', code: 'console.log("completed");', timeout: 2_000 },
+    (request, token, signal, sandbox, cleanup) => executeCode(request, 'http://127.0.0.1:9', token, signal, sandbox, cleanup),
+    new ExecutionEvidenceStore(),
+  );
+  assert.equal(result.status, 'success', JSON.stringify(result));
+  assert.equal(result.executionEvidence?.outcome.status, 'succeeded');
+  assert.equal(result.executionEvidence?.cleanup, 'confirmed');
+});
+
+test('sandbox timeout preserves unknown effects independently of confirmed cleanup', async () => {
+  const result = await runExecutionWithEvidence(
+    { executionId: 'exec-timeout-cleanup', code: 'console.log("started"); setInterval(() => {}, 1_000);', timeout: 2_000 },
+    (request, token, signal, sandbox, cleanup) => executeCode(request, 'http://127.0.0.1:9', token, signal, sandbox, cleanup),
+    new ExecutionEvidenceStore(),
+  );
+  assert.equal(result.status, 'error');
+  assert.equal(result.exitCode, -1);
+  assert.equal(result.executionEvidence?.outcome.status, 'unknown');
+  assert.equal(result.executionEvidence?.cleanup, 'confirmed');
+});
 
 test('local sandbox transpiles TypeScript before entering the permission boundary', async () => {
   const result = await executeCode(
@@ -50,7 +194,8 @@ test('Linux sandboxed executeCode completes a real injected tools.call over loop
       body.evidenceToken,
       body.tool,
       'linux-loopback-tool',
-      true,
+      { status: 'succeeded' },
+      'not_required',
     );
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true, source: 'linux-sandbox-tool' }));
@@ -68,13 +213,14 @@ test('Linux sandboxed executeCode completes a real injected tools.call over loop
         code: "console.log(JSON.stringify(await tools.call('linux_probe', { value: 7 })));",
         timeout: 5_000,
       },
-      (scopedRequest, evidenceToken, terminalSignal, recordSandbox) =>
+      (scopedRequest, evidenceToken, terminalSignal, recordSandbox, recordCleanup) =>
         executeCode(
           scopedRequest,
           `http://127.0.0.1:${port}`,
           evidenceToken,
           terminalSignal,
           recordSandbox,
+          recordCleanup,
         ),
       evidence,
     );
@@ -92,14 +238,16 @@ test('Linux sandboxed executeCode completes a real injected tools.call over loop
       enforced: true,
     });
     assert.deepEqual(result.toolResults, [
-      { tool: 'linux_probe', source: 'linux-loopback-tool', success: true },
+      { tool: 'linux_probe', source: 'linux-loopback-tool', outcome: { status: 'succeeded' }, cleanup: 'not_required', success: true },
     ]);
     assert.deepEqual(evidence.get('exec-linux-real-tool-call'), {
-      toolResults: [{ tool: 'linux_probe', source: 'linux-loopback-tool', success: true }],
+      schema: 'hsm.executor_execution_evidence.v2',
+      outcome: { status: 'succeeded' }, cleanup: 'confirmed', phase: 'finished',
+      toolResults: [{ tool: 'linux_probe', source: 'linux-loopback-tool', outcome: { status: 'succeeded' }, cleanup: 'not_required', success: true }],
       sandbox: { mechanism: 'landlock-seccomp', profile: 'read-only', enforced: true },
     });
   } finally {
-    server.close();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     await import('node:fs/promises').then(({ rm }) => rm(root, { recursive: true, force: true }));
   }
 });
@@ -125,21 +273,22 @@ test('Linux ordinary evidence retains confirmed sandbox state for failure, timeo
   const root = join(tmpdir(), `hsm-linux-evidence-lifecycle-${randomUUID()}`);
   await import('node:fs/promises').then(({ mkdir }) => mkdir(root));
   const evidence = new ExecutionEvidenceStore();
-  const run = (code: string, timeout = 2_000) => runExecutionWithEvidence(
-    { executionId: 'exec-linux-evidence-lifecycle', cwd: root, code, timeout },
-    (scopedRequest, evidenceToken, terminalSignal, recordSandbox) =>
+  const run = (code: string, timeout = 2_000, executionId = 'exec-linux-interaction-evidence') => runExecutionWithEvidence(
+    { executionId, cwd: root, code, timeout },
+    (scopedRequest, evidenceToken, terminalSignal, recordSandbox, recordCleanup) =>
       executeCode(
         scopedRequest,
         `http://127.0.0.1:${port}`,
         evidenceToken,
         terminalSignal,
         recordSandbox,
+        recordCleanup,
       ),
     evidence,
   );
   const expected = { mechanism: 'landlock-seccomp', profile: 'read-only', enforced: true } as const;
   try {
-    const failure = await run('throw new Error("expected failure")');
+    const failure = await run('throw new Error("expected failure")', 2_000, 'exec-linux-failure-evidence');
     assert.equal(failure.status, 'error');
     assert.deepEqual(failure.sandbox, expected);
     assert.deepEqual(evidence.get(failure.executionId)?.sandbox, expected);
@@ -147,11 +296,12 @@ test('Linux ordinary evidence retains confirmed sandbox state for failure, timeo
     // Allow the kernel launcher to finish its attested startup even under an
     // emulated architecture; the timeout contract concerns the confined
     // worker, not a host-speed race before Landlock/seccomp installation.
-    const timeout = await run('setInterval(() => {}, 1_000); await new Promise(() => {});', 2_000);
+    const timeout = await run('setInterval(() => {}, 1_000); await new Promise(() => {});', 2_000, 'exec-linux-timeout-evidence');
     assert.equal(timeout.status, 'error');
     assert.equal(timeout.exitCode, -1);
     assert.deepEqual(timeout.sandbox, expected);
     assert.deepEqual(evidence.get(timeout.executionId)?.sandbox, expected);
+    await assert.rejects(run('console.log("must not execute");', 2_000, timeout.executionId), /reconciliation required/);
 
     const waiting = await run('console.log(JSON.stringify(await tools.elicit({message: "approve"})));');
     assert.equal(waiting.status, 'waiting_for_interaction');
@@ -164,7 +314,7 @@ test('Linux ordinary evidence retains confirmed sandbox state for failure, timeo
     assert.deepEqual(resumed.sandbox, expected);
     assert.deepEqual(evidence.get(resumed.executionId)?.sandbox, expected);
   } finally {
-    server.close();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     await import('node:fs/promises').then(({ rm }) => rm(root, { recursive: true, force: true }));
   }
 });
@@ -240,14 +390,36 @@ test('host terminal abort force-stops local execution and is classified as succe
   }
 });
 
-test('sandbox timeout is uncatchable by guest SIGTERM handlers', () => {
-  const source = readFileSync(new URL('./sandbox.ts', import.meta.url), 'utf8');
-  const subprocessStart = source.indexOf('export async function runSubprocess');
-  const timerStart = source.indexOf('const timer = setTimeout', subprocessStart);
-  const timerEnd = source.indexOf('}, timeout);', timerStart);
-  const timeoutBranch = source.slice(timerStart, timerEnd);
-  assert.match(timeoutBranch, /child\.kill\('SIGKILL'\)/);
-  assert.doesNotMatch(timeoutBranch, /SIGTERM/);
+test('late terminal acknowledgement cannot overwrite an already-fired sandbox timeout', async (t) => {
+  const script = join(tmpdir(), `hsm-stop-race-${randomUUID()}.mjs`);
+  await writeFile(script, 'setInterval(() => {}, 1000);', 'utf8');
+  const controller = new AbortController();
+  // Virtualize only the external clock. Spawn, SIGKILL, pipe closure, and
+  // child reaping remain real; synchronous tick/abort precede any close event.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const pending = runSubprocess(process.execPath, script, process.cwd(), buildSandboxEnvironment(process.env), 100, controller.signal);
+    t.mock.timers.tick(100);
+    controller.abort();
+    const result = await pending;
+    assert.equal(result.closed, true);
+    assert.equal(result.exitCode, -1, 'a late terminal signal must not convert timeout into success');
+  } finally {
+    t.mock.timers.reset();
+    await unlink(script);
+  }
+});
+
+test('sandbox timeout is uncatchable by guest SIGTERM handlers', async () => {
+  const script = join(tmpdir(), `hsm-timeout-handler-${randomUUID()}.mjs`);
+  await writeFile(script, 'process.on("SIGTERM", () => console.log("caught termination")); console.log("started"); setInterval(() => {}, 1000);');
+  try {
+    const result = await runSubprocess(process.execPath, script, process.cwd(), buildSandboxEnvironment(process.env), 2_000);
+    assert.equal(result.exitCode, -1);
+    assert.equal(result.closed, true);
+    assert.match(result.stdout, /started/);
+    assert.doesNotMatch(result.stdout, /caught termination/);
+  } finally { await unlink(script); }
 });
 
 test('local sandbox receives only allowlisted host environment plus explicit request env', () => {

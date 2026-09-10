@@ -27,6 +27,13 @@ import {
   type ActiveExecutionBoundary,
 } from './execution-boundary.js';
 import { ExecutionEvidenceStore } from './execution-evidence.js';
+import {
+  readCleanup,
+  readOutcome,
+  requiresReconciliation,
+  toolResult,
+  unresolvedToolEvidence,
+} from './execution-outcome.js';
 import { validateSandboxUserCode } from './sandbox.js';
 
 /** Idle sessions are reaped so a crashed driver cannot leak host processes. */
@@ -45,6 +52,7 @@ interface Session {
     boundary: ActiveExecutionBoundary;
     cellId: number;
     pendingTools: Map<number, string>;
+    reconciliationRequired?: boolean;
   };
 }
 
@@ -102,6 +110,9 @@ export class CodeModeSessionRegistry {
   /** Writes one protocol line to the session's host. */
   send(id: string, message: unknown): void {
     const session = this.require(id);
+    if (session.execution?.reconciliationRequired) {
+      throw new CodeModeSessionError('legacy code-mode tool evidence: reconciliation required');
+    }
     const frame = message as { type?: unknown; cell_id?: unknown; source?: unknown };
     if (frame.type === 'execute') {
       if (session.execution) {
@@ -151,6 +162,9 @@ export class CodeModeSessionRegistry {
       cell_id?: unknown;
       id?: unknown;
       success?: unknown;
+      evidence_schema?: unknown;
+      outcome?: unknown;
+      cleanup?: unknown;
     };
     if (
       result.cell_id !== session.execution.cellId ||
@@ -164,14 +178,60 @@ export class CodeModeSessionRegistry {
     if (!tool) {
       throw new CodeModeSessionError('unknown active-cell tool_result id');
     }
+    if (result.evidence_schema !== 'hsm.code_mode_tool_result.v2') {
+      this.evidence.finishToolCall(
+        session.execution.boundary.executionId,
+        session.execution.boundary.token,
+        tool,
+        'rust_governed_registry',
+        result.success,
+      );
+      session.execution.pendingTools.delete(callId);
+      session.execution.reconciliationRequired = true;
+      throw new CodeModeSessionError('legacy code-mode tool evidence schema: reconciliation required');
+    }
+    const outcome = readOutcome(result.outcome);
+    const cleanup = readCleanup(result.cleanup);
+    if (!outcome || !cleanup) {
+      this.evidence.finishToolCall(
+        session.execution.boundary.executionId,
+        session.execution.boundary.token,
+        tool,
+        'rust_governed_registry',
+        { status: 'unknown' },
+        'unconfirmed',
+      );
+      session.execution.pendingTools.delete(callId);
+      session.execution.reconciliationRequired = true;
+      throw new CodeModeSessionError('invalid typed code-mode tool evidence: reconciliation required');
+    }
+    const typed = toolResult(tool, 'rust_governed_registry', outcome, cleanup);
+    if (typed.success !== result.success) {
+      this.evidence.finishToolCall(
+        session.execution.boundary.executionId,
+        session.execution.boundary.token,
+        tool,
+        'rust_governed_registry',
+        { status: 'unknown' },
+        'unconfirmed',
+      );
+      session.execution.pendingTools.delete(callId);
+      session.execution.reconciliationRequired = true;
+      throw new CodeModeSessionError('contradictory typed code-mode tool evidence: reconciliation required');
+    }
     this.evidence.finishToolCall(
       session.execution.boundary.executionId,
       session.execution.boundary.token,
       tool,
       'rust_governed_registry',
-      result.success,
+      outcome,
+      cleanup,
     );
     session.execution.pendingTools.delete(callId);
+    if (requiresReconciliation(typed) || unresolvedToolEvidence(typed)) {
+      session.execution.reconciliationRequired = true;
+      throw new CodeModeSessionError('code-mode tool evidence: reconciliation required');
+    }
     session.host.sendLine(message);
   }
 
@@ -194,6 +254,9 @@ export class CodeModeSessionRegistry {
     evidence?: FinishedCodeModeEvidence;
   }> {
     const session = this.require(id);
+    if (session.execution?.reconciliationRequired) {
+      throw new CodeModeSessionError('legacy code-mode tool evidence: reconciliation required');
+    }
     let timer: NodeJS.Timeout | undefined;
     const pending = new Promise<'pending'>((resolve) => {
       timer = setTimeout(() => resolve('pending'), waitMs);
@@ -206,7 +269,13 @@ export class CodeModeSessionRegistry {
       const outcome = await Promise.race([read, pending]);
       if (outcome === 'pending') return { pending: true };
       if (session.pendingRead === read) session.pendingRead = undefined;
-      if (outcome === null) return { eof: true };
+      if (outcome === null) {
+        if (session.execution) {
+          abortExecutionBoundary(session.execution.boundary, this.evidence);
+          session.execution = undefined;
+        }
+        return { eof: true };
+      }
       const line = JSON.parse((outcome as Buffer).toString('utf8')) as {
         type?: unknown;
         id?: unknown;
@@ -230,7 +299,11 @@ export class CodeModeSessionRegistry {
       }
       if ((line.type === 'done' || line.type === 'error') && session.execution) {
         const boundary = session.execution.boundary;
-        const evidence = finishExecutionBoundary(boundary, this.evidence);
+        const evidence = finishExecutionBoundary(boundary, this.evidence, {
+          outcome: { status: line.type === 'done' ? 'succeeded' : 'failed' },
+          cleanup: 'not_required',
+          phase: 'finished',
+        });
         session.execution = undefined;
         return {
           line,

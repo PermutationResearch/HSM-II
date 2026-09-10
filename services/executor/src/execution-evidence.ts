@@ -1,17 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { SandboxAttestation } from './kernel-sandbox.js';
-
-export interface ToolResultRecord {
-  tool: string;
-  source: string;
-  success: boolean;
-}
+import { EXECUTION_EVIDENCE_SCHEMA, cleanupIsFinal, normalizeExecutionEvidence, requiresReconciliation, unresolvedToolEvidence, toolResult, type ToolOutcome, type CleanupStatus, type ToolResultRecord, type ExecutionFacts } from './execution-outcome.js';
+export type { ToolResultRecord } from './execution-outcome.js';
 
 export interface TerminalRecord {
   summary: string;
 }
 
-export interface ExecutionEvidence {
+export interface ExecutionEvidence extends ExecutionFacts {
   toolResults: ToolResultRecord[];
   terminal?: TerminalRecord;
   /**
@@ -29,7 +25,8 @@ export interface ExecutionEvidenceScope {
 
 interface ActiveExecutionEvidence extends ExecutionEvidence {
   token: string;
-  pendingToolCalls: number;
+  pendingTools: string[];
+  uncertain: boolean;
   onTerminal: (() => void) | null;
   sandbox?: SandboxAttestation;
 }
@@ -44,6 +41,13 @@ const DEFAULT_MAX_TOOL_RESULTS = 128;
 const DEFAULT_MAX_SUMMARY_CHARS = 12_000;
 const DEFAULT_MAX_COMPLETED = 1_024;
 
+function needsReconciliationBeforeReuse(evidence: ExecutionEvidence): boolean {
+  if (!cleanupIsFinal(evidence.cleanup) || evidence.toolResults.some(unresolvedToolEvidence)) return true;
+  return evidence.phase === 'waiting'
+    ? evidence.outcome.status !== 'unknown'
+    : evidence.outcome.status === 'unknown' || evidence.outcome.status === 'legacy_unverified';
+}
+
 export class ExecutionEvidenceStore {
   private readonly active = new Map<string, ActiveExecutionEvidence>();
   private readonly completed = new Map<string, ExecutionEvidence>();
@@ -55,6 +59,9 @@ export class ExecutionEvidenceStore {
     this.maxToolResults = limits.maxToolResults ?? DEFAULT_MAX_TOOL_RESULTS;
     this.maxSummaryChars = limits.maxSummaryChars ?? DEFAULT_MAX_SUMMARY_CHARS;
     this.maxCompleted = limits.maxCompleted ?? DEFAULT_MAX_COMPLETED;
+    if (!Number.isSafeInteger(this.maxCompleted) || this.maxCompleted <= 0) {
+      throw new Error('invalid execution evidence capacity: maxCompleted must be a positive safe integer');
+    }
   }
 
   begin(
@@ -65,11 +72,27 @@ export class ExecutionEvidenceStore {
     if (this.active.has(executionId)) {
       throw new Error(`execution evidence already active: ${executionId}`);
     }
+    const previous = this.completed.get(executionId);
+    if (previous && needsReconciliationBeforeReuse(previous)) {
+      throw new Error(`execution evidence reconciliation required: ${executionId}`);
+    }
+    // Reserve one slot for every accepted execution before it can dispatch.
+    // All active work may become uncertain concurrently; none of those seals
+    // may be evicted to admit more work. This is an in-process fence only.
+    const unresolved = [...this.completed.values()].filter(needsReconciliationBeforeReuse).length;
+    if (this.active.size + unresolved >= this.maxCompleted) {
+      throw new Error('execution evidence capacity exhausted: reconciliation required before new admission');
+    }
     const token = randomUUID();
     this.active.set(executionId, {
       token,
+      schema: EXECUTION_EVIDENCE_SCHEMA,
+      outcome: { status: 'unknown' },
+      cleanup: 'unspecified',
+      phase: 'finished',
       toolResults: [],
-      pendingToolCalls: 0,
+      pendingTools: [],
+      uncertain: false,
       onTerminal,
       ...(sandbox ? { sandbox } : {}),
     });
@@ -78,16 +101,17 @@ export class ExecutionEvidenceStore {
 
   beginToolCall(executionId: string, token: string, tool: string): void {
     const evidence = this.requireScope(executionId, token);
+    if (evidence.uncertain) throw new Error(`execution evidence reconciliation required: ${executionId}`);
     if (!tool.trim() || Array.from(tool).length > 256) {
       throw new Error(`execution evidence invalid tool name: ${executionId}`);
     }
     if (evidence.terminal) {
       throw new Error(`execution evidence already terminal: ${executionId}`);
     }
-    if (evidence.toolResults.length + evidence.pendingToolCalls >= this.maxToolResults) {
+    if (evidence.toolResults.length + evidence.pendingTools.length >= this.maxToolResults) {
       throw new Error(`execution evidence tool result limit reached: ${executionId}`);
     }
-    evidence.pendingToolCalls += 1;
+    evidence.pendingTools.push(tool);
   }
 
   finishToolCall(
@@ -95,17 +119,21 @@ export class ExecutionEvidenceStore {
     token: string,
     tool: string,
     source: string,
-    success: boolean,
+    outcome: ToolOutcome | boolean,
+    cleanup: CleanupStatus = 'unspecified',
   ): void {
     const evidence = this.requireScope(executionId, token);
-    if (evidence.pendingToolCalls <= 0) {
+    const pendingIndex = evidence.pendingTools.indexOf(tool);
+    if (pendingIndex < 0) {
       throw new Error(`execution evidence has no tool call in flight: ${executionId}`);
     }
     if (!source.trim() || Array.from(source).length > 256) {
       throw new Error(`execution evidence invalid source name: ${executionId}`);
     }
-    evidence.pendingToolCalls -= 1;
-    evidence.toolResults.push({ tool, source, success });
+    evidence.pendingTools.splice(pendingIndex, 1);
+    const result = toolResult(tool, source, outcome, cleanup);
+    evidence.toolResults.push(result);
+    evidence.uncertain ||= requiresReconciliation(result);
   }
 
   recordToolResult(
@@ -113,10 +141,11 @@ export class ExecutionEvidenceStore {
     token: string,
     tool: string,
     source: string,
-    success: boolean,
+    outcome: ToolOutcome | boolean,
+    cleanup: CleanupStatus = 'unspecified',
   ): void {
     this.beginToolCall(executionId, token, tool);
-    this.finishToolCall(executionId, token, tool, source, success);
+    this.finishToolCall(executionId, token, tool, source, outcome, cleanup);
   }
 
   recordSandbox(executionId: string, token: string, sandbox: SandboxAttestation): void {
@@ -129,10 +158,11 @@ export class ExecutionEvidenceStore {
 
   recordTerminal(executionId: string, token: string, summary: string): void {
     const evidence = this.requireScope(executionId, token);
+    if (evidence.uncertain) throw new Error(`execution evidence reconciliation required: ${executionId}`);
     if (evidence.terminal) {
       throw new Error(`execution evidence already terminal: ${executionId}`);
     }
-    if (evidence.pendingToolCalls > 0) {
+    if (evidence.pendingTools.length > 0) {
       throw new Error(`execution evidence tool call still in flight: ${executionId}`);
     }
     if (!evidence.onTerminal) {
@@ -156,21 +186,33 @@ export class ExecutionEvidenceStore {
     }
   }
 
-  finish(executionId: string, token: string): ExecutionEvidence {
+  finish(executionId: string, token: string,
+    facts?: Omit<ExecutionFacts, 'schema'>,
+  ): ExecutionEvidence {
     const evidence = this.requireScope(executionId, token);
-    if (evidence.pendingToolCalls > 0) {
+    if (evidence.pendingTools.length > 0) {
       throw new Error(`execution evidence tool call still in flight: ${executionId}`);
     }
+    // Explicit run facts cross the governed output boundary. Legacy store-only
+    // callers retain their existing continuation policy, not cleanup authority.
+    const finalFacts = facts
+      ? normalizeExecutionEvidence({ schema: EXECUTION_EVIDENCE_SCHEMA, ...facts }, { toolResults: evidence.toolResults })
+      : { outcome: { status: 'succeeded' as const }, cleanup: 'unspecified' as const, phase: 'finished' as const };
     this.active.delete(executionId);
     const finished = {
-      toolResults: evidence.toolResults.map((result) => ({ ...result })),
-      ...(evidence.terminal ? { terminal: { ...evidence.terminal } } : {}),
+      schema: EXECUTION_EVIDENCE_SCHEMA,
+      outcome: evidence.uncertain ? { status: 'unknown' as const } : { ...finalFacts.outcome },
+      cleanup: finalFacts.cleanup,
+      phase: evidence.uncertain ? 'finished' as const : finalFacts.phase,
+      toolResults: evidence.toolResults.map(result => toolResult(result.tool, result.source, result.outcome, result.cleanup)),
+      ...(!evidence.uncertain && finalFacts.outcome.status === 'succeeded' && finalFacts.phase === 'finished'
+        && evidence.terminal ? { terminal: { ...evidence.terminal } } : {}),
       ...(evidence.sandbox ? { sandbox: { ...evidence.sandbox } } : {}),
     };
     this.completed.delete(executionId);
     this.completed.set(executionId, finished);
     while (this.completed.size > this.maxCompleted) {
-      const oldest = this.completed.keys().next().value as string | undefined;
+      const oldest = [...this.completed].find(([, retained]) => !needsReconciliationBeforeReuse(retained))?.[0];
       if (oldest === undefined) break;
       this.completed.delete(oldest);
     }
@@ -178,8 +220,19 @@ export class ExecutionEvidenceStore {
   }
 
   abort(executionId: string, token: string): void {
-    this.requireScope(executionId, token);
-    this.active.delete(executionId);
+    this.interrupt(executionId, token);
+  }
+
+  interrupt(executionId: string, token: string, cleanup: CleanupStatus = 'unconfirmed'): ExecutionEvidence {
+    const evidence = this.requireScope(executionId, token);
+    for (const tool of evidence.pendingTools) evidence.toolResults.push(toolResult(tool, 'unresolved', { status: 'unknown' }, 'unconfirmed'));
+    evidence.pendingTools = [];
+    evidence.uncertain = true;
+    return this.finish(executionId, token, { outcome: { status: 'unknown' }, cleanup, phase: 'finished' });
+  }
+
+  markUncertain(executionId: string, token: string): void {
+    this.requireScope(executionId, token).uncertain = true;
   }
 
   authorize(executionId: string, token: string): void {
@@ -197,7 +250,11 @@ export class ExecutionEvidenceStore {
 
   private cloneEvidence(evidence: ExecutionEvidence): ExecutionEvidence {
     return {
-      toolResults: evidence.toolResults.map((result) => ({ ...result })),
+      schema: EXECUTION_EVIDENCE_SCHEMA,
+      outcome: { ...evidence.outcome },
+      cleanup: evidence.cleanup,
+      phase: evidence.phase,
+      toolResults: evidence.toolResults.map(result => toolResult(result.tool, result.source, result.outcome, result.cleanup)),
       ...(evidence.terminal ? { terminal: { ...evidence.terminal } } : {}),
       ...(evidence.sandbox ? { sandbox: { ...evidence.sandbox } } : {}),
     };

@@ -1,0 +1,36 @@
+{
+  "schema": "hsm.command_verification.v1",
+  "evidenceKind": "macos_real_sandbox_test_log",
+  "startedAt": "2026-09-10T03:13:47.203Z",
+  "finishedAt": "2026-09-10T03:13:48.667Z",
+  "releaseAuthority": false,
+  "environment": {
+    "TSX_DISABLE_CACHE": "1",
+    "outerCommandSandbox": "approved_outside"
+  },
+  "command": [
+    "/usr/local/bin/node",
+    "--import",
+    "tsx",
+    "--test",
+    "src/code-mode-sessions.test.ts"
+  ],
+  "cwd": "/Users/cno/hyper-stigmergic-morphogenesisII/services/executor",
+  "node": {
+    "executable": "/usr/local/bin/node",
+    "version": "v22.16.0"
+  },
+  "sources": {
+    "services/executor/src/code-mode-sessions.ts": "76259c6070b91106587f51707a8d7de2d46eccb7c2a6bea9427d4fd42e2ca03c",
+    "services/executor/src/code-mode-sessions.test.ts": "b9f7f5e459345c5b4235924b53ba471288714841e4c9c88ce0bc84117ef0d21f",
+    "services/executor/src/execution-evidence.ts": "c2236972047e4a0ba30751e82ffd6e748560f2580d69e41ab970e12ac17f2310",
+    "services/executor/src/sandbox.ts": "54781e0237cbbd2affa4320c4a5a1e0076f19f4343fa614956a3f81abcc15c6c",
+    "services/executor/package-lock.json": "388dd5ea94d5f502b7a08fffb20aacb0b42fd550316507f51c6def6b10be01fa"
+  },
+  "result": {
+    "exitCode": 0,
+    "signal": null,
+    "stdout": "TAP version 13\n# Subtest: a session drives a real cell to completion over the registry\nok 1 - a session drives a real cell to completion over the registry\n  ---\n  duration_ms: 46.338333\n  type: 'test'\n  ...\n# Subtest: Linux session creation fails closed before state or evidence when confirmation is missing\nok 2 - Linux session creation fails closed before state or evidence when confirmation is missing\n  ---\n  duration_ms: 288.728292\n  type: 'test'\n  ...\n# Subtest: execute source is validated before a cell evidence scope or host write\nok 3 - execute source is validated before a cell evidence scope or host write\n  ---\n  duration_ms: 35.45725\n  type: 'test'\n  ...\n# Subtest: the former arguments[10] require escape has no module or network authority\nok 4 - the former arguments[10] require escape has no module or network authority\n  ---\n  duration_ms: 35.419\n  type: 'test'\n  ...\n# Subtest: termination confirms child close before aborting active evidence\nok 5 - termination confirms child close before aborting active evidence\n  ---\n  duration_ms: 1.542791\n  type: 'test'\n  ...\n# Subtest: unconfirmed termination retains the session and active evidence\nok 6 - unconfirmed termination retains the session and active evidence\n  ---\n  duration_ms: 0.419459\n  type: 'test'\n  ...\n# Subtest: a protocol read survives a pending poll and delivers the late frame exactly once\nok 7 - a protocol read survives a pending poll and delivers the late frame exactly once\n  ---\n  duration_ms: 0.90925\n  type: 'test'\n  ...\n# Subtest: a terminal error frame records a failed cell instead of successful evidence\nok 8 - a terminal error frame records a failed cell instead of successful evidence\n  ---\n  duration_ms: 0.543625\n  type: 'test'\n  ...\n# Subtest: EOF interrupts and retains the active cell as unresolved evidence\nok 9 - EOF interrupts and retains the active cell as unresolved evidence\n  ---\n  duration_ms: 1.043292\n  type: 'test'\n  ...\n# Subtest: a legacy boolean code-mode tool response is retained but cannot authorize continuation\nok 10 - a legacy boolean code-mode tool response is retained but cannot authorize continuation\n  ---\n  duration_ms: 37.241166\n  type: 'test'\n  ...\n# Subtest: a typed code-mode tool result records exact evidence and continues the cell\nok 11 - a typed code-mode tool result records exact evidence and continues the cell\n  ---\n  duration_ms: 0.761333\n  type: 'test'\n  ...\n# Subtest: a typed unknown code-mode tool result is retained and blocks continuation\nok 12 - a typed unknown code-mode tool result is retained and blocks continuation\n  ---\n  duration_ms: 0.446792\n  type: 'test'\n  ...\n# Subtest: a quiet cell reports pending rather than holding the caller\nok 13 - a quiet cell reports pending rather than holding the caller\n  ---\n  duration_ms: 204.324583\n  type: 'test'\n  ...\n# Subtest: terminate is idempotent and unknown sessions are rejected\nok 14 - terminate is idempotent and unknown sessions are rejected\n  ---\n  duration_ms: 1.859458\n  type: 'test'\n  ...\n# Subtest: idle sessions are reaped so hosts cannot leak\nok 15 - idle sessions are reaped so hosts cannot leak\n  ---\n  duration_ms: 1.107167\n  type: 'test'\n  ...\n# Subtest: code-mode session routes are control-authorized on every verb\nok 16 - code-mode session routes are control-authorized on every verb\n  ---\n  duration_ms: 0.078375\n  type: 'test'\n  ...\n1..16\n# tests 16\n# suites 0\n# pass 16\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 1431.228542\n",
+    "stderr": ""
+  }
+}

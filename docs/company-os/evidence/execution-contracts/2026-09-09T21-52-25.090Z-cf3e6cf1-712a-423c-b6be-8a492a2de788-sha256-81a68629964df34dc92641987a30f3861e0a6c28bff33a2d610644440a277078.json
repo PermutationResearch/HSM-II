@@ -1,0 +1,171 @@
+{
+  "schema": "hsm.streaming_baseline.v1",
+  "evidenceKind": "synthetic_provider_actual_console_parser",
+  "releaseAuthority": false,
+  "phase": "after",
+  "startedAt": "2026-09-09T21:52:24.590Z",
+  "host": {
+    "platform": "darwin",
+    "release": "25.5.0",
+    "arch": "arm64",
+    "cpuModel": "Apple M4",
+    "cpuCount": 10,
+    "node": "v22.16.0",
+    "executable": "/usr/local/bin/node"
+  },
+  "hostSha256": "3b841f7951e484664a1b4932542ffa5de85d27a04b4f3a4f61bd6a3a50ea91f3",
+  "fixtureSha256": "797c288a1ebdc97605a7b4b5ed1743fae2363199b7b304afd95f665efa6ffff2",
+  "resources": {
+    "freeBytes": 584450048,
+    "minimumFreeBytes": 67108864
+  },
+  "sourcesBefore": {
+    "scripts/execution-contracts/streaming-baseline.mjs": "2eab531166e83e1f414a1347348a4c321fec020ff33765dda0ba81851f7f3ff3",
+    "web/company-console/scripts/register-tsconfig-paths.mjs": "c24faa5a473c73c83db31da43de9d56fd0545d4c63cfd7ad8ca073d4db808d4a",
+    "web/company-console/app/lib/agent-chat-stream-llm.ts": "e84706fb5d71498a6e1cdbeb0552fee694195fadc0a31efc461f2b8e548e34d7",
+    "web/company-console/app/lib/agent-chat-provider.mjs": "0ea3080a9b615718e06a1354e5235cb6786f799edb0f0666487bcac8f188dfc8",
+    "web/company-console/app/lib/runtime-value-predicates.mjs": "32daa3a8848002379fcd4e7ca61f28e21ee0bace5304dc79cf5df585c23b2bae",
+    "web/company-console/app/lib/agent-chat-stream-limits.ts": "ab674088481b3985165f5be0017acc43043cfc7126316fb76bc0213244656216",
+    "web/company-console/app/lib/agent-chat-server.ts": "10fa0b0fa551886a26332b9cd465cc26bf99c6ead2631df1170da30dfc467bb7",
+    "web/company-console/package.json": "d02173929f041a5385a904ae0aaee9578948633faae8577d1762e49b3c4f7f9e"
+  },
+  "cases": [
+    {
+      "name": "small",
+      "events": 128,
+      "pieceChars": 64,
+      "writerDelayMs": 0,
+      "elapsedMs": 21.59012500000003,
+      "firstDeltaMs": 19.226957999999996,
+      "fetchCalls": 1,
+      "producedEvents": 128,
+      "deliveredEvents": 128,
+      "wireBytes": 14080,
+      "outputBytes": 8192,
+      "maxProducedMinusDelivered": 2,
+      "correctness": {
+        "sequence": true,
+        "eventShape": true,
+        "eventCount": true,
+        "fullText": true,
+        "sourceCompleted": true,
+        "readerReleased": true
+      },
+      "outputSha256": "840e116528ae8831bc8099c4f9fc53e98519dc3656fa12babc81f1a8a82f28bf",
+      "expectedSha256": "840e116528ae8831bc8099c4f9fc53e98519dc3656fa12babc81f1a8a82f28bf",
+      "memory": {
+        "samples": 386,
+        "before": {
+          "rss": 123207680,
+          "heapUsed": 10807448
+        },
+        "sampledPeak": {
+          "rss": 137363456,
+          "heapUsed": 14500208
+        },
+        "postGc": {
+          "rssDelta": 14630912,
+          "heapUsedDelta": 2083616
+        }
+      }
+    },
+    {
+      "name": "large",
+      "events": 4096,
+      "pieceChars": 64,
+      "writerDelayMs": 0,
+      "elapsedMs": 22.535207999999955,
+      "firstDeltaMs": 0.1263749999999959,
+      "fetchCalls": 1,
+      "producedEvents": 4096,
+      "deliveredEvents": 4096,
+      "wireBytes": 450560,
+      "outputBytes": 262144,
+      "maxProducedMinusDelivered": 2,
+      "correctness": {
+        "sequence": true,
+        "eventShape": true,
+        "eventCount": true,
+        "fullText": true,
+        "sourceCompleted": true,
+        "readerReleased": true
+      },
+      "outputSha256": "1b70acd5828deabaa6dad1aa1a68b0449c76686bc8c11bf690c88ad99d12dc22",
+      "expectedSha256": "1b70acd5828deabaa6dad1aa1a68b0449c76686bc8c11bf690c88ad99d12dc22",
+      "memory": {
+        "samples": 12290,
+        "before": {
+          "rss": 137887744,
+          "heapUsed": 12877112
+        },
+        "sampledPeak": {
+          "rss": 144998400,
+          "heapUsed": 17344032
+        },
+        "postGc": {
+          "rssDelta": 6864896,
+          "heapUsedDelta": 102456
+        }
+      }
+    },
+    {
+      "name": "slow_writer",
+      "events": 256,
+      "pieceChars": 64,
+      "writerDelayMs": 1,
+      "elapsedMs": 337.580167,
+      "firstDeltaMs": 0.1855419999999981,
+      "fetchCalls": 1,
+      "producedEvents": 256,
+      "deliveredEvents": 256,
+      "wireBytes": 28160,
+      "outputBytes": 16384,
+      "maxProducedMinusDelivered": 2,
+      "correctness": {
+        "sequence": true,
+        "eventShape": true,
+        "eventCount": true,
+        "fullText": true,
+        "sourceCompleted": true,
+        "readerReleased": true
+      },
+      "outputSha256": "0cb2e7b0d01686ad99b6045f12ff12f2d3281636e414e7ede042ff37fd0bc7f6",
+      "expectedSha256": "0cb2e7b0d01686ad99b6045f12ff12f2d3281636e414e7ede042ff37fd0bc7f6",
+      "memory": {
+        "samples": 770,
+        "before": {
+          "rss": 144785408,
+          "heapUsed": 12991768
+        },
+        "sampledPeak": {
+          "rss": 144834560,
+          "heapUsed": 14734000
+        },
+        "postGc": {
+          "rssDelta": 49152,
+          "heapUsedDelta": 280
+        }
+      }
+    }
+  ],
+  "limitations": [
+    "One fixed-order sample per fixture; cold/JIT/load effects prevent performance improvement claims.",
+    "Sampled memory includes Node, imports, instrumentation and fixture work; not continuous peak or leak proof.",
+    "Synthetic pull-based fetch with highWaterMark 1; backlog excludes real socket, provider and UI queues.",
+    "Selected source snapshots only, not complete dependency/build provenance or a filesystem freeze.",
+    "Not Rust EventSink, terminal durability, full streaming qualification, rollout or release authority."
+  ],
+  "sourcesAfter": {
+    "scripts/execution-contracts/streaming-baseline.mjs": "2eab531166e83e1f414a1347348a4c321fec020ff33765dda0ba81851f7f3ff3",
+    "web/company-console/scripts/register-tsconfig-paths.mjs": "c24faa5a473c73c83db31da43de9d56fd0545d4c63cfd7ad8ca073d4db808d4a",
+    "web/company-console/app/lib/agent-chat-stream-llm.ts": "e84706fb5d71498a6e1cdbeb0552fee694195fadc0a31efc461f2b8e548e34d7",
+    "web/company-console/app/lib/agent-chat-provider.mjs": "0ea3080a9b615718e06a1354e5235cb6786f799edb0f0666487bcac8f188dfc8",
+    "web/company-console/app/lib/runtime-value-predicates.mjs": "32daa3a8848002379fcd4e7ca61f28e21ee0bace5304dc79cf5df585c23b2bae",
+    "web/company-console/app/lib/agent-chat-stream-limits.ts": "ab674088481b3985165f5be0017acc43043cfc7126316fb76bc0213244656216",
+    "web/company-console/app/lib/agent-chat-server.ts": "10fa0b0fa551886a26332b9cd465cc26bf99c6ead2631df1170da30dfc467bb7",
+    "web/company-console/package.json": "d02173929f041a5385a904ae0aaee9578948633faae8577d1762e49b3c4f7f9e"
+  },
+  "sourceCoherent": true,
+  "observedContractsPass": true,
+  "finishedAt": "2026-09-09T21:52:25.090Z"
+}

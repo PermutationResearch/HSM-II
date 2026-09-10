@@ -7,6 +7,8 @@ use std::path::{Component, Path};
 use company_os_core::guardrail_contract::EffectiveGuardrailContract;
 use serde_json::Value;
 
+use crate::tools::file_revision::expected_revision;
+
 const GENERATED_MARKERS: &[&str] = &[
     "@generated",
     "do not edit",
@@ -15,18 +17,64 @@ const GENERATED_MARKERS: &[&str] = &[
     "auto-generated file",
 ];
 
-fn expected_digest(parameters: &Value) -> Option<&str> {
-    parameters
-        .get("expected_file_digest")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            parameters
-                .get("read_receipt")
-                .and_then(|receipt| receipt.get("file_digest"))
-                .and_then(Value::as_str)
-        })
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+/// The handler has already refused file publication. Receipt loss must never
+/// turn that refusal into permission, or replace its actionable conflict code.
+pub(crate) async fn record_active_revision_refusal(code: &str, detail: &str) {
+    let Some(scope) = super::model_gateway::peek_active() else {
+        // Standalone tools have no Company OS principal/ledger to invent here.
+        return;
+    };
+    record_revision_refusal(
+        &scope.evidence_pool,
+        scope.company_id,
+        scope.task_id,
+        Some(scope.run_id),
+        code,
+        detail,
+    )
+    .await;
+}
+
+pub(super) async fn record_revision_refusal(
+    pool: &sqlx::PgPool,
+    company_id: uuid::Uuid,
+    task_id: Option<uuid::Uuid>,
+    run_id: Option<uuid::Uuid>,
+    code: &str,
+    detail: &str,
+) {
+    let payload = serde_json::json!({
+        "reason": "pre_write_guard_refused", "code": code,
+        "detail": detail, "run_id": run_id,
+        "file_publication_started": false,
+    });
+    let append = async {
+        if let Some(task_id) = task_id {
+            super::execution_log::append(
+                pool,
+                task_id,
+                company_id,
+                "dispatch_refused",
+                "file_revision_guard",
+                payload,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        } else {
+            sqlx::query("INSERT INTO governance_events (company_id,actor,action,subject_type,subject_id,payload,severity,origin) VALUES ($1,'file_revision_guard','pre_write_guard_refused','run',$2,$3,'warning','system')")
+                .bind(company_id).bind(run_id.map(|id| id.to_string()).unwrap_or_else(|| company_id.to_string())).bind(sqlx::types::Json(payload))
+                .execute(pool).await.map(|_| ()).map_err(|error| error.to_string())
+        }
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(2), append).await {
+        Ok(Ok(())) => {}
+        result => tracing::warn!(
+            ?result,
+            code,
+            "file revision refusal receipt could not be persisted"
+        ),
+    }
 }
 
 fn generated_path(path: &Path) -> bool {
@@ -97,11 +145,12 @@ pub(crate) fn validate_active_tool_pre_write(
     } else {
         None
     };
+    let expected = expected_revision(parameters).map_err(|error| error.to_string())?;
     validate_pre_write(
         &gateway.guardrail_contract,
         &path,
         current.as_deref(),
-        expected_digest(parameters),
+        expected,
     )
 }
 

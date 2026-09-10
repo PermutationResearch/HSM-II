@@ -91,7 +91,7 @@ async fn optional_args_are_not_required_and_name_override_works() {
 async fn execute_decodes_awaits_and_serializes() {
     let input = ToolInput::function(&json!({"a": 20, "b": 22})).unwrap();
     let execution = add.execute(input, context()).await;
-    assert!(execution.success);
+    assert!(execution.success());
     assert_eq!(execution.output, "42");
 }
 
@@ -100,7 +100,7 @@ async fn unknown_fields_and_bad_types_are_decode_errors_not_panics() {
     for bad in [json!({"a": 1, "b": 2, "c": 3}), json!({"a": "one", "b": 2})] {
         let input = ToolInput::function(&bad).unwrap();
         let execution = add.execute(input, context()).await;
-        assert!(!execution.success, "accepted: {bad}");
+        assert!(!execution.success(), "accepted: {bad}");
         assert!(execution.output.contains("invalid tool arguments"));
     }
 }
@@ -109,7 +109,7 @@ async fn unknown_fields_and_bad_types_are_decode_errors_not_panics() {
 async fn handler_errors_become_failed_executions() {
     let input = ToolInput::function(&json!({"name": ""})).unwrap();
     let execution = greet.execute(input, context()).await;
-    assert!(!execution.success);
+    assert!(!execution.success());
     assert_eq!(execution.output, "name must not be empty");
 }
 
@@ -118,7 +118,7 @@ async fn freeform_input_to_a_function_tool_fails_closed() {
     let execution = add
         .execute(ToolInput::Freeform("2+2".to_owned()), context())
         .await;
-    assert!(!execution.success);
+    assert!(!execution.success());
 }
 
 #[test]

@@ -111,11 +111,12 @@ test('a valid call uses the internal evidence scope and returns the provider res
     params: { invoice: 'inv-1' },
   });
   assert.deepEqual(evidence.get(executionId), {
-    toolResults: [{ tool: 'stripe_post_refund', source: 'stripe', success: true }],
+    schema: 'hsm.executor_execution_evidence.v2', outcome: { status: 'succeeded' }, cleanup: 'unspecified', phase: 'finished',
+    toolResults: [{ tool: 'stripe_post_refund', source: 'stripe', success: true, outcome: { status: 'succeeded' }, cleanup: 'unspecified' }],
   });
 });
 
-test('provider transport failure returns a typed JSON-RPC error and failed evidence', async () => {
+test('provider transport failure returns a typed JSON-RPC error and unknown evidence', async () => {
   const evidence = new ExecutionEvidenceStore();
   const response = await handleCompanyOsMcpRequest(
     request(),
@@ -132,7 +133,8 @@ test('provider transport failure returns a typed JSON-RPC error and failed evide
   assert.equal(response.error?.code, -32000);
   assert.equal(response.error?.message, 'Executor MCP tool call failed');
   assert.deepEqual(evidence.get(executionId), {
-    toolResults: [{ tool: 'stripe_post_refund', source: 'unresolved', success: false }],
+    schema: 'hsm.executor_execution_evidence.v2', outcome: { status: 'unknown' }, cleanup: 'unspecified', phase: 'finished',
+    toolResults: [{ tool: 'stripe_post_refund', source: 'unresolved', success: false, outcome: { status: 'unknown' }, cleanup: 'unspecified' }],
   });
 });
 

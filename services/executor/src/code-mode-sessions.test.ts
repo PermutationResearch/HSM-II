@@ -287,9 +287,80 @@ test('a protocol read survives a pending poll and delivers the late frame exactl
   }
 });
 
-test('a nested tool call round-trips through send/next', async () => {
+test('a terminal error frame records a failed cell instead of successful evidence', async () => {
   const root = workspace();
-  const registry = new CodeModeSessionRegistry();
+  const evidence = new ExecutionEvidenceStore();
+  const host = {
+    sandboxAttestation: {
+      mechanism: EXPECTED_KERNEL_MECHANISM,
+      profile: 'code-mode',
+      enforced: true,
+    },
+    ready: async () => ({
+      mechanism: EXPECTED_KERNEL_MECHANISM,
+      profile: 'code-mode',
+      enforced: true,
+    }),
+    sendLine: () => {},
+    nextLine: async () => Buffer.from('{"type":"error","cell_id":1,"message":"boom"}'),
+    terminate: async () => true,
+  } as unknown as CodeModeHost;
+  const registry = new CodeModeSessionRegistry(evidence, () => host);
+  const id = await create(registry, root);
+  try {
+    registry.send(id, {
+      type: 'execute', cell_id: 1, source: 'throw new Error("boom")', tools: [], stored: {},
+    });
+    const outcome = await registry.next(id, 100);
+    assert.equal((outcome.line as Frame).type, 'error');
+    const retained = evidence.get(`code-mode:${id}:1`);
+    assert.deepEqual(retained?.outcome, { status: 'failed' });
+    assert.equal(retained?.cleanup, 'not_required');
+  } finally {
+    await registry.terminate(id);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('EOF interrupts and retains the active cell as unresolved evidence', async () => {
+  const root = workspace();
+  const evidence = new ExecutionEvidenceStore();
+  const host = {
+    sandboxAttestation: {
+      mechanism: EXPECTED_KERNEL_MECHANISM,
+      profile: 'code-mode',
+      enforced: true,
+    },
+    ready: async () => ({
+      mechanism: EXPECTED_KERNEL_MECHANISM,
+      profile: 'code-mode',
+      enforced: true,
+    }),
+    sendLine: () => {},
+    nextLine: async () => null,
+    terminate: async () => true,
+  } as unknown as CodeModeHost;
+  const registry = new CodeModeSessionRegistry(evidence, () => host);
+  const id = await create(registry, root);
+  try {
+    registry.send(id, {
+      type: 'execute', cell_id: 1, source: 'await new Promise(() => {})', tools: [], stored: {},
+    });
+    assert.deepEqual(await registry.next(id, 100), { eof: true });
+    assert.equal(evidence.isActive(`code-mode:${id}:1`), false);
+    const retained = evidence.get(`code-mode:${id}:1`);
+    assert.deepEqual(retained?.outcome, { status: 'unknown' });
+    assert.equal(retained?.cleanup, 'unconfirmed');
+  } finally {
+    await registry.terminate(id);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a legacy boolean code-mode tool response is retained but cannot authorize continuation', async () => {
+  const root = workspace();
+  const evidence = new ExecutionEvidenceStore();
+  const registry = new CodeModeSessionRegistry(evidence);
   const id = await create(registry, root);
   try {
     registry.send(id, {
@@ -303,16 +374,117 @@ test('a nested tool call round-trips through send/next', async () => {
     assert.equal(call.type, 'tool_call');
     assert.equal(call.name, 'read');
     // This is the step the Rust driver performs: policy-gate, dispatch, answer.
-    registry.send(id, {
+    assert.throws(() => registry.send(id, {
       type: 'tool_result',
       cell_id: 1,
       id: call.id,
       value: { bytes: 7 },
       success: true,
+    }), /legacy.*reconciliation required/);
+    await assert.rejects(registry.next(id, 1), /reconciliation required/);
+    await registry.terminate(id);
+    const retained = evidence.get(`code-mode:${id}:1`);
+    assert.deepEqual(retained?.toolResults[0]?.outcome, { status: 'legacy_unverified', reported_success: true });
+    assert.equal(retained?.toolResults[0]?.cleanup, 'unspecified');
+    assert.equal(retained?.outcome.status, 'unknown');
+  } finally {
+    await registry.terminate(id);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a typed code-mode tool result records exact evidence and continues the cell', async () => {
+  const root = workspace();
+  const evidence = new ExecutionEvidenceStore();
+  const sent: unknown[] = [];
+  const frames = [Buffer.from('{"type":"tool_call","cell_id":1,"id":7,"name":"read"}')];
+  const host = {
+    sandboxAttestation: {
+      mechanism: EXPECTED_KERNEL_MECHANISM,
+      profile: 'code-mode',
+      enforced: true,
+    },
+    ready: async () => ({
+      mechanism: EXPECTED_KERNEL_MECHANISM,
+      profile: 'code-mode',
+      enforced: true,
+    }),
+    sendLine: (message: unknown) => sent.push(message),
+    nextLine: async () => frames.shift() ?? null,
+    terminate: async () => true,
+  } as unknown as CodeModeHost;
+  const registry = new CodeModeSessionRegistry(evidence, () => host);
+  const id = await create(registry, root);
+  try {
+    registry.send(id, {
+      type: 'execute', cell_id: 1, source: 'await tools.read({path: "f"})', tools: [], stored: {},
     });
-    const done = (await frame(registry, id)) as Frame;
-    assert.equal(done.type, 'done');
-    assert.deepEqual(done.content, [{ type: 'input_text', text: '7' }]);
+    const call = await registry.next(id, 100);
+    assert.equal((call.line as Frame).type, 'tool_call');
+    registry.send(id, {
+      type: 'tool_result',
+      cell_id: 1,
+      id: 7,
+      value: { bytes: 7 },
+      success: true,
+      evidence_schema: 'hsm.code_mode_tool_result.v2',
+      outcome: { status: 'succeeded' },
+      cleanup: 'not_required',
+    });
+    assert.equal(sent.length, 2, 'typed result must reach the sandbox runtime');
+    assert.deepEqual(await registry.next(id, 100), { eof: true });
+    const retained = evidence.get(`code-mode:${id}:1`);
+    assert.deepEqual(retained?.toolResults[0]?.outcome, { status: 'succeeded' });
+    assert.equal(retained?.toolResults[0]?.cleanup, 'not_required');
+  } finally {
+    await registry.terminate(id);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a typed unknown code-mode tool result is retained and blocks continuation', async () => {
+  const root = workspace();
+  const evidence = new ExecutionEvidenceStore();
+  const sent: unknown[] = [];
+  const frames = [Buffer.from('{"type":"tool_call","cell_id":1,"id":7,"name":"read"}')];
+  const host = {
+    sandboxAttestation: {
+      mechanism: EXPECTED_KERNEL_MECHANISM,
+      profile: 'code-mode',
+      enforced: true,
+    },
+    ready: async () => ({
+      mechanism: EXPECTED_KERNEL_MECHANISM,
+      profile: 'code-mode',
+      enforced: true,
+    }),
+    sendLine: (message: unknown) => sent.push(message),
+    nextLine: async () => frames.shift() ?? null,
+    terminate: async () => true,
+  } as unknown as CodeModeHost;
+  const registry = new CodeModeSessionRegistry(evidence, () => host);
+  const id = await create(registry, root);
+  try {
+    registry.send(id, {
+      type: 'execute', cell_id: 1, source: 'await tools.read({path: "f"})', tools: [], stored: {},
+    });
+    assert.equal(((await registry.next(id, 100)).line as Frame).type, 'tool_call');
+    assert.throws(() => registry.send(id, {
+      type: 'tool_result',
+      cell_id: 1,
+      id: 7,
+      value: 'read transport ended after dispatch',
+      success: false,
+      evidence_schema: 'hsm.code_mode_tool_result.v2',
+      outcome: { status: 'unknown' },
+      cleanup: 'unspecified',
+    }), /reconciliation required/);
+    assert.equal(sent.length, 1, 'unresolved evidence must not reach the sandbox runtime');
+    await assert.rejects(registry.next(id, 1), /reconciliation required/);
+    await registry.terminate(id);
+    const retained = evidence.get(`code-mode:${id}:1`);
+    assert.deepEqual(retained?.toolResults[0]?.outcome, { status: 'unknown' });
+    assert.equal(retained?.toolResults[0]?.cleanup, 'unspecified');
   } finally {
     await registry.terminate(id);
     rmSync(root, { recursive: true, force: true });

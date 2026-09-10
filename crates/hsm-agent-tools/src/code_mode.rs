@@ -29,7 +29,7 @@
 //! - **Nested-call authorization seam.** Upstream dispatches every nested
 //!   `tool_call` straight into the registry. Here [`NestedCallPolicy`] gates
 //!   each dispatch and [`refusal_result_message`] converts a denial into a
-//!   failed `tool_result` fed back to the cell — the model learns the call
+//!   not-started `tool_result` fed back to the cell — the model learns the call
 //!   was refused; nothing executes. Per-call capability *evidence* lands with
 //!   the executor wiring arc.
 //!
@@ -45,12 +45,15 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::{CleanupStatus, ToolExecution, ToolOutcome};
+
 /// Maximum bytes of one protocol line's content (upstream
 /// `MAX_PROTOCOL_LINE_BYTES`). Upstream reads `cap + 1` bytes through
 /// `read_until`, counting the newline, so line *content* of `cap` bytes or
 /// more is rejected and content up to `cap - 1` bytes passes. The decoder
 /// below preserves that exact boundary.
 pub const MAX_PROTOCOL_LINE_BYTES: usize = 8 * 1024 * 1024;
+pub const CODE_MODE_TOOL_RESULT_SCHEMA: &str = "hsm.code_mode_tool_result.v2";
 
 /// Upstream `MAX_JS_SAFE_INTEGER`: pragma numbers must survive a JS runtime.
 const MAX_JS_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
@@ -202,19 +205,75 @@ pub struct ToolResultMessage {
     pub cell_id: u64,
     pub id: u64,
     pub value: Value,
+    pub evidence_schema: &'static str,
     pub success: bool,
+    pub outcome: ToolOutcome,
+    pub cleanup: CleanupStatus,
 }
 
 impl ToolResultMessage {
     #[must_use]
     pub fn new(cell_id: u64, id: u64, value: Value, success: bool) -> Self {
+        let outcome = if success {
+            ToolOutcome::Succeeded
+        } else {
+            ToolOutcome::Failed
+        };
+        Self::with_evidence(cell_id, id, value, outcome, CleanupStatus::NotRequired)
+    }
+
+    #[must_use]
+    pub fn with_evidence(
+        cell_id: u64,
+        id: u64,
+        value: Value,
+        outcome: ToolOutcome,
+        cleanup: CleanupStatus,
+    ) -> Self {
+        let success = outcome.success();
         Self {
             kind: "tool_result",
             cell_id,
             id,
             value,
+            evidence_schema: CODE_MODE_TOOL_RESULT_SCHEMA,
             success,
+            outcome,
+            cleanup,
         }
+    }
+
+    #[must_use]
+    pub fn not_started(cell_id: u64, id: u64, value: Value) -> Self {
+        Self::with_evidence(
+            cell_id,
+            id,
+            value,
+            ToolOutcome::NotStarted,
+            CleanupStatus::NotRequired,
+        )
+    }
+
+    #[must_use]
+    pub fn unknown(cell_id: u64, id: u64, value: Value) -> Self {
+        Self::with_evidence(
+            cell_id,
+            id,
+            value,
+            ToolOutcome::Unknown,
+            CleanupStatus::Unspecified,
+        )
+    }
+
+    #[must_use]
+    pub fn from_execution(cell_id: u64, id: u64, value: Value, execution: &ToolExecution) -> Self {
+        Self::with_evidence(
+            cell_id,
+            id,
+            value,
+            execution.outcome.clone(),
+            execution.cleanup,
+        )
     }
 }
 
@@ -674,16 +733,15 @@ where
     }
 }
 
-/// Builds the failed `tool_result` that answers a policy-refused nested call:
+/// Builds the not-started `tool_result` that answers a policy-refused nested call:
 /// the cell receives the refusal reason as the call's error value and keeps
 /// running; the tool itself never executes.
 #[must_use]
 pub fn refusal_result_message(cell_id: u64, call_id: u64, reason: &str) -> ToolResultMessage {
-    ToolResultMessage::new(
+    ToolResultMessage::not_started(
         cell_id,
         call_id,
         Value::String(format!("tool call refused by policy: {reason}")),
-        false,
     )
 }
 
@@ -765,7 +823,9 @@ mod tests {
         let value = serde_json::to_value(&result).unwrap();
         assert_eq!(
             value,
-            json!({"type": "tool_result", "cell_id": 3, "id": 9, "value": {"ok": true}, "success": true})
+            json!({"type": "tool_result", "cell_id": 3, "id": 9, "value": {"ok": true},
+                "evidence_schema": "hsm.code_mode_tool_result.v2", "success": true,
+                "outcome": {"status": "succeeded"}, "cleanup": "not_required"})
         );
     }
 
@@ -1012,7 +1072,7 @@ mod tests {
     // -- governed nested-call gate --------------------------------------------
 
     #[test]
-    fn a_policy_refusal_becomes_a_failed_tool_result_and_never_executes() {
+    fn a_policy_refusal_becomes_a_not_started_tool_result_and_never_executes() {
         let policy = |name: &str, _input: &Value| {
             if name == "bash" {
                 Err("bash is not in the run authority capability set".to_owned())
@@ -1028,6 +1088,8 @@ mod tests {
         let value = serde_json::to_value(&message).unwrap();
         assert_eq!(value["type"], "tool_result");
         assert_eq!(value["success"], false);
+        assert_eq!(value["outcome"]["status"], "not_started");
+        assert_eq!(value["cleanup"], "not_required");
         assert_eq!(value["id"], 7);
         assert!(value["value"]
             .as_str()

@@ -88,6 +88,8 @@ impl GovernanceDispatchReceipts {
             "call_id": receipt.call_id,
             "tool": receipt.tool_name,
             "outcome": outcome,
+            "execution_outcome": receipt.execution_outcome,
+            "cleanup": receipt.cleanup,
             // Stable code only: arbitrary policy strings may echo secrets.
             "reason_code": reason_code,
             "tool_policy": tool_policy,
@@ -133,6 +135,21 @@ mod tests {
                 "the test admitted this dispatch",
             ),
         };
+        let (execution_outcome, cleanup) = match &decision {
+            DispatchDecision::Executed { success } => (
+                Some(if *success {
+                    hsm_agent_tools::ToolOutcome::Succeeded
+                } else {
+                    hsm_agent_tools::ToolOutcome::Failed
+                }),
+                Some(hsm_agent_tools::CleanupStatus::Unspecified),
+            ),
+            DispatchDecision::TransportFailed => (
+                Some(hsm_agent_tools::ToolOutcome::Unknown),
+                Some(hsm_agent_tools::CleanupStatus::Unspecified),
+            ),
+            _ => (None, None),
+        };
         DispatchReceipt {
             session_id: "session-1".to_owned(),
             cell_id: 1,
@@ -140,6 +157,8 @@ mod tests {
             tool_name: tool.to_owned(),
             tool_policy,
             decision,
+            execution_outcome,
+            cleanup,
         }
     }
 
@@ -189,6 +208,8 @@ mod tests {
         let read = by_tool("read").await;
         assert_eq!(read.0, "info");
         assert_eq!(read.1["outcome"], "executed");
+        assert_eq!(read.1["execution_outcome"]["status"], "succeeded");
+        assert_eq!(read.1["cleanup"], "unspecified");
         assert_eq!(read.1["tool_policy"]["disposition"], "allow");
         assert_eq!(read.1["reason_code"], "test_allowed");
 

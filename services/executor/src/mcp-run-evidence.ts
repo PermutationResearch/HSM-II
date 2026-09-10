@@ -1,8 +1,9 @@
 import { appendFile } from 'node:fs/promises';
 
-import type { ExecutorToolResultPayload } from './mcp-response.js';
+import { normalizeExecutorToolResult, type ExecutorToolResultPayload } from './mcp-response.js';
 
-export const VENDOR_MCP_EVIDENCE_SCHEMA = 'hsm.vendor_mcp_evidence.v1';
+// Root's exact-v1 reader must migrate before rollout; this is not mixed-version evidence.
+export const VENDOR_MCP_EVIDENCE_SCHEMA = 'hsm.vendor_mcp_evidence.v2';
 
 export interface VendorMcpCorrelation {
   evidenceFile: string;
@@ -36,6 +37,7 @@ export async function recordVendorMcpEvidence(
   result: ExecutorToolResultPayload,
 ): Promise<void> {
   if (!correlation) return;
+  const normalized = normalizeExecutorToolResult(result);
   const record = {
     schema: VENDOR_MCP_EVIDENCE_SCHEMA,
     company_id: correlation.companyId,
@@ -43,11 +45,12 @@ export async function recordVendorMcpEvidence(
     run_id: correlation.runId,
     attempt_id: correlation.attemptId,
     mcp_tool: mcpTool,
-    status: result.status,
-    execution_id: result.executionId,
-    tool_results: Array.isArray(result.toolResults) ? result.toolResults.slice(0, 256) : [],
-    sandbox: result.sandbox ?? null,
-    terminal: result.terminal ?? null,
+    status: normalized.status,
+    execution_id: normalized.executionId,
+    execution_evidence: normalized.executionEvidence,
+    tool_results: normalized.toolResults,
+    sandbox: normalized.sandbox ?? null,
+    terminal: normalized.terminal ?? null,
   };
   await appendFile(correlation.evidenceFile, `${JSON.stringify(record)}\n`, {
     encoding: 'utf8',

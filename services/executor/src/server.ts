@@ -157,8 +157,8 @@ async function handleExecute(
 
   const result = await runExecutionWithEvidence(
     execReq,
-    (scopedRequest, evidenceToken, terminalSignal, recordSandbox) =>
-      executeCode(scopedRequest, BASE_URL, evidenceToken, terminalSignal, recordSandbox),
+    (scopedRequest, evidenceToken, terminalSignal, recordSandbox, recordCleanup) =>
+      executeCode(scopedRequest, BASE_URL, evidenceToken, terminalSignal, recordSandbox, recordCleanup),
     executionEvidence,
     { terminalAbortSupported: sandboxSupportsHostTermination() },
   );
@@ -249,8 +249,8 @@ async function handleResume(
 
   const result = await runExecutionWithEvidence(
     savedReq,
-    (scopedRequest, evidenceToken, terminalSignal, recordSandbox) =>
-      executeCode(scopedRequest, BASE_URL, evidenceToken, terminalSignal, recordSandbox),
+    (scopedRequest, evidenceToken, terminalSignal, recordSandbox, recordCleanup) =>
+      executeCode(scopedRequest, BASE_URL, evidenceToken, terminalSignal, recordSandbox, recordCleanup),
     executionEvidence,
     { terminalAbortSupported: sandboxSupportsHostTermination() },
   );

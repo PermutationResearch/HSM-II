@@ -56,6 +56,7 @@ use hsm_agent_core::{
     AgentError, AgentEvent, AgentEventKind, EventSink, Prompt, TurnCancellation, TurnExecutor,
 };
 use hsm_agent_runtime::{RuntimeSession, RuntimeSurface, RuntimeTerminal};
+use hsm_agent_tools::{CleanupStatus, ExecutionPhase, ExecutorExecutionEvidence, ToolOutcome};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -1120,6 +1121,8 @@ struct WorkerHandshake {
 struct VendorMcpToolEvidence {
     tool: String,
     source: String,
+    outcome: ToolOutcome,
+    cleanup: CleanupStatus,
     success: bool,
 }
 
@@ -1133,12 +1136,21 @@ struct VendorMcpEvidence {
     mcp_tool: String,
     status: String,
     execution_id: String,
+    execution_evidence: ExecutorExecutionEvidence,
     #[serde(default)]
     tool_results: Vec<VendorMcpToolEvidence>,
     #[serde(default)]
     sandbox: Value,
     #[serde(default)]
     terminal: Value,
+}
+
+fn vendor_mcp_evidence_requires_reconciliation(record: &VendorMcpEvidence) -> bool {
+    record.execution_evidence.requires_reconciliation()
+        || record
+            .tool_results
+            .iter()
+            .any(|result| result.outcome.requires_reconciliation() || !result.cleanup.is_final())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1175,7 +1187,7 @@ async fn ingest_vendor_mcp_evidence(
         }
         let record: VendorMcpEvidence = serde_json::from_str(line)
             .map_err(|error| format!("vendor MCP evidence record is invalid: {error}"))?;
-        if record.schema != "hsm.vendor_mcp_evidence.v1"
+        if record.schema != "hsm.vendor_mcp_evidence.v2"
             || record.company_id != identity.company_id
             || Some(record.task_id) != identity.task_id
             || record.run_id != identity.run_id
@@ -1191,6 +1203,19 @@ async fn ingest_vendor_mcp_evidence(
         {
             return Err("vendor MCP evidence lifecycle value is unsupported".to_string());
         }
+        let evidence_status = if record.execution_evidence.phase == ExecutionPhase::Waiting
+            && record.execution_evidence.outcome == ToolOutcome::Unknown
+            && record.execution_evidence.cleanup.is_final()
+        {
+            "waiting_for_interaction"
+        } else if record.execution_evidence.success() {
+            "success"
+        } else {
+            "error"
+        };
+        if record.status != evidence_status {
+            return Err("vendor MCP status contradicts execution evidence".to_string());
+        }
         if record.execution_id.is_empty()
             || record.execution_id.len() > 128
             || !record
@@ -1204,11 +1229,15 @@ async fn ingest_vendor_mcp_evidence(
                     || result.tool.len() > 256
                     || result.source.trim().is_empty()
                     || result.source.len() > 256
+                    || result.success != result.outcome.success()
             })
         {
             return Err(
                 "vendor MCP evidence record failed bounds or uniqueness checks".to_string(),
             );
+        }
+        if vendor_mcp_evidence_requires_reconciliation(&record) {
+            return Err("vendor MCP evidence requires reconciliation".to_string());
         }
 
         let call_id = format!("mcp:{}:{}", record.mcp_tool, record.execution_id);
@@ -1219,6 +1248,8 @@ async fn ingest_vendor_mcp_evidence(
                 json!({
                     "tool": result.tool,
                     "source": result.source,
+                    "outcome": result.outcome,
+                    "cleanup": result.cleanup,
                     "success": result.success,
                 })
             })
@@ -1232,6 +1263,7 @@ async fn ingest_vendor_mcp_evidence(
             "tool": format!("executor_mcp:{}", record.mcp_tool),
             "status": record.status,
             "execution_id": record.execution_id,
+            "execution_evidence": record.execution_evidence,
             "tool_results": tool_results,
             "sandbox": redact_value(&record.sandbox),
             "terminal": redact_value(&record.terminal),
@@ -1274,9 +1306,11 @@ async fn ingest_vendor_mcp_evidence(
             )
             .map_err(|error| format!("vendor MCP tool-result event failed: {error}"))?;
         executed += 1;
-        if record.status == "success" {
-            successful += 1;
-        }
+        successful += record
+            .tool_results
+            .iter()
+            .filter(|result| result.outcome == ToolOutcome::Succeeded && result.cleanup.is_final())
+            .count() as i32;
     }
     Ok((executed, successful))
 }

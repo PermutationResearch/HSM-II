@@ -12,7 +12,7 @@
 //! lives at `third_party/nanocodex/`; see its `PROVENANCE.md`.
 //!
 //! **Modifications from upstream:**
-//! - `ToolExecution` is text + success plus typed transcript-projection facts;
+//! - `ToolExecution` is text + execution/cleanup evidence and typed projection facts;
 //!   upstream's image outputs, code-mode values, and process traces arrive
 //!   with the phases that emit them (5/6), not speculatively.
 //! - `ToolContext` carries session/call ids only — no Responses history.
@@ -43,8 +43,14 @@ pub const MAX_MODEL_VISIBLE_TOOLS: usize = 40;
 #[cfg(feature = "schema")]
 pub use hsm_agent_tools_macros::tool;
 
+mod execution;
 pub mod skills;
 mod tool_policy;
+
+pub use execution::{
+    CleanupStatus, ExecutionPhase, ExecutorExecutionEvidence, ToolExecution, ToolOutcome,
+    EXECUTOR_EXECUTION_EVIDENCE_SCHEMA, TOOL_EXECUTION_SCHEMA,
+};
 
 pub use tool_policy::{
     ToolPolicy, ToolPolicyDecision, ToolPolicyDisposition, ToolPolicyEvidence,
@@ -193,19 +199,6 @@ pub struct ToolContext<'a> {
     pub call_id: &'a str,
 }
 
-/// Result of one tool call.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolExecution {
-    pub output: String,
-    pub success: bool,
-    /// Final typed policy decision resolved by the host before execution.
-    /// Durable journals persist this bounded evidence with the result.
-    pub tool_policy: Option<ToolPolicyDecision>,
-    /// Trusted, output-independent facts the executor may attach to the
-    /// committed transcript. They are never inferred from `output` text.
-    pub projection_facts: Vec<ToolProjectionFact>,
-}
-
 /// Trusted result metadata without a call id. The executor binds each fact to
 /// the actual provider call id, preventing tools from aliasing another call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,49 +208,6 @@ pub enum ToolProjectionFact {
         resource_key: String,
         generation: u64,
     },
-}
-
-impl ToolExecution {
-    #[must_use]
-    pub fn text(output: impl Into<String>) -> Self {
-        Self {
-            output: output.into(),
-            success: true,
-            tool_policy: None,
-            projection_facts: Vec::new(),
-        }
-    }
-
-    #[must_use]
-    pub fn error(error: impl Into<String>) -> Self {
-        Self {
-            output: error.into(),
-            success: false,
-            tool_policy: None,
-            projection_facts: Vec::new(),
-        }
-    }
-
-    #[must_use]
-    pub fn json(output: &impl Serialize) -> Self {
-        match serde_json::to_string(output) {
-            Ok(output) => Self::text(output),
-            Err(error) => Self::error(format!("failed to encode tool result: {error}")),
-        }
-    }
-
-    /// Attaches one trusted projection fact to this execution result.
-    #[must_use]
-    pub fn with_projection_fact(mut self, fact: ToolProjectionFact) -> Self {
-        self.projection_facts.push(fact);
-        self
-    }
-
-    #[must_use]
-    pub fn with_tool_policy(mut self, decision: ToolPolicyDecision) -> Self {
-        self.tool_policy = Some(decision);
-        self
-    }
 }
 
 /// A model-visible tool in the heterogeneous registry.

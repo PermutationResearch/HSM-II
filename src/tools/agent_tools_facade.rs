@@ -222,13 +222,13 @@ mod tests {
         }))
         .unwrap();
         let execution = json_parse.execute(input, context()).await;
-        assert!(execution.success, "{}", execution.output);
+        assert!(execution.success(), "{}", execution.output);
         assert!(execution.output.contains('7'));
 
         // Failure surfaces as a failed execution with the tool's own error.
         let bad = ToolInput::function(&json!({ "json": "not json" })).unwrap();
         let failed = json_parse.execute(bad, context()).await;
-        assert!(!failed.success);
+        assert!(!failed.success());
     }
 
     #[tokio::test]
@@ -258,7 +258,7 @@ mod tests {
                 context(),
             )
             .await;
-        assert!(execution.success);
+        assert!(execution.success());
         assert_eq!(execution.output, "\"hi\"");
     }
 
@@ -314,7 +314,7 @@ mod tests {
             )
             .await;
 
-        assert!(!execution.success, "missing principal must be refused");
+        assert!(!execution.success(), "missing principal must be refused");
         assert_eq!(executions.load(Ordering::SeqCst), 0, "inner tool ran");
     }
 }

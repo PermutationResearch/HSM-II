@@ -10,7 +10,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::Write,
+    io::{Read, Seek, SeekFrom, Write},
     sync::Arc,
     time::Duration,
 };
@@ -359,23 +359,63 @@ impl Tool for McpTool {
         match bridge.call(&self.spec.name, arguments).await {
             Ok((output, is_error)) if is_error => ToolExecution::error(output),
             Ok((output, _)) => ToolExecution::text(output),
-            Err(error) => ToolExecution::error(error.to_string()),
+            Err(error) => ToolExecution::unknown(error.to_string()),
         }
     }
 }
 
-/// Append-only tool-cycle evidence. Raw arguments/results are intentionally
-/// omitted; their digests and bounded sizes let the Company OS receipt prove
-/// which call occurred without copying business data into provider logs.
+/// Append-only tool-cycle evidence. Raw arguments remain omitted; the exact
+/// typed result is retained because restart-safe replay cannot be reconstructed
+/// from a digest or compatibility boolean.
 pub(crate) struct McpToolJournal {
     file: Arc<File>,
     binding: Option<Value>,
-    in_flight: Mutex<HashMap<String, ()>>,
+    calls: Mutex<HashMap<String, DurableToolCall>>,
+}
+
+#[derive(Clone)]
+struct ToolClaim {
+    tool: String,
+    arguments_sha256: String,
+}
+
+enum DurableToolCall {
+    Admitted(ToolClaim),
+    Completed {
+        claim: ToolClaim,
+        result: Option<ToolExecution>,
+    },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hsm_agent_tools::CleanupStatus;
+    use std::fs::OpenOptions;
+
+    fn journal_file() -> (std::path::PathBuf, Arc<File>) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "hsm-mcp-journal-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        (path, Arc::new(file))
+    }
+
+    fn call() -> ProviderToolCall {
+        ProviderToolCall {
+            id: "call-1".into(),
+            name: "company_os_health".into(),
+            arguments: r#"{"scope":"company"}"#.into(),
+        }
+    }
 
     #[test]
     fn allowlist_is_explicit_bounded_and_duplicate_free() {
@@ -422,15 +462,64 @@ mod tests {
         assert_eq!(definition.description.as_str(), "read-only health");
         assert!(definition.output_schema.is_some());
     }
+
+    #[tokio::test]
+    async fn completed_typed_result_replays_after_journal_restart() {
+        let (path, file) = journal_file();
+        let call = call();
+        let trace = hsm_agent_transport::TraceContext::none();
+        let journal = McpToolJournal::new(Arc::clone(&file), None).unwrap();
+        assert_eq!(
+            journal.admit("session", 1, &call, &trace).await.unwrap(),
+            ToolAdmission::Execute
+        );
+        let result = ToolExecution::text("healthy").with_cleanup(CleanupStatus::NotRequired);
+        journal
+            .complete("session", 1, &call, &result, &trace)
+            .await
+            .unwrap();
+        drop(journal);
+
+        let restarted = McpToolJournal::new(file, None).unwrap();
+        assert_eq!(
+            restarted.admit("session", 1, &call, &trace).await.unwrap(),
+            ToolAdmission::Replay(result)
+        );
+        drop(restarted);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn unfinished_admission_requires_reconciliation_after_restart() {
+        let (path, file) = journal_file();
+        let call = call();
+        let trace = hsm_agent_transport::TraceContext::none();
+        let journal = McpToolJournal::new(Arc::clone(&file), None).unwrap();
+        assert_eq!(
+            journal.admit("session", 1, &call, &trace).await.unwrap(),
+            ToolAdmission::Execute
+        );
+        drop(journal);
+
+        let restarted = McpToolJournal::new(file, None).unwrap();
+        assert!(matches!(
+            restarted.admit("session", 1, &call, &trace).await.unwrap(),
+            ToolAdmission::ReconciliationRequired(reason)
+                if reason.contains("no proven durable result")
+        ));
+        drop(restarted);
+        std::fs::remove_file(path).unwrap();
+    }
 }
 
 impl McpToolJournal {
-    pub(crate) fn new(file: Arc<File>, binding: Option<Value>) -> Self {
-        Self {
+    pub(crate) fn new(file: Arc<File>, binding: Option<Value>) -> Result<Self, String> {
+        let calls = Self::load(&file)?;
+        Ok(Self {
             file,
             binding,
-            in_flight: Mutex::new(HashMap::new()),
-        }
+            calls: Mutex::new(calls),
+        })
     }
 
     fn call_key(session_id: &str, turn: u64, call: &ProviderToolCall) -> String {
@@ -452,6 +541,100 @@ impl McpToolJournal {
         file.sync_all().map_err(|error| error.to_string())?;
         Ok(())
     }
+
+    #[allow(clippy::excessive_nesting, reason = "durable MCP journal replay")]
+    fn load(file: &File) -> Result<HashMap<String, DurableToolCall>, String> {
+        let mut reader = file.try_clone().map_err(|error| error.to_string())?;
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(|error| error.to_string())?;
+        let mut encoded = String::new();
+        reader
+            .read_to_string(&mut encoded)
+            .map_err(|error| error.to_string())?;
+        let mut calls = HashMap::new();
+        for (index, line) in encoded.lines().enumerate() {
+            let record: Value = serde_json::from_str(line)
+                .map_err(|error| format!("invalid MCP journal line {}: {error}", index + 1))?;
+            let kind = record.get("kind").and_then(Value::as_str);
+            if !matches!(kind, Some("mcp_tool_admitted" | "mcp_tool_completed")) {
+                continue;
+            }
+            if record.get("schema").and_then(Value::as_str)
+                != Some("hsm.headless-provider-journal.v1")
+            {
+                return Err(format!(
+                    "unsupported MCP journal schema at line {}",
+                    index + 1
+                ));
+            }
+            let session_id = record
+                .get("session_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("MCP journal line {} lacks session_id", index + 1))?;
+            let turn = record
+                .get("turn")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("MCP journal line {} lacks turn", index + 1))?;
+            let call_id = record
+                .get("call_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("MCP journal line {} lacks call_id", index + 1))?;
+            let key = format!("{session_id}:{turn}:{call_id}");
+            match kind {
+                Some("mcp_tool_admitted") => {
+                    let claim = ToolClaim {
+                        tool: record
+                            .get("tool")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| format!("MCP journal line {} lacks tool", index + 1))?
+                            .to_owned(),
+                        arguments_sha256: record
+                            .get("arguments_sha256")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| {
+                                format!("MCP journal line {} lacks arguments_sha256", index + 1)
+                            })?
+                            .to_owned(),
+                    };
+                    if calls
+                        .insert(key, DurableToolCall::Admitted(claim))
+                        .is_some()
+                    {
+                        return Err(format!("duplicate MCP admission at line {}", index + 1));
+                    }
+                }
+                Some("mcp_tool_completed") => {
+                    let Some(DurableToolCall::Admitted(claim)) = calls.remove(&key) else {
+                        return Err(format!(
+                            "MCP completion without one admission at line {}",
+                            index + 1
+                        ));
+                    };
+                    if record.get("tool").and_then(Value::as_str) != Some(claim.tool.as_str()) {
+                        return Err(format!(
+                            "MCP completion tool mismatch at line {}",
+                            index + 1
+                        ));
+                    }
+                    let result = record
+                        .get("result")
+                        .cloned()
+                        .map(serde_json::from_value)
+                        .transpose()
+                        .map_err(|error| {
+                            format!(
+                                "invalid MCP completion result at line {}: {error}",
+                                index + 1
+                            )
+                        })?;
+                    calls.insert(key, DurableToolCall::Completed { claim, result });
+                }
+                _ => unreachable!(),
+            }
+        }
+        Ok(calls)
+    }
 }
 
 #[async_trait::async_trait]
@@ -464,13 +647,41 @@ impl ToolExecutionJournal for McpToolJournal {
         _trace: &hsm_agent_transport::TraceContext,
     ) -> Result<ToolAdmission, String> {
         let key = Self::call_key(session_id, turn, call);
-        let mut in_flight = self.in_flight.lock().await;
-        if in_flight.insert(key.clone(), ()).is_some() {
-            return Ok(ToolAdmission::ReconciliationRequired(
-                "duplicate MCP tool call has no proven durable result".to_owned(),
-            ));
+        let claim = ToolClaim {
+            tool: call.name.clone(),
+            arguments_sha256: Self::digest(&call.arguments),
+        };
+        let mut calls = self.calls.lock().await;
+        if let Some(previous) = calls.get(&key) {
+            let previous_claim = match previous {
+                DurableToolCall::Admitted(previous_claim)
+                | DurableToolCall::Completed {
+                    claim: previous_claim,
+                    ..
+                } => previous_claim,
+            };
+            if previous_claim.tool != claim.tool
+                || previous_claim.arguments_sha256 != claim.arguments_sha256
+            {
+                return Ok(ToolAdmission::ReconciliationRequired(
+                    "MCP call identity contradicts its durable claim".to_owned(),
+                ));
+            }
+            return Ok(match previous {
+                DurableToolCall::Admitted(_) => ToolAdmission::ReconciliationRequired(
+                    "admitted MCP tool call has no proven durable result".to_owned(),
+                ),
+                DurableToolCall::Completed {
+                    result: Some(result),
+                    ..
+                } => ToolAdmission::Replay(result.clone()),
+                DurableToolCall::Completed { result: None, .. } => {
+                    ToolAdmission::ReconciliationRequired(
+                        "legacy MCP completion has no replayable typed result".to_owned(),
+                    )
+                }
+            });
         }
-        drop(in_flight);
         self.append(serde_json::json!({
             "schema": "hsm.headless-provider-journal.v1",
             "kind": "mcp_tool_admitted",
@@ -478,10 +689,11 @@ impl ToolExecutionJournal for McpToolJournal {
             "turn": turn,
             "call_id": call.id,
             "tool": call.name,
-            "arguments_sha256": Self::digest(&call.arguments),
+            "arguments_sha256": claim.arguments_sha256,
             "argument_bytes": call.arguments.len(),
             "host_model_binding": self.binding.clone(),
         }))?;
+        calls.insert(key, DurableToolCall::Admitted(claim));
         Ok(ToolAdmission::Execute)
     }
 
@@ -494,7 +706,16 @@ impl ToolExecutionJournal for McpToolJournal {
         _trace: &hsm_agent_transport::TraceContext,
     ) -> Result<(), String> {
         let key = Self::call_key(session_id, turn, call);
-        self.in_flight.lock().await.remove(&key);
+        let mut calls = self.calls.lock().await;
+        let claim = match calls.get(&key) {
+            Some(DurableToolCall::Admitted(claim))
+                if claim.tool == call.name
+                    && claim.arguments_sha256 == Self::digest(&call.arguments) =>
+            {
+                claim.clone()
+            }
+            _ => return Err("MCP completion does not match one durable admission".to_owned()),
+        };
         self.append(serde_json::json!({
             "schema": "hsm.headless-provider-journal.v1",
             "kind": "mcp_tool_completed",
@@ -502,11 +723,20 @@ impl ToolExecutionJournal for McpToolJournal {
             "turn": turn,
             "call_id": call.id,
             "tool": call.name,
-            "success": result.success,
+            "success": result.success(),
+            "result": result,
             "tool_policy": result.tool_policy,
             "result_sha256": Self::digest(&result.output),
             "result_bytes": result.output.len(),
             "host_model_binding": self.binding.clone(),
-        }))
+        }))?;
+        calls.insert(
+            key,
+            DurableToolCall::Completed {
+                claim,
+                result: Some(result.clone()),
+            },
+        );
+        Ok(())
     }
 }

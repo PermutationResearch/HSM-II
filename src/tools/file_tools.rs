@@ -9,7 +9,19 @@ use std::io::Write;
 use std::path::Path;
 use tracing::debug;
 
+use super::file_revision::{expected_revision, require_revision, PublicationGuard, RevisionError};
 use super::{object_schema, Tool, ToolOutput};
+
+async fn revision_refusal(error: RevisionError) -> ToolOutput {
+    crate::company_os::pre_write_guardrails::record_active_revision_refusal(
+        error.code,
+        &error.message,
+    )
+    .await;
+    ToolOutput::error(error.to_string()).with_metadata(serde_json::json!({
+        "refusal": { "code": error.code, "file_publication_started": false }
+    }))
+}
 
 /// Maximum file size to read (10MB)
 const MAX_FILE_SIZE: u64 = 10 * 1024 * 1024;
@@ -18,7 +30,7 @@ const DEFAULT_READ_LINES: usize = 2000;
 /// Maximum edit size
 const MAX_EDIT_SIZE: usize = 100_000;
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn atomic_write(path: &Path, bytes: &[u8], create_only: bool) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "destination path has no parent".to_string())?;
@@ -45,7 +57,13 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         staged.write_all(bytes).map_err(|error| error.to_string())?;
         staged.sync_all().map_err(|error| error.to_string())?;
         drop(staged);
-        fs::rename(&temp, path).map_err(|error| error.to_string())?;
+        if create_only {
+            fs::hard_link(&temp, path).map_err(|error| error.to_string())?;
+            // Publication has succeeded; leftover staging cleanup is best effort.
+            let _ = fs::remove_file(&temp);
+        } else {
+            fs::rename(&temp, path).map_err(|error| error.to_string())?;
+        }
         Ok(())
     })();
     if result.is_err() {
@@ -65,47 +83,38 @@ impl ReadTool {
         Self
     }
 
-    /// Read a line range via `sed` inside `srt` (same sandbox as bash/write).
-    fn read_file_via_srt(path: &Path, offset: usize, limit: usize) -> Result<String, String> {
-        let start = offset.max(1);
-        let end = start.saturating_add(limit.saturating_sub(1)).max(start);
+    /// Capture bounded bytes through SRT; text and digest use this one capture.
+    fn read_file_via_srt(path: &Path) -> Result<Vec<u8>, String> {
+        let _guard = PublicationGuard::acquire(path).map_err(|e| e.to_string())?;
         let argv = vec![
-            "sed".to_string(),
-            "-n".to_string(),
-            format!("{},{}p", start, end),
+            "head".to_string(),
+            "-c".to_string(),
+            (MAX_FILE_SIZE + 1).to_string(),
             path.to_string_lossy().into_owned(),
         ];
-        let (stdout, stderr, code) = crate::harness::run_srt_argv_blocking(&argv, None)?;
+        let (stdout, stderr, code) = crate::harness::run_srt_argv_bytes_blocking(&argv, None)?;
         if code != 0 {
-            return Err(format!("srt sed read failed (exit {code}): {stderr}"));
+            return Err(format!("srt file read failed (exit {code}): {stderr}"));
         }
         Ok(stdout)
     }
 
-    fn read_file_internal(
-        &self,
-        path: &Path,
-        offset: usize,
-        limit: usize,
-    ) -> Result<String, String> {
-        let metadata =
-            fs::metadata(path).map_err(|e| format!("Cannot read file metadata: {}", e))?;
-
-        if metadata.len() > MAX_FILE_SIZE {
+    fn render_capture(bytes: &[u8], offset: usize, limit: usize) -> Result<String, String> {
+        if bytes.len() as u64 > MAX_FILE_SIZE {
             return Err(format!(
                 "File too large: {} bytes (max: {})",
-                metadata.len(),
+                bytes.len(),
                 MAX_FILE_SIZE
             ));
         }
-
-        let content = fs::read_to_string(path).map_err(|e| format!("Cannot read file: {}", e))?;
+        let content =
+            std::str::from_utf8(bytes).map_err(|e| format!("Cannot read UTF-8 file: {e}"))?;
 
         let lines: Vec<&str> = content.lines().collect();
         let total_lines = lines.len();
 
         let start_idx = if offset > 0 { offset - 1 } else { 0 }.min(total_lines);
-        let end_idx = (start_idx + limit).min(total_lines);
+        let end_idx = start_idx.saturating_add(limit).min(total_lines);
 
         let selected_lines: Vec<&str> = lines[start_idx..end_idx].to_vec();
         let result = selected_lines.join("\n");
@@ -123,9 +132,9 @@ impl ReadTool {
         }
     }
 
-    fn receipted_output(path_str: &str, path: &Path, content: String) -> ToolOutput {
-        match fs::read(path) {
-            Ok(bytes) => {
+    fn receipted_output(path_str: &str, bytes: Vec<u8>, offset: usize, limit: usize) -> ToolOutput {
+        match Self::render_capture(&bytes, offset, limit) {
+            Ok(content) => {
                 let digest = hsm_hashline::file_digest(&bytes);
                 ToolOutput::success(format!("{content}\n\n[read_receipt file_digest={digest}]"))
                     .with_metadata(serde_json::json!({
@@ -200,21 +209,22 @@ impl Tool for ReadTool {
                 // Re-use write-root allowlist for reads under SRT (same roots as sandbox policy).
                 return ToolOutput::error(e);
             }
-            match Self::read_file_via_srt(&path, offset, limit) {
-                Ok(content) => {
-                    return Self::receipted_output(
-                        path_str,
-                        &path,
-                        format!("{content}\n\n[read via srt sed; offset={offset} limit={limit}]"),
-                    );
+            match Self::read_file_via_srt(&path) {
+                Ok(bytes) => {
+                    return Self::receipted_output(path_str, bytes, offset, limit);
                 }
                 Err(e) => return ToolOutput::error(e),
             }
         }
 
-        match self.read_file_internal(&path, offset, limit) {
-            Ok(content) => Self::receipted_output(path_str, &path, content),
-            Err(e) => ToolOutput::error(e),
+        let guard = match PublicationGuard::acquire(&path) {
+            Ok(guard) => guard,
+            Err(error) => return revision_refusal(error).await,
+        };
+        match guard.read(MAX_FILE_SIZE) {
+            Ok(Some(bytes)) => Self::receipted_output(path_str, bytes, offset, limit),
+            Ok(None) => ToolOutput::error("File no longer exists"),
+            Err(error) => revision_refusal(error).await,
         }
     }
 }
@@ -244,7 +254,7 @@ impl Tool for WriteTool {
     }
 
     fn description(&self) -> &str {
-        "Write content to a file. Creates parent directories if needed. Overwrites existing files."
+        "Write content to a file. Creates parent directories if needed. Existing files require expected_file_digest from a fresh read receipt."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -277,21 +287,47 @@ impl Tool for WriteTool {
             return ToolOutput::error(e);
         }
 
-        // Create parent directories
+        let expected = match expected_revision(&params) {
+            Ok(expected) => expected,
+            Err(error) => return revision_refusal(error).await,
+        };
+
+        // A retained revision never authorizes recreating a deleted directory.
+        if expected.is_some() && !path.exists() {
+            return revision_refusal(require_revision(None, expected).unwrap_err()).await;
+        }
+        // New-path writes may create parents, but a subsequent refusal does not
+        // imply these preparatory directories were rolled back.
         if let Some(parent) = path.parent() {
             if let Err(e) = fs::create_dir_all(parent) {
                 return ToolOutput::error(format!("Failed to create directories: {}", e));
             }
         }
 
-        let existed = path.exists();
+        let guard = match PublicationGuard::acquire(&path) {
+            Ok(guard) => guard,
+            Err(error) => return revision_refusal(error).await,
+        };
+        let current = match guard.read(MAX_FILE_SIZE) {
+            Ok(current) => current,
+            Err(error) => return revision_refusal(error).await,
+        };
+        if let Err(error) = require_revision(current.as_deref(), expected) {
+            return revision_refusal(error).await;
+        }
+        let existed = current.is_some();
+        let path = guard.path();
 
         debug!("Writing file: {} ({} bytes)", path_str, content.len());
 
         let write_res = if crate::harness::srt_sandbox_enabled() {
-            crate::harness::commit_bytes_via_srt(&path, content.as_bytes())
+            if existed {
+                crate::harness::commit_bytes_via_srt(path, content.as_bytes())
+            } else {
+                crate::harness::create_bytes_via_srt(path, content.as_bytes())
+            }
         } else {
-            atomic_write(&path, content.as_bytes())
+            atomic_write(path, content.as_bytes(), !existed)
         };
 
         match write_res {
@@ -338,8 +374,16 @@ impl EditTool {
         path: &Path,
         old_string: &str,
         new_string: &str,
+        expected: Option<&str>,
     ) -> Result<String, String> {
-        let content = fs::read_to_string(path).map_err(|e| format!("Cannot read file: {}", e))?;
+        let guard = PublicationGuard::acquire(path).map_err(|e| e.to_string())?;
+        let bytes = guard
+            .read(MAX_EDIT_SIZE as u64)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "file_revision_conflict: file no longer exists".to_owned())?;
+        require_revision(Some(&bytes), expected).map_err(|e| e.to_string())?;
+        let content = String::from_utf8(bytes).map_err(|e| format!("Cannot read file: {e}"))?;
+        let path = guard.path();
 
         if content.len() > MAX_EDIT_SIZE {
             return Err(format!(
@@ -361,7 +405,7 @@ impl EditTool {
             crate::harness::commit_bytes_via_srt(path, new_content.as_bytes())
                 .map_err(|e| format!("Failed to write file (srt): {}", e))?;
         } else {
-            atomic_write(path, new_content.as_bytes())
+            atomic_write(path, new_content.as_bytes(), false)
                 .map_err(|e| format!("Failed to write file: {}", e))?;
         }
 
@@ -399,7 +443,7 @@ impl Tool for EditTool {
             (
                 "expected_file_digest",
                 "Fresh read_receipt file_digest for the file being edited",
-                false,
+                true,
             ),
         ])
     }
@@ -426,10 +470,6 @@ impl Tool for EditTool {
             Err(e) => return ToolOutput::error(e),
         };
 
-        if !path.exists() {
-            return ToolOutput::error(format!("File not found: {}", path_str));
-        }
-
         if let Err(e) = crate::harness::check_srt_write_allowed(&path) {
             return ToolOutput::error(e);
         }
@@ -438,6 +478,11 @@ impl Tool for EditTool {
             return ToolOutput::error("old_string parameter is required");
         }
 
+        let expected = match expected_revision(&params) {
+            Ok(expected) => expected,
+            Err(error) => return revision_refusal(error).await,
+        };
+
         debug!(
             "Editing file: {} (replacing {} bytes with {} bytes)",
             path_str,
@@ -445,9 +490,22 @@ impl Tool for EditTool {
             new_string.len()
         );
 
-        match self.edit_file_internal(&path, old_string, new_string) {
+        match self.edit_file_internal(&path, old_string, new_string, expected) {
             Ok(msg) => ToolOutput::success(msg),
-            Err(e) => ToolOutput::error(e),
+            Err(e) => {
+                let code = e.split(':').next().unwrap_or("").to_owned();
+                if code.starts_with("file_revision_") {
+                    crate::company_os::pre_write_guardrails::record_active_revision_refusal(
+                        &code, &e,
+                    )
+                    .await;
+                    ToolOutput::error(e).with_metadata(serde_json::json!({
+                        "refusal": { "code": code, "file_publication_started": false }
+                    }))
+                } else {
+                    ToolOutput::error(e)
+                }
+            }
         }
     }
 }
@@ -461,6 +519,198 @@ impl Default for EditTool {
 #[cfg(test)]
 mod tests {
     use super::atomic_write;
+    use super::{EditTool, ReadTool, Tool, WriteTool};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn stale_edit_preserves_another_writers_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("handbook.md");
+        std::fs::write(&path, "shared instructions\n").unwrap();
+        let read = ReadTool.execute(json!({"path": path})).await;
+        assert!(read.success, "{read:?}");
+        let digest = read.metadata.unwrap()["read_receipt"]["file_digest"].clone();
+        std::fs::write(&path, "shared instructions\nreviewed addition\n").unwrap();
+        let result = EditTool
+            .execute(json!({
+                "path": path, "old_string": "instructions", "new_string": "rules",
+                "expected_file_digest": digest
+            }))
+            .await;
+        assert!(!result.success, "stale edit was accepted: {result:?}");
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "shared instructions\nreviewed addition\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn overwrite_without_revision_preserves_existing_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("handbook.md");
+        std::fs::write(&path, "approved instructions").unwrap();
+        let result = WriteTool
+            .execute(json!({"path": path, "content": "unreviewed"}))
+            .await;
+        assert!(
+            !result.success,
+            "unversioned overwrite was accepted: {result:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "approved instructions"
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_explicit_revision_cannot_fall_back_to_a_read_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("handbook.md");
+        std::fs::write(&path, "approved instructions").unwrap();
+        let digest = hsm_hashline::file_digest(b"approved instructions");
+        let result = WriteTool
+            .execute(json!({
+                "path": path,
+                "content": "unreviewed",
+                "expected_file_digest": 7,
+                "read_receipt": { "file_digest": digest }
+            }))
+            .await;
+        assert!(
+            !result.success,
+            "malformed explicit revision was ignored: {result:?}"
+        );
+        assert_eq!(
+            result.metadata.unwrap()["refusal"]["code"],
+            "file_revision_invalid"
+        );
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "approved instructions"
+        );
+    }
+
+    #[tokio::test]
+    async fn cooperating_publication_blocks_tools_until_guard_is_released() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("handbook.md");
+        std::fs::write(&path, "original").unwrap();
+        let digest = hsm_hashline::file_digest(b"original");
+        let guard = super::PublicationGuard::acquire(&path).unwrap();
+        let params =
+            json!({"path": path, "content": "replacement", "expected_file_digest": digest});
+        let result = WriteTool.execute(params.clone()).await;
+        assert!(
+            !result.success,
+            "write bypassed another publisher: {result:?}"
+        );
+        assert_eq!(
+            result.metadata.unwrap()["refusal"]["code"],
+            "file_revision_busy"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+        drop(guard);
+        let result = WriteTool.execute(params).await;
+        assert!(result.success, "{result:?}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "replacement");
+    }
+
+    #[tokio::test]
+    async fn matching_revision_permits_exact_edit_and_rejects_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("handbook.md");
+        std::fs::write(&path, "règle\r\n").unwrap();
+        let read = ReadTool.execute(json!({"path": path})).await;
+        assert!(read.success, "{read:?}");
+        let params = json!({"path": path, "old_string": "règle", "new_string": "règle reviewed",
+            "expected_file_digest": read.metadata.unwrap()["read_receipt"]["file_digest"]});
+        let first = EditTool.execute(params.clone()).await;
+        assert!(first.success, "{first:?}");
+        let second = EditTool.execute(params).await;
+        assert!(!second.success, "revision was reused: {second:?}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "règle reviewed\r\n");
+    }
+
+    #[tokio::test]
+    async fn partial_read_receipt_identifies_exact_whole_file_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("handbook.md");
+        let bytes = "\u{feff}first\r\nrègle\r\nlast\r\n".as_bytes();
+        std::fs::write(&path, bytes).unwrap();
+        let read = ReadTool
+            .execute(json!({"path": path, "offset": 2, "limit": 1}))
+            .await;
+        assert!(read.success, "{read:?}");
+        assert!(
+            read.result.starts_with("règle\n\n[Lines 2-2 of 3]"),
+            "{}",
+            read.result
+        );
+        assert_eq!(
+            read.metadata.unwrap()["read_receipt"]["file_digest"],
+            hsm_hashline::file_digest(bytes)
+        );
+    }
+
+    #[tokio::test]
+    async fn deleted_document_edit_returns_revision_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.md");
+        let result = EditTool
+            .execute(
+                json!({"path": path, "old_string": "old", "new_string": "new",
+            "expected_file_digest": hsm_hashline::file_digest(b"old")}),
+            )
+            .await;
+        assert!(!result.success);
+        assert_eq!(
+            result.metadata.unwrap()["refusal"]["code"],
+            "file_revision_conflict"
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn new_file_publication_cannot_clobber_a_file_that_appeared() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("handbook.md");
+        std::fs::write(&path, "other publisher").unwrap();
+        assert!(atomic_write(&path, b"replacement", true).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "other publisher");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn new_document_needs_no_prior_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("draft.md");
+        let result = WriteTool
+            .execute(json!({"path": path, "content": "draft"}))
+            .await;
+        assert!(result.success, "{result:?}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "draft");
+    }
+
+    #[tokio::test]
+    async fn document_path_metacharacters_are_literal_through_read_write_and_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("board notes '$literal'.md");
+        let created = WriteTool
+            .execute(json!({"path": path, "content": "draft"}))
+            .await;
+        assert!(created.success, "{created:?}");
+        let read = ReadTool.execute(json!({"path": path})).await;
+        assert!(read.success, "{read:?}");
+        let edited = EditTool
+            .execute(
+                json!({"path": path, "old_string": "draft", "new_string": "reviewed",
+            "expected_file_digest": read.metadata.unwrap()["read_receipt"]["file_digest"]}),
+            )
+            .await;
+        assert!(edited.success, "{edited:?}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "reviewed");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn harness_constitution_atomic_write_replaces_complete_file_without_staging_debris() {
@@ -468,7 +718,7 @@ mod tests {
         let path = dir.path().join("open-in-editor.txt");
         std::fs::write(&path, b"old complete contents").unwrap();
 
-        atomic_write(&path, b"new complete contents").unwrap();
+        atomic_write(&path, b"new complete contents", false).unwrap();
 
         assert_eq!(std::fs::read(&path).unwrap(), b"new complete contents");
         let names: Vec<_> = std::fs::read_dir(dir.path())

@@ -244,6 +244,10 @@ interface RunResult {
   stderr: string;
   exitCode: number;
   sandbox?: SandboxAttestation;
+  /** The direct child and its owned stdio have emitted close; not all descendants. */
+  closed?: true;
+  /** Host subprocess lifecycle failure, independent of guest exit status. */
+  failure?: Error;
 }
 
 export function executorTempFile(tempDir: string, _executionId: string): string {
@@ -412,11 +416,12 @@ export async function runSubprocess(
 
     let stdout = '';
     let stderr = '';
-    let timedOut = false;
-    let terminalAborted = false;
+    let stopCause: 'timeout' | 'terminal' | undefined;
     let spawned = false;
     let attestationConfirmation = '';
     let settled = false;
+    let subprocessError: Error | undefined;
+    let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
 
     child.on('spawn', () => {
       spawned = true;
@@ -427,16 +432,31 @@ export async function runSubprocess(
       });
     }
 
+    const stopAndBoundClosure = () => {
+      try { child.kill('SIGKILL'); }
+      catch (error) { subprocessError ??= error instanceof Error ? error : new Error(String(error)); }
+      cleanupTimer ??= setTimeout(() => {
+        if (settled) return;
+        // An error/failed kill is not child reaping. Bound observation while
+        // keeping missing closure explicit; escaped descendants are not proven.
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        const attestationPipe = child.stdio[3];
+        if (attestationPipe && 'destroy' in attestationPipe) attestationPipe.destroy();
+        child.unref();
+        finish(false, null);
+      }, 1_000);
+    };
     const abortForTerminal = () => {
-      terminalAborted = true;
-      child.kill('SIGKILL');
+      stopCause ??= 'terminal';
+      stopAndBoundClosure();
     };
     if (terminalSignal?.aborted) abortForTerminal();
     else terminalSignal?.addEventListener('abort', abortForTerminal, { once: true });
 
     const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGKILL');
+      stopCause ??= 'timeout';
+      stopAndBoundClosure();
     }, timeout);
 
     child.stdout?.on('data', (chunk: Buffer) => {
@@ -448,16 +468,16 @@ export async function runSubprocess(
 
     child.on('error', (error) => {
       if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      terminalSignal?.removeEventListener('abort', abortForTerminal);
-      resolve({ stdout, stderr: appendCappedOutput(stderr, Buffer.from(error.message)), exitCode: 1 });
+      subprocessError ??= error;
+      stderr = appendCappedOutput(stderr, Buffer.from(error.message));
+      stopAndBoundClosure();
     });
 
-    child.on('close', (code) => {
+    const finish = (closed: boolean, code: number | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(cleanupTimer);
       terminalSignal?.removeEventListener('abort', abortForTerminal);
       const confirmed = linuxConfirmation
         ? attestationConfirmation === 'landlock-seccomp\n'
@@ -465,10 +485,14 @@ export async function runSubprocess(
       resolve({
         stdout,
         stderr,
-        exitCode: terminalAborted ? 0 : timedOut ? -1 : (code ?? 1),
+        ...(closed ? { closed: true as const } : {}),
+        ...(!closed ? { failure: subprocessError ?? new Error('sandbox subprocess cleanup unconfirmed: close deadline exceeded') }
+          : subprocessError ? { failure: subprocessError } : {}),
+        exitCode: subprocessError ? 1 : stopCause === 'terminal' ? 0 : stopCause === 'timeout' ? -1 : (code ?? 1),
         ...(confirmed ? { sandbox: decision.attestation } : {}),
       });
-    });
+    };
+    child.on('close', (code) => finish(true, code));
   });
 }
 
@@ -478,11 +502,13 @@ export async function executeCode(
   evidenceToken: string,
   terminalSignal?: AbortSignal,
   recordSandbox?: (sandbox: SandboxAttestation) => void,
+  recordCleanup?: (status: 'confirmed' | 'not_required') => void,
 ): Promise<ExecuteResult> {
   const executionId = req.executionId ?? `exec-${randomUUID()}`;
   try {
     validateSandboxUserCode(req.code, `${executionId}.ts`);
   } catch {
+    recordCleanup?.('not_required');
     return {
       status: 'error',
       executionId,
@@ -491,6 +517,7 @@ export async function executeCode(
   }
   const scopedRequest = { ...req, executionId };
   if (sandboxBackendFromEnv() === 'smolvm') {
+    recordCleanup?.('not_required');
     return {
       status: 'error',
       executionId,
@@ -503,6 +530,7 @@ export async function executeCode(
     evidenceToken,
     terminalSignal,
     recordSandbox,
+    recordCleanup,
   );
 }
 
@@ -512,6 +540,7 @@ async function executeCodeLocal(
   evidenceToken: string,
   terminalSignal?: AbortSignal,
   recordSandbox?: (sandbox: SandboxAttestation) => void,
+  recordCleanup?: (status: 'confirmed' | 'not_required') => void,
 ): Promise<ExecuteResult> {
   const executionId = req.executionId ?? `exec-${randomUUID()}`;
   const timeout = req.timeout ?? 30_000;
@@ -528,9 +557,11 @@ async function executeCodeLocal(
     evidenceToken,
     req.allowInteraction !== false,
   ) + '\n' + req.code;
-  const executableSource = transpileExecutorSource(fullSource, tempFile);
+  let processClosed = false;
+  let operationFailed = false;
 
   try {
+    const executableSource = transpileExecutorSource(fullSource, tempFile);
     await writeFile(tempFile, executableSource, { encoding: 'utf8', mode: 0o600 });
 
     const result = await runSubprocess(
@@ -541,7 +572,9 @@ async function executeCodeLocal(
       timeout,
       terminalSignal,
     );
+    processClosed = result.closed === true;
     if (result.sandbox) recordSandbox?.(result.sandbox);
+    if (result.failure) throw result.failure;
 
     // exitCode 2 = ElicitationNeeded thrown
     if (result.exitCode === 2) {
@@ -594,8 +627,18 @@ async function executeCodeLocal(
 
     const output = result.stdout + (result.stderr ? '\n[stderr]\n' + result.stderr : '');
     return { status: 'success', executionId, output };
+  } catch (error) {
+    operationFailed = true;
+    throw error;
   } finally {
-    await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    try {
+      await rm(tempDir, { recursive: true, force: true });
+      if (processClosed) recordCleanup?.('confirmed');
+    } catch (cleanupError) {
+      // Preserve an existing operation/observer failure; missing cleanup
+      // attestation still forces reconciliation at the governed boundary.
+      if (!operationFailed) throw cleanupError;
+    }
   }
 }
 

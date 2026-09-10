@@ -853,10 +853,10 @@ fn build_runtime_session_with_resume(
         let tools = mcp_catalog
             .build_tools()
             .map_err(|error| anyhow::anyhow!("Company OS MCP tool registry rejected: {error}"))?;
-        let tool_journal = Arc::new(mcp_bridge::McpToolJournal::new(
-            file,
-            config.host_model_binding.clone(),
-        ));
+        let tool_journal = Arc::new(
+            mcp_bridge::McpToolJournal::new(file, config.host_model_binding.clone())
+                .map_err(anyhow::Error::msg)?,
+        );
         executor = executor.tools(tools).tool_journal(tool_journal);
     }
     let state = Arc::new(Mutex::new(None));
