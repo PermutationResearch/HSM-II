@@ -157,6 +157,10 @@ const directGuardPatterns = [
 const allowedClassifications = new Set([
   'global_control_plane',
   'read_only_operation',
+  // A temporarily exposed command whose only admitted outcome is a typed
+  // refusal. It may use a transaction for authority/idempotency checks, but
+  // must roll that transaction back before recording separate refusal evidence.
+  'refusal_only_operation',
   'specialized_auth',
   'transport_bootstrap',
   // A POST whose effect is external — a model call, a broker request, a subprocess, a read of an
@@ -486,6 +490,17 @@ for (const row of rows) {
     classificationErrors.push(
       `external-effect classification performs a database mutation: ${key}`,
     )
+  }
+  if (classification.classification === 'refusal_only_operation') {
+    if (/\.commit\s*\(/i.test(fn?.body ?? '')) {
+      classificationErrors.push(`refusal-only classification contains a commit: ${key}`)
+    }
+    if (!/\.rollback\s*\(/i.test(fn?.body ?? '')) {
+      classificationErrors.push(`refusal-only classification lacks an explicit rollback: ${key}`)
+    }
+    if (!/record_governance_refusal\s*\(/i.test(fn?.body ?? '')) {
+      classificationErrors.push(`refusal-only classification lacks refusal evidence: ${key}`)
+    }
   }
 }
 // A route listed in HANDLER_OWNED_ADMISSION_ROUTES loses the central guard, so its handler must
@@ -1343,6 +1358,7 @@ if (typeof guardHeldBaseline !== 'number') {
 
 const allowedException = (row) => [
   'read_only_operation',
+  'refusal_only_operation',
   'specialized_auth',
   'transport_bootstrap',
   'external_effect_no_db_mutation',

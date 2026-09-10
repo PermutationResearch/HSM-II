@@ -91,6 +91,18 @@
     },
     {
       "method": "POST",
+      "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/pause",
+      "handler": "post_pause_run",
+      "classification": "refusal_only_operation",
+      "reason": "The cooperative worker-yield phase of operator pause is not implemented, so this route has no successful mutation outcome: after validating the request, locking authority, revalidating the principal, and reading the run status, a running run is refused with pause_pending_worker_yield. Its authority/idempotency transaction is explicitly rolled back before a separate reason-coded governance refusal is recorded. The inventory rejects this classification if the handler gains a commit, loses the explicit rollback, or stops recording refusal evidence; when cooperative pause lands, this temporary classification must be removed and the pause request plus governance receipt must commit atomically.",
+      "evidence": [
+        "pause_pending_worker_yield",
+        "tx.rollback()",
+        "record_governance_refusal("
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/company/companies/:company_id/agent-runs/:run_id/interactions/:resume_token/respond",
       "handler": "post_executor_elicitation_response",
       "classification": "external_effect_no_db_mutation",

@@ -27,15 +27,15 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use company_os_core::wait_condition::{
-    decide, evaluation_failed, OperatorReleaseArgs, PredicateArgs, PredicateVerdict, WaitCondition,
-    WaitDecision, WaitPredicateKind, WaitSchedule, DEFERRED_RUN_STATUS,
+    DEFERRED_RUN_STATUS, OperatorReleaseArgs, PredicateArgs, PredicateVerdict, WaitCondition,
+    WaitDecision, WaitPredicateKind, WaitSchedule, decide, evaluation_failed,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::run_execution_events::{
-    append_guarded_tx, append_workflow_tx, AppendRunEventBody, WorkflowEventIdentity,
+    AppendRunEventBody, WorkflowEventIdentity, append_guarded_tx, append_workflow_tx,
 };
 
 /// `event_type` for every sensor lifecycle row.
@@ -1188,7 +1188,7 @@ async fn post_pause_run(
         .begin()
         .await
         .map_err(|e| super::db_err("pause run", e))?;
-    let _ = require_operator_hold_authority_tx(
+    let (actor, _auth) = require_operator_hold_authority_tx(
         &mut tx,
         company_id,
         &headers,
@@ -1198,45 +1198,57 @@ async fn post_pause_run(
     )
     .await?;
 
-    let status: Option<String> =
+    let run_status: Option<String> =
         sqlx::query_scalar("SELECT status FROM agent_runs WHERE company_id=$1 AND id=$2")
             .bind(company_id)
             .bind(run_id)
             .fetch_optional(&mut *tx)
             .await
             .map_err(|e| super::db_err("pause run", e))?;
-    let Some(status) = status else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            axum::Json(json!({"error": "run not found"})),
-        ));
+    let (status, refusal) = match run_status.as_deref() {
+        None => (StatusCode::NOT_FOUND, json!({"error": "run not found"})),
+        Some(DEFERRED_RUN_STATUS) => (
+            StatusCode::CONFLICT,
+            json!({"error": "run is already parked"}),
+        ),
+        Some(status) if status != "running" => (
+            StatusCode::CONFLICT,
+            json!({"error": "run is not running", "status": status}),
+        ),
+        // The cooperative yield is not implemented yet. Refuse rather than
+        // record a request nothing consumes: a pause_requested row that never
+        // parks would be a receipt for an action that did not happen.
+        Some(_) => (
+            StatusCode::CONFLICT,
+            json!({
+                "error": "pause_pending_worker_yield",
+                "detail": "this run's worker cannot yield mid-flight yet; the cooperative \
+            yield is the next slice of docs/plans/2026-08-27-run-pause-resume.md. Use steer to \
+            redirect the run, task cancel to stop it, or have the agent park itself on the \
+            operator_release predicate at its own yield point.",
+                "worker_live": super::run_steer::is_live(run_id),
+            }),
+        ),
     };
-    if status == DEFERRED_RUN_STATUS {
-        return Err((
-            StatusCode::CONFLICT,
-            axum::Json(json!({"error": "run is already parked"})),
-        ));
-    }
-    if status != "running" {
-        return Err((
-            StatusCode::CONFLICT,
-            axum::Json(json!({"error": "run is not running", "status": status})),
-        ));
-    }
-    // The cooperative yield is not implemented yet. Refuse rather than record
-    // a request nothing consumes: a pause_requested row that never parks would
-    // be a receipt for an action that did not happen.
-    Err((
-        StatusCode::CONFLICT,
-        axum::Json(json!({
-            "error": "pause_pending_worker_yield",
-            "detail": "this run's worker cannot yield mid-flight yet; the cooperative \
-        yield is the next slice of docs/plans/2026-08-27-run-pause-resume.md. Use steer to \
-        redirect the run, task cancel to stop it, or have the agent park itself on the \
-        operator_release predicate at its own yield point.",
-            "worker_live": super::run_steer::is_live(run_id),
-        })),
-    ))
+    // This endpoint has no successful mutation until cooperative yield lands.
+    // Roll back its authority/idempotency transaction, then retain reason-coded
+    // refusal evidence separately; failure to write evidence must never turn a
+    // safe refusal into a successful control action.
+    tx.rollback()
+        .await
+        .map_err(|e| super::db_err("pause run refusal rollback", e))?;
+    super::http_worker::record_governance_refusal(
+        &st,
+        company_id,
+        &actor,
+        "agent_run_pause_refused",
+        "agent_run",
+        run_id.to_string(),
+        status,
+        &refusal,
+    )
+    .await;
+    Err((status, axum::Json(refusal)))
 }
 
 /// Operator resume: release the run's live `operator_release` hold. The

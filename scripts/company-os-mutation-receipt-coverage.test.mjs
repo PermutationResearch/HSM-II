@@ -70,6 +70,14 @@ test('generic transaction helper keeps papercut receipts visible', () => {
   }
 })
 
+test('worker admission receipts remain visible through nested request wrappers', () => {
+  const result = run()
+  const route = result.routes.find((row) => row.path === '/api/company/tasks/:task_id/execute-worker')
+  assert.ok(route, 'worker route must stay in the governed inventory')
+  assert.equal(route.carries_receipt, true)
+  assert.match(route.receipt_via, /admitted_task_company_context_inner/)
+})
+
 test('non-atomic external routes are explicit and carry an authenticated intent receipt', () => {
   const baseline = JSON.parse(
     readFileSync(resolve(root, 'config/company-os-mutation-receipt-baseline.json'), 'utf8'),

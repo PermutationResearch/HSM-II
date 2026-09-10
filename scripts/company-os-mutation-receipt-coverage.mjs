@@ -181,9 +181,10 @@ const ADMISSION = /revalidate_mutation_admission_tx\s*\(/
 const TX_ARG =
   /&mut\s*\*{1,2}\s*tx\b|&mut\s+tx\b|&mut\s+savepoint\b|\btx\s*,|\bsavepoint\s*,|\bexecutor\b/
 // ...or the callee opens the request's transaction itself. A thin handler that
-// delegates its whole body to a helper (promote_experiment -> decide_experiment)
-// passes no tx, but the helper still owns the transaction the DML and receipt
-// share, so refusing to follow it reports a false missing receipt.
+// delegates its whole body through helpers (including nested admission
+// wrappers) passes no tx, but the downstream helper still owns the transaction
+// the DML and receipt share. Follow only resolved free-function calls, with
+// the same ambiguity and depth limits as the receipt walk.
 const OWNS_TX = /(?:\.begin|begin_tenant_transaction)\s*\(/
 
 // Match free-function and module-qualified calls, but never Rust method calls.
@@ -257,8 +258,7 @@ function walk(name, depth, seen, trail) {
     // which one runs, and crediting the wrong one is the harmful direction.
     if (ambiguous.has(callee)) continue
     const args = balancedSlice(entry.body, call.argsStart)
-    const callee_entry = allFunctions.get(callee)
-    if (!TX_ARG.test(args) && !OWNS_TX.test(callee_entry.body)) continue
+    if (!TX_ARG.test(args) && !reaches(callee, OWNS_TX, depth + 1)) continue
     const found = walk(callee, depth + 1, seen, here)
     if (found) return found
   }

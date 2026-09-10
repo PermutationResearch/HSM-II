@@ -256,9 +256,11 @@ async fn a_failing_predicate_reschedules_under_backoff_without_resuming(pool: sq
 
     // Now it is sleeping: the same poll at the same instant finds nothing due,
     // which is what stops a broken predicate hot-looping.
-    assert!(poll_once(&pool, &PredicateVerdict::Pending, now)
-        .await
-        .is_empty());
+    assert!(
+        poll_once(&pool, &PredicateVerdict::Pending, now)
+            .await
+            .is_empty()
+    );
 
     // And no event was written for the reschedule, or the generation would
     // advance and the condition would abandon itself next tick.
@@ -1002,6 +1004,81 @@ async fn park_operator_hold(
     .expect("park operator hold");
     tx.commit().await.unwrap();
     parked
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unavailable_operator_pause_is_refused_receipted_and_non_mutating(pool: sqlx::PgPool) {
+    use super::super::work_package_governance::{PRINCIPAL_TOKEN_HEADER, hash_principal_token};
+    use axum::Json;
+    use axum::extract::{Extension, Path, State};
+    use axum::http::{HeaderMap, StatusCode};
+
+    let (company_id, task_id) = seed(&pool, "poller-pause-refusal").await;
+    let run_id = start_run(&pool, company_id, task_id).await;
+    let principal_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'pause-operator','owner','active') RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("pause operator");
+    let token = "hsm_pt_pause_refusal";
+    sqlx::query(
+        "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'pause-operator',$2,'test','company_agent',$3)",
+    )
+    .bind(company_id)
+    .bind(hash_principal_token(token))
+    .bind(principal_id)
+    .execute(&pool)
+    .await
+    .expect("pause operator token");
+    let mut headers = HeaderMap::new();
+    headers.insert(PRINCIPAL_TOKEN_HEADER, token.parse().unwrap());
+    headers.insert("Idempotency-Key", "pause-refusal-once".parse().unwrap());
+    let state = crate::console::ConsoleState::new(
+        std::path::PathBuf::from("/tmp/hsm-pause-refusal"),
+        Some(pool.clone()),
+    );
+
+    let error = post_pause_run(
+        State(state),
+        Path((company_id, run_id)),
+        headers,
+        Extension(super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "pause-operator".into(),
+            platform_authority: false,
+        }),
+        Json(PauseRunBody {
+            reason: Some("hold for operator review".into()),
+            deadline_ms: None,
+        }),
+    )
+    .await
+    .expect_err("pause must refuse until cooperative yield exists");
+    assert_eq!(error.0, StatusCode::CONFLICT);
+    assert_eq!(error.1["error"], "pause_pending_worker_yield");
+    assert_eq!(run_status(&pool, run_id).await, "running");
+
+    let idempotency_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM request_idempotency WHERE company_id=$1 AND scope='agent_run_pause' AND idempotency_key='pause-refusal-once'",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count rolled-back pause idempotency rows");
+    assert_eq!(idempotency_count, 0);
+    let (actor, payload): (String, serde_json::Value) = sqlx::query_as(
+        "SELECT actor,payload FROM governance_events WHERE company_id=$1 AND action='agent_run_pause_refused' AND subject_id=$2",
+    )
+    .bind(company_id)
+    .bind(run_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("pause refusal receipt");
+    assert_eq!(actor, "pause-operator");
+    assert_eq!(payload["reason"], "pause_pending_worker_yield");
+    assert_eq!(payload["http_status"], StatusCode::CONFLICT.as_u16());
 }
 
 /// Poll with the REAL evaluator, unlike [`poll_once`]'s injected verdict:

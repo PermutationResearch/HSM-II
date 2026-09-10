@@ -4051,7 +4051,7 @@ pub(crate) async fn record_dispatch_refusal(
 /// Governance twin of [`record_dispatch_refusal`] for 4xx refusals that have
 /// no task to anchor a task event on (hsm-refusal-receipts-g3ki: no silent
 /// zeros). Fire-and-forget: the receipt is evidence, never control flow.
-async fn record_governance_refusal(
+pub(super) async fn record_governance_refusal(
     st: &ConsoleState,
     company_id: Uuid,
     actor: &str,

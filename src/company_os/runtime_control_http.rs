@@ -8,12 +8,12 @@
 //! available through this handler.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
-    Json, Router,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlxJson;
 use uuid::Uuid;
@@ -21,12 +21,12 @@ use uuid::Uuid;
 use super::http_api::VerifiedMutationAdmission;
 use super::runtime_control_protocol::{
     ContextInspection, ControlRequest, ControlResponse, McpLifecycleProjection,
-    PermissionDecisionProvenance, PermissionPreview, PERMISSION_PREVIEW_SCHEMA_V1,
-    PERMISSION_PROVENANCE_SCHEMA_V1, RUNTIME_CONTROL_SCHEMA_V1,
+    PERMISSION_PREVIEW_SCHEMA_V1, PERMISSION_PROVENANCE_SCHEMA_V1, PermissionDecisionProvenance,
+    PermissionPreview, RUNTIME_CONTROL_SCHEMA_V1,
 };
 use crate::console::ConsoleState;
 
-use super::host_model_binding::{binding_matches_run, HostModelBinding};
+use super::host_model_binding::{HostModelBinding, binding_matches_run};
 
 const CONTROL_SCOPE: &str = "runtime_control";
 const CONTROL_EVENT_TYPE: &str = "runtime_control_receipt";
@@ -51,17 +51,11 @@ struct ControlRunRow {
 struct DurableCancel {
     /// Whether this request was the first to ask.
     first_request: bool,
-    /// `live` when a registered session on this host accepted the cancel too;
-    /// `durable` when only the row carries it and the executing host's lease
-    /// heartbeat will pick it up.
-    delivery: &'static str,
 }
 
-/// Record cancel intent on the run row, then try the process-local live
-/// session. The row is the authority: an Interrupt that lands on a host other
-/// than the executing one used to be refused as "no live session", and a run
-/// whose worker had died could not be cancelled at all. Now the executing
-/// host's lease heartbeat observes `cancel_requested_at` on its next tick.
+/// Record cancel intent on the run row. Live delivery happens after the
+/// surrounding receipt transaction commits; the row is the authority and the
+/// executing host's lease heartbeat remains the durable fallback.
 ///
 /// Refuses (without writing) when the run is not `running`: there is nothing
 /// to stop, and stamping intent on a finished run would misreport history.
@@ -95,14 +89,7 @@ async fn request_durable_cancel_tx(
             return Ok(Err("run_not_running"));
         }
     }
-    let delivery = match super::run_steer::cancel(run_id) {
-        Ok(_) => "live",
-        Err(_) => "durable",
-    };
-    Ok(Ok(DurableCancel {
-        first_request,
-        delivery,
-    }))
+    Ok(Ok(DurableCancel { first_request }))
 }
 
 fn api_error(
@@ -880,7 +867,8 @@ pub(crate) async fn post_runtime_control(
                     payload: json!({
                         "effect": "cancellation_requested",
                         "first_request": cancel.first_request,
-                        "delivery": cancel.delivery,
+                        "delivery": "durable",
+                        "live_delivery_after_commit": true,
                         "worker_owns_terminal_settlement": true,
                     }),
                 },
@@ -904,7 +892,8 @@ pub(crate) async fn post_runtime_control(
                         payload: json!({
                             "effect": "task_stop_requested",
                             "first_request": cancel.first_request,
-                            "delivery": cancel.delivery,
+                            "delivery": "durable",
+                            "live_delivery_after_commit": true,
                             "worker_owns_terminal_settlement": true,
                             "task_stop_state": "requested",
                         }),
@@ -1069,22 +1058,55 @@ pub(crate) async fn post_runtime_control(
     .await
     .map_err(|error| super::db_err("runtime control receipt", error))?;
     response.receipt_event_id = Some(row.id);
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "agent_run.runtime_control",
+        "agent_run",
+        &run_id.to_string(),
+        json!({
+            "schema": RUNTIME_CONTROL_SCHEMA_V1,
+            "request_id": request.request_id,
+            "idempotency_key": request.idempotency_key,
+            "operation": request.operation,
+            "accepted": response.accepted,
+            "status": response.status,
+            "error_code": response.error_code,
+            "run_event_id": row.id,
+            "task_id": run.task_id,
+        }),
+        &governance,
+    )
+    .await?;
     tx.commit()
         .await
         .map_err(|error| super::db_err("runtime control commit", error))?;
+    if matches!(
+        request.operation,
+        super::runtime_control_protocol::ControlOperation::Interrupt
+            | super::runtime_control_protocol::ControlOperation::StopTask
+    ) && response.accepted
+    {
+        // The durable row is authoritative and the response carrying it has
+        // already been persisted for exact idempotent replay. Live delivery is
+        // deliberately best-effort after commit, so its process-local outcome
+        // must not mutate that replayable response.
+        let _ = super::run_steer::cancel(run_id);
+    }
     Ok(Json(response))
 }
 
 #[cfg(test)]
 mod tests {
+    use axum::Json;
     use axum::extract::{Extension, Path, State};
     use axum::http::HeaderMap;
-    use axum::Json;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use sqlx::types::Json as SqlxJson;
     use uuid::Uuid;
 
-    use super::{bounded_context, bounded_rewind_preview, post_runtime_control, ControlRunRow};
+    use super::{ControlRunRow, bounded_context, bounded_rewind_preview, post_runtime_control};
     use crate::company_os::runtime_control_protocol::{
         ControlAuthentication, ControlOperation, ControlPrincipal, ControlRequest,
         RUNTIME_CONTROL_SCHEMA_V1,
@@ -1313,7 +1335,7 @@ mod tests {
         let fixture = seed_fixture(&pool, "runtime-control-interrupt").await;
         let state = ConsoleState::new(
             std::path::PathBuf::from("/tmp/hsm-runtime-control-interrupt"),
-            Some(pool),
+            Some(pool.clone()),
         );
         let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancelled_for_callback = cancelled.clone();
@@ -1324,16 +1346,17 @@ mod tests {
                 !cancelled_for_callback.swap(true, std::sync::atomic::Ordering::AcqRel)
             }),
         );
+        let body = request(
+            fixture.run_id,
+            ControlOperation::Interrupt,
+            "interrupt-once",
+        );
         let response = post_runtime_control(
-            State(state),
+            State(state.clone()),
             Path((fixture.company_id, fixture.run_id)),
-            fixture.headers,
-            Extension(fixture.admission),
-            Json(request(
-                fixture.run_id,
-                ControlOperation::Interrupt,
-                "interrupt-once",
-            )),
+            fixture.headers.clone(),
+            Extension(fixture.admission.clone()),
+            Json(body.clone()),
         )
         .await
         .expect("live interrupt request")
@@ -1343,6 +1366,145 @@ mod tests {
         assert_eq!(response.payload["effect"], "cancellation_requested");
         assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
         assert!(response.receipt_event_id.is_some());
+
+        let replay = post_runtime_control(
+            State(state),
+            Path((fixture.company_id, fixture.run_id)),
+            fixture.headers,
+            Extension(fixture.admission),
+            Json(body),
+        )
+        .await
+        .expect("idempotent live interrupt replay")
+        .0;
+        assert_eq!(
+            replay, response,
+            "the first response must exactly match its durable replay"
+        );
+
+        let governance_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='agent_run.runtime_control' AND subject_id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(fixture.run_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("count runtime-control governance receipts");
+        assert_eq!(governance_count, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn interrupt_live_delivery_failure_keeps_durable_cancel_intent(pool: sqlx::PgPool) {
+        let fixture = seed_fixture(&pool, "runtime-control-live-failure").await;
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-runtime-control-live-failure"),
+            Some(pool.clone()),
+        );
+        let (_session, _rx) = super::super::run_steer::register_with_cancel(
+            fixture.run_id,
+            true,
+            std::sync::Arc::new(|| false),
+        );
+
+        let response = post_runtime_control(
+            State(state),
+            Path((fixture.company_id, fixture.run_id)),
+            fixture.headers,
+            Extension(fixture.admission),
+            Json(request(
+                fixture.run_id,
+                ControlOperation::Interrupt,
+                "interrupt-live-failure",
+            )),
+        )
+        .await
+        .expect("durable cancel despite live delivery failure")
+        .0;
+
+        assert!(response.accepted);
+        assert_eq!(response.payload["delivery"], "durable");
+        assert_eq!(response.payload["live_delivery_after_commit"], true);
+        let (requested_at, requested_by): (Option<chrono::DateTime<chrono::Utc>>, Option<String>) =
+            sqlx::query_as(
+                "SELECT cancel_requested_at, cancel_requested_by FROM agent_runs WHERE id=$1",
+            )
+            .bind(fixture.run_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read committed cancel intent");
+        assert!(requested_at.is_some());
+        assert_eq!(requested_by.as_deref(), Some("control-operator"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn governance_receipt_failure_rolls_back_runtime_control(pool: sqlx::PgPool) {
+        let fixture = seed_fixture(&pool, "runtime-control-receipt-rollback").await;
+        sqlx::raw_sql(
+            r#"CREATE FUNCTION fail_runtime_control_governance_receipt() RETURNS trigger
+               LANGUAGE plpgsql AS $$
+               BEGIN
+                 IF NEW.action = 'agent_run.runtime_control' THEN
+                   RAISE EXCEPTION 'forced runtime-control governance receipt failure';
+                 END IF;
+                 RETURN NEW;
+               END;
+               $$;
+               CREATE TRIGGER fail_runtime_control_governance_receipt
+               BEFORE INSERT ON governance_events_stored
+               FOR EACH ROW EXECUTE FUNCTION fail_runtime_control_governance_receipt();"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("install runtime-control receipt failure trigger");
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-runtime-control-receipt-rollback"),
+            Some(pool.clone()),
+        );
+
+        let error = post_runtime_control(
+            State(state),
+            Path((fixture.company_id, fixture.run_id)),
+            fixture.headers,
+            Extension(fixture.admission),
+            Json(request(
+                fixture.run_id,
+                ControlOperation::Interrupt,
+                "interrupt-receipt-must-commit",
+            )),
+        )
+        .await
+        .expect_err("governance receipt failure must fail the control mutation");
+        assert_eq!(error.0, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+
+        let cancel_requested_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+            "SELECT cancel_requested_at FROM agent_runs WHERE company_id=$1 AND id=$2",
+        )
+        .bind(fixture.company_id)
+        .bind(fixture.run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("read cancel intent after receipt failure");
+        assert!(
+            cancel_requested_at.is_none(),
+            "cancel intent must roll back with its governance receipt"
+        );
+        let event_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM run_execution_events WHERE company_id=$1 AND run_id=$2 AND event_type='runtime_control_receipt'",
+        )
+        .bind(fixture.company_id)
+        .bind(fixture.run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count rolled-back runtime-control events");
+        assert_eq!(event_count, 0);
+        let idempotency_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM request_idempotency WHERE company_id=$1 AND scope='runtime_control' AND idempotency_key='interrupt-receipt-must-commit'",
+        )
+        .bind(fixture.company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count rolled-back runtime-control idempotency rows");
+        assert_eq!(idempotency_count, 0);
     }
 
     /// The bead this closes: an interrupt that reaches a host without the live
@@ -1575,9 +1737,11 @@ mod tests {
         assert_eq!(preview["schema"], "hsm.company_os.rewind_preview.v1");
         assert_eq!(preview["run_id"], run_id.to_string());
         assert_eq!(preview["available"], true);
-        assert!(preview["preview_id"]
-            .as_str()
-            .is_some_and(|id: &str| id.starts_with("rewind-preview:")));
+        assert!(
+            preview["preview_id"]
+                .as_str()
+                .is_some_and(|id: &str| id.starts_with("rewind-preview:"))
+        );
         assert_eq!(preview["points"]["checkpoint_refs"][0]["present"], true);
         let serialized = serde_json::to_string(&preview).expect("serialize rewind preview");
         assert!(!serialized.contains("checkpoint-secret"));
@@ -1662,8 +1826,7 @@ mod tests {
             super::super::host_model_binding::SOURCE_CLAUDE_HOST
         );
         assert_eq!(
-            row.meta.0[super::super::host_model_binding::HOST_MODEL_BINDING_META_KEY]
-                ["effective_model"],
+            row.meta.0[super::super::host_model_binding::HOST_MODEL_BINDING_META_KEY]["effective_model"],
             "claude-sonnet-5",
             "validation must not mutate the immutable current-run binding"
         );
