@@ -46,6 +46,11 @@ cliff threshold. Set repository variables `PERF_FAIL_THRESHOLD` and
 `PERF_STORED_THRESHOLD` to intentionally change those budgets, and explain the
 change in the pull request.
 
+These thresholds detect large cliffs; they are not precision claims. Normal
+GitHub-runner wall-clock variation makes this gate unsuitable for deciding
+whether a 3–8% CPU change is real. Do not tighten the budgets to use it as a
+microbenchmark service.
+
 ## Baselines and CI
 
 Pull requests, merge-queue groups, and pushes to `main` measure their base and
@@ -67,6 +72,13 @@ require the `benchmark` status check; merges are then blocked on regressions,
 insufficient samples, excessive coefficient of variation, or missing metrics.
 Re-run once if the hosted runner was obviously unhealthy. Do not weaken the
 budget to hide noise.
+
+CodSpeed can be added later as a complementary provider for lower-variance CPU
+measurements, profiling, and history. It does not automatically replace this
+end-to-end wall-clock gate, and this gate does not reproduce CodSpeed simulation
+or flamegraphs. Company OS owns the reviewed admission policy; either provider's
+observations must enter that policy as evidence rather than becoming an
+independent source of merge authority.
 
 When the production hot path moves, update `bench/workload.rs` and its fixture
 together, document why the replacement is representative, and reseed

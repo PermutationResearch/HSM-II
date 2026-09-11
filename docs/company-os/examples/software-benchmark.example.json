@@ -1,0 +1,61 @@
+{
+  "schema_version": "hsm.company_benchmark.v1",
+  "name": "software-smoke",
+  "description": "Example embeddable wall-clock benchmark for an ordinary repository command.",
+  "workload": {
+    "argv": [
+      "python3",
+      "-c",
+      "import json; payload=json.dumps({'company':'Company OS','tasks':list(range(1000))},sort_keys=True); print(json.dumps({'bytes_processed':len(payload),'evidence_refs':['command:software-smoke']}))"
+    ],
+    "cwd": ".",
+    "warmups": 1,
+    "samples": 10,
+    "timeout_seconds": 10,
+    "result": {
+      "kind": "stdout_json"
+    }
+  },
+  "policy": {
+    "max_cv": 0.25
+  },
+  "metrics": [
+    {
+      "name": "software.wall_time_ms",
+      "description": "Elapsed time for the complete command, including process startup.",
+      "unit": "ms",
+      "higher_is_better": false,
+      "source": {
+        "kind": "wall_time_ms"
+      },
+      "budget": 100,
+      "regression_budget": 0.1
+    },
+    {
+      "name": "software.cpu_time_ms",
+      "description": "User plus system CPU consumed by the command process tree.",
+      "unit": "ms",
+      "higher_is_better": false,
+      "source": {
+        "kind": "resource_usage",
+        "stat": "cpu_time_ms"
+      },
+      "regression_budget": 0.1
+    },
+    {
+      "name": "software.bytes_processed",
+      "unit": "bytes",
+      "higher_is_better": true,
+      "source": {
+        "kind": "json_path",
+        "path": "bytes_processed"
+      },
+      "budget": 1000,
+      "max_cv": 0
+    }
+  ],
+  "metadata": {
+    "owner": "example",
+    "kind": "software"
+  }
+}

@@ -73,6 +73,26 @@ test("failed benchmarks become diagnostics and a passing rerun becomes a clean s
   }, artifacts, "bench/workload.rs"), /status disagrees/, "inconsistent output must not close findings");
 });
 
+test("absolute benchmark budgets retain their measured value in diagnostics", () => {
+  const artifacts = new Map([["benchmarks/invoice.json", artifact]]);
+  const findings = normalizeBenchmarkComparison({
+    schema: "hsm.company_benchmark_result.v1",
+    schema_version: 1,
+    status: "fail",
+    metrics: [{
+      name: "invoice.cost_usd",
+      unit: "USD",
+      value: 0.075,
+      delta: null,
+      status: "fail",
+      reasons: ["median 0.075 exceeds allowed maximum 0.05"],
+    }],
+  }, artifacts, "benchmarks/invoice.json");
+  assert.equal(findings[0].rule_id, "benchmark-budget");
+  assert.match(findings[0].message, /0\.075 USD/);
+  assert.doesNotMatch(findings[0].message, /unknown amount/);
+});
+
 test("only evidence-linked complete snapshots can be produced", () => {
   const artifacts = new Map([["scripts/a.py", artifact]]);
   assert.throws(() => buildCompleteSnapshot({

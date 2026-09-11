@@ -146,6 +146,7 @@ export function normalizeBenchmarkComparison(report, artifacts, anchorPath) {
   const path = String(anchorPath ?? "").replaceAll("\\", "/");
   const artifact = artifacts.get(path);
   if (!path || !artifact) throw new Error(`benchmark diagnostic anchor is missing: ${path || "<empty>"}`);
+  const isAbsoluteResult = report.schema === "hsm.company_benchmark_result.v1";
   return failedMetrics.map((metric) => {
     const name = String(metric?.name ?? "").trim();
     if (!name) throw new Error("benchmark comparison contains a failed metric without a name");
@@ -154,11 +155,17 @@ export function normalizeBenchmarkComparison(report, artifacts, anchorPath) {
       : [];
     const delta = metric.delta == null ? Number.NaN : Number(metric.delta);
     const deltaText = Number.isFinite(delta) ? `${(delta * 100).toFixed(2)}%` : "an unknown amount";
+    const value = Number(metric.value);
+    const measured = Number.isFinite(value)
+      ? `${value.toLocaleString("en-US", { maximumSignificantDigits: 6 })}${metric.unit ? ` ${metric.unit}` : ""}`
+      : "an unknown value";
     return {
-      rule_id: "performance-regression",
+      rule_id: isAbsoluteResult ? "benchmark-budget" : "performance-regression",
       producer_fingerprint: sha256(name),
       severity: "error",
-      message: `${name} changed by ${deltaText}; benchmark admission failed${reasons.length ? `: ${reasons.join("; ")}` : ""}`,
+      message: isAbsoluteResult
+        ? `${name} measured ${measured}; benchmark admission failed${reasons.length ? `: ${reasons.join("; ")}` : ""}`
+        : `${name} changed by ${deltaText}; benchmark admission failed${reasons.length ? `: ${reasons.join("; ")}` : ""}`,
       primary_span: span(path, artifact.digest, { line: 1, column: 1 }, { line: 1, column: 1 }),
       related_spans: [],
       help: reasons,

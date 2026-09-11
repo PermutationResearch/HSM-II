@@ -4,6 +4,11 @@ Performance CI work in this repository follows this contract. The executable
 implementation lives in `bench/`, `scripts/run_bench.py`,
 `scripts/compare_bench.py`, and `.github/workflows/benchmark.yml`.
 
+For repository teams embedding their own software or Company OS task metrics,
+see `docs/company-os/EMBEDDABLE_BENCHMARKS.md`. That adapter-neutral interface
+reuses this gate's metric projection without redefining this workflow's sealed
+thresholds.
+
 ## Contract
 
 Every pull request to `main`, merge-queue group, and push to `main` builds the
@@ -34,6 +39,32 @@ service dependencies, and under two minutes on `ubuntu-latest`. Build, install,
 and process startup are not metrics. Use a real public product path and a small
 committed fixture; never replace the workload with synthetic arithmetic merely
 to make CI green.
+
+## Scope and measurement providers
+
+The repository-owned benchmark is the durable gate for large workflow-compiler
+regressions, end-to-end elapsed behavior, and vendor-independent enforcement.
+It is a wall-clock cliff detector running on GitHub-hosted infrastructure. It
+does not claim the low variance needed to distinguish small CPU changes.
+
+The paired 10% budget and historical 25% budget are intentionally unsuitable
+for micro-regression claims. They must not be presented as evidence that a 3%,
+5%, or similarly small change is faster or slower. Tightening these thresholds
+without a lower-variance instrument would turn ordinary runner noise into merge
+failures.
+
+CodSpeed may be added as a complementary measurement provider for approximately
+3–8% CPU regressions, simulation or macro-runner measurements, differential
+flamegraphs, and performance history. Adopting it must not silently remove this
+wall-clock gate: simulation and wall time observe different behavior, especially
+for I/O, syscalls, multi-process work, and end-to-end product paths.
+
+Company OS owns the admission rule and the evidence contract; a measurement
+provider supplies observations but does not grant merge authority. Provider
+results must be normalized into Company OS diagnostics and evaluated under the
+reviewed constitution before the required status check turns green. GitHub
+branch protection remains the external enforcement mechanism. This keeps the
+law stable if a future implementation uses this benchmark, CodSpeed, or both.
 
 ## Merge blocking
 

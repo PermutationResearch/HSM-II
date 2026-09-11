@@ -59,8 +59,8 @@ def metric_map(document: dict[str, Any], path: Path) -> dict[str, dict[str, Any]
             value = metric.get(field)
             if not isinstance(value, (int, float)) or not math.isfinite(value):
                 raise InputError(f"{path}: {name}.{field} must be finite")
-        if metric["value"] <= 0:
-            raise InputError(f"{path}: {name}.value must be greater than zero")
+        if metric["value"] < 0:
+            raise InputError(f"{path}: {name}.value must not be negative")
         if metric["stddev"] < 0:
             raise InputError(f"{path}: {name}.stddev must not be negative")
         if not isinstance(metric.get("samples"), int) or metric["samples"] < 1:
@@ -69,12 +69,24 @@ def metric_map(document: dict[str, Any], path: Path) -> dict[str, dict[str, Any]
             raise InputError(f"{path}: {name}.unit must be a non-empty string")
         if not isinstance(metric.get("higher_is_better"), bool):
             raise InputError(f"{path}: {name}.higher_is_better must be boolean")
+        regression_budget = metric.get("regression_budget")
+        if regression_budget is not None and (
+            isinstance(regression_budget, bool)
+            or not isinstance(regression_budget, (int, float))
+            or not math.isfinite(regression_budget)
+            or regression_budget < 0
+        ):
+            raise InputError(f"{path}: {name}.regression_budget must be finite and non-negative")
         mapped[name] = metric
     return mapped
 
 
 def coefficient_of_variation(metric: dict[str, Any]) -> float:
-    return float(metric["stddev"]) / abs(float(metric["value"]))
+    value = abs(float(metric["value"]))
+    stddev = float(metric["stddev"])
+    if value == 0:
+        return 0.0 if stddev == 0 else math.inf
+    return stddev / value
 
 
 def fmt_value(metric: Optional[dict[str, Any]]) -> str:
@@ -100,6 +112,8 @@ def compare(args: argparse.Namespace) -> tuple[bool, str, dict[str, Any]]:
         head = head_metrics.get(name)
         reasons = []
         delta = None
+        configured_threshold = base.get("regression_budget")
+        threshold = float(args.threshold if configured_threshold is None else configured_threshold)
 
         if head is None:
             reasons.append("missing from head")
@@ -117,13 +131,22 @@ def compare(args: argparse.Namespace) -> tuple[bool, str, dict[str, Any]]:
                 if cv > args.max_cv:
                     reasons.append(f"{label} CV {cv:.3f} > {args.max_cv:.3f}")
 
-            delta = (float(head["value"]) - float(base["value"])) / float(
-                base["value"]
-            )
-            regression = -delta if base["higher_is_better"] else delta
-            if regression > args.threshold:
+            base_value = float(base["value"])
+            head_value = float(head["value"])
+            if base_value == 0:
+                delta = 0.0 if head_value == 0 else None
+                worse_from_zero = (
+                    head_value < 0 if base["higher_is_better"] else head_value > 0
+                )
+                if worse_from_zero:
+                    reasons.append("regression from a zero baseline")
+                regression = 0.0
+            else:
+                delta = (head_value - base_value) / base_value
+                regression = -delta if base["higher_is_better"] else delta
+            if regression > threshold:
                 reasons.append(
-                    f"regression {regression * 100:.2f}% > {args.threshold * 100:.2f}%"
+                    f"regression {regression * 100:.2f}% > {threshold * 100:.2f}%"
                 )
 
         passed = not reasons
@@ -132,7 +155,8 @@ def compare(args: argparse.Namespace) -> tuple[bool, str, dict[str, Any]]:
             failures.append(name)
         delta_text = "n/a" if delta is None else f"{delta * 100:+.2f}%"
         rows.append(
-            f"| `{name}` | {fmt_value(base)} | {fmt_value(head)} | {delta_text} | {status} |"
+            f"| `{name}` | {fmt_value(base)} | {fmt_value(head)} | {delta_text} | "
+            f"{threshold * 100:.1f}% | {status} |"
         )
         results.append(
             {
@@ -140,6 +164,7 @@ def compare(args: argparse.Namespace) -> tuple[bool, str, dict[str, Any]]:
                 "base": base["value"],
                 "head": None if head is None else head["value"],
                 "delta": delta,
+                "threshold": threshold,
                 "status": "pass" if passed else "fail",
                 "reasons": reasons,
             }
@@ -147,13 +172,14 @@ def compare(args: argparse.Namespace) -> tuple[bool, str, dict[str, Any]]:
 
     for name in sorted(set(head_metrics) - set(base_metrics)):
         head = head_metrics[name]
-        rows.append(f"| `{name}` | new | {fmt_value(head)} | n/a | NEW (not gated) |")
+        rows.append(f"| `{name}` | new | {fmt_value(head)} | n/a | n/a | NEW (not gated) |")
         results.append(
             {
                 "name": name,
                 "base": None,
                 "head": head["value"],
                 "delta": None,
+                "threshold": None,
                 "status": "new",
                 "reasons": [],
             }
@@ -165,10 +191,10 @@ def compare(args: argparse.Namespace) -> tuple[bool, str, dict[str, Any]]:
         [
             summary,
             "",
-            f"Threshold: {args.threshold * 100:.1f}% · minimum samples: {args.min_samples} · maximum CV: {args.max_cv:.2f}",
+            f"Default threshold: {args.threshold * 100:.1f}% · minimum samples: {args.min_samples} · maximum CV: {args.max_cv:.2f}",
             "",
-            "| Metric | Base | Head | Delta | Status |",
-            "| --- | ---: | ---: | ---: | --- |",
+            "| Metric | Base | Head | Delta | Max regression | Status |",
+            "| --- | ---: | ---: | ---: | ---: | --- |",
             *rows,
             "",
         ]

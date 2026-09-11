@@ -1,0 +1,95 @@
+{
+  "schema_version": "hsm.company_benchmark.v1",
+  "name": "company-task-quality-and-economics",
+  "description": "Runs an existing governed Company OS eval pack and benchmarks quality, reliability, latency, and token economics.",
+  "workload": {
+    "argv": [
+      "bash",
+      "scripts/run_company_eval.sh",
+      "--pack",
+      "eval-packs/company-os-harness-quality.yaml",
+      "--iterations",
+      "1",
+      "--candidate-id",
+      "embedded-{phase}-{sample}"
+    ],
+    "cwd": ".",
+    "warmups": 0,
+    "samples": 3,
+    "timeout_seconds": 1800,
+    "result": {
+      "kind": "json_file",
+      "path": "${HSM_META_HARNESS_DATA_DIR}/candidates/embedded-{phase}-{sample}/summary.json"
+    }
+  },
+  "metrics": [
+    {
+      "name": "company_task.end_to_end_wall_time_ms",
+      "description": "Complete eval-pack command time, including orchestration and waits.",
+      "unit": "ms",
+      "higher_is_better": false,
+      "source": {
+        "kind": "wall_time_ms"
+      },
+      "budget": 1800000,
+      "regression_budget": 0.1
+    },
+    {
+      "name": "company_task.quality_score",
+      "unit": "score",
+      "higher_is_better": true,
+      "source": {
+        "kind": "json_path",
+        "path": "mean_score"
+      },
+      "budget": 0.75,
+      "regression_budget": 0.05
+    },
+    {
+      "name": "company_task.finalize_rate",
+      "unit": "ratio",
+      "higher_is_better": true,
+      "source": {
+        "kind": "json_path",
+        "path": "finalize_rate"
+      },
+      "budget": 1.0
+    },
+    {
+      "name": "company_task.error_rate",
+      "unit": "ratio",
+      "higher_is_better": false,
+      "source": {
+        "kind": "json_path",
+        "path": "error_rate"
+      },
+      "budget": 0
+    },
+    {
+      "name": "company_task.latency_s",
+      "unit": "s",
+      "higher_is_better": false,
+      "source": {
+        "kind": "json_path",
+        "path": "mean_latency_s"
+      },
+      "budget": 90,
+      "regression_budget": 0.1
+    },
+    {
+      "name": "company_task.tokens_per_task",
+      "unit": "tokens",
+      "higher_is_better": false,
+      "source": {
+        "kind": "json_path",
+        "path": "token_usage.mean_tokens_per_task"
+      },
+      "budget": 20000,
+      "regression_budget": 0.1
+    }
+  ],
+  "metadata": {
+    "kind": "company_eval_pack",
+    "authority": "Company OS task and eval receipts"
+  }
+}
