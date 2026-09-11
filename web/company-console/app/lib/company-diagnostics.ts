@@ -1,4 +1,6 @@
 import { companyOsUrl } from "./company-api-url";
+import { isJsonValue, isStringValue, type JsonValue } from "./json-value";
+import { asObject } from "./runtime-contract";
 
 export type DiagnosticSeverity = "error" | "warning" | "info" | "note";
 export type DiagnosticStatus = "new" | "recurring" | "regressed" | "fixed";
@@ -68,6 +70,16 @@ export type DiagnosticFilters = {
   taskId?: string;
 };
 
+async function readJson(response: Response): Promise<JsonValue> {
+  const value: unknown = await response.json().catch(() => null);
+  return isJsonValue(value) ? value : null;
+}
+
+function errorMessage(body: JsonValue, fallback: string): string {
+  const message = asObject(body)?.message;
+  return isStringValue(message) && message.trim() ? message : fallback;
+}
+
 export async function loadCompanyDiagnostics(
   apiBase: string,
   companyId: string,
@@ -86,12 +98,14 @@ export async function loadCompanyDiagnostics(
     companyOsUrl(apiBase, `/api/company/companies/${encodeURIComponent(companyId)}/diagnostics?${search}`),
     { cache: "no-store", signal },
   );
-  const body: unknown = await response.json().catch(() => null);
+  const body = await readJson(response);
   if (!response.ok) {
-    const message = body && typeof body === "object" && "message" in body
-      ? String((body as { message: unknown }).message)
-      : `Diagnostic inbox returned ${response.status}`;
-    throw new Error(message);
+    throw new Error(errorMessage(body, `Diagnostic inbox returned ${response.status}`));
   }
-  return body as DiagnosticList;
+  const envelope = asObject(body);
+  if (!envelope) {
+    throw new Error("Diagnostic inbox returned a non-object body");
+  }
+  // SAFETY: the Company OS diagnostics endpoint owns the hsm.company_os.diagnostic_list.v1 envelope (schemas/company_os_diagnostic.v1.json); `asObject` has already rejected non-object JSON at the response boundary.
+  return envelope as DiagnosticList;
 }

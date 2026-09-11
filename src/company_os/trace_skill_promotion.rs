@@ -554,6 +554,7 @@ async fn re_run_trace_skill_promotion(
         actor: Some(actor.clone()),
         prompt: None,
         skill_slug,
+        prepared_knowledge: None,
         ralph_iterations: None,
         risk_level: None,
         backend: None,

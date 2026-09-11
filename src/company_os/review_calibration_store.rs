@@ -1030,8 +1030,10 @@ async fn get_handbook_revision_search(
             "company database not configured",
         )
     })?;
-    let mut auth = pool
-        .begin()
+    // The handbook tables are FORCE ROW LEVEL SECURITY and every handbook SQL function
+    // raises without app_current_company_id(); the read-only principal check does not
+    // install that context, so the tenant transaction helper must open both transactions.
+    let mut auth = company_os_core::database::begin_read_only_tenant_transaction(pool, company)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     super::tool_catalog::require_governed_principal_read_only_tx(
@@ -1062,8 +1064,7 @@ async fn get_handbook_revision_search(
     } else {
         (None, None)
     };
-    let mut tx = pool
-        .begin()
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     super::tool_catalog::require_governed_principal_read_only_tx(

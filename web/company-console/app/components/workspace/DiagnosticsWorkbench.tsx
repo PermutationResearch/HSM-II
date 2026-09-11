@@ -31,19 +31,19 @@ import { cn } from "@/app/lib/utils";
 const STATUSES: DiagnosticStatus[] = ["new", "recurring", "regressed", "fixed"];
 const SEVERITIES: DiagnosticSeverity[] = ["error", "warning", "info", "note"];
 
-const statusTone: Record<DiagnosticStatus, string> = {
+const statusTone = {
   new: "border-blue-200 bg-blue-50 text-blue-700",
   recurring: "border-amber-200 bg-amber-50 text-amber-800",
   regressed: "border-red-200 bg-red-50 text-red-700",
   fixed: "border-emerald-200 bg-emerald-50 text-emerald-700",
-};
+} satisfies Record<DiagnosticStatus, string>;
 
-const severityTone: Record<DiagnosticSeverity, string> = {
+const severityTone = {
   error: "text-red-700",
   warning: "text-amber-700",
   info: "text-blue-700",
   note: "text-[color:var(--apple-secondary-label)]",
-};
+} satisfies Record<DiagnosticSeverity, string>;
 
 function sourceHref(diagnostic: CompanyDiagnostic) {
   const params = new URLSearchParams({
@@ -143,8 +143,8 @@ export function DiagnosticsWorkbench() {
           onSubmit={(event) => { event.preventDefault(); setAppliedFilters(filters); }}
         >
           <FilterSelect label="Tool" value={filters.tool ?? ""} onChange={(value) => update("tool", value)} options={data?.facets.producers ?? []} />
-          <FilterSelect label="Severity" value={filters.severity ?? ""} onChange={(value) => update("severity", value as DiagnosticSeverity | "")} options={SEVERITIES} />
-          <FilterSelect label="Status" value={filters.status ?? ""} onChange={(value) => update("status", value as DiagnosticStatus | "")} options={STATUSES} />
+          <FilterSelect label="Severity" value={filters.severity ?? ""} onChange={(value) => update("severity", SEVERITIES.find((option) => option === value) ?? "")} options={SEVERITIES} />
+          <FilterSelect label="Status" value={filters.status ?? ""} onChange={(value) => update("status", STATUSES.find((option) => option === value) ?? "")} options={STATUSES} />
           <FilterSelect label="Package" value={filters.package ?? ""} onChange={(value) => update("package", value)} options={data?.facets.packages ?? []} />
           <Input aria-label="Rule ID" placeholder="Rule ID" value={filters.rule ?? ""} onChange={(event) => update("rule", event.target.value)} className="h-9" />
           <div className="flex gap-2">
