@@ -11,6 +11,7 @@ use hyper_stigmergy::eval::{
     summarize_results, HsmNativeTask, HsmNativeTaskResult, HsmRunner, HsmRunnerConfig,
     HsmTurnTrace,
 };
+use hyper_stigmergy::lcm::semantic_quality::session_metadata_line;
 use hyper_stigmergy::llm::client::{LlmClient, LlmRequest, Message};
 
 const MAX_NATIVE_EVAL_INPUT_BYTES: u64 = 16 * 1024 * 1024;
@@ -63,10 +64,9 @@ fn session_to_messages(
     agent: &str,
     turns: &[hyper_stigmergy::eval::HsmNativeTurn],
 ) -> Vec<Message> {
-    let mut messages = vec![Message::user(format!(
-        "Session metadata: session_id={}, agent={}.",
-        session_id, agent
-    ))];
+    let mut messages = vec![Message::user(session_metadata_line(&format!(
+        "session_id={session_id}, agent={agent}."
+    )))];
     for turn in turns {
         match turn.role.as_str() {
             "user" => messages.push(Message::user(turn.content.clone())),

@@ -30,7 +30,7 @@ use anyhow::Context;
 use clap::{Parser, ValueEnum};
 use serde::{Deserialize, Serialize};
 
-use hsm_agent_context::semantic_quality::inventory_markers;
+use hsm_agent_context::semantic_quality::{inventory_markers, session_metadata_line};
 use hsm_agent_context::{
     default_pinned_sink_kinds, estimate_items_tokens, CompactionGate, CompactionPlan,
     CompactionStrategy, ContextConfig, ContextManager, DeferredCompactor, DeferredConfig,
@@ -140,8 +140,8 @@ struct Cli {
     #[arg(long, default_value_t = false)]
     raw: bool,
     /// Write the per-session date line as plain prose ("Session metadata:
-    /// ...", the shape the LongMemEval harness writes today) instead of a
-    /// tagged `Handoff:` line the LCM inventory can see. Shows what the real
+    /// ...", the shape the LongMemEval harnesses wrote before 2026-09-12)
+    /// instead of the tagged `Handoff:` line they write now. Shows what the real
     /// gate does to windows that carry no inventoriable marker.
     #[arg(long, default_value_t = false)]
     plain_metadata: bool,
@@ -471,7 +471,10 @@ fn build_transcript(
                 session.date
             )
         } else {
-            format!("Handoff: this conversation took place on {}.", session.date)
+            session_metadata_line(&format!(
+                "this conversation took place on {}.",
+                session.date
+            ))
         }));
         for turn in &session.turns {
             match turn.role.as_str() {

@@ -14,6 +14,7 @@ use hyper_stigmergy::eval::{
     eval_llm_model_from_env, init_eval_env, longmemeval_quick_match, HsmRunner, HsmRunnerConfig,
     RankedContextResult,
 };
+use hyper_stigmergy::lcm::semantic_quality::session_metadata_line;
 use hyper_stigmergy::llm::client::{LlmClient, LlmRequest, Message};
 
 const MAX_LONGMEMEVAL_INPUT_BYTES: u64 = 64 * 1024 * 1024;
@@ -157,10 +158,9 @@ fn answer_to_string(answer: &serde_json::Value) -> String {
 
 fn history_as_messages(date: &str, session: &[HistoryTurn]) -> Vec<Message> {
     let mut out = Vec::with_capacity(session.len() + 1);
-    out.push(Message::user(format!(
-        "Session metadata: this conversation took place on {}.",
-        date
-    )));
+    out.push(Message::user(session_metadata_line(&format!(
+        "this conversation took place on {date}."
+    ))));
     for turn in session {
         match turn.role.as_str() {
             "user" => out.push(Message::user(turn.content.clone())),

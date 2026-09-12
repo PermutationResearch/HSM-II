@@ -168,9 +168,13 @@ Per question type, window 2 (answer-bearing turn survival, verbatim / prefix):
 - Gate policy: decide whether an `EvictWithSinks` proposal (no summary claim,
   recall handle present) may be admitted on a `not scoreable` window, or
   whether the fail-closed rule stays absolute.
-- Write session metadata as tagged marker lines in the LongMemEval and
-  agent-chat harnesses (`history_as_messages`) so the real gate can score
-  their windows.
+- ~~Write session metadata as tagged marker lines in the LongMemEval and
+  agent-chat harnesses so the real gate can score their windows.~~ Done
+  2026-09-12: `hsm-longmemeval`, `hsm-longmemeval-agent-chat`, and
+  `hsm-native-eval` now emit `Handoff: session metadata: …` through
+  `semantic_quality::session_metadata_line` (the bench's tagged mode uses the
+  same helper; refusals 0.0 at 50 questions). The `session metadata:`
+  substring is kept so the eval belief scorer's down-weight still applies.
 - Expose `compaction_strategy` through the guardrail contract's
   `ContextThresholds` so a lane can adopt eviction without a code change.
 - Re-run with an LLM answer pass once a full-attention local lane is available.

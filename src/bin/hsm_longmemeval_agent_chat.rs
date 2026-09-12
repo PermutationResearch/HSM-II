@@ -19,6 +19,7 @@ const MAX_LONGMEMEVAL_RESUME_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_AGENT_CHAT_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 use hyper_stigmergy::eval::{init_eval_env, longmemeval_quick_match, HsmRunner, HsmRunnerConfig};
+use hyper_stigmergy::lcm::semantic_quality::session_metadata_line;
 use hyper_stigmergy::llm::client::{LlmClient, Message};
 
 #[derive(Parser, Debug)]
@@ -576,10 +577,9 @@ async fn run_eval_hsm(entry: &LongMemEvalEntry) -> anyhow::Result<String> {
     sessions.sort_by(|a, b| a.0.cmp(&b.0));
     for (idx, (date, session)) in sessions.iter().enumerate() {
         let mut messages = Vec::with_capacity(session.len() + 1);
-        messages.push(Message::user(format!(
-            "Session metadata: this conversation took place on {}.",
-            date
-        )));
+        messages.push(Message::user(session_metadata_line(&format!(
+            "this conversation took place on {date}."
+        ))));
         for turn in session {
             match turn.role.as_str() {
                 "user" => messages.push(Message::user(turn.content.clone())),

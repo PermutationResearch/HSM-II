@@ -264,6 +264,20 @@ fn file_reference_pattern() -> &'static regex::Regex {
     })
 }
 
+/// Render harness-injected session metadata (a session date, a session id
+/// and agent name) as a line the marker inventory can see.
+///
+/// Plain prose such as `Session metadata: this conversation took place on
+/// 2023/05/20.` is invisible to [`inventory_markers`]; a window made only of
+/// such chat is `NotApplicable` and the gate refuses to compact it (measured
+/// at 90–100% refusals on LongMemEval, `COMPACTION_WINDOW_BENCHMARK.md`).
+/// Tagging the same fact as a `Handoff:` line makes every window scoreable.
+/// The `session metadata:` substring is kept on purpose: the eval belief
+/// scorer (`eval/runner.rs`) down-weights beliefs that carry it.
+pub fn session_metadata_line(detail: &str) -> String {
+    format!("Handoff: session metadata: {}", detail.trim())
+}
+
 /// Deterministically inventory the markers a compaction must preserve from a
 /// window of `(role, content)` turns. Extraction is intentionally literal —
 /// tagged lines (`Decision:`, `Constraint:`, …), path-shaped tokens, tool-role
@@ -378,6 +392,42 @@ pub fn inventory_markers_with_rules<'a>(
         }
     }
     markers
+}
+
+#[cfg(test)]
+mod session_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn session_metadata_line_is_inventoried_as_a_handoff_fact() {
+        let line = session_metadata_line("this conversation took place on 2023/05/20 (Sat) 02:21.");
+        let markers = inventory_markers([("user", line.as_str()), ("assistant", "sure, noted")]);
+        assert!(
+            markers
+                .iter()
+                .any(|m| m.kind == MarkerKind::HandoffFact && m.evidence.contains("2023/05/20")),
+            "tagged metadata must inventory as a handoff fact: {markers:?}"
+        );
+        assert!(
+            line.to_lowercase().contains("session metadata:"),
+            "eval/runner.rs keys its belief penalty on this substring: {line}"
+        );
+    }
+
+    #[test]
+    fn plain_prose_metadata_is_not_inventoried() {
+        let markers = inventory_markers([
+            (
+                "user",
+                "Session metadata: this conversation took place on 2023/05/20.",
+            ),
+            ("assistant", "sure, noted"),
+        ]);
+        assert!(
+            markers.is_empty(),
+            "prose metadata is invisible to the inventory: {markers:?}"
+        );
+    }
 }
 
 #[cfg(test)]
