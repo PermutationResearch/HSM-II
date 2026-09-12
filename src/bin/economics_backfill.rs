@@ -8,7 +8,7 @@
 //! Usage:
 //!   economics_backfill --company <slug> --workflow-key <key> \
 //!       --title-like '<sql like pattern>' [--workflow-version v1] \
-//!       [--workflow-title '<title>'] [--apply]
+//!       [--workflow-title '<title>'] [--batch-size 100] [--max-tasks 10000] [--apply]
 //!
 //! Connection: HSM_COMPANY_OS_MIGRATION_DATABASE_URL if set, else DATABASE_URL.
 
@@ -41,6 +41,14 @@ async fn main() -> anyhow::Result<()> {
             .ok_or_else(|| anyhow::anyhow!("--title-like '<pattern>' is required"))?,
         cohort_key: arg("--cohort").unwrap_or_else(|| "completed".into()),
         reporting_currency: arg("--currency").unwrap_or_else(|| "USD".into()),
+        batch_size: arg("--batch-size")
+            .map(|value| value.parse())
+            .transpose()?
+            .unwrap_or(100),
+        max_tasks: arg("--max-tasks")
+            .map(|value| value.parse())
+            .transpose()?
+            .unwrap_or(10_000),
     };
 
     let url = std::env::var("HSM_COMPANY_OS_MIGRATION_DATABASE_URL")
@@ -55,12 +63,17 @@ async fn main() -> anyhow::Result<()> {
 
     let report = backfill_recurring_family(&pool, &request, apply).await?;
     println!(
-        "{} company={} workflow={} settled_tasks={} skipped_no_success_run={} receipts+{} events+{} spend_links+{}",
-        if report.applied { "APPLIED" } else { "DRY-RUN (pass --apply to write)" },
+        "{} company={} workflow={} settled_tasks={} skipped_no_success_run={} batches_committed={} receipts+{} events+{} spend_links+{}",
+        if report.applied {
+            "APPLIED"
+        } else {
+            "DRY-RUN (pass --apply to write)"
+        },
         report.company_id,
         report.workflow_id,
         report.tasks_settled,
         report.tasks_skipped_no_success_run,
+        report.batches_committed,
         report.receipts_created,
         report.events_created,
         report.spend_links_created,

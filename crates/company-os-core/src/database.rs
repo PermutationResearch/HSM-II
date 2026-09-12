@@ -103,9 +103,8 @@ pub async fn connect_optional_for_migration() -> anyhow::Result<Option<PgPool>> 
 /// Bead hsm-vmuz. The database only ratchets forward: once a migration is
 /// applied, `sqlx` refuses to start any binary whose embedded set lacks it. So a
 /// lane auto-migrating from its own working tree takes down every other lane,
-/// including main. Only PENDING migrations are judged — applying is the
-/// irreversible half, and flagging an already-applied one would wedge every
-/// lane permanently instead of just the one that made the mistake.
+/// including main. Both applied and pending migrations are judged so a clean
+/// binary cannot attach to a schema whose source artifact it cannot reproduce.
 async fn guard_unpublished_migrations(
     migrator: &sqlx::migrate::Migrator,
     pool: &PgPool,
@@ -114,12 +113,19 @@ async fn guard_unpublished_migrations(
     // That is not an error here: it means nothing is applied yet, so every
     // embedded migration is pending and every one of them gets judged.
     let applied: std::collections::BTreeSet<i64> =
-        sqlx::query_scalar::<_, i64>("SELECT version FROM _sqlx_migrations")
+        sqlx::query_scalar::<_, i64>("SELECT version FROM _sqlx_migrations WHERE success")
             .fetch_all(pool)
             .await
             .unwrap_or_default()
             .into_iter()
             .collect();
+    let blocked_applied = crate::migration_provenance::unpublished_applied(&applied);
+    anyhow::ensure!(
+        blocked_applied.is_empty(),
+        "{}",
+        crate::migration_provenance::refusal_message(&blocked_applied)
+    );
+
     let pending: std::collections::BTreeSet<i64> = migrator
         .iter()
         .map(|migration| migration.version)
@@ -169,17 +175,24 @@ async fn connect_optional_pools_with_migrations(
         );
     }
 
-    if run_migrations {
-        let url = migration_url
-            .as_deref()
-            .expect("migration URL checked when auto-migration is enabled");
+    if let Some(url) = migration_url.as_deref() {
         ensure_migration_target_matches_runtime(Some(&runtime_url), url)?;
-        let migration_pool =
-            connect_role_url(MIGRATION_URL, url, 2, "hsm_company_migration_owner", true).await?;
+        let migration_pool = connect_role_url(
+            MIGRATION_URL,
+            url,
+            2,
+            "hsm_company_migration_owner",
+            run_migrations,
+        )
+        .await?;
         let migrator = sqlx::migrate!("../../migrations");
-        // Judged before `run`, so a refusal leaves the shared schema untouched.
+        // Judge provenance even when startup is not applying migrations: a
+        // clean binary must not serve a schema whose applied source it cannot
+        // reproduce. When applying, this check still runs before `migrator.run`.
         guard_unpublished_migrations(&migrator, &migration_pool).await?;
-        migrator.run(&migration_pool).await?;
+        if run_migrations {
+            migrator.run(&migration_pool).await?;
+        }
         migration_pool.close().await;
     }
 
@@ -939,3 +952,6 @@ mod read_only_tenant_transaction_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod security_regression_tests;

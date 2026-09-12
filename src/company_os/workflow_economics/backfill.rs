@@ -38,6 +38,10 @@ pub struct BackfillRequest {
     pub title_like: String,
     pub cohort_key: String,
     pub reporting_currency: String,
+    /// Maximum number of task rows processed in one committed transaction.
+    pub batch_size: u32,
+    /// Hard safety bound for one title-selected family.
+    pub max_tasks: u32,
 }
 
 #[derive(Debug, Default)]
@@ -49,6 +53,7 @@ pub struct BackfillReport {
     pub receipts_created: u64,
     pub events_created: u64,
     pub spend_links_created: u64,
+    pub batches_committed: u64,
     pub applied: bool,
     pub snapshot: Option<WorkflowEvidenceSnapshot>,
 }
@@ -67,106 +72,166 @@ pub async fn backfill_recurring_family(
     request: &BackfillRequest,
     apply: bool,
 ) -> anyhow::Result<BackfillReport> {
-    let mut tx = pool.begin().await?;
+    anyhow::ensure!(
+        request.batch_size > 0,
+        "batch_size must be greater than zero"
+    );
+    anyhow::ensure!(request.max_tasks > 0, "max_tasks must be greater than zero");
+    anyhow::ensure!(
+        request.batch_size <= request.max_tasks,
+        "batch_size must not exceed max_tasks"
+    );
+
     let mut report = BackfillReport::default();
 
     let company_id: Uuid = sqlx::query_scalar("SELECT id FROM companies WHERE slug=$1")
         .bind(&request.company_slug)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(pool)
         .await?
         .ok_or_else(|| anyhow::anyhow!("company slug {:?} not found", request.company_slug))?;
     report.company_id = company_id;
 
-    let workflow_id: Uuid = match sqlx::query_scalar(
-        "SELECT id FROM company_workflow_states WHERE company_id=$1 AND workflow_key=$2",
-    )
-    .bind(company_id)
-    .bind(&request.workflow_key)
-    .fetch_optional(&mut *tx)
-    .await?
-    {
-        Some(id) => id,
-        None => {
-            sqlx::query_scalar(
-                "INSERT INTO company_workflow_states(company_id,workflow_key,title) VALUES($1,$2,$3) RETURNING id",
-            )
-            .bind(company_id)
-            .bind(&request.workflow_key)
-            .bind(&request.workflow_title)
-            .fetch_one(&mut *tx)
-            .await?
-        }
-    };
-    report.workflow_id = workflow_id;
-
-    // Every settled family task with its definitive (last finished) success
-    // run. Tasks without one cannot carry a terminal_success receipt and are
-    // reported, not silently dropped.
-    let rows = sqlx::query(
-        r#"SELECT t.id AS task_id, run.id AS run_id, run.started_at, run.finished_at
-             FROM tasks t
-             LEFT JOIN LATERAL (
-                SELECT r.id, r.started_at, r.finished_at
-                  FROM agent_runs r
-                 WHERE r.company_id=t.company_id AND r.task_id=t.id
-                   AND r.status='success' AND r.finished_at IS NOT NULL
-                 ORDER BY r.finished_at DESC LIMIT 1
-             ) run ON TRUE
-            WHERE t.company_id=$1 AND t.state='done' AND t.title LIKE $2
-            ORDER BY run.finished_at NULLS LAST, t.created_at"#,
+    let family_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tasks WHERE company_id=$1 AND state='done' AND title LIKE $2",
     )
     .bind(company_id)
     .bind(&request.title_like)
-    .fetch_all(&mut *tx)
+    .fetch_one(pool)
     .await?;
+    anyhow::ensure!(
+        family_count <= i64::from(request.max_tasks),
+        "title pattern matches {family_count} done tasks; max_tasks is {}",
+        request.max_tasks
+    );
 
+    let mut workflow_id = None;
+    let mut cursor: Option<Uuid> = None;
+    let mut rows_seen = 0_u64;
     let mut settled = Vec::new();
-    for row in rows {
-        let run_id: Option<Uuid> = row.get("run_id");
-        match run_id {
-            Some(success_run_id) => settled.push(SettledTask {
-                task_id: row.get("task_id"),
-                success_run_id,
-                success_started_at: row.get("started_at"),
-                success_finished_at: row.get("finished_at"),
-            }),
-            None => report.tasks_skipped_no_success_run += 1,
+    loop {
+        let mut tx = pool.begin().await?;
+        let current_workflow_id: Uuid = match sqlx::query_scalar(
+            "SELECT id FROM company_workflow_states WHERE company_id=$1 AND workflow_key=$2",
+        )
+        .bind(company_id)
+        .bind(&request.workflow_key)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            Some(id) => id,
+            None => {
+                let id = workflow_id.unwrap_or_else(Uuid::new_v4);
+                sqlx::query(
+                    "INSERT INTO company_workflow_states(id,company_id,workflow_key,title) VALUES($1,$2,$3,$4)",
+                )
+                .bind(id)
+                .bind(company_id)
+                .bind(&request.workflow_key)
+                .bind(&request.workflow_title)
+                .execute(&mut *tx)
+                .await?;
+                id
+            }
+        };
+        workflow_id = Some(current_workflow_id);
+        report.workflow_id = current_workflow_id;
+
+        // Keyset pagination keeps memory and lock duration bounded while the
+        // stable UUID order makes an interrupted apply safely resumable.
+        let rows = sqlx::query(
+            r#"SELECT t.id AS task_id, run.id AS run_id, run.started_at, run.finished_at
+                 FROM tasks t
+                 LEFT JOIN LATERAL (
+                    SELECT r.id, r.started_at, r.finished_at
+                      FROM agent_runs r
+                     WHERE r.company_id=t.company_id AND r.task_id=t.id
+                       AND r.status='success' AND r.finished_at IS NOT NULL
+                     ORDER BY r.finished_at DESC LIMIT 1
+                 ) run ON TRUE
+                WHERE t.company_id=$1 AND t.state='done' AND t.title LIKE $2
+                  AND ($3::uuid IS NULL OR t.id > $3)
+                ORDER BY t.id
+                LIMIT $4"#,
+        )
+        .bind(company_id)
+        .bind(&request.title_like)
+        .bind(cursor)
+        .bind(i64::from(request.batch_size))
+        .fetch_all(&mut *tx)
+        .await?;
+
+        if rows.is_empty() {
+            tx.rollback().await?;
+            break;
+        }
+        rows_seen += rows.len() as u64;
+        anyhow::ensure!(
+            rows_seen <= u64::from(request.max_tasks),
+            "title pattern exceeded max_tasks={} while the backfill was running; committed batches remain safely resumable",
+            request.max_tasks
+        );
+
+        let mut batch_tasks = Vec::with_capacity(rows.len());
+        for row in rows {
+            cursor = Some(row.get("task_id"));
+            let run_id: Option<Uuid> = row.get("run_id");
+            match run_id {
+                Some(success_run_id) => batch_tasks.push(SettledTask {
+                    task_id: row.get("task_id"),
+                    success_run_id,
+                    success_started_at: row.get("started_at"),
+                    success_finished_at: row.get("finished_at"),
+                }),
+                None => report.tasks_skipped_no_success_run += 1,
+            }
+        }
+        report.tasks_settled += batch_tasks.len() as u64;
+        settled.extend(batch_tasks.iter().map(|task| SettledTask {
+            task_id: task.task_id,
+            success_run_id: task.success_run_id,
+            success_started_at: task.success_started_at,
+            success_finished_at: task.success_finished_at,
+        }));
+
+        if batch_tasks.is_empty() {
+            tx.rollback().await?;
+            continue;
+        }
+
+        // Historical databases may predate the maintained head row. Repair it
+        // before allocating this batch's first sequence, then hold the row lock
+        // until commit so canonical settlement and concurrent resumptions
+        // cannot interleave receipt chains.
+        sync_receipt_head(&mut tx, company_id).await?;
+        for task in &batch_tasks {
+            backfill_one_task(
+                &mut tx,
+                company_id,
+                current_workflow_id,
+                request,
+                task,
+                &mut report,
+            )
+            .await?;
+        }
+
+        if apply {
+            tx.commit().await?;
+            report.batches_committed += 1;
+        } else {
+            tx.rollback().await?;
         }
     }
-    report.tasks_settled = settled.len() as u64;
+
     anyhow::ensure!(
-        !settled.is_empty(),
+        report.tasks_settled > 0,
         "no settled tasks with a finished success run match {:?}",
         request.title_like
     );
-
-    for task in &settled {
-        backfill_one_task(&mut tx, company_id, workflow_id, request, task, &mut report).await?;
-    }
-
-    // Keep the receipt head ledger consistent with the manually chained rows,
-    // so the canonical settle path continues from the right position.
-    sqlx::query(
-        r#"INSERT INTO company_terminal_receipt_heads(company_id,last_sequence,last_receipt_hash)
-           SELECT company_id, sequence, receipt_hash
-             FROM company_terminal_receipts
-            WHERE company_id=$1
-            ORDER BY sequence DESC LIMIT 1
-           ON CONFLICT (company_id) DO UPDATE
-             SET last_sequence=excluded.last_sequence,
-                 last_receipt_hash=excluded.last_receipt_hash,
-                 updated_at=clock_timestamp()
-           WHERE excluded.last_sequence > company_terminal_receipt_heads.last_sequence"#,
-    )
-    .bind(company_id)
-    .execute(&mut *tx)
-    .await?;
-
     if !apply {
-        tx.rollback().await?;
+        report.applied = false;
         return Ok(report);
     }
-    tx.commit().await?;
     report.applied = true;
 
     let (window_start, window_end): (DateTime<Utc>, DateTime<Utc>) = (
@@ -201,6 +266,35 @@ pub async fn backfill_recurring_family(
     Ok(report)
 }
 
+async fn sync_receipt_head(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO company_terminal_receipt_heads(company_id) VALUES ($1) ON CONFLICT (company_id) DO NOTHING",
+    )
+    .bind(company_id)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        r#"UPDATE company_terminal_receipt_heads head
+              SET last_sequence=latest.sequence,
+                  last_receipt_hash=latest.receipt_hash,
+                  updated_at=clock_timestamp()
+             FROM (
+                 SELECT sequence, receipt_hash
+                   FROM company_terminal_receipts
+                  WHERE company_id=$1
+                  ORDER BY sequence DESC LIMIT 1
+             ) latest
+            WHERE head.company_id=$1 AND latest.sequence > head.last_sequence"#,
+    )
+    .bind(company_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 async fn backfill_one_task(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -209,8 +303,23 @@ async fn backfill_one_task(
     task: &SettledTask,
     report: &mut BackfillReport,
 ) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO company_terminal_receipt_heads(company_id) VALUES ($1) ON CONFLICT (company_id) DO NOTHING",
+    )
+    .bind(company_id)
+    .execute(&mut **tx)
+    .await?;
+    let (head_sequence, previous_hash): (i64, String) = sqlx::query_as(
+        "SELECT last_sequence, last_receipt_hash FROM company_terminal_receipt_heads WHERE company_id=$1 FOR UPDATE",
+    )
+    .bind(company_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
     // Hash-chained terminal receipt for the definitive success, unless one
-    // already exists for this settlement (idempotent re-run).
+    // already exists for this settlement (idempotent re-run). This check runs
+    // after the receipt-head lock so concurrent resumptions cannot both decide
+    // to allocate a receipt for the same semantic identity.
     let existing: Option<(Uuid, String)> = sqlx::query_as(
         r#"SELECT id, receipt_hash FROM company_terminal_receipts
             WHERE company_id=$1 AND task_id=$2 AND run_id=$3 AND terminal_generation=1"#,
@@ -223,16 +332,7 @@ async fn backfill_one_task(
     let (receipt_id, receipt_hash) = match existing {
         Some(found) => found,
         None => {
-            let (sequence, previous_hash): (i64, String) = sqlx::query_as(
-                r#"SELECT coalesce(max(sequence),0)+1,
-                          coalesce((SELECT receipt_hash FROM company_terminal_receipts
-                                     WHERE company_id=$1 ORDER BY sequence DESC LIMIT 1),
-                                   repeat('0',64))
-                     FROM company_terminal_receipts WHERE company_id=$1"#,
-            )
-            .bind(company_id)
-            .fetch_one(&mut **tx)
-            .await?;
+            let sequence = head_sequence + 1;
             let receipt_id = Uuid::new_v4();
             let receipt_hash: String = sqlx::query_scalar(
                 r#"SELECT company_terminal_receipt_hash(
@@ -262,6 +362,14 @@ async fn backfill_one_task(
             .bind(&previous_hash)
             .bind(&receipt_hash)
             .bind(task.success_finished_at)
+            .execute(&mut **tx)
+            .await?;
+            sqlx::query(
+                "UPDATE company_terminal_receipt_heads SET last_sequence=$2, last_receipt_hash=$3, updated_at=clock_timestamp() WHERE company_id=$1",
+            )
+            .bind(company_id)
+            .bind(sequence)
+            .bind(&receipt_hash)
             .execute(&mut **tx)
             .await?;
             report.receipts_created += 1;
@@ -555,6 +663,8 @@ mod tests {
             title_like: "meta-harness eval · perf-analyst%".into(),
             cohort_key: "completed".into(),
             reporting_currency: "USD".into(),
+            batch_size: 2,
+            max_tasks: 10,
         }
     }
 
@@ -573,6 +683,7 @@ mod tests {
         // Events: 4 runs × 2 + 1 terminal_failure + 3 terminal_success = 12.
         assert_eq!(dry.events_created, 12);
         assert_eq!(dry.spend_links_created, 3);
+        assert_eq!(dry.batches_committed, 0);
         assert!(!dry.applied);
         let persisted: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM company_workflow_economics_run_events WHERE company_id=$1",
@@ -591,6 +702,7 @@ mod tests {
         assert!(applied.applied);
         assert_eq!(applied.receipts_created, 3);
         assert_eq!(applied.events_created, 12);
+        assert_eq!(applied.batches_committed, 2);
         let snapshot = applied.snapshot.expect("baseline snapshot");
         assert_eq!(snapshot.evidence.successful_runs, 3);
         assert_eq!(snapshot.evidence.terminal_runs, 3);

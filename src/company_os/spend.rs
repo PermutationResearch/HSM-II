@@ -346,7 +346,7 @@ async fn insert_llm_spend(
 )]
 mod tests {
     use super::insert_llm_spend;
-    use sqlx::{ConnectOptions, PgPool};
+    use sqlx::{ConnectOptions, Connection, Executor, PgConnection, PgPool};
     use uuid::Uuid;
 
     #[sqlx::test]
@@ -413,6 +413,82 @@ mod tests {
         .await
         .expect("read inserted spend event");
         assert_eq!(count, 1);
+    }
+
+    #[sqlx::test]
+    async fn runtime_spend_inserts_require_matching_tenant_context(admin: PgPool) {
+        let runtime_login = format!("spend_rls_runtime_{}", Uuid::new_v4().simple());
+        sqlx::query(&format!(
+            "CREATE ROLE {runtime_login} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+        ))
+        .execute(&admin)
+        .await
+        .expect("create isolated runtime login");
+        sqlx::query(&format!(
+            "GRANT hsm_company_runtime TO {runtime_login} WITH INHERIT FALSE, SET TRUE"
+        ))
+        .execute(&admin)
+        .await
+        .expect("grant runtime capability");
+
+        let options = admin
+            .connect_options()
+            .as_ref()
+            .clone()
+            .username(&runtime_login);
+        let mut runtime = PgConnection::connect_with(&options)
+            .await
+            .expect("connect isolated runtime login");
+        runtime
+            .execute("SET ROLE hsm_company_runtime")
+            .await
+            .expect("assume runtime capability");
+
+        let company_a: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,'Spend RLS A') RETURNING id",
+        )
+        .bind(format!("spend-rls-a-{}", Uuid::new_v4().simple()))
+        .fetch_one(&admin)
+        .await
+        .expect("create company A");
+        let company_b: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,'Spend RLS B') RETURNING id",
+        )
+        .bind(format!("spend-rls-b-{}", Uuid::new_v4().simple()))
+        .fetch_one(&admin)
+        .await
+        .expect("create company B");
+
+        let unbound = sqlx::query(
+            "INSERT INTO spend_events(company_id,agent_ref,kind,amount) VALUES($1,'unbound','llm',1)",
+        )
+        .bind(company_a)
+        .execute(&mut runtime)
+        .await
+        .expect_err("runtime insert without tenant context must be denied");
+        assert_eq!(
+            unbound.as_database_error().and_then(|error| error.code()),
+            Some(std::borrow::Cow::Borrowed("42501"))
+        );
+
+        let mut tenant_tx = runtime.begin().await.expect("begin tenant transaction");
+        sqlx::query("SELECT company_set_tenant_context($1)")
+            .bind(company_a)
+            .execute(&mut *tenant_tx)
+            .await
+            .expect("bind company A context");
+        let mismatch = sqlx::query(
+            "INSERT INTO spend_events(company_id,agent_ref,kind,amount) VALUES($1,'mismatch','llm',1)",
+        )
+        .bind(company_b)
+        .execute(&mut *tenant_tx)
+        .await
+        .expect_err("runtime insert for another tenant must be denied");
+        assert_eq!(
+            mismatch.as_database_error().and_then(|error| error.code()),
+            Some(std::borrow::Cow::Borrowed("42501"))
+        );
+        tenant_tx.rollback().await.expect("rollback denied insert");
     }
 }
 

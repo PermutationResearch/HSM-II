@@ -16,10 +16,10 @@
 //! same discipline assumption that produced hsm-nc6j, hsm-q9sc and hsm-i75c,
 //! and it has failed every time.
 //!
-//! So the binary checks, for every migration it is about to APPLY, that the file
-//! is reachable from `origin/main`. Applying is the irreversible half; resolving
-//! an already-applied migration is not, so already-applied versions are never
-//! flagged — this guard only ever blocks the ratchet from advancing.
+//! So the binary checks every migration it serves or is about to apply against
+//! `origin/main`. A clean binary must be able to reproduce every applied row;
+//! otherwise it cannot safely serve the database even when auto-migration is
+//! disabled.
 //!
 //! ## Where the check does and does not run
 //!
@@ -118,12 +118,21 @@ pub fn unpublished_pending(pending: &BTreeSet<i64>) -> Vec<UnpublishedMigration>
     classify_in(Path::new(SOURCE_MIGRATIONS_DIR), pending, &allowed)
 }
 
+/// Classify migrations already present in the database against the exact
+/// source tree embedded in this binary. A binary that cannot name and verify
+/// every applied migration is not allowed to serve that database: SQLx's
+/// one-way migration ledger makes the resulting split-brain effectively
+/// irreversible without the original artifact.
+pub fn unpublished_applied(applied: &BTreeSet<i64>) -> Vec<UnpublishedMigration> {
+    let allowed = allowlist_from_env(std::env::var(ALLOWLIST_ENV).ok().as_deref());
+    classify_in(Path::new(SOURCE_MIGRATIONS_DIR), applied, &allowed)
+}
+
 /// Render the refusal an operator sees, naming each migration and the way out.
 pub fn refusal_message(blocked: &[UnpublishedMigration]) -> String {
     let mut out = String::from(
-        "refusing to auto-migrate the Company OS database: applying a migration that is not on \
-         origin/main leaves every other binary — including main — unable to start, because the \
-         database only ratchets forward.\n",
+        "refusing to start the Company OS database lane: an applied or pending migration is not \
+         reproducible from origin/main, and the database only ratchets forward.\n",
     );
     for m in blocked {
         out.push_str(&format!("  - {} ({})\n", m.file, m.reason.explain()));
@@ -134,9 +143,9 @@ pub fn refusal_message(blocked: &[UnpublishedMigration]) -> String {
         .collect::<Vec<_>>()
         .join(",");
     out.push_str(&format!(
-        "\nPublish them (commit and push to origin/main), or start with \
-         HSM_COMPANY_OS_AUTO_MIGRATE=0 to run without migrating.\nIf this database is genuinely \
-         private to you, authorize these exact versions:\n  {ALLOWLIST_ENV}={versions}\n"
+        "\nPublish them (commit and push to origin/main). HSM_COMPANY_OS_AUTO_MIGRATE=0 only skips \
+         applying pending migrations; it does not bypass this provenance check. If this database \
+         is genuinely private to you, authorize these exact versions:\n  {ALLOWLIST_ENV}={versions}\n"
     ));
     out
 }
@@ -466,10 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn already_applied_migrations_are_never_flagged() {
-        // Only pending versions are passed in; an unpublished migration that is
-        // already applied must not block startup, or fixing one lane's mistake
-        // would wedge every other lane permanently.
+    fn an_empty_version_set_has_nothing_to_classify() {
         let repo = Repo::new("applied");
         repo.write("20260101000000__a.sql", "select 1;");
         repo.publish();
