@@ -60,6 +60,51 @@ pub struct ContextConfig {
     /// `(start, end)` marker pairs identifying contextual (re-injectable)
     /// user messages that are NOT conversation turns.
     pub contextual_markers: Vec<(String, String)>,
+    /// How an admitted compaction replaces the summarized window.
+    pub compaction_strategy: CompactionStrategy,
+    /// Marker kinds pinned verbatim as attention sinks: their evidence is
+    /// re-injected as a contextual message that survives every later
+    /// compaction instead of being trusted to a summary. Empty disables
+    /// pinning.
+    pub pinned_sink_kinds: Vec<GateMarkerKind>,
+    /// Estimated-token ceiling for the pinned sink block; oldest evidence
+    /// wins when the budget is exceeded (sinks are never rotated out).
+    pub pinned_sink_token_budget: usize,
+}
+
+/// How an admitted compaction replaces the summarized window.
+///
+/// `Summarize` trusts a host-produced summary to carry the window (plus any
+/// pinned sinks). `EvictWithSinks` produces no summary at all: the window is
+/// replaced by the pinned sinks, the retained user messages, and an
+/// eviction receipt naming the rollback pointer as the recall handle. The
+/// second strategy is the agent-runtime analogue of sliding-window attention
+/// with sink tokens (arXiv:2608.28444): keep the recent window verbatim,
+/// keep a few never-evicted anchors, and re-fetch the rest by handle rather
+/// than compressing it into a fixed-size state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionStrategy {
+    #[default]
+    Summarize,
+    EvictWithSinks,
+}
+
+/// Start marker of the pinned-evidence contextual block.
+pub const PINNED_EVIDENCE_START: &str = "<pinned_evidence>";
+/// End marker of the pinned-evidence contextual block.
+pub const PINNED_EVIDENCE_END: &str = "</pinned_evidence>";
+
+/// Marker kinds pinned by default: exactly the gate's critical set, so an
+/// eviction that keeps every sink can never lose critical evidence.
+pub fn default_pinned_sink_kinds() -> Vec<GateMarkerKind> {
+    vec![
+        GateMarkerKind::TaskObjective,
+        GateMarkerKind::Decision,
+        GateMarkerKind::Constraint,
+        GateMarkerKind::GovernanceReceipt,
+        GateMarkerKind::TruncationReceipt,
+    ]
 }
 
 impl Default for ContextConfig {
@@ -71,6 +116,9 @@ impl Default for ContextConfig {
             retained_message_token_budget: 64_000,
             min_preserved_recent_turns: 2,
             contextual_markers: contextual_markers(),
+            compaction_strategy: CompactionStrategy::Summarize,
+            pinned_sink_kinds: default_pinned_sink_kinds(),
+            pinned_sink_token_budget: 4_096,
         }
     }
 }
@@ -88,6 +136,9 @@ impl ContextConfig {
             retained_message_token_budget: 8_192,
             min_preserved_recent_turns: 2,
             contextual_markers: contextual_markers(),
+            compaction_strategy: CompactionStrategy::Summarize,
+            pinned_sink_kinds: default_pinned_sink_kinds(),
+            pinned_sink_token_budget: 1_024,
         }
     }
 
@@ -108,12 +159,100 @@ fn contextual_markers() -> Vec<(String, String)> {
             "<environment_context>".to_owned(),
             "</environment_context>".to_owned(),
         ),
+        (
+            PINNED_EVIDENCE_START.to_owned(),
+            PINNED_EVIDENCE_END.to_owned(),
+        ),
     ]
 }
 
+/// Renders pinned evidence lines as the contextual sink block.
+#[must_use]
+pub fn pinned_block_text(lines: &[String]) -> String {
+    let mut text = String::from(PINNED_EVIDENCE_START);
+    for line in lines {
+        text.push_str("\n- ");
+        text.push_str(line);
+    }
+    text.push('\n');
+    text.push_str(PINNED_EVIDENCE_END);
+    text
+}
+
+/// Parses a pinned sink block back into its evidence lines; `None` when
+/// the item is not a pinned block.
+#[must_use]
+pub fn pinned_block_lines(item: &TranscriptItem) -> Option<Vec<String>> {
+    let TranscriptItem::Message {
+        role: MessageRole::User,
+        content,
+        ..
+    } = item
+    else {
+        return None;
+    };
+    if !matches_marked_text(PINNED_EVIDENCE_START, PINNED_EVIDENCE_END, content) {
+        return None;
+    }
+    Some(
+        content
+            .trim()
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("- "))
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// The text a compaction leaves in the model's view: the pinned sink block
+/// (when any) followed by the summary or eviction receipt. This is what the
+/// admission gate scores, because it is exactly what survives.
+#[must_use]
+pub fn compose_installed_text(pinned_evidence: &[String], summary: &str) -> String {
+    if pinned_evidence.is_empty() {
+        summary.to_owned()
+    } else {
+        format!("{}\n{summary}", pinned_block_text(pinned_evidence))
+    }
+}
+
+/// Eviction receipt for [`CompactionStrategy::EvictWithSinks`]: no summary
+/// claims are made; the receipt names what was dropped and the handle by
+/// which the verbatim history can be recalled. Earlier receipts in the
+/// window are carried forward verbatim so recall handles chain.
+#[must_use]
+pub fn eviction_receipt(plan: &CompactionPlan, rollback_pointer: &str) -> String {
+    let user_turns = plan
+        .summarized
+        .iter()
+        .filter(|item| item.is_user_message())
+        .count();
+    let tool_outputs = plan
+        .summarized
+        .iter()
+        .filter(|item| matches!(item, TranscriptItem::ToolOutput { .. }))
+        .count();
+    let mut receipt = format!(
+        "[evicted {} item(s) ({user_turns} user message(s), {tool_outputs} tool output(s)) \
+         ahead of the {} preserved recent turn(s); pinned evidence and retained user \
+         messages precede this receipt; verbatim history is recoverable by recall handle {}]",
+        plan.summarized.len(),
+        plan.preserved_recent_turns,
+        rollback_pointer.trim(),
+    );
+    for item in &plan.summarized {
+        if let TranscriptItem::Compaction { summary } = item {
+            receipt.push('\n');
+            receipt.push_str(summary);
+        }
+    }
+    receipt
+}
+
 /// Marker inventoried from the window a compaction would summarize. Kinds
-/// mirror the monolith's `lcm::semantic_quality::MarkerKind` serde names
-/// exactly (duplicated, not imported: crate deps point monolith → crates).
+/// mirror [`crate::semantic_quality::MarkerKind`] serde names exactly (the
+/// gate binding round-trips them by name; both sides pin this with tests).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GateMarkerKind {
@@ -176,6 +315,10 @@ pub struct CompactionPlan {
     /// Recent items after the cut that stay untouched.
     pub recent: Vec<TranscriptItem>,
     pub preserved_recent_turns: usize,
+    /// Evidence lines pinned verbatim as sinks (merged across compactions;
+    /// rendered as the first canonical-context item). Empty until
+    /// [`ContextManager::pin_sinks`] runs or when pinning is disabled.
+    pub pinned_evidence: Vec<String>,
 }
 
 /// Receipt for one applied compaction.
@@ -377,13 +520,69 @@ impl ContextManager {
             .collect();
         let retained =
             truncate_retained_messages(retained_raw, self.config.retained_message_token_budget);
+        let pinned_evidence = canonical_context
+            .iter()
+            .filter_map(pinned_block_lines)
+            .flatten()
+            .collect();
         Some(CompactionPlan {
             summarized: window.to_vec(),
             canonical_context,
             retained,
             recent: recent.to_vec(),
             preserved_recent_turns: preserved,
+            pinned_evidence,
         })
+    }
+
+    /// Pins the sink-kind markers of `markers` verbatim into the plan:
+    /// prior pinned lines already in the window are merged (oldest first),
+    /// new evidence is appended, the configured token budget is applied,
+    /// and the merged block becomes the first canonical-context item so it
+    /// is installed ahead of the summary and survives every later
+    /// compaction as contextual (non-turn) history. Returns the number of
+    /// lines pinned.
+    pub fn pin_sinks(&self, plan: &mut CompactionPlan, markers: &[GateMarker]) -> usize {
+        let mut lines: Vec<String> = Vec::new();
+        for line in plan
+            .canonical_context
+            .iter()
+            .filter_map(pinned_block_lines)
+            .flatten()
+        {
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+        for marker in markers {
+            if !self.config.pinned_sink_kinds.contains(&marker.kind) {
+                continue;
+            }
+            let evidence = marker.evidence.trim();
+            if evidence.is_empty() || lines.iter().any(|line| line == evidence) {
+                continue;
+            }
+            lines.push(evidence.to_owned());
+        }
+        let mut budget = self.config.pinned_sink_token_budget;
+        lines.retain(|line| {
+            let tokens = line.len().div_ceil(estimate::APPROX_BYTES_PER_TOKEN).max(1);
+            if tokens <= budget {
+                budget -= tokens;
+                true
+            } else {
+                budget = 0;
+                false
+            }
+        });
+        plan.canonical_context
+            .retain(|item| pinned_block_lines(item).is_none());
+        if !lines.is_empty() {
+            plan.canonical_context
+                .insert(0, TranscriptItem::user(pinned_block_text(&lines)));
+        }
+        plan.pinned_evidence = lines;
+        plan.pinned_evidence.len()
     }
 
     /// Applies a gate-admitted compaction, replacing the summarized window
@@ -467,15 +666,15 @@ fn truncate_retained_messages(
         if tokens <= remaining {
             retained.push(item);
             remaining -= tokens;
-        } else {
-            if let TranscriptItem::Message { content, .. } = &mut item {
-                *content = truncate_middle_with_token_budget(content, remaining);
-                if !content.is_empty() {
-                    retained.push(item);
-                }
-            }
-            remaining = 0;
+            continue;
         }
+        if let TranscriptItem::Message { content, .. } = &mut item {
+            *content = truncate_middle_with_token_budget(content, remaining);
+            if !content.is_empty() {
+                retained.push(item);
+            }
+        }
+        remaining = 0;
     }
     retained.reverse();
     retained
@@ -492,27 +691,14 @@ fn truncate_tool_output(item: TranscriptItem, token_limit: usize) -> TranscriptI
     let mut omitted = 0usize;
     let mut output = Vec::with_capacity(parts.len());
     for mut part in parts {
-        match &mut part {
-            OutputPart::Text { text } => {
-                if remaining == 0 {
-                    omitted += 1;
-                    continue;
-                }
-                let tokens = text.len().div_ceil(estimate::APPROX_BYTES_PER_TOKEN);
-                if tokens <= remaining {
-                    remaining -= tokens;
-                    output.push(part);
-                } else {
-                    *text = truncate_middle_with_token_budget(text, remaining);
-                    if text.is_empty() {
-                        omitted += 1;
-                    } else {
-                        output.push(part);
-                    }
-                    remaining = 0;
-                }
-            }
-            OutputPart::Image { .. } | OutputPart::Encrypted { .. } => output.push(part),
+        let retained = match &mut part {
+            OutputPart::Text { text } => truncate_text_output(text, &mut remaining),
+            OutputPart::Image { .. } | OutputPart::Encrypted { .. } => true,
+        };
+        if retained {
+            output.push(part);
+        } else {
+            omitted += 1;
         }
     }
     if omitted > 0 {
@@ -524,4 +710,18 @@ fn truncate_tool_output(item: TranscriptItem, token_limit: usize) -> TranscriptI
         call_id,
         parts: output,
     }
+}
+
+fn truncate_text_output(text: &mut String, remaining: &mut usize) -> bool {
+    if *remaining == 0 {
+        return false;
+    }
+    let tokens = text.len().div_ceil(estimate::APPROX_BYTES_PER_TOKEN);
+    if tokens <= *remaining {
+        *remaining -= tokens;
+        return true;
+    }
+    *text = truncate_middle_with_token_budget(text, *remaining);
+    *remaining = 0;
+    !text.is_empty()
 }

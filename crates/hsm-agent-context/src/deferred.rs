@@ -36,7 +36,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     estimate::is_model_generated,
     manager::{
-        CompactionGate, CompactionPlan, CompactionReceipt, ContextManager, GateMarker, GateProposal,
+        compose_installed_text, eviction_receipt, CompactionGate, CompactionPlan,
+        CompactionReceipt, CompactionStrategy, ContextManager, GateMarker, GateProposal,
     },
     transcript::{OutputPart, TranscriptItem},
 };
@@ -199,12 +200,19 @@ impl DeferredCompactor {
         manager: &ContextManager,
         provider: &dyn SummaryProvider,
     ) -> DeferredOutcome {
-        let Some(plan) = manager.plan_compaction() else {
+        let Some(mut plan) = manager.plan_compaction() else {
             return DeferredOutcome::NotPlannable;
         };
-        let summary = provider.summarize(&plan);
         let markers = provider.inventory(&plan);
         let rollback_pointer = provider.rollback_pointer(&plan);
+        // Sinks are pinned before the summary is produced so an
+        // evidence-preserving summarizer sees the plan it will actually
+        // install next to.
+        manager.pin_sinks(&mut plan, &markers);
+        let summary = match manager.config().compaction_strategy {
+            CompactionStrategy::Summarize => provider.summarize(&plan),
+            CompactionStrategy::EvictWithSinks => eviction_receipt(&plan, &rollback_pointer),
+        };
         self.candidate = Some(PendingCandidate {
             planned_at_item_count: manager.items().len(),
             plan,
@@ -279,7 +287,9 @@ impl DeferredCompactor {
 
         let candidate = self.candidate.take().expect("candidate present");
         let proposal = GateProposal {
-            summary: candidate.summary.clone(),
+            // The gate scores what survives: pinned sinks plus the summary
+            // (or eviction receipt), never the summary alone.
+            summary: compose_installed_text(&candidate.plan.pinned_evidence, &candidate.summary),
             preserved_recent_turns: candidate.plan.preserved_recent_turns,
             summarized_items: candidate.plan.summarized.len(),
             rollback_pointer: candidate.rollback_pointer.clone(),
@@ -394,7 +404,7 @@ fn path_tokens(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manager::{ContextConfig, GateDecision};
+    use crate::manager::{ContextConfig, GateDecision, GateMarkerKind};
 
     struct AdmitAll;
     impl CompactionGate for AdmitAll {
@@ -677,6 +687,336 @@ mod tests {
         assert_eq!(validation.mode, ValidationMode::Forced);
         assert!(validation.repaired);
         assert_eq!(validation.misses, vec!["src/alpha/beta.rs".to_owned()]);
+    }
+
+    /// Inventories tagged `Decision:`/`Constraint:` lines like the LCM
+    /// inventory does, so pinning has something to pin.
+    struct TaggedInventory(&'static str);
+    impl SummaryProvider for TaggedInventory {
+        fn summarize(&self, _plan: &CompactionPlan) -> String {
+            self.0.to_owned()
+        }
+        fn inventory(&self, plan: &CompactionPlan) -> Vec<GateMarker> {
+            let mut markers = Vec::new();
+            for item in &plan.summarized {
+                let TranscriptItem::Message { content, .. } = item else {
+                    continue;
+                };
+                for line in content.lines() {
+                    let kind = if line.starts_with("Decision:") {
+                        GateMarkerKind::Decision
+                    } else if line.starts_with("Constraint:") {
+                        GateMarkerKind::Constraint
+                    } else if line.starts_with("Note:") {
+                        GateMarkerKind::HandoffFact
+                    } else {
+                        continue;
+                    };
+                    markers.push(GateMarker {
+                        kind,
+                        evidence: line.to_owned(),
+                    });
+                }
+            }
+            markers
+        }
+        fn rollback_pointer(&self, _plan: &CompactionPlan) -> String {
+            "leaf-9".to_owned()
+        }
+    }
+
+    /// A gate that admits only when every critical marker is contained in
+    /// the proposal text — the LCM scoring rule, minus the monolith.
+    struct CriticalContainment;
+    impl CompactionGate for CriticalContainment {
+        fn admit(&self, markers: &[GateMarker], proposal: &GateProposal) -> GateDecision {
+            let lost: Vec<&str> = markers
+                .iter()
+                .filter(|m| {
+                    matches!(
+                        m.kind,
+                        GateMarkerKind::Decision
+                            | GateMarkerKind::Constraint
+                            | GateMarkerKind::TaskObjective
+                    ) && !proposal.summary.contains(m.evidence.trim())
+                })
+                .map(|m| m.evidence.as_str())
+                .collect();
+            GateDecision {
+                admitted: lost.is_empty(),
+                refusal_reason: (!lost.is_empty()).then(|| format!("lost: {}", lost.join("; "))),
+                receipt: serde_json::Value::Null,
+            }
+        }
+    }
+
+    fn pinned_lines(manager: &ContextManager) -> Vec<String> {
+        manager
+            .items()
+            .iter()
+            .filter_map(crate::manager::pinned_block_lines)
+            .flatten()
+            .collect()
+    }
+
+    fn compaction_summary(manager: &ContextManager) -> String {
+        manager
+            .items()
+            .iter()
+            .find_map(|item| match item {
+                TranscriptItem::Compaction { summary } => Some(summary.clone()),
+                _ => None,
+            })
+            .expect("compaction installed")
+    }
+
+    #[test]
+    fn pinned_sinks_carry_critical_markers_a_forgetful_summary_drops() {
+        let mut manager = ContextManager::new(eager_config());
+        manager.record_items([
+            TranscriptItem::user("go"),
+            TranscriptItem::assistant(
+                "Decision: ship behind the flag
+Constraint: no prod writes",
+            ),
+            TranscriptItem::user("next"),
+            TranscriptItem::assistant("ok"),
+            TranscriptItem::user("more"),
+            TranscriptItem::assistant("sure"),
+        ]);
+        let mut compactor = DeferredCompactor::default();
+        let provider = TaggedInventory("summary that forgot everything");
+
+        let outcome = compactor.force(&mut manager, &CriticalContainment, &provider);
+        assert!(
+            matches!(outcome, DeferredOutcome::Installed { .. }),
+            "sinks must make the forgetful summary admissible, got {outcome:?}"
+        );
+        let pinned = pinned_lines(&manager);
+        assert_eq!(
+            pinned,
+            vec![
+                "Decision: ship behind the flag".to_owned(),
+                "Constraint: no prod writes".to_owned()
+            ]
+        );
+        // The pinned block is installed ahead of the summary.
+        let pinned_index = manager
+            .items()
+            .iter()
+            .position(|item| crate::manager::pinned_block_lines(item).is_some())
+            .unwrap();
+        let summary_index = manager
+            .items()
+            .iter()
+            .position(|item| matches!(item, TranscriptItem::Compaction { .. }))
+            .unwrap();
+        assert!(pinned_index < summary_index);
+    }
+
+    #[test]
+    fn forgetful_summary_without_pinning_is_refused() {
+        let mut manager = ContextManager::new(ContextConfig {
+            pinned_sink_kinds: Vec::new(),
+            ..eager_config()
+        });
+        manager.record_items([
+            TranscriptItem::user("go"),
+            TranscriptItem::assistant("Decision: ship behind the flag"),
+            TranscriptItem::user("next"),
+            TranscriptItem::assistant("ok"),
+            TranscriptItem::user("more"),
+            TranscriptItem::assistant("sure"),
+        ]);
+        let mut compactor = DeferredCompactor::default();
+        let provider = TaggedInventory("summary that forgot everything");
+        let outcome = compactor.force(&mut manager, &CriticalContainment, &provider);
+        assert!(
+            matches!(outcome, DeferredOutcome::Refused { ref reason } if reason.contains("ship behind")),
+            "expected refusal, got {outcome:?}"
+        );
+        assert!(!contains_compaction(&manager));
+    }
+
+    #[test]
+    fn sinks_survive_a_second_compaction_and_merge_new_evidence() {
+        let mut manager = ContextManager::new(eager_config());
+        manager.record_items([
+            TranscriptItem::user("go"),
+            TranscriptItem::assistant("Decision: ship behind the flag"),
+            TranscriptItem::user("next"),
+            TranscriptItem::assistant("ok"),
+            TranscriptItem::user("more"),
+            TranscriptItem::assistant("sure"),
+        ]);
+        let mut compactor = DeferredCompactor::default();
+        let provider = TaggedInventory("summary v1");
+        assert!(matches!(
+            compactor.force(&mut manager, &CriticalContainment, &provider),
+            DeferredOutcome::Installed { .. }
+        ));
+        // Keep going: a new constraint appears, then enough turns to compact
+        // again. The first summary is now inside the window to be compacted.
+        manager.record_items([
+            TranscriptItem::assistant("Constraint: one transaction per op"),
+            TranscriptItem::user("again"),
+            TranscriptItem::assistant("fine"),
+            TranscriptItem::user("and again"),
+            TranscriptItem::assistant("done"),
+        ]);
+        let provider = TaggedInventory("summary v2 forgetting the decision");
+        assert!(matches!(
+            compactor.force(&mut manager, &CriticalContainment, &provider),
+            DeferredOutcome::Installed { .. }
+        ));
+        assert_eq!(
+            pinned_lines(&manager),
+            vec![
+                "Decision: ship behind the flag".to_owned(),
+                "Constraint: one transaction per op".to_owned()
+            ],
+            "sinks merge oldest-first and never rotate out"
+        );
+        // Exactly one pinned block exists after two compactions.
+        let blocks = manager
+            .items()
+            .iter()
+            .filter(|item| crate::manager::pinned_block_lines(item).is_some())
+            .count();
+        assert_eq!(blocks, 1);
+    }
+
+    #[test]
+    fn pinned_sink_budget_keeps_oldest_evidence() {
+        let mut manager = ContextManager::new(ContextConfig {
+            // 40-char first line = 10 estimated tokens fits; the 50-char
+            // second line would need 13 more and is dropped.
+            pinned_sink_token_budget: 12,
+            ..eager_config()
+        });
+        manager.record_items([
+            TranscriptItem::user("go"),
+            TranscriptItem::assistant(
+                "Decision: first and oldest decision line
+Decision: second decision line that exceeds the budget",
+            ),
+            TranscriptItem::user("next"),
+            TranscriptItem::assistant("ok"),
+            TranscriptItem::user("more"),
+            TranscriptItem::assistant("sure"),
+        ]);
+        let mut compactor = DeferredCompactor::default();
+        let provider = TaggedInventory(
+            "Decision: first and oldest decision line
+Decision: second decision line that exceeds the budget",
+        );
+        assert!(matches!(
+            compactor.force(&mut manager, &CriticalContainment, &provider),
+            DeferredOutcome::Installed { .. }
+        ));
+        assert_eq!(
+            pinned_lines(&manager),
+            vec!["Decision: first and oldest decision line".to_owned()]
+        );
+    }
+
+    #[test]
+    fn non_sink_kinds_are_not_pinned() {
+        let mut manager = ContextManager::new(eager_config());
+        manager.record_items([
+            TranscriptItem::user("go"),
+            TranscriptItem::assistant(
+                "Note: a handoff fact
+Decision: pinned",
+            ),
+            TranscriptItem::user("next"),
+            TranscriptItem::assistant("ok"),
+            TranscriptItem::user("more"),
+            TranscriptItem::assistant("sure"),
+        ]);
+        let mut compactor = DeferredCompactor::default();
+        let provider = TaggedInventory("s");
+        assert!(matches!(
+            compactor.force(&mut manager, &CriticalContainment, &provider),
+            DeferredOutcome::Installed { .. }
+        ));
+        assert_eq!(pinned_lines(&manager), vec!["Decision: pinned".to_owned()]);
+    }
+
+    #[test]
+    fn evict_with_sinks_installs_a_receipt_naming_the_recall_handle() {
+        let mut manager = ContextManager::new(ContextConfig {
+            compaction_strategy: CompactionStrategy::EvictWithSinks,
+            ..eager_config()
+        });
+        manager.record_items([
+            TranscriptItem::user("go"),
+            TranscriptItem::assistant("Decision: ship behind the flag"),
+            TranscriptItem::tool_output_text("c1", "big tool output"),
+            TranscriptItem::user("next"),
+            TranscriptItem::assistant("ok"),
+            TranscriptItem::user("more"),
+            TranscriptItem::assistant("sure"),
+        ]);
+        let mut compactor = DeferredCompactor::default();
+        // The summarizer is never consulted under eviction.
+        let provider = TaggedInventory("THIS SUMMARY MUST NOT APPEAR");
+        assert!(matches!(
+            compactor.force(&mut manager, &CriticalContainment, &provider),
+            DeferredOutcome::Installed { .. }
+        ));
+        let receipt = compaction_summary(&manager);
+        assert!(!receipt.contains("MUST NOT APPEAR"));
+        assert!(receipt.contains("recall handle leaf-9"), "{receipt}");
+        assert!(receipt.contains("1 tool output(s)"), "{receipt}");
+        assert_eq!(
+            pinned_lines(&manager),
+            vec!["Decision: ship behind the flag".to_owned()]
+        );
+        // The evicted tool output is gone from the model view.
+        assert!(!manager
+            .items()
+            .iter()
+            .any(|item| matches!(item, TranscriptItem::ToolOutput { .. })));
+    }
+
+    #[test]
+    fn eviction_receipts_chain_across_compactions() {
+        let mut manager = ContextManager::new(ContextConfig {
+            compaction_strategy: CompactionStrategy::EvictWithSinks,
+            ..eager_config()
+        });
+        manager.record_items([
+            TranscriptItem::user("go"),
+            TranscriptItem::assistant("Decision: one"),
+            TranscriptItem::user("next"),
+            TranscriptItem::assistant("ok"),
+            TranscriptItem::user("more"),
+            TranscriptItem::assistant("sure"),
+        ]);
+        let mut compactor = DeferredCompactor::default();
+        let provider = TaggedInventory("unused");
+        assert!(matches!(
+            compactor.force(&mut manager, &CriticalContainment, &provider),
+            DeferredOutcome::Installed { .. }
+        ));
+        let first = compaction_summary(&manager);
+        manager.record_items([
+            TranscriptItem::user("again"),
+            TranscriptItem::assistant("fine"),
+            TranscriptItem::user("and again"),
+            TranscriptItem::assistant("done"),
+        ]);
+        assert!(matches!(
+            compactor.force(&mut manager, &CriticalContainment, &provider),
+            DeferredOutcome::Installed { .. }
+        ));
+        let second = compaction_summary(&manager);
+        assert_ne!(first, second);
+        assert!(
+            second.contains(&first),
+            "the second receipt must carry the first so recall handles chain"
+        );
     }
 
     #[test]

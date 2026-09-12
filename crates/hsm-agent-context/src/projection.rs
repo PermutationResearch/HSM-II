@@ -226,7 +226,7 @@ fn pair_states(items: &[TranscriptItem]) -> HashMap<&str, PairState> {
     states
 }
 
-fn facts_by_call<'a>(facts: &'a [ProjectionFact]) -> HashMap<&'a str, Vec<&'a ProjectionFact>> {
+fn facts_by_call(facts: &[ProjectionFact]) -> HashMap<&str, Vec<&ProjectionFact>> {
     let mut grouped: HashMap<&str, Vec<&ProjectionFact>> = HashMap::new();
     for fact in facts {
         grouped.entry(fact.call_id()).or_default().push(fact);

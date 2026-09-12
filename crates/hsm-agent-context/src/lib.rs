@@ -20,6 +20,15 @@
 //!    mutate without an admitted decision. Every applied compaction returns
 //!    a [`CompactionReceipt`].
 //!
+//! Two window-shaped refinements sit under the same gate (evidence:
+//! `docs/company-os/evidence/COMPACTION_WINDOW_BENCHMARK.md`):
+//! **pinned sinks** — critical markers are re-injected verbatim as a
+//! contextual block that survives every later compaction instead of being
+//! trusted to a summary ([`ContextManager::pin_sinks`]); and
+//! [`CompactionStrategy::EvictWithSinks`] — no summary at all, the window is
+//! replaced by sinks, retained user messages, and an eviction receipt whose
+//! rollback pointer is the recall handle.
+//!
 //! No I/O, no Postgres, no LLM calls: summarization text is produced by the
 //! caller (the executor's model loop), and the gate binding lives in the
 //! monolith (`src/lcm/`).
@@ -28,6 +37,8 @@ mod deferred;
 mod estimate;
 mod manager;
 mod projection;
+mod semantic_gate;
+pub mod semantic_quality;
 mod transcript;
 
 pub use deferred::{
@@ -38,12 +49,15 @@ pub use estimate::{
     estimate_item_tokens, estimate_items_tokens, truncate_middle_with_token_budget,
 };
 pub use manager::{
-    CompactionGate, CompactionPlan, CompactionReceipt, ContextConfig, ContextManager, GateDecision,
-    GateMarker, GateMarkerKind, GateProposal, CONTEXT_WINDOW_TRUNCATED_OUTPUT_MESSAGE,
+    compose_installed_text, default_pinned_sink_kinds, eviction_receipt, pinned_block_lines,
+    pinned_block_text, CompactionGate, CompactionPlan, CompactionReceipt, CompactionStrategy,
+    ContextConfig, ContextManager, GateDecision, GateMarker, GateMarkerKind, GateProposal,
+    CONTEXT_WINDOW_TRUNCATED_OUTPUT_MESSAGE, PINNED_EVIDENCE_END, PINNED_EVIDENCE_START,
 };
 pub use projection::{
     ConsumerReferences, ProjectionDecision, ProjectionFact, TranscriptProjection,
 };
+pub use semantic_gate::LcmCompactionGate;
 pub use transcript::{MessageRole, OutputPart, ReasoningItem, TranscriptItem};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

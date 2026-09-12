@@ -533,6 +533,46 @@ impl LcmContext {
         (!to_summarize.is_empty()).then_some(to_summarize)
     }
 
+    /// Evidence pinned verbatim into the new compaction pointer: the pinned
+    /// lines of every earlier pointer being archived (oldest first, so sinks
+    /// never rotate out) plus the critical markers of this window. Bounded
+    /// by [`MAX_PINNED_EVIDENCE_LINES`]; each line is already bounded by
+    /// `semantic_quality::MAX_EVIDENCE_CHARS`.
+    fn pinned_evidence_for(
+        &self,
+        to_summarize: &[NodeId],
+        markers: &[semantic_quality::Marker],
+    ) -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        for id in to_summarize {
+            let Some(node) = self.dag.nodes.get(id) else {
+                continue;
+            };
+            if let NodeType::CompactionPointer { summary_text, .. } = &node.node_type {
+                for line in pointer_pinned_lines(summary_text) {
+                    if !lines.contains(&line) {
+                        lines.push(line);
+                    }
+                }
+            }
+        }
+        for marker in markers {
+            if !semantic_quality::CRITICAL_MARKERS.contains(&marker.kind) {
+                continue;
+            }
+            let evidence = marker.evidence.trim();
+            if evidence.is_empty()
+                || evidence.starts_with("[LCM COMPACTION:")
+                || lines.iter().any(|line| line == evidence)
+            {
+                continue;
+            }
+            lines.push(evidence.to_owned());
+        }
+        lines.truncate(MAX_PINNED_EVIDENCE_LINES);
+        lines
+    }
+
     /// Semantic-quality marker inventory over the nodes a compaction would
     /// summarize (evidence that must survive).
     fn inventory_for(&self, to_summarize: &[NodeId]) -> Vec<semantic_quality::Marker> {
@@ -673,9 +713,11 @@ impl LcmContext {
             repaired: pending.repaired,
             forced,
         };
+        let pinned = self.pinned_evidence_for(&pending.to_summarize, &pending.markers);
         self.install_summary(
             pending.to_summarize,
             pending.summary_text,
+            pinned,
             admission,
             Some(validation),
         )
@@ -703,7 +745,8 @@ impl LcmContext {
             // Fail closed: nothing was created or mutated.
             return CompactionResult::Refused { admission };
         }
-        self.install_summary(to_summarize, summary_text, admission, None)
+        let pinned = self.pinned_evidence_for(&to_summarize, &markers);
+        self.install_summary(to_summarize, summary_text, pinned, admission, None)
             .await
     }
 
@@ -713,6 +756,7 @@ impl LcmContext {
         &mut self,
         to_summarize: Vec<NodeId>,
         summary_text: String,
+        pinned_evidence: Vec<String>,
         admission: semantic_quality::CompactionAdmission,
         validation: Option<DeferredValidation>,
     ) -> CompactionResult {
@@ -747,14 +791,29 @@ impl LcmContext {
             .map(|id| format!("\"{id}\""))
             .collect::<Vec<_>>()
             .join(", ");
+        // Pinned evidence rides in the pointer — the one node that stays in
+        // the active window — so critical markers survive verbatim as sinks
+        // instead of living only in the archived summary node.
+        let pinned_block = if pinned_evidence.is_empty() {
+            String::new()
+        } else {
+            let mut block = String::from(PINNED_EVIDENCE_HEADER);
+            for line in &pinned_evidence {
+                block.push_str("\n- ");
+                block.push_str(line);
+            }
+            block.push('\n');
+            block
+        };
         let pointer_text = format!(
             "[LCM COMPACTION: {} turn(s) archived (node IDs: [{}]).\n\
              Summary: {}\n\
-             To retrieve: lcm_recall({{\"node_ids\": [{}]}})\n\
+             {}To retrieve: lcm_recall({{\"node_ids\": [{}]}})\n\
              To search:   lcm_search({{\"query\": \"<keyword>\"}})]",
             to_summarize.len(),
             node_id_list,
             summary_text.lines().take(3).collect::<Vec<_>>().join(" "),
+            pinned_block,
             node_id_list,
         );
         let pointer_tokens = Self::estimate_tokens(&pointer_text);
@@ -872,7 +931,15 @@ impl LcmContext {
                         text.push_str(summary_text);
                         text.push('\n');
                     }
-                    _ => {}
+                    // An earlier compaction pointer is a receipt (node ids,
+                    // recall handle, pinned evidence): carried verbatim so
+                    // the chain of handles never breaks and its critical
+                    // TruncationReceipt marker stays preserved.
+                    NodeType::CompactionPointer { summary_text, .. } => {
+                        text.push_str(summary_text);
+                        text.push('\n');
+                    }
+                    NodeType::LargeFile { .. } => {}
                 }
             }
         }
@@ -1201,6 +1268,32 @@ impl LcmContext {
     pub fn exit_sub_agent(&mut self) {
         self.recursion_depth = self.recursion_depth.saturating_sub(1);
     }
+}
+
+/// Header of the pinned-evidence block inside a compaction pointer.
+pub const PINNED_EVIDENCE_HEADER: &str = "Pinned evidence (verbatim; survives compaction):";
+/// Ceiling on pinned lines carried by one pointer (oldest evidence wins).
+pub const MAX_PINNED_EVIDENCE_LINES: usize = 64;
+
+/// The pinned evidence lines of a compaction pointer's text, in order.
+pub fn pointer_pinned_lines(pointer_text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut in_block = false;
+    for line in pointer_text.lines() {
+        let trimmed = line.trim();
+        if trimmed == PINNED_EVIDENCE_HEADER {
+            in_block = true;
+            continue;
+        }
+        if !in_block {
+            continue;
+        }
+        match trimmed.strip_prefix("- ") {
+            Some(evidence) if !evidence.is_empty() => lines.push(evidence.to_owned()),
+            _ => break,
+        }
+    }
+    lines
 }
 
 /// Result of compaction attempt
@@ -1558,6 +1651,82 @@ mod tests {
             }
             other => panic!("expected Compacted, got {other:?}"),
         }
+    }
+
+    fn window_pointer_text(ctx: &LcmContext) -> String {
+        ctx.active_window
+            .iter()
+            .filter_map(|id| ctx.dag.nodes.get(id))
+            .find_map(|node| match &node.node_type {
+                NodeType::CompactionPointer { summary_text, .. } => Some(summary_text.clone()),
+                _ => None,
+            })
+            .expect("a compaction pointer in the active window")
+    }
+
+    #[tokio::test]
+    async fn pointer_pins_critical_evidence_and_it_survives_a_second_compaction() {
+        let mut ctx = ctx_with_keep(2).await;
+        seed_marked_conversation(&mut ctx).await;
+        match ctx.perform_compaction(true).await {
+            CompactionResult::Compacted { admission, .. } => assert!(admission.admitted),
+            other => panic!("expected Compacted, got {other:?}"),
+        }
+        let first_pointer = window_pointer_text(&ctx);
+        assert_eq!(
+            pointer_pinned_lines(&first_pointer),
+            vec![
+                "Objective: ship the validation broker".to_owned(),
+                "Decision: chose claim generations. Touched src/company_os/validation_broker.rs"
+                    .to_owned(),
+            ],
+            "critical markers are pinned into the active-window pointer:\n{first_pointer}"
+        );
+        // Non-critical evidence (the file reference) is not pinned.
+        assert!(!first_pointer.contains("- src/company_os/validation_broker.rs"));
+
+        // Keep working; the first pointer is now the oldest window node and
+        // gets archived by the second compaction.
+        ctx.add_message("assistant", "Constraint: one transaction per operation")
+            .await
+            .unwrap();
+        ctx.add_message("user", "recent a").await.unwrap();
+        ctx.add_message("assistant", "recent b").await.unwrap();
+        match ctx.perform_compaction(true).await {
+            CompactionResult::Compacted { admission, .. } => {
+                assert!(admission.admitted, "{:?}", admission.refusal_reason);
+            }
+            other => panic!("expected second Compacted, got {other:?}"),
+        }
+        let second_pointer = window_pointer_text(&ctx);
+        assert_ne!(first_pointer, second_pointer);
+        assert_eq!(
+            pointer_pinned_lines(&second_pointer),
+            vec![
+                "Objective: ship the validation broker".to_owned(),
+                "Decision: chose claim generations. Touched src/company_os/validation_broker.rs"
+                    .to_owned(),
+                "Constraint: one transaction per operation".to_owned(),
+            ],
+            "sinks merge oldest-first across compactions:\n{second_pointer}"
+        );
+        let pointers = ctx
+            .active_window
+            .iter()
+            .filter_map(|id| ctx.dag.nodes.get(id))
+            .filter(|node| matches!(node.node_type, NodeType::CompactionPointer { .. }))
+            .count();
+        assert_eq!(pointers, 1, "exactly one pointer stays in the window");
+        // The archived first pointer is still recallable and its text is
+        // carried inside the second summary node (receipt chain).
+        let carried = ctx.dag.nodes.values().any(|node| {
+            matches!(&node.node_type, NodeType::Summary { summary_text, .. }
+                if summary_text.contains(&first_pointer))
+        });
+        assert!(
+            carried,
+            "the second summary must carry the first pointer verbatim"
+        );
     }
 
     #[tokio::test]

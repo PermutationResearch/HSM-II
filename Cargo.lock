@@ -2636,6 +2636,7 @@ dependencies = [
 name = "hsm-agent-context"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
@@ -2764,6 +2765,18 @@ dependencies = [
  "asupersync",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "hsm-compaction-window-bench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "hsm-agent-context",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

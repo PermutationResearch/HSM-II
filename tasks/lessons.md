@@ -22,6 +22,14 @@ Track repeated mistakes and the guardrails that prevent them.
 - Treat `integrations.sh` as the integration catalog; use `executor.sh` as the way to call or execute catalog entries. Company OS equivalents: `company_integration_discover` (catalog) and `company_integration_import` / `POST /api/integrations-discovery/import` (executor lane).
 - For company-capability questions, do not infer that a capability is unsupported from the Company OS MCP catalog alone. After resolving the canonical company, inspect the repo-local/domain-specific CLI, MCP server and resources, installed skills, dashboard/API surface, scheduler/launchd job, and deployment documentation before reporting absence; distinguish Company OS catalog tools from company-specific MailOps tools.
 
+## 2026-09-08 — Scope resource guards to the operation they protect
+
+- **Trigger:** The user corrected the assertion that continuing the OMP2 execution-contract implementation required 24 GiB free.
+- **Root cause:** A conservative full Rust test-build guard was presented as a prerequisite for all work; an additional blanket 128 MiB floor then stopped tiny no-build fixes.
+- **Preventive rule:** Separate compilation, source edits, no-emit checks and temporary-fixture tests. Inspect each operation's actual disk use and maintain a task-specific reserve; do not bypass a build guard merely to run a large build, or turn that guard into a universal work blocker.
+- **Applied in files/areas:** `docs/plans/2026-09-08-omp2-execution-contracts.md`; resumed runner fixes use a 5 MiB new-data budget and 64 MiB reserve, with no compilation or downloads.
+- **Verification:** The current wrapper was inspected: its 24 GiB check is inside the `test` branch. The resumed reporter verification command is `node --test scripts/company-os-execution-contracts.test.mjs`; its new results must be recorded separately, not inferred from this rule.
+
 ## 2026-09-03 — Opening the desktop is not build verification
 
 - **Trigger:** The opened native Zeron Connectors screen showed the older eight-connector/monogram UI even though the current source contained newer embedded provider marks.
@@ -740,3 +748,184 @@ a held drag beyond the visible window edge against a long rendered response.
   the native provider-neutral runtime, multiple provider protocols, and external
   adapters; this clarification does not claim every optional provider lane is
   deployed or equally production-ready.
+
+## 2026-09-07 — Product references must shape the working interaction
+
+- Evidence: after the Company OS layout improvements, the operator asked to keep
+  the layout while applying Grok/Vercel interaction logic, then supplied the
+  xai-org Grok Build, prompts, and plugin marketplace repositories. The native
+  Home still needed a working prompt and a way to resume existing conversations;
+  the workflow view described opening a task without providing a link.
+- Guardrail: treat these references as interaction requirements. Reuse the
+  existing governed composer and persistent conversations, keep drafts scoped to
+  their conversation, put results near the work title, and provide a working
+  next action. Service discovery should show business uses and distinguish saved
+  setup from an evidenced connection. Preserve the installed Zeron layout when
+  the user asks to keep it.
+- Verification: in `external/company-os-desktop`, run
+  `RUSTC_WRAPPER= CARGO_PROFILE_DEV_DEBUG=0 cargo test -p zeron-ui --lib company:: --offline`
+  and the composer, shell navigation, and workflow presentation test scopes;
+  then exercise the installed app's drafts, recent conversations, task links,
+  and connector catalog. A source build alone does not verify sign-in or a live
+  governed run.
+- Connector handoff evidence: the bundled execution service on 3849 answered MCP
+  requests but returned a JSON 404 for the OAuth landing page. Treat account
+  sign-in availability separately from execution/MCP health. Verify the browser
+  destination, never infer authentication from tool or account counts, and do
+  not forward company credentials in a public-page probe. The native
+  `company_surfaces::executor_connect_tests` scope verifies missing setup and
+  navigation-only responses through local public-RPC fixtures.
+
+- Follow-up correction in the same session: the operator rejected the connected
+  screens as insufficient Grok/Vercel UX. Navigation links alone did not resolve
+  the mixed dark/light surfaces, nested composer cards, visible coding controls,
+  repetitive metadata, or profiles opening directly into settings forms.
+- Additional guardrail: adopt the reference through the actual composition and
+  interaction hierarchy. Use the installed appearance consistently, put the
+  request and ongoing work first, disclose configuration on demand, present an
+  agent's purpose and recent work before its edit form, and keep the first
+  connector action clear. Inspect the working desktop at normal and narrow
+  widths before claiming that the design has improved; preserving functionality
+  alone does not establish good UX.
+
+## 2026-09-07 — Native Connect must reach provider approval
+
+- Evidence: the operator rejected a Connect action that opened localhost
+  Company Console to configure another service. The direct sign-in RPC now
+  checks provider readiness, opens only the provider approval URL when ready,
+  and keeps progress, cancellation, completion, and missing setup in Zeron.
+  Live Gmail readiness was false, and Connect displayed native setup without
+  opening a browser. Isolated fixtures exercised approval URL, callback, and
+  explicit saved-account confirmation.
+- Guardrail: account sign-in is a product flow, not an admin-page shortcut.
+  Keep setup requirements separate from account authorization and checked
+  service access. Show plain guidance first and disclose administrator details
+  on demand. Never infer usable OAuth registration from an installed harness.
+- Selection now reads readiness before presenting Connect. Set up sign-in and
+  Check again remain read-only even when an administrator enables OAuth during
+  the session. A separate public-RPC fixture verifies one authenticated GET
+  with no session or approval URL for both configured and unconfigured hosts.
+- Recovery evidence: Browse services showed a transient directory error while
+  Refresh only reloaded saved services. Refresh now retries the visible
+  directory query too; the read-only directory API returned HTTP 200 afterward.
+- Verification: run `RUSTC_WRAPPER= CARGO_PROFILE_DEV_DEBUG=0 cargo test -p zeron-engine --lib --offline company_surfaces::`
+  from `external/company-os-desktop`, then exercise native Services in the
+  installed build. Real consent still requires the provider registration in
+  `docs/company-os/DESKTOP_CONNECTOR_SIGN_IN.md`.
+
+
+## 2026-09-07 — A connector ends at usable account tools
+
+- Evidence: the operator rejected the native Services setup screen. Outlook
+  was absent from the seeded desktop catalog, and direct OAuth stored an account
+  that Executor-backed tools did not consume. A provider login and a tool-count
+  badge were insufficient evidence of the requested connector experience.
+- Guardrail: validate the entire chain: app discovery, provider approval,
+  account identity, canonical credential broker, explicit account selection,
+  admitted tool execution, health, and reconnect. Platform app registration is
+  an installation responsibility; keep it out of the ordinary account flow.
+- Keep company overrides ahead of platform defaults. A newer login must revoke
+  older refresh claims, and refresh token/client reads must share the claimed
+  version. Revalidate connector availability after external approval returns.
+- Identity lookup proves identity. Record checked service access only after a
+  data API read; document-specific APIs stay unverified until their first read.
+  Treat per-document 404 separately from credential revocation.
+- Provisioning follow-up: the operator explicitly asked why provider OAuth
+  had not been configured. Local environment files contained no registrations,
+  but the existing Chrome sessions had Google Cloud access and Gestion Velora
+  Entra administrator access. Those sessions enabled creation of a dedicated
+  Google project and a tenant-scoped Microsoft native application. After its
+  registration was saved, Microsoft readiness passed and Zeron showed Connect.
+  Inspect authorized provider consoles before treating absent local client
+  settings as a user-only blocker. Carry setup through configuration and live
+  verification; distinguish a registration, saved consent, and checked access.
+  If automatic approval review blocks a concrete provider change, state the
+  exact rejected audience/permission/API set, request that approval, and keep
+  the prepared provider form available. Do not claim that pending setup ran.
+- Verification: Company UI and CompanySurfaces fixtures, focused account-catalog
+  and request-construction tests, then the installed app. The SQL provisioning
+  and reconnect fixture uses isolated temporary tables with rollback; it does
+  not establish production RLS/admission or live provider access. See
+  `docs/company-os/DESKTOP_UX_VERIFICATION_2026-09-07.md` for exact evidence.
+
+## 2026-09-07 — Connector setup belongs to the product operator
+
+Repeated user correction: customers should click Connect, approve at the provider,
+and see the account in Company OS. An OAuth button or environment template alone
+is not completed provider setup. Keep registration details secondary and report
+client registration, deployment, consent, and verified API reads separately.
+Provider contracts differ: Slack uses bot installation responses, Notion uses
+Basic-auth JSON with a version header and nullable refresh tokens, and modern
+Stripe Connect returns an account binding that must accompany platform-key reads.
+Verification: `python3 scripts/company-os-oauth-contract-tests.py`; desktop engine
+`cargo test -p zeron-engine --lib --offline company_surfaces::connector_sign_in_tests::`.
+See `docs/company-os/DESKTOP_CONNECTOR_SIGN_IN.md` for exact configuration and
+uncompleted external registration steps.
+
+## 2026-09-07 — Agent management starts with the job
+
+User feedback on the long desktop settings form: make it easier to understand
+what an agent does, manage its capabilities, and adapt it through conversation.
+Lead the profile with responsibilities, assigned skills, supervision and recent
+work. Offer conversational instruction proposals with editable current/proposed
+review and an explicit Apply action. Keep proposals separate from saved settings;
+skills and behavioral instructions do not grant account access or enforce approvals.
+Verification: desktop `cargo test -p zeron-ui --offline company::` and
+`cargo test -p zeron-engine --offline --lib agent_adaptation`; native walkthrough
+must separately verify real proposal generation before claiming chat works.
+Follow-up correction: adaptation should look like the existing Home chat. Reuse
+its composer frame, inset send arrow, starter prompts and transcript styling;
+avoid introducing a separate bordered form with explanatory paragraphs. Verify
+the installed empty, typing and multiline states alongside the Home reference.
+
+## 2026-09-07 — Form spacing and connection pages need the actual visual reference
+
+- Evidence: the operator rejected text vertically centered inside tall fixed
+  agent-blueprint fields after asking that it not sit against their top edges.
+  They also rejected the flat green callback page and supplied a violet grain,
+  halftone, charcoal-frame reference. Company OS should be the only visible brand,
+  retaining the bold wordmark treatment instead of a secondary subtitle.
+- Guardrail: address field-spacing feedback with comfortable padding and compact
+  content-driven height before centering text in oversized multiline boxes.
+  Use the supplied background reference's texture, palette, and composition;
+  do not substitute an unrelated generic theme or embed its phone/chat screenshot.
+  Keep approval received distinct from an account confirmed saved.
+- Verification: build the desktop from `external/company-os-desktop`; inspect
+  the installed blueprint's empty, short, wrapped, and overflowing states, then
+  preview all callback outcomes at desktop and narrow widths. Report any checks
+  that could not be completed instead of treating a build as visual verification.
+
+## 2026-09-08 — Wallpaper previews must preserve the picture's composition
+
+- Evidence: the Moonlit ride preview cropped out the rider and horse along the
+  lower edge, while its caption overlapped the terminal lettering in the artwork.
+- Guardrail: fit the complete image inside a proportional preview. Place the
+  caption and sample controls outside the artwork; a shallow cover-cropped banner
+  is unsuitable for judging which wallpaper to choose.
+- Verification: build `company-os-desktop`, then inspect Settings → Appearance
+  with Moonlit ride selected in the installed app. Confirm that the full subject
+  is visible, labels do not overlap the picture, and the gallery remains scrollable.
+
+## 2026-09-11 — Measure compaction as a window, not a summary
+
+- **Trigger:** arXiv:2608.28444 (sliding window + sinks beats linear attention)
+  mapped onto Company OS compaction; the LongMemEval replay bench was built to
+  test it.
+- **Root cause of two false starts:** (1) the bench first ran with the product
+  retained-user-message budget (64k) under a 12k window, so compaction could
+  never get under the threshold and summaries nested until the "compacted"
+  context was 2.5x the full transcript; (2) the answer-word metric scanned the
+  final context including the question itself, so every arm scored 1.0.
+- **Preventive rule:** when scaling a context window for a bench, scale every
+  budget that competes with it (retained messages, pinned sinks) by the same
+  ratio; and score evidence survival on the history only, excluding the item
+  that carries the query. A survival metric that reads 1.0 for every arm is
+  measuring the query, not the memory.
+- **Also learned:** the real LCM gate refuses 90–100% of compactions on
+  marker-free chat (`not scoreable`), so plain conversation is never compacted
+  in Company OS today; tagged metadata lines (`Handoff: …`) make windows
+  scoreable.
+- **Applied in:** `crates/hsm-compaction-window-bench/src/main.rs`,
+  `docs/company-os/evidence/COMPACTION_WINDOW_BENCHMARK.md`.
+- **Verification:** `./target/debug/hsm-compaction-window-bench --gate both`
+  (500 questions, artifact `docs/company-os/evidence/runs/compaction_window_bench.json`).

@@ -22,6 +22,7 @@ members = [
     "crates/hsm-agent-bindings",
     "crates/hsm-agent-cli",
     "crates/hsm-agent-context",
+    "crates/hsm-compaction-window-bench",
     "crates/hsm-agent-core",
     "crates/hsm-agent-provider-http",
     "crates/hsm-agent-runtime",
@@ -194,6 +195,7 @@ pyo3 = { version = "0.28.3", features = ["auto-initialize"], optional = true }
 # remain available only through their explicit feature-gated binaries below.
 default = []
 legacy-roodb = ["dep:mysql_async"]
+legacy-binaries = ["legacy-roodb", "ollama-provider", "tui-surfaces", "paperclip-experiments"]
 s3-object-storage = ["dep:rust-s3"]
 otlp-telemetry = [
     "dep:opentelemetry",
@@ -238,12 +240,12 @@ wat = "1"
 [[bin]]
 name = "hyper-stigmergy"
 path = "src/main.rs"
-required-features = ["legacy-roodb", "ollama-provider", "tui-surfaces"]
+required-features = ["legacy-binaries"]
 
 [[bin]]
 name = "hypergraphd"
 path = "src/bin/hypergraphd.rs"
-required-features = ["legacy-roodb"]
+required-features = ["legacy-binaries"]
 
 [[bin]]
 name = "batch_experiment"
@@ -265,7 +267,7 @@ required-features = ["research-tools"]
 [[bin]]
 name = "personal_agent"
 path = "src/bin/personal_agent.rs"
-required-features = ["ollama-provider", "tui-surfaces", "paperclip-experiments"]
+required-features = ["legacy-binaries"]
 
 [[bin]]
 name = "tui_codex_demo"

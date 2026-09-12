@@ -1,0 +1,20 @@
+[package]
+name = "hsm-compaction-window-bench"
+version = "0.1.0"
+edition = "2021"
+description = "LongMemEval compaction-window bench: replays long chat histories through hsm-agent-context's gate-controlled compaction and scores evidence survival per strategy (summary, pinned sinks, receipted eviction) and window size. No LLM calls."
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "hsm-compaction-window-bench"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+anyhow = "1.0"
+chrono = "0.4"
+clap = { version = "4.5", features = ["derive"] }
+hsm-agent-context = { path = "../hsm-agent-context" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

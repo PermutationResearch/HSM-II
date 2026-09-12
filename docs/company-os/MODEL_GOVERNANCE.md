@@ -83,6 +83,12 @@ models.
 - Every internal receipt sets `origin='system'` (table defaults to `external`;
   see [[ATG_TASK_GRAPH]]).
 - High-impact model swaps are auditable: every verdict + adoption is a receipt.
+- Retrieval-heavy lanes need full attention: do not adopt a sliding-window
+  or linearized (post-trained linear-attention) local model for any lane that
+  does retrieval, needle-in-haystack, or long-context reasoning. Evidence:
+  arXiv:2608.28444 — the winning training-free SWA variant recovered under 20%
+  of baseline NIAH accuracy; see
+  `evidence/COMPACTION_WINDOW_BENCHMARK.md`.
 
 ## HostModelBinding (P0 runtime contract)
 

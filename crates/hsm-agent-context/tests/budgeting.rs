@@ -77,7 +77,7 @@ fn over_window_history_rewrites_trailing_tool_outputs() {
     // The user message is untouched.
     assert!(matches!(
         &manager.items()[0],
-        TranscriptItem::Message { role: MessageRole::User, content } if content == "keep me"
+        TranscriptItem::Message { role: MessageRole::User, content, .. } if content == "keep me"
     ));
 }
 
