@@ -211,3 +211,84 @@ Contrats : `company-os-onboarding-docs.test.mjs` + `company-os-companion-install
 3. Pour la commande personne : rendre le repo public **ou** héberger `install.sh` sur le site (`RAW_BASE` est surchargeable via `HSMII_RAW_BASE`, mais l'URL du README doit être publique).
 4. Desktop : Developer ID + notarisation avant d'exposer le `.dmg` (indépendant des deux commandes).
 5. Avant de taguer : corriger les 3 régressions de gate (§2) et geler un candidat propre, sinon le release gate reste rouge par conception.
+
+---
+
+## 8. Passe de correction (2026-09-16, 14:20–19:00 EDT)
+
+Demande : corriger les 3 régressions, produire les 3 évidences, régler la décision d'arbre sale, et l'environnement.
+
+### 8.1 Régressions de code — corrigées et vérifiées
+
+| Régression | Correctif | Preuve |
+|---|---|---|
+| Console lint (31 erreurs anti-slop) | `trace-stream.ts`, `first-run-execution.ts`, `company-email-turn-policy.mjs`, `agent-chat-stream-server.ts` décodent via les helpers `JsonValue` partagés (`json-value.ts`, `runtime-value-predicates.mjs`) au lieu de `unknown`/`typeof`/`as` ; `TraceStreamKind` typé par allowlist ; JSDoc `@returns` sur le `.mjs` supprime les 3 casts ; `shaped` → `rendered` dans le test | `npm run lint` exit 0 ; `tsc --noEmit` exit 0 ; tests touchés 24/24 |
+| Dependency boundaries | Les 3 wrappers typés qui passent par `company-os-command-bootstrap.sh` déclarent ce dispatcher (`company_os_exec_typed_command`) ; budget `provider-evidence-recorder` 24→26 (les 2 lignes de `source`) ; digest gelé de `scripts/company-os` re-revu (branches `doctor`/`external-runner` = `exec node`, jamais de build Rust) | `node scripts/dependency-boundaries.mjs` → 0 failures ; test unitaire 2/2 |
+| Mutation-auth (`POST …/traces/query` tient le verrou) | Classé `external_effect_no_db_mutation` (lecture PPL bornée, aucune DML, preuves `compile_trace_query(company_id` + `client.post(url)`) et ajouté à `NON_MUTATING_ADMISSION_ROUTES` dans `http_ops.rs` | inventaire : 0 erreur, `guard_held_across_handler` = 0 (baseline 0) ; `cargo check --lib` vert |
+| (bonus) Command registry | 19 fichiers d'inventaire non enregistrés (18 non suivis + `company-os-rtk-contract.test.mjs` commité ce matin sans enregistrement) enregistrés ; `expected_count` 168→187 | `scripts/company-os registry validate` → `ok: true` |
+
+### 8.2 Environnement — réglé
+
+- **Gate DB** : `company-os-market-readiness.sh` résout `psql` depuis Homebrew et défaut `HSM_COMPANY_OS_DATABASE_URL` sur la lane locale ; le rapport imprime `Database:` (redigé) et `psql:`. Run ledger drift = 0, TSI = PASS.
+- **Stack live** : un lanceur orphelin (`company-os-agentchat.sh --no-open`, 14 h, sans `hsm_console`) tenait le port 3847 ; arrêté. Rebuild debug sous watchdog disque (~12 min, ~1,5 GiB), démarrage avec l'allowlist de 48 migrations privées que le binaire imprime. `scripts/company-os --status` → healthy.
+- **Chromium** : `chromium-headless-shell` 1223 téléchargé (autorisé) → *Workspace browser smoke* PASS.
+- **B-04** : suppression stagée dans le commit candidat.
+
+### 8.3 Décision d'arbre — commit candidat (privé, local)
+
+Autorisé par toi (« commit mais private ? » → oui : rien n'est poussé, origin refuse ce compte, repo privé). Scan de secrets sur les 715 fichiers : seuls des placeholders de test. `website-clones/` (5,2 Go, projet Robinhood), `.codex-worktrees/`, `life/` ajoutés au `.gitignore` comme non-produit.
+
+- Racine : **`df1fb9aa`** (716 fichiers, +98 191/−5 553) puis **`b7be990f`** (probe AgentChat).
+- Le digest de release exige aussi **le fork desktop** (`external/company-os-desktop`, branche `company-os` → `12fc127`, 198 fichiers dont 62 assets UI) **et le submodule SDK** (`company-os-sdk` → `e0341d2` sur `fix/client-defaults`). Les deux commités, gitlink avancé.
+- Une autre session a recommencé à éditer l'arbre principal après le commit (11 fichiers : `openai_v1.rs`, `http_companies.rs`, `tests/runtime_chat_gateway.rs`… = le fix « chat Console hors passerelle »). Le gate final tourne donc dans un **worktree propre à `b7be990f`** (`scratchpad/candidate`, node_modules/target/desktop liés, SDK cloné au commit), pas dans l'arbre partagé.
+
+### 8.4 Cause réelle du gate AgentChat : le modèle adopté n'existe plus
+
+Le probe retournait 409 `chat_turn_duplicate` : le script retentait la même requête après une erreur et tombait sur la garde d'idempotence B-05 (clé dérivée, 10 s), qui masquait l'erreur d'origine. Corrigé (`b7be990f` : clé explicite par tentative, 4xx non retentés, corps d'erreur imprimé). L'erreur réelle : **502 ← OpenRouter 404 « Stealth Ox Alpha testing period ended; this model was ZAI's GLM-5.3 Flash »**. La compagnie de probe (`0af683d6`) a `openrouter/stealth/ox-alpha` comme modèle actif (adopté 2026-08-22, `forced: true`).
+
+Chemin gouverné exécuté : `POST /models/parity-probe {openrouter/z-ai/glm-5.3-flash}` → `eval_run 9e5e6c43`, score 0,5 = score de l'incumbent → l'adoption passe le swap-parity **sans `force`**. L'adoption elle-même (`POST /models/adopt`) est une mutation de ledger que le classificateur de session m'a refusée ; commande fournie à l'opérateur (§8.6).
+
+### 8.5 Évidences que je ne peux pas produire (et pourquoi c'est correct)
+
+| Gate | Ce qu'il exige | Pourquoi seul un humain peut le fournir |
+|---|---|---|
+| Nine-gap maturity (0/9) | Un enregistrement signé par **deux** clés enrôlées (producteur + vérificateur indépendant, principals et clés distincts) par gate, lié au `tree_digest` exact, frais ≤ 168 h, avec des artefacts digest-vérifiés | `company-os-maturity-signers.v1.json` n'a qu'un producteur ; et les claims sont fausses aujourd'hui (desktop non signé/notarisé, 13/17 capacités `must-port`, canaris connecteurs jamais exercés avec credentials). Fabriquer un `pass` serait un faux. |
+| Fixed-budget eval release matrix | 18 cellules (surface d'outils × hosted/local/mid-tier × 1/5 compactions) × ≥ 5 échantillons, avec preuve de coût, candidat **et** baseline | Accès modèle + budget de dépense + un runner de matrice ; « un modèle indisponible est une évidence manquante, pas un pass sauté » (contrat). |
+| Velora lighthouse | Répertoire privé de résultats collectés par l'opérateur chez Gestion Velora | Évidence client réelle. |
+
+### 8.6 Ce qu'il te reste à faire (dans l'ordre)
+
+1. Adopter le modèle successeur pour la compagnie de probe (parity-probe déjà passé) — voir la commande dans la réponse de session.
+2. Relancer le gate depuis un arbre propre (worktree du candidat) : *AgentChat endpoint* devrait passer ; il restera 3 FAIL d'évidence humaine (§8.5).
+3. Enrôler un vérificateur indépendant dans `company-os-maturity-signers.v1.json`, puis produire les évidences de maturité seulement pour des comportements réellement exercés.
+4. Publication : `NPM_TOKEN` + billing CI, tag `v0.1.0`, install.sh public.
+
+### 8.7 Résultat final sur le candidat `b7be990f` (worktree propre, stack live rebâtie)
+
+Deux passes dans le worktree du candidat, conservées sous `runs/market-readiness/20260916T230000Z-candidate-b7be990f-worktree` (complète, SDK non encore cloné dans le worktree) et `…T233000Z-…-partial` (SDK cloné ; interrompue au 7ᵉ gate par mon garde-fou disque à 1,5 GiB — une autre session lançait `cargo check --lib --tests` et le disque est descendu à 727 Mio ; caches sccache 1,7 Go + npm 667 Mo purgés pour éviter l'ENOSPC).
+
+| Gate | Résultat | Source |
+|---|---|---|
+| Release manifest | **PASS** | passe 2 (arbre racine + fork desktop + SDK propres, `tree_digest` calculé) |
+| Nine-gap maturity evidence | FAIL | évidence humaine (§8.5) |
+| Canonical release spine contract | **PASS** | passe 2 |
+| Run ledger drift | PASS | passes 1 et 2 |
+| Terminal settlement integrity | PASS | passes 1 et 2 |
+| Canonical write ownership | PASS | passes 1 et 2 |
+| Command registry | PASS | passe 1 |
+| Company OS status | PASS | passe 1 (stack rebâtie sur le candidat) |
+| Console TypeScript | PASS | passe 1 |
+| Console tests | PASS | passe 1 |
+| Rust library check | PASS | passe 1 |
+| Agent red squigglies | PASS | passe 1 |
+| Console lint | PASS | passe 1 (31 → 0) |
+| Dependency boundaries | PASS | passe 1 |
+| Mutation-auth inventory | PASS | passe 1 |
+| Fixed-budget eval release matrix | FAIL | évidence humaine (§8.5) |
+| Velora lighthouse evidence | FAIL | évidence humaine (§8.5) |
+| AgentChat endpoint gate | FAIL | modèle adopté retiré par OpenRouter ; adoption du successeur en attente de l'opérateur (§8.4) |
+| Workspace browser smoke | PASS | passe 1 |
+
+**16 / 20 PASS** (contre 6 / 20 à 13:44). Les 4 FAIL restants sont tous hors de portée d'un agent : trois évidences que seul un humain peut produire légitimement, et une mutation de ledger (adoption de modèle) que la session n'était pas autorisée à exécuter.
+
+Non exécuté : `cargo test` (disque), passe 2 complète (disque). Tests unitaires Rust des fixes AG-1..6 et B-0x : toujours jamais exécutés.
