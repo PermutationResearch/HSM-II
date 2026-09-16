@@ -243,6 +243,15 @@ async fn scorer_catalog() -> Json<Value> {
                 }
             },
             {
+                "scorer": "judge",
+                "purpose": "Semantic grade of the final answer against a rubric by a pinned judge model (HSM_EVAL_JUDGE_MODEL); fails closed, never a free backend, cached, cannot outvote deterministic scorers.",
+                "kpis": {
+                    "judge_rubric": "str",
+                    "judge_expected": "str (optional reference answer)",
+                    "judge_min_score": "float 0-1 (default 0.7)"
+                }
+            },
+            {
                 "scorer": "composite",
                 "purpose": "End-to-end: memory + task creation + handoff + answer quality.",
                 "kpis": {

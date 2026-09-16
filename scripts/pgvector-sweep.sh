@@ -20,7 +20,7 @@ ADMIN="${ADMIN_URL:-${SRC%/*}/postgres}"
 DST="${SRC%/*}/$DB"
 QUERIES="${QUERIES:-200}"
 K=10
-OUT="$ROOT/runs/pgvector_sweep_$(date +%Y%m%d).json"
+OUT="$ROOT/runs/pgvector_sweep_$(date +%Y%m%d)${DEDUPE:+_dedupe}.json"
 q() { "$PSQL" "$1" -X -v ON_ERROR_STOP=1 -At -c "$2"; }
 
 echo "== throwaway database $DB"
@@ -28,7 +28,15 @@ echo "== throwaway database $DB"
 "$PSQL" "$ADMIN" -X -At -c "CREATE DATABASE $DB" >/dev/null
 q "$DST" "CREATE EXTENSION IF NOT EXISTS vector" >/dev/null
 q "$DST" "CREATE TABLE vecs (id uuid PRIMARY KEY, v vector(768) NOT NULL)" >/dev/null
-"$PSQL" "$SRC" -X -At -c "\\copy (SELECT id, embedding_vec FROM company_memory_entries_stored WHERE embedding_vec IS NOT NULL) TO STDOUT" \
+# DEDUPE=1 keeps one row per distinct body (newest), so a corpus flooded with
+# repeated snapshots (bead hsm-pg2m) is measured as the retrieval corpus it
+# effectively is, not as a pile of identical vectors whose neighbours tie.
+if [[ "${DEDUPE:-0}" == "1" ]]; then
+  COPY_SQL="SELECT DISTINCT ON (md5(coalesce(body,''))) id, embedding_vec FROM company_memory_entries_stored WHERE embedding_vec IS NOT NULL ORDER BY md5(coalesce(body,'')), updated_at DESC"
+else
+  COPY_SQL="SELECT id, embedding_vec FROM company_memory_entries_stored WHERE embedding_vec IS NOT NULL"
+fi
+"$PSQL" "$SRC" -X -At -c "\\copy ($COPY_SQL) TO STDOUT" \
   | "$PSQL" "$DST" -X -At -c "\\copy vecs FROM STDIN"
 N=$(q "$DST" "SELECT count(*) FROM vecs")
 echo "vectors copied: $N"
@@ -112,7 +120,7 @@ for path in sorted(glob.glob(f"{runs}/.sweep_*.tsv")):
     results.append({"config": name, "recall_at_10": round(statistics.mean(recalls), 4), "id_recall_at_10": round(statistics.mean(id_recalls), 4), "p50_ms": round(p50, 2), "p95_ms": round(p95, 2), "build_s": builds.get(name, (None, None))[0], "index_size": builds.get(name, (None, None))[1]})
     os.remove(path)
 os.remove(f"{runs}/.sweep_builds.txt")
-payload = {"generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "vectors": n, "queries": nq, "k": k, "dims": 768, "space": "cosine", "note": "recall_at_10 is distance-based (ANN hit within the exact k-th distance), id_recall_at_10 is strict id overlap and collapses on duplicate-heavy corpora; latency measured inside plpgsql on the throwaway database; exact truth by sequential scan; the query vector itself is excluded", "results": results}
+payload = {"generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "vectors": n, "queries": nq, "k": k, "dims": 768, "space": "cosine", "dedupe": os.environ.get("DEDUPE","0") == "1", "note": "recall_at_10 is distance-based (ANN hit within the exact k-th distance), id_recall_at_10 is strict id overlap and collapses on duplicate-heavy corpora; latency measured inside plpgsql on the throwaway database; exact truth by sequential scan; the query vector itself is excluded", "results": results}
 json.dump(payload, open(out, "w"), indent=2)
 print(f"{'config':26} {'recall@10':>9} {'p50 ms':>8} {'p95 ms':>8} {'build s':>8}  size")
 for r in results:

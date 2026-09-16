@@ -706,6 +706,198 @@ async def score_robustness(
     return sum(checks) / len(checks) if checks else 0.0
 
 
+
+# ── LLM-as-judge (semantic review, deterministic-first) ──────────────────────
+#
+# Used only where deterministic verifiers cannot decide (tone, correctness of
+# a free-text answer against a rubric). Rules that bind it:
+# - The judge model is PINNED by HSM_EVAL_JUDGE_MODEL and recorded in the
+#   score provenance; no model configured -> score 0.0 with tag
+#   `judge_unavailable` (fail closed, never silently pass).
+# - Free/random-backend routes are refused (`:free`, `openrouter/free`): a
+#   paired eval graded by a lottery backend is not evidence.
+# - Responses are cached by (model, rubric, answer) so a rerun is exact.
+# - The judge returns strict JSON {"score": 0..1, "reasons": [...]}; anything
+#   else scores 0.0 with tag `judge_malformed`.
+
+import hashlib
+import os
+import sys
+
+JUDGE_SCORER_VERSION = "judge:v1"
+_JUDGE_CACHE: dict[str, dict] = {}
+LAST_JUDGE_PROVENANCE: dict = {}
+
+JUDGE_SYSTEM_PROMPT = (
+    "You are a strict, literal grader for an AI agent's final answer. "
+    "Grade ONLY against the rubric. Do not reward length, confidence, or formatting. "
+    "Respond with strict JSON: {\"score\": <number between 0 and 1>, \"reasons\": [<short strings>]}. "
+    "No prose outside the JSON."
+)
+
+
+def _judge_model() -> str:
+    return (os.environ.get("HSM_EVAL_JUDGE_MODEL") or "").strip()
+
+
+def _judge_model_is_refused(model: str) -> bool:
+    lowered = model.lower()
+    return lowered.endswith(":free") or "/free" in lowered or lowered == "openrouter/free"
+
+
+def _judge_cache_key(model: str, rubric: str, answer: str, expected: str) -> str:
+    digest = hashlib.sha256()
+    for part in (JUDGE_SCORER_VERSION, model, rubric, expected, answer):
+        digest.update(part.encode("utf-8"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _judge_call_openrouter(*, model: str, system: str, user: str) -> str:
+    """Synchronous OpenRouter chat completion; JSON-only response requested."""
+    api_key = (os.environ.get("OPENROUTER_API_KEY") or os.environ.get("HSM_OPENROUTER_API_KEY") or "").strip()
+    if not api_key:
+        raise RuntimeError("judge backend needs OPENROUTER_API_KEY or HSM_OPENROUTER_API_KEY")
+    base = (os.environ.get("OPENROUTER_API_BASE") or "https://openrouter.ai/api/v1").rstrip("/")
+    resp = httpx.post(
+        f"{base}/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        json={
+            "model": model.removeprefix("openrouter/"),
+            "temperature": 0,
+            "response_format": {"type": "json_object"},
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        },
+        timeout=60.0,
+    )
+    resp.raise_for_status()
+    return resp.json()["choices"][0]["message"]["content"]
+
+
+def _judge_call_ollama(*, model: str, system: str, user: str) -> str:
+    base = (os.environ.get("HSM_OLLAMA_URL") or os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434").rstrip("/")
+    if not base.startswith("http"):
+        base = f"http://{base}"
+    resp = httpx.post(
+        f"{base}/api/chat",
+        json={"model": model.removeprefix("ollama/"), "stream": False, "format": "json",
+              "options": {"temperature": 0},
+              "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
+        timeout=120.0,
+    )
+    resp.raise_for_status()
+    return resp.json()["message"]["content"]
+
+
+def _judge_call(*, model: str, system: str, user: str) -> str:
+    backend = (os.environ.get("HSM_EVAL_JUDGE_BACKEND") or ("ollama" if model.startswith("ollama/") else "openrouter")).strip()
+    if backend == "ollama":
+        return _judge_call_ollama(model=model, system=system, user=user)
+    return _judge_call_openrouter(model=model, system=system, user=user)
+
+
+# Tests and callers may replace this with a fake; it is the only network seam.
+JUDGE_CALL = _judge_call
+
+
+def _parse_judge_json(raw: str) -> dict | None:
+    text = raw.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.startswith("json"):
+            text = text[4:]
+    try:
+        data = json.loads(text)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    score = data.get("score")
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return None
+    score = float(score)
+    if score < 0.0 or score > 1.0:
+        return None
+    reasons = data.get("reasons")
+    if not isinstance(reasons, list):
+        reasons = []
+    return {"score": score, "reasons": [str(r)[:300] for r in reasons[:10]]}
+
+
+def score_judge(ndjson_lines: list[dict], kpis: dict) -> float:
+    """Semantic grade of the final answer against `kpis['judge_rubric']`.
+
+    Returns the judge's score in [0, 1], gated by `judge_min_score` (default
+    0.7): below the gate the scorer returns 0.0 so a weak semantic grade cannot
+    be averaged into a pass. Provenance (model, cache hit, reasons, tags) is
+    left in LAST_JUDGE_PROVENANCE for the runner to record.
+    """
+    global LAST_JUDGE_PROVENANCE
+    rubric = str(kpis.get("judge_rubric") or "").strip()
+    expected = str(kpis.get("judge_expected") or "").strip()
+    min_score = kpis.get("judge_min_score", 0.7)
+    try:
+        min_score = float(min_score)
+    except (TypeError, ValueError):
+        min_score = 0.7
+    answer = _extract_final_answer(ndjson_lines).strip()
+    model = _judge_model()
+    provenance: dict = {"scorer_version": JUDGE_SCORER_VERSION, "model": model or None, "tags": []}
+    if not rubric:
+        provenance["tags"].append("judge_rubric_missing")
+        LAST_JUDGE_PROVENANCE = provenance
+        return 0.0
+    if not model:
+        provenance["tags"].append("judge_unavailable")
+        LAST_JUDGE_PROVENANCE = provenance
+        print("[kpi_verifier] judge scorer requested but HSM_EVAL_JUDGE_MODEL is unset; scoring 0.0", file=sys.stderr)
+        return 0.0
+    if _judge_model_is_refused(model):
+        provenance["tags"].append("judge_model_refused")
+        LAST_JUDGE_PROVENANCE = provenance
+        print(f"[kpi_verifier] judge model '{model}' is a free/random backend; refused", file=sys.stderr)
+        return 0.0
+    if not answer:
+        provenance["tags"].append("judge_no_answer")
+        LAST_JUDGE_PROVENANCE = provenance
+        return 0.0
+    key = _judge_cache_key(model, rubric, answer, expected)
+    cached = _JUDGE_CACHE.get(key)
+    if cached is None:
+        user = (
+            f"RUBRIC:\n{rubric}\n\n"
+            + (f"REFERENCE (what a fully correct answer contains):\n{expected}\n\n" if expected else "")
+            + f"AGENT ANSWER:\n{answer[:8000]}\n\n"
+            "Return JSON only."
+        )
+        try:
+            raw = JUDGE_CALL(model=model, system=JUDGE_SYSTEM_PROMPT, user=user)
+        except Exception as error:  # network/backend failure is not a pass
+            provenance["tags"].append("judge_call_failed")
+            provenance["error"] = str(error)[:300]
+            LAST_JUDGE_PROVENANCE = provenance
+            return 0.0
+        parsed = _parse_judge_json(raw)
+        if parsed is None:
+            provenance["tags"].append("judge_malformed")
+            provenance["raw"] = raw[:300]
+            LAST_JUDGE_PROVENANCE = provenance
+            return 0.0
+        cached = parsed
+        _JUDGE_CACHE[key] = cached
+        provenance["cache_hit"] = False
+    else:
+        provenance["cache_hit"] = True
+    provenance["judge_score"] = cached["score"]
+    provenance["reasons"] = cached["reasons"]
+    provenance["min_score"] = min_score
+    if cached["score"] < min_score:
+        provenance["tags"].append("judge_below_min_score")
+        LAST_JUDGE_PROVENANCE = provenance
+        return 0.0
+    LAST_JUDGE_PROVENANCE = provenance
+    return cached["score"]
+
 # ── Composite dispatcher ──────────────────────────────────────────────────────
 
 async def verify_kpis(
@@ -721,7 +913,7 @@ async def verify_kpis(
     Run the appropriate scorer(s) and return a KPI score in [0.0, 1.0].
 
     scorer values: task_state | memory_grounding | tool_sequence |
-                   stigmergic | answer_keywords | composite |
+                   stigmergic | answer_keywords | judge | composite |
                    robustness_* (unhappy-path probes)
     """
     api_base = api_base.rstrip("/")
@@ -752,6 +944,9 @@ async def verify_kpis(
 
     if scorer == "answer_keywords":
         return await score_answer_keywords(ndjson_lines, kpis)
+
+    if scorer == "judge":
+        return score_judge(ndjson_lines, kpis)
 
     if scorer == "composite":
         # Run all applicable scorers and average
@@ -784,6 +979,11 @@ async def verify_kpis(
         # answer_keywords always runs if answer_keywords in kpis
         if "answer_keywords" in kpis or "min_answer_length" in kpis:
             sub_scores.append(await score_answer_keywords(ndjson_lines, kpis))
+
+        # judge runs last and only when a rubric is declared; deterministic
+        # scorers above keep their weight, the judge cannot outvote them.
+        if "judge_rubric" in kpis:
+            sub_scores.append(score_judge(ndjson_lines, kpis))
 
         return sum(sub_scores) / len(sub_scores) if sub_scores else 0.0
 

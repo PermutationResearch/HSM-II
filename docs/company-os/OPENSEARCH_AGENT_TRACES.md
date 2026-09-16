@@ -220,6 +220,19 @@ The fix that closes all three is in the ledger, not in OpenSearch: every lane mu
 persist tool events and token usage to `run_execution_events`. The projector
 already maps them.
 
+## Ledger time zone note
+
+The memory-entry ledger compares each update's previous row image with the
+last event's stored image. Before migration `20260915030000` that comparison
+was byte-exact on `to_jsonb(row)`, which renders `timestamptz` in the client
+session's TimeZone. Server writes run in UTC, so a `psql` session in
+`America/Toronto` saw every one of 182,475 rows as "projection drift" while the
+identical UPDATE from sqlx succeeded. The migration normalizes timestamp
+fields before comparing and stores the ledger's own predecessor image, so
+replay's byte-exact chain rule still holds. Proven red/green in a rolled-back
+transaction on the operating database (bead `hsm-n5v7`). Until it is applied,
+run maintenance sessions with `SET TIME ZONE 'UTC'`.
+
 ## Not covered
 
 - Live `traceparent` propagation into external MCP servers. Spans stop at

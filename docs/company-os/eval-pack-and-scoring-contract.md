@@ -124,9 +124,30 @@ Each scorer returns a float in `[0.0, 1.0]`. Deterministic checks are preferred 
 | `task_state` | A task was created or changed with the expected assignment, priority, state, due date, and specification content. | `task_created`, `assigned_to`, `has_due_at`, `priority_min`, `spec_keywords`, `task_state_after` |
 | `memory_grounding` | The answer used Company OS memory tools and overlaps with real shared memory. | `memory_tool_called`, `grounded_in_memory`, `answer_keywords` |
 | `tool_sequence` | The trace used required tools, exact tool order when needed, and non-hallucinated tool keys. | `tool_sequence_contains`, `tool_sequence_exact`, `no_hallucinated_tool_key` |
+| `judge` | Semantic grade of the final answer against a rubric by a pinned judge model. Deterministic-first: runs only when `judge_rubric` is declared, cannot outvote deterministic scorers in `composite`, fails closed. | `judge_rubric`, `judge_expected` (optional reference), `judge_min_score` (default 0.7; below it the scorer returns 0 and tags `judge_below_min_score`) |
 | `stigmergic` | The run left useful notes or coordination residue in the Company OS graph. | `note_written`, `note_keywords` |
 | `answer_keywords` | The final answer contains required terms and enough substance. | `answer_keywords`, `min_answer_length` |
 | `composite` | Runs all applicable deterministic scorers and averages them. | Any combination of the keys above |
+
+
+### Judge model contract
+
+The judge is the only scorer that calls a model. Its rules:
+
+- `HSM_EVAL_JUDGE_MODEL` pins the model (`openrouter/...` or `ollama/...`;
+  `HSM_EVAL_JUDGE_BACKEND` overrides the backend). Unset means the scorer
+  returns 0 with tag `judge_unavailable`; a paired eval never passes because a
+  judge was missing.
+- Free or random-backend routes (`:free`, `openrouter/free`) are refused with
+  `judge_model_refused`.
+- The judge must answer strict JSON `{"score": 0..1, "reasons": [...]}` at
+  temperature 0; anything else scores 0 with `judge_malformed`; a backend
+  error scores 0 with `judge_call_failed`.
+- Responses are cached by (scorer version, model, rubric, reference, answer),
+  so a rerun of the same pack is exact.
+- Provenance (model, cache hit, judge score, reasons, tags) is exposed as
+  `kpi_verifier.LAST_JUDGE_PROVENANCE` for the runner to record next to the
+  score; the scorer version is `judge:v1`.
 
 ## Turn score
 
