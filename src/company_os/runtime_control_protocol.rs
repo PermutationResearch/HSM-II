@@ -255,11 +255,19 @@ pub enum ControlOperation {
     McpReconnect,
     McpToggle,
     ElicitationResponse,
+    /// Stop waiting on one in-flight tool call: the run continues against a
+    /// permanent stub and the real result lands later. Payload: `call_id`,
+    /// optional `reason`.
+    DetachToolCall,
+    /// Wait on a detached call again before the next model call. Payload:
+    /// `call_id`.
+    UndetachToolCall,
 }
 
 impl ControlOperation {
     pub fn capability(self) -> &'static str {
         match self {
+            Self::DetachToolCall | Self::UndetachToolCall => "run:tool_detach",
             Self::Interrupt | Self::CancelQueuedInput => "run:interrupt",
             Self::PermissionResponse => "run:permission",
             Self::PermissionPreview => "run:permission_read",
@@ -458,6 +466,12 @@ impl ControlRequest {
             ControlOperation::RewindApply => {
                 required_string("preview_id")?;
             }
+            ControlOperation::DetachToolCall | ControlOperation::UndetachToolCall => {
+                let call_id = required_string("call_id")?;
+                if call_id.chars().any(char::is_control) {
+                    return Err("tool detach call_id contains a control character".into());
+                }
+            }
             ControlOperation::Interrupt
             | ControlOperation::CancelQueuedInput
             | ControlOperation::InspectContext
@@ -543,6 +557,38 @@ mod tests {
                 .typed_refusal("unsupported_capability", "adapter refused")
                 .accepted
         );
+    }
+
+    #[test]
+    fn tool_detach_controls_require_a_call_id_and_the_detach_capability() {
+        let mut detach = request();
+        detach.operation = ControlOperation::DetachToolCall;
+        detach.principal.capability = "run:tool_detach".into();
+        detach.authentication.request_digest = Some(detach.request_digest());
+        assert!(
+            detach.validate(150).is_err(),
+            "a detach without a call_id must fail at the protocol boundary"
+        );
+
+        detach.payload = serde_json::json!({"call_id": "call-1", "reason": "slow"});
+        detach.authentication.request_digest = Some(detach.request_digest());
+        detach.validate(150).unwrap();
+
+        let mut undetach = detach.clone();
+        undetach.operation = ControlOperation::UndetachToolCall;
+        undetach.authentication.request_digest = Some(undetach.request_digest());
+        undetach.validate(150).unwrap();
+
+        let mut wrong_capability = detach.clone();
+        wrong_capability.principal.capability = "run:interrupt".into();
+        wrong_capability.authentication.request_digest =
+            Some(wrong_capability.request_digest());
+        assert!(wrong_capability.validate(150).is_err());
+
+        let mut control_char = detach.clone();
+        control_char.payload = serde_json::json!({"call_id": "call\u{7}1"});
+        control_char.authentication.request_digest = Some(control_char.request_digest());
+        assert!(control_char.validate(150).is_err());
     }
 
     #[test]

@@ -153,3 +153,29 @@ fn harness_constitution_registry_rejects_more_than_forty_model_visible_tools() {
         })
     ));
 }
+
+#[tool(description = "Reads a file.", compaction = "rerun")]
+async fn rerunnable_read(path: String) -> Result<String, String> {
+    Ok(path)
+}
+
+#[tool(description = "Writes a file.", compaction = "pinned")]
+async fn pinned_write(path: String) -> Result<String, String> {
+    Ok(path)
+}
+
+#[tokio::test]
+async fn compaction_attribute_round_trips_into_the_definition_but_not_the_wire() {
+    let read = rerunnable_read.definition();
+    assert_eq!(
+        read.compaction,
+        Some(hsm_agent_tools::ToolCompaction::RERUNNABLE)
+    );
+    let write = pinned_write.definition();
+    assert_eq!(write.compaction, Some(hsm_agent_tools::ToolCompaction::PINNED));
+    assert_eq!(add.definition().compaction, None, "undeclared tools carry no policy");
+    // The serialized definition (what the provider sees) never mentions it.
+    let wire = serde_json::to_value(&read).unwrap();
+    assert!(wire.get("compaction").is_none());
+    assert_eq!(wire["name"], "rerunnable_read");
+}

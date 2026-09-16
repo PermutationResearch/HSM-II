@@ -341,6 +341,81 @@ pub struct ContextManager {
     /// Trusted metadata used to derive prompt projections. Raw transcript
     /// items remain the immutable evidence source.
     projection_facts: Vec<ProjectionFact>,
+    /// Outputs replaced by microcompaction stubs and not yet restored.
+    cleared_outputs: Vec<ClearedOutput>,
+}
+
+/// Prefix of the stub left where a clearable tool output was removed.
+pub const MICROCOMPACTED_OUTPUT_PREFIX: &str = "[microcompacted tool output";
+
+/// How a cleared output can come back, as the context layer sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreHint {
+    None,
+    ReRun,
+    FromReceipt,
+}
+
+/// A tool's declaration as consulted by [`ContextManager::plan_microcompaction`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClearPolicy {
+    pub clearable: bool,
+    pub restore: RestoreHint,
+}
+
+/// When an output is stale enough, and large enough, to clear.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MicrocompactionPolicy {
+    /// Outputs inside the newest N user turns are never cleared.
+    pub min_age_turns: usize,
+    /// Outputs smaller than this (bytes of text) are not worth a stub.
+    pub min_output_bytes: usize,
+}
+
+impl Default for MicrocompactionPolicy {
+    fn default() -> Self {
+        Self {
+            min_age_turns: 2,
+            min_output_bytes: 512,
+        }
+    }
+}
+
+/// One output selected for, or already replaced by, a stub.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearedOutput {
+    pub call_id: String,
+    pub tool_name: String,
+    pub bytes_cleared: usize,
+    pub restore: RestoreHint,
+}
+
+/// A planned microcompaction: pure data, no mutation.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct MicrocompactionPlan {
+    pub cleared: Vec<ClearedOutput>,
+}
+
+/// Receipt for one applied microcompaction.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MicrocompactionReceipt {
+    pub cleared: Vec<ClearedOutput>,
+    pub estimated_tokens_before: u64,
+    pub estimated_tokens_after: u64,
+}
+
+fn microcompacted_stub(cleared: &ClearedOutput) -> String {
+    let restore = match cleared.restore {
+        RestoreHint::None => "none",
+        RestoreHint::ReRun => "re_run",
+        RestoreHint::FromReceipt => "from_receipt",
+    };
+    format!(
+        "{MICROCOMPACTED_OUTPUT_PREFIX} call_id={} tool={} bytes={} restore={restore}] The full \
+         output was cleared from context as stale; call the tool again if it is needed.",
+        cleared.call_id, cleared.tool_name, cleared.bytes_cleared
+    )
 }
 
 impl ContextManager {
@@ -350,6 +425,7 @@ impl ContextManager {
             items: Vec::new(),
             reported_total_tokens: None,
             projection_facts: Vec::new(),
+            cleared_outputs: Vec::new(),
         }
     }
 
@@ -422,6 +498,148 @@ impl ContextManager {
 
     pub fn should_compact(&self) -> bool {
         self.active_context_tokens() >= self.config.auto_compact_token_limit()
+    }
+
+    /// Plans a microcompaction: stale, large outputs of tools that declared
+    /// themselves clearable are selected for replacement by a stub. Pure
+    /// data, no mutation. `lookup` maps a tool name to its declared policy;
+    /// a tool without a declaration is never cleared.
+    ///
+    /// Age is measured in user turns after the output: the newest
+    /// `policy.min_age_turns` turns are never touched, so the model always
+    /// keeps the outputs it is currently working from.
+    pub fn plan_microcompaction(
+        &self,
+        policy: &MicrocompactionPolicy,
+        lookup: impl Fn(&str) -> Option<ClearPolicy>,
+    ) -> MicrocompactionPlan {
+        let tool_names: std::collections::HashMap<&str, &str> = self
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TranscriptItem::ToolCall { call_id, name, .. } => {
+                    Some((call_id.as_str(), name.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        let boundaries: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| self.is_user_turn_boundary(item))
+            .map(|(index, _)| index)
+            .collect();
+        let mut cleared = Vec::new();
+        for (index, item) in self.items.iter().enumerate() {
+            let TranscriptItem::ToolOutput { call_id, parts } = item else {
+                continue;
+            };
+            let Some(tool_name) = tool_names.get(call_id.as_str()) else {
+                continue;
+            };
+            let Some(clear) = lookup(tool_name) else {
+                continue;
+            };
+            if !clear.clearable {
+                continue;
+            }
+            let age = boundaries.iter().filter(|b| **b > index).count();
+            if age < policy.min_age_turns {
+                continue;
+            }
+            let text: String = parts
+                .iter()
+                .filter_map(|part| match part {
+                    OutputPart::Text { text } => Some(text.as_str()),
+                    OutputPart::Image { .. } | OutputPart::Encrypted { .. } => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if text.starts_with(MICROCOMPACTED_OUTPUT_PREFIX)
+                || text == CONTEXT_WINDOW_TRUNCATED_OUTPUT_MESSAGE
+                || text.len() < policy.min_output_bytes
+            {
+                continue;
+            }
+            cleared.push(ClearedOutput {
+                call_id: call_id.clone(),
+                tool_name: (*tool_name).to_owned(),
+                bytes_cleared: text.len(),
+                restore: clear.restore,
+            });
+        }
+        MicrocompactionPlan { cleared }
+    }
+
+    /// Applies a microcompaction plan: each selected output becomes a stub
+    /// that names the call, the tool, the bytes removed, and the restore
+    /// policy. The receipt records what was cleared; raw items are the
+    /// only thing rewritten, and projection facts stay bound to their calls.
+    pub fn apply_microcompaction(&mut self, plan: &MicrocompactionPlan) -> MicrocompactionReceipt {
+        let before = estimate_items_tokens(&self.items);
+        let mut applied = Vec::with_capacity(plan.cleared.len());
+        for cleared in &plan.cleared {
+            let Some(item) = self.items.iter_mut().find(|item| {
+                matches!(item, TranscriptItem::ToolOutput { call_id, .. } if call_id == &cleared.call_id)
+            }) else {
+                continue;
+            };
+            if let TranscriptItem::ToolOutput { parts, .. } = item {
+                *parts = vec![OutputPart::Text {
+                    text: microcompacted_stub(cleared),
+                }];
+            }
+            self.cleared_outputs.push(cleared.clone());
+            applied.push(cleared.clone());
+        }
+        MicrocompactionReceipt {
+            cleared: applied,
+            estimated_tokens_before: before,
+            estimated_tokens_after: estimate_items_tokens(&self.items),
+        }
+    }
+
+    /// Outputs cleared by microcompaction and not yet restored, oldest first.
+    pub fn cleared_outputs(&self) -> &[ClearedOutput] {
+        &self.cleared_outputs
+    }
+
+    /// Puts a cleared output back (after the host re-ran the call or
+    /// recalled it from its receipt). Refuses when the call was not cleared,
+    /// so a restore can never overwrite a live output.
+    pub fn restore_cleared(
+        &mut self,
+        call_id: &str,
+        parts: Vec<OutputPart>,
+    ) -> Result<ClearedOutput, ContextError> {
+        let Some(position) = self
+            .cleared_outputs
+            .iter()
+            .position(|cleared| cleared.call_id == call_id)
+        else {
+            return Err(ContextError::OutputNotCleared {
+                call_id: call_id.to_owned(),
+            });
+        };
+        let Some(item) = self.items.iter_mut().find(|item| {
+            matches!(item, TranscriptItem::ToolOutput { call_id: id, .. } if id == call_id)
+        }) else {
+            // Compacted away since it was cleared: nothing to restore into.
+            let cleared = self.cleared_outputs.remove(position);
+            return Err(ContextError::OutputNotCleared {
+                call_id: cleared.call_id,
+            });
+        };
+        let limit = self.config.tool_output_token_limit;
+        *item = truncate_tool_output(
+            TranscriptItem::ToolOutput {
+                call_id: call_id.to_owned(),
+                parts,
+            },
+            limit,
+        );
+        Ok(self.cleared_outputs.remove(position))
     }
 
     /// Rewrites trailing tool outputs (newest first) with an explicit

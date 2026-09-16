@@ -145,15 +145,20 @@ impl AgentTool for RegistryBackedToolFacade {
     }
 
     fn definition(&self) -> ToolDefinition {
-        let definition = ToolDefinition::function(
+        let mut definition = ToolDefinition::function(
             self.descriptor.name.clone(),
             self.descriptor.description.clone(),
             self.descriptor.input_schema.clone(),
         );
-        match self.descriptor.output_schema.clone() {
-            Some(schema) => definition.with_output_schema(schema),
-            None => definition,
+        if let Some(schema) = self.descriptor.output_schema.clone() {
+            definition = definition.with_output_schema(schema);
         }
+        // Host-only: the legacy annotation's microcompaction declaration
+        // rides along without touching the serialized (wire) definition.
+        if let Some(compaction) = self.descriptor.annotations.tool_compaction() {
+            definition = definition.with_compaction(compaction);
+        }
+        definition
     }
 
     async fn execute(&self, input: ToolInput, context: ToolContext<'_>) -> ToolExecution {

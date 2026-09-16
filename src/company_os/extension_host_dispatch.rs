@@ -1843,6 +1843,7 @@ mod tests {
                 effect: Some("read_only".into()),
                 permissions: Vec::new(),
                 approval: Some("none".into()),
+                compaction: None,
             }
         }
 
@@ -1875,6 +1876,7 @@ mod tests {
                 effect: Some("read_only".into()),
                 permissions: Vec::new(),
                 approval: Some("none".into()),
+                compaction: None,
             }
         }
 
@@ -1905,6 +1907,7 @@ mod tests {
                 effect: Some("read_only".into()),
                 permissions: Vec::new(),
                 approval: Some("none".into()),
+                compaction: None,
             }
         }
 
@@ -1937,6 +1940,7 @@ mod tests {
                 effect: Some("read_only".into()),
                 permissions: Vec::new(),
                 approval: Some("none".into()),
+                compaction: None,
             }
         }
 

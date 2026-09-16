@@ -584,7 +584,61 @@ impl ToolExecutionJournal for RunScopeToolExecutionJournal {
             .map_err(|error| format!("persist exact tool result after execution: {error:#}"))?;
         Ok(())
     }
+
+    /// A detached call's real result. The private tool-cycle journal keeps
+    /// the stub as the call's exact tool result so crash replay stays
+    /// byte-stable; the landing is a sibling run-execution event, joined to
+    /// the call by id, appended before the model may see it.
+    async fn record_detached_result(
+        &self,
+        session_id: &str,
+        landed: &hsm_agent_transport::LandedResult,
+        trace: &hsm_agent_transport::TraceContext,
+    ) -> Result<(), String> {
+        let scope = self.run.call(landed.turn);
+        if scope.key().session_id != session_id || landed.session_id != session_id {
+            return Err("detached tool landing session mismatch".to_owned());
+        }
+        self.require_trace_matches_run(trace, "detached tool landing")?;
+        let result = serde_json::to_value(&landed.result)
+            .map_err(|error| format!("serialize exact detached tool result: {error}"))?;
+        crate::company_os::run_execution_events::append(
+            self.run.pool(),
+            self.run.run_id(),
+            self.run.company_id(),
+            self.run.task_id(),
+            &crate::company_os::run_execution_events::AppendRunEventBody {
+                event_type: DETACHED_TOOL_LANDING_EVENT_TYPE.into(),
+                phase: Some("completed".into()),
+                lane: Some("detached_tool".into()),
+                backend: Some("company_os".into()),
+                model: None,
+                tool_name: Some(landed.tool_name.clone()),
+                duration_ms: None,
+                error_code: if landed.result.success() {
+                    None
+                } else {
+                    Some("detached_tool_failed".into())
+                },
+                fallback_reason: None,
+                payload: Some(json!({
+                    "call_id": landed.call_id,
+                    "turn": landed.turn,
+                    "session_id": landed.session_id,
+                    "status": if landed.result.success() { "succeeded" } else { "failed" },
+                    "detached": true,
+                    "result": result,
+                })),
+            },
+        )
+        .await
+        .map_err(|error| format!("persist detached tool landing: {error}"))?;
+        Ok(())
+    }
 }
+
+/// Run-execution event type for a detached tool call's landed result.
+pub const DETACHED_TOOL_LANDING_EVENT_TYPE: &str = "tool_result_landed";
 
 /// Configuration for one chat transport target.
 #[derive(Clone, Debug)]

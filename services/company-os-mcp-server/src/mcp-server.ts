@@ -293,6 +293,8 @@ tool(
       "mcp_reconnect",
       "mcp_toggle",
       "elicitation_response",
+      "detach_tool_call",
+      "undetach_tool_call",
     ]),
     idempotency_key: z.string().min(1).max(256),
     request_id: z.string().uuid().optional(),
@@ -824,6 +826,38 @@ for (const [name, operation] of [
         : tools.company_os_replay(input),
   );
 }
+
+tool(
+  "company_os_escalate_model",
+  "Ask for a stronger model or effort for a run. The candidate passes the swap-parity gate first; a refused candidate is receipted and forks nothing. An admitted request stays pending and, at the run's next terminal workflow frame, becomes a two-branch successor fork (incumbent vs escalated). The live run's binding never changes. Requires confirm=true.",
+  {
+    company_id: companyId,
+    run_id: z.string().uuid(),
+    model: z.string().trim().min(1).max(256),
+    provider: z.string().trim().min(1).max(128).optional(),
+    effort: z.enum(["low", "medium", "high", "max"]).optional(),
+    reason: z.string().trim().max(4096).optional(),
+    fork: z
+      .boolean()
+      .optional()
+      .describe("true: promote the pending escalation into its successor fork instead of requesting"),
+    confirm,
+  },
+  (input) => tools.company_os_escalate_model(input),
+);
+
+tool(
+  "company_os_set_run_tree_budget",
+  "Set the hard USD ceiling shared by a run and every subagent spawned under it (its run tree). Enforced at every model call of any run in the tree: once recorded spend reaches the ceiling, the next call is refused with a receipt. Requires confirm=true.",
+  {
+    company_id: companyId,
+    run_id: z.string().uuid(),
+    ceiling_micros: z.number().int().min(10_000).max(1_000_000_000_000),
+    reason: z.string().trim().max(1024).optional(),
+    confirm,
+  },
+  (input) => tools.company_os_set_run_tree_budget(input),
+);
 
 tool(
   "company_os_steer",

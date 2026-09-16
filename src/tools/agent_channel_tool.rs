@@ -27,8 +27,8 @@ use uuid::Uuid;
 
 use crate::company_os::agent_channel::{
     ensure_channel, find_reply_for_principal, heartbeat, live_presence_for_principal,
-    read_since_for_principal, record_request_timeout, send_message_with_reply, ChannelSpec,
-    EnvelopeScope,
+    read_since_for_principal, record_request_timeout, resolve_addressee,
+    send_message_with_reply_at, ChannelSpec, EnvelopeScope,
 };
 use crate::tools::{Tool, ToolOutput};
 
@@ -41,6 +41,8 @@ const MAX_READ_LIMIT: i64 = 50;
 const DEFAULT_AWAIT_TIMEOUT_SECS: i64 = 20;
 const MAX_AWAIT_TIMEOUT_SECS: i64 = 60;
 const AWAIT_POLL_MILLIS: u64 = 500;
+/// Longest a send may be deferred (one day).
+const MAX_DELAY_SECS: i64 = 86_400;
 
 pub struct AgentChannelTool {
     pool: PgPool,
@@ -213,12 +215,13 @@ impl Tool for AgentChannelTool {
                     "enum": ["direct", "named", "task_thread", "broadcast"],
                     "description": "channel kind (default named)"
                 },
-                "peer": { "type": "string", "description": "direct: the other principal" },
+                "peer": { "type": "string", "description": "direct: the other principal, or `agent:<company agent name>` / `run:<sibling run id>` resolved within this company" },
                 "name": { "type": "string", "description": "named/broadcast: channel name" },
                 "bead_id": { "type": "string", "description": "task_thread: bead id (reply thread key)" },
                 "body": { "type": "string", "description": "send: message body (short prose)" },
                 "reply_to_message_id": { "type": "string", "format": "uuid", "description": "send: optional existing message in this same company and channel to reply to" },
                 "idempotency_key": { "type": "string", "description": "send: optional dedupe key for safe retries" },
+                "delay_secs": { "type": "integer", "minimum": 0, "maximum": 86400, "description": "send: deliver after this many seconds; the message is sequenced and receipted now but invisible to readers until then" },
                 "after_seq": { "type": "integer", "description": "read: return messages after this sequence; omit or -1 for all (messages are 0-indexed)" },
                 "limit": { "type": "integer", "description": "read: max messages (default 20, max 50)" },
                 "message_id": { "type": "string", "format": "uuid", "description": "await_reply: the correlation id — the message_id returned when you sent the request" },
@@ -230,7 +233,33 @@ impl Tool for AgentChannelTool {
 
     async fn execute(&self, params: Value) -> ToolOutput {
         let company_id = self.scope.company_id;
-        let action = params.get("action").and_then(Value::as_str).unwrap_or("");
+        let action = params
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let action = action.as_str();
+        // A direct peer may be named as `agent:<name>` or `run:<uuid>`; both
+        // resolve inside this company only, and an unresolved addressee is
+        // refused with a receipt before any channel is opened.
+        let mut params = params;
+        if params.get("kind").and_then(Value::as_str) == Some("direct") {
+            if let Some(peer) = params
+                .get("peer")
+                .and_then(Value::as_str)
+                .filter(|peer| peer.starts_with("agent:") || peer.starts_with("run:"))
+                .map(str::to_owned)
+            {
+                match resolve_addressee(&self.pool, company_id, self.principal.as_str(), &peer)
+                    .await
+                {
+                    Ok(resolved) => {
+                        params["peer"] = json!(resolved);
+                    }
+                    Err(error) => return ToolOutput::error(format!("peer refused: {error}")),
+                }
+            }
+        }
         let spec = match self.channel_spec(&params) {
             Ok(spec) => spec,
             Err(error) => return ToolOutput::error(error),
@@ -277,7 +306,21 @@ impl Tool for AgentChannelTool {
                         );
                     }
                 };
-                match send_message_with_reply(
+                let deliver_at = match params.get("delay_secs") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => match value.as_i64() {
+                        Some(0) => None,
+                        Some(delay) if (1..=MAX_DELAY_SECS).contains(&delay) => {
+                            Some(now + chrono::Duration::seconds(delay))
+                        }
+                        _ => {
+                            return ToolOutput::error(format!(
+                                "send requires `delay_secs` to be an integer between 0 and {MAX_DELAY_SECS}"
+                            ));
+                        }
+                    },
+                };
+                match send_message_with_reply_at(
                     &self.pool,
                     company_id,
                     channel.id,
@@ -287,6 +330,7 @@ impl Tool for AgentChannelTool {
                     reply_to_message_id,
                     json!([]),
                     &scope,
+                    deliver_at,
                 )
                 .await
                 {
@@ -308,6 +352,8 @@ impl Tool for AgentChannelTool {
                                 "sequence": message.sequence,
                                 "message_id": message.id,
                                 "reply_to_message_id": message.reply_to_message_id,
+                                "deliver_at": message.deliver_at.to_rfc3339(),
+                                "delayed": message.deliver_at > message.created_at,
                             })
                             .to_string(),
                         )

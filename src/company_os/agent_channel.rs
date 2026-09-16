@@ -180,6 +180,9 @@ pub struct ChannelMessage {
     pub reply_to_message_id: Option<Uuid>,
     pub receipt_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
+    /// When the message becomes visible to readers. Equal to `created_at`
+    /// for an immediate send; later for a delayed delivery. Never changes.
+    pub deliver_at: DateTime<Utc>,
     /// `company_signing_keys.key_id` of the principal that signed this message.
     /// `None` means the message predates signing or the company has not enabled
     /// enforcement — it is not evidence of authorship.
@@ -326,6 +329,102 @@ async fn insert_receipt_tx(
     .bind(sqlx::types::Json(payload))
     .fetch_one(&mut **tx)
     .await
+}
+
+/// How a sender may name a peer: a bare principal, a company agent by name,
+/// or a sibling run by id (resolved to that run's bound agent).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AddresseeSpec {
+    Principal(String),
+    AgentName(String),
+    RunPrincipal(Uuid),
+}
+
+impl AddresseeSpec {
+    /// Parses `agent:<name>`, `run:<uuid>`, or a bare principal name.
+    pub fn parse(raw: &str) -> Result<Self, ChannelError> {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return Err(ChannelError::Invalid("addressee is empty".into()));
+        }
+        if let Some(name) = raw.strip_prefix("agent:") {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(ChannelError::Invalid("agent addressee has no name".into()));
+            }
+            return Ok(Self::AgentName(name.to_owned()));
+        }
+        if let Some(id) = raw.strip_prefix("run:") {
+            return Uuid::parse_str(id.trim())
+                .map(Self::RunPrincipal)
+                .map_err(|_| ChannelError::Invalid("run addressee is not a UUID".into()));
+        }
+        Ok(Self::Principal(raw.to_owned()))
+    }
+}
+
+/// Receipt action for an addressee that could not be resolved in the tenant.
+pub const ADDRESSEE_REFUSED_ACTION: &str = "agent_channel.addressee_refused";
+
+/// Resolves an addressee to the principal name a direct channel is keyed by.
+/// `agent:<name>` must be an active agent of this company; `run:<uuid>` must
+/// be one of this company's runs bound to an agent. Anything else is refused
+/// with a system receipt naming the actor, so a probe for other tenants'
+/// agents or runs leaves an audit trail and never resolves.
+pub async fn resolve_addressee(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: &str,
+    raw: &str,
+) -> Result<String, ChannelError> {
+    let spec = AddresseeSpec::parse(raw)?;
+    let resolved: Option<String> = match &spec {
+        AddresseeSpec::Principal(name) => Some(name.clone()),
+        AddresseeSpec::AgentName(name) => sqlx::query_scalar(
+            "SELECT name FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'",
+        )
+        .bind(company_id)
+        .bind(name)
+        .fetch_optional(pool)
+        .await?,
+        AddresseeSpec::RunPrincipal(run_id) => sqlx::query_scalar(
+            r#"SELECT ca.name FROM agent_runs r
+               JOIN company_agents ca ON ca.company_id=r.company_id AND ca.id=r.company_agent_id
+               WHERE r.company_id=$1 AND r.id=$2"#,
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_optional(pool)
+        .await?,
+    };
+    match resolved {
+        Some(name) => Ok(name),
+        None => {
+            let mut tx = pool.begin().await?;
+            insert_receipt_tx(
+                &mut tx,
+                company_id,
+                actor,
+                ADDRESSEE_REFUSED_ACTION,
+                raw.trim(),
+                json!({
+                    "schema": "company_os.channel_addressee_refused.v1",
+                    "addressee": raw.trim(),
+                    "form": match spec {
+                        AddresseeSpec::Principal(_) => "principal",
+                        AddresseeSpec::AgentName(_) => "agent_name",
+                        AddresseeSpec::RunPrincipal(_) => "run",
+                    },
+                }),
+            )
+            .await?;
+            tx.commit().await?;
+            Err(ChannelError::Refused(format!(
+                "addressee `{}` is not an active agent or agent-bound run of this company",
+                raw.trim()
+            )))
+        }
+    }
 }
 
 /// Find or create the channel for a spec. Idempotent: a concurrent creator's
@@ -805,6 +904,69 @@ pub async fn send_message_with_reply_signed(
     scope: &EnvelopeScope,
     signature: Option<ChannelMessageSignature<'_>>,
 ) -> Result<(ChannelMessage, bool), ChannelError> {
+    send_message_with_reply_signed_at(
+        pool,
+        company_id,
+        channel_id,
+        sender,
+        idempotency_key,
+        body,
+        reply_to_message_id,
+        attachment_refs,
+        scope,
+        signature,
+        None,
+    )
+    .await
+}
+
+/// Unsigned send with a delivery time: the message is sequenced and
+/// receipted now but stays invisible to every read until `deliver_at`.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_message_with_reply_at(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    sender: &str,
+    idempotency_key: &str,
+    body: &str,
+    reply_to_message_id: Option<Uuid>,
+    attachment_refs: Value,
+    scope: &EnvelopeScope,
+    deliver_at: Option<DateTime<Utc>>,
+) -> Result<(ChannelMessage, bool), ChannelError> {
+    send_message_with_reply_signed_at(
+        pool,
+        company_id,
+        channel_id,
+        sender,
+        idempotency_key,
+        body,
+        reply_to_message_id,
+        attachment_refs,
+        scope,
+        None,
+        deliver_at,
+    )
+    .await
+}
+
+/// [`send_message_with_reply_signed`] with an optional delivery time. `None`
+/// delivers immediately; a past time is immediately visible too.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_message_with_reply_signed_at(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    sender: &str,
+    idempotency_key: &str,
+    body: &str,
+    reply_to_message_id: Option<Uuid>,
+    attachment_refs: Value,
+    scope: &EnvelopeScope,
+    signature: Option<ChannelMessageSignature<'_>>,
+    deliver_at: Option<DateTime<Utc>>,
+) -> Result<(ChannelMessage, bool), ChannelError> {
     let mut tx = pool.begin().await?;
     let outcome = send_message_with_reply_tx(
         &mut tx,
@@ -818,6 +980,7 @@ pub async fn send_message_with_reply_signed(
         scope,
         false,
         signature,
+        deliver_at,
     )
     .await;
     match outcome {
@@ -857,6 +1020,7 @@ pub(crate) async fn send_message_tx(
         attachment_refs,
         scope,
         true,
+        None,
         None,
     )
     .await
@@ -911,6 +1075,7 @@ pub(crate) async fn request_task_state_decision_tx(
         },
         false,
         None,
+        None,
     )
     .await?;
     Ok(outcome)
@@ -929,6 +1094,7 @@ async fn send_message_with_reply_tx(
     scope: &EnvelopeScope,
     channel_prelocked: bool,
     signature: Option<ChannelMessageSignature<'_>>,
+    deliver_at: Option<DateTime<Utc>>,
 ) -> Result<(ChannelMessage, bool), ChannelError> {
     if sender.trim().is_empty() {
         return Err(ChannelError::Invalid("sender is required".into()));
@@ -1098,8 +1264,10 @@ async fn send_message_with_reply_tx(
         r#"INSERT INTO agent_channel_messages
                (company_id, channel_id, sequence, sender, idempotency_key, body,
                 attachment_refs, task_id, run_id, attempt, bead_id,
-                reply_to_message_id, receipt_id, signing_key_id, signature_base64)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                reply_to_message_id, receipt_id, signing_key_id, signature_base64,
+                deliver_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+                   COALESCE($16, clock_timestamp()))
            RETURNING *"#,
     )
     .bind(company_id)
@@ -1117,6 +1285,7 @@ async fn send_message_with_reply_tx(
     .bind(receipt_id)
     .bind(signature.map(|s| s.key_id))
     .bind(signature.map(|s| s.signature_base64))
+    .bind(deliver_at)
     .fetch_one(&mut **tx)
     .await?;
 
@@ -1182,6 +1351,7 @@ pub async fn read_since(
              ORDER BY e.sequence DESC LIMIT 1
            ) moderation ON true
            WHERE m.company_id = $1 AND m.channel_id = $2 AND m.sequence > $3
+             AND m.deliver_at <= clock_timestamp()
              AND COALESCE(moderation.action, 'restore') NOT IN ('hide','expire')
            ORDER BY sequence
            LIMIT $4"#,
@@ -1229,6 +1399,7 @@ pub async fn find_reply_for_principal(
              ORDER BY e.sequence DESC LIMIT 1
            ) moderation ON true
            WHERE m.company_id = $1 AND m.channel_id = $2 AND m.reply_to_message_id = $3
+             AND m.deliver_at <= clock_timestamp()
              AND COALESCE(moderation.action, 'restore') NOT IN ('hide','expire')
            ORDER BY sequence
            LIMIT 1"#,
@@ -1600,6 +1771,7 @@ pub async fn overdue_acks(
         r#"SELECT m.id, m.sequence, m.sender, m.created_at
            FROM agent_channel_messages m
            WHERE m.company_id = $1 AND m.channel_id = $2 AND m.created_at < $3
+             AND m.deliver_at <= clock_timestamp()
              AND m.sender <> $4
              AND NOT EXISTS (
                  SELECT 1 FROM agent_channel_acks a
@@ -2027,6 +2199,9 @@ struct MessageBody {
     attachment_refs: Option<Value>,
     #[serde(default)]
     scope: EnvelopeScope,
+    /// Optional delayed delivery: sequenced and receipted now, visible then.
+    #[serde(default)]
+    deliver_at: Option<DateTime<Utc>>,
     #[serde(default)]
     actor: Option<String>,
     /// `company_signing_keys.key_id` of the author. Supplied together with
@@ -2204,6 +2379,7 @@ async fn post_message(
         &body.scope,
         false,
         signature,
+        body.deliver_at,
     )
     .await
     .map_err(channel_api_error)?;
@@ -2609,6 +2785,283 @@ mod tests {
         .expect("task thread again");
         assert_eq!(t1.id, t2.id);
         assert_ne!(c1.id, t1.id);
+    }
+
+    async fn direct_channel(pool: &PgPool, company_id: Uuid) -> Channel {
+        ensure_channel(
+            pool,
+            company_id,
+            &ChannelSpec::Direct {
+                a: "alice".into(),
+                b: "bob".into(),
+            },
+            "alice",
+        )
+        .await
+        .expect("direct channel")
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn addressing_a_sibling_by_agent_name_or_run_resolves_to_its_principal(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let other_company = company(&pool).await;
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'scout-1','scout','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("agent");
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Sibling task','in_progress',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("task");
+        let run_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO agent_runs(company_id,task_id,company_agent_id,status,external_system,meta)
+               VALUES($1,$2,$3,'running','claude','{"task_lifecycle_authority":"none"}'::jsonb) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(agent_id)
+        .fetch_one(&pool)
+        .await
+        .expect("run");
+
+        assert_eq!(
+            resolve_addressee(&pool, company_id, "parent", "agent:scout-1")
+                .await
+                .expect("agent name resolves"),
+            "scout-1"
+        );
+        assert_eq!(
+            resolve_addressee(&pool, company_id, "parent", &format!("run:{run_id}"))
+                .await
+                .expect("run resolves to its bound agent"),
+            "scout-1"
+        );
+        assert_eq!(
+            resolve_addressee(&pool, company_id, "parent", "bob")
+                .await
+                .expect("bare principal passes through"),
+            "bob"
+        );
+        let refusals_before = receipt_count(&pool, company_id, ADDRESSEE_REFUSED_ACTION).await;
+        assert!(resolve_addressee(&pool, company_id, "parent", "agent:nobody")
+            .await
+            .is_err());
+        assert!(
+            resolve_addressee(&pool, other_company, "intruder", &format!("run:{run_id}"))
+                .await
+                .is_err(),
+            "another company cannot address this run"
+        );
+        assert!(resolve_addressee(&pool, company_id, "parent", "run:not-a-uuid")
+            .await
+            .is_err());
+        assert_eq!(
+            receipt_count(&pool, company_id, ADDRESSEE_REFUSED_ACTION).await,
+            refusals_before + 1,
+            "each unresolved lookup in this company leaves one refusal receipt"
+        );
+        assert_eq!(
+            receipt_count(&pool, other_company, ADDRESSEE_REFUSED_ACTION).await,
+            1
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_undelivered_message_is_invisible_to_read_and_reply_lookup(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = direct_channel(&pool, company_id).await;
+        let (request, _) = send_message_with_reply(
+            &pool,
+            company_id,
+            channel.id,
+            "bob",
+            "req-1",
+            "can you answer later?",
+            None,
+            json!([]),
+            &EnvelopeScope::default(),
+        )
+        .await
+        .expect("request");
+        let later = Utc::now() + chrono::Duration::seconds(600);
+        let (delayed, fresh) = send_message_with_reply_at(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "delayed-1",
+            "answer, later",
+            Some(request.id),
+            json!([]),
+            &EnvelopeScope::default(),
+            Some(later),
+        )
+        .await
+        .expect("delayed send");
+        assert!(fresh);
+        assert!((delayed.deliver_at - later).num_milliseconds().abs() < 5);
+        assert!(delayed.deliver_at > delayed.created_at);
+        assert_eq!(delayed.sequence, request.sequence + 1, "sequence is taken at send");
+
+        let visible = read_since(&pool, company_id, channel.id, -1, 50)
+            .await
+            .expect("read");
+        assert_eq!(
+            visible.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![request.id],
+            "the undelivered reply is invisible to replay"
+        );
+        assert!(
+            find_reply_for_principal(&pool, company_id, channel.id, "bob", request.id)
+                .await
+                .expect("reply lookup")
+                .is_none(),
+            "the undelivered reply is invisible to await"
+        );
+        // Idempotent replay of the same send still resolves to the same row.
+        let (again, fresh_again) = send_message_with_reply_at(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "delayed-1",
+            "answer, later",
+            Some(request.id),
+            json!([]),
+            &EnvelopeScope::default(),
+            Some(later),
+        )
+        .await
+        .expect("replayed send");
+        assert!(!fresh_again);
+        assert_eq!(again.id, delayed.id);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_due_message_becomes_visible_without_a_new_send(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = direct_channel(&pool, company_id).await;
+        let (request, _) = send_message_with_reply(
+            &pool,
+            company_id,
+            channel.id,
+            "bob",
+            "req-2",
+            "ping",
+            None,
+            json!([]),
+            &EnvelopeScope::default(),
+        )
+        .await
+        .expect("request");
+        let (delayed, _) = send_message_with_reply_at(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "delayed-2",
+            "pong, later",
+            Some(request.id),
+            json!([]),
+            &EnvelopeScope::default(),
+            Some(Utc::now() + chrono::Duration::hours(1)),
+        )
+        .await
+        .expect("delayed send");
+        let (after, _) = send_message_with_reply(
+            &pool,
+            company_id,
+            channel.id,
+            "bob",
+            "req-3",
+            "anything?",
+            None,
+            json!([]),
+            &EnvelopeScope::default(),
+        )
+        .await
+        .expect("later immediate send");
+        let before_due = read_since(&pool, company_id, channel.id, -1, 50)
+            .await
+            .expect("read");
+        assert_eq!(
+            before_due.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![request.id, after.id]
+        );
+
+        // Time passes (the clock is the database's; move the row instead).
+        sqlx::query(
+            "UPDATE agent_channel_messages SET deliver_at = clock_timestamp() - INTERVAL '1 second' WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(delayed.id)
+        .execute(&pool)
+        .await
+        .expect("advance delivery");
+        let due = read_since(&pool, company_id, channel.id, -1, 50)
+            .await
+            .expect("read");
+        assert_eq!(
+            due.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![request.id, delayed.id, after.id],
+            "a due message appears in its original sequence position"
+        );
+        let reply = find_reply_for_principal(&pool, company_id, channel.id, "bob", request.id)
+            .await
+            .expect("reply lookup")
+            .expect("reply is visible once due");
+        assert_eq!(reply.id, delayed.id);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_delivery_time_in_the_past_is_immediately_visible_and_receipted(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = direct_channel(&pool, company_id).await;
+        let receipts_before = receipt_count(&pool, company_id, SEND_RECEIPT_ACTION).await;
+        let (past, _) = send_message_with_reply_at(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "past-1",
+            "already due",
+            None,
+            json!([]),
+            &EnvelopeScope::default(),
+            Some(Utc::now() - chrono::Duration::seconds(30)),
+        )
+        .await
+        .expect("past send");
+        let (future, _) = send_message_with_reply_at(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "future-1",
+            "not yet",
+            None,
+            json!([]),
+            &EnvelopeScope::default(),
+            Some(Utc::now() + chrono::Duration::seconds(300)),
+        )
+        .await
+        .expect("future send");
+        let visible = read_since(&pool, company_id, channel.id, -1, 50)
+            .await
+            .expect("read");
+        assert_eq!(visible.iter().map(|m| m.id).collect::<Vec<_>>(), vec![past.id]);
+        assert_eq!(future.sequence, past.sequence + 1);
+        assert_eq!(
+            receipt_count(&pool, company_id, SEND_RECEIPT_ACTION).await,
+            receipts_before + 2,
+            "a delayed send is receipted when sent, not when delivered"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

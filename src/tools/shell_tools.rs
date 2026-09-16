@@ -258,6 +258,15 @@ impl Tool for BashTool {
 
         debug!("Executing bash: {}", command);
 
+        // Parsed effect of the command text, recorded on the receipt so the
+        // ledger shows what the classifier saw, not only what ran.
+        let classification = company_os_run_capability::shell_effect::classify(&command);
+        let shell_effect = serde_json::json!({
+            "shell_effect": classification.effect.as_str(),
+            "shell_effect_reason": classification.reason_code,
+            "shell_programs": classification.programs,
+        });
+
         let timeout = Duration::from_secs(CMD_TIMEOUT_SECS);
         let result = if crate::harness::docker_bash_enabled() {
             crate::harness::run_in_docker(&command, cwd.as_deref(), timeout).await
@@ -265,10 +274,24 @@ impl Tool for BashTool {
             Self::execute_bash_owned(command, cwd, timeout).await
         };
 
-        match result {
+        let output = match result {
             Ok((stdout, stderr, code)) => Self::format_bash_triple(stdout, stderr, code),
             Err(error) => ToolOutput::error(error),
-        }
+        };
+        let metadata = match output.metadata.clone() {
+            Some(mut existing) => {
+                if let (Some(target), Some(source)) =
+                    (existing.as_object_mut(), shell_effect.as_object())
+                {
+                    for (key, value) in source {
+                        target.insert(key.clone(), value.clone());
+                    }
+                }
+                existing
+            }
+            None => shell_effect,
+        };
+        output.with_metadata(metadata)
     }
 }
 

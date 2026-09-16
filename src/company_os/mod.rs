@@ -29,6 +29,7 @@ mod run_capability_actions;
 mod run_capability_grant;
 #[cfg(feature = "asupersync-runtime")]
 pub use hsm_asupersync_runtime_adapter as asupersync_runtime_adapter;
+pub mod background_jobs;
 pub mod bead_correlation;
 pub(crate) mod bead_outbox;
 mod blob_artifacts;
@@ -84,7 +85,9 @@ pub(crate) mod setup_readiness;
 // decides whether a status stamps `finished_at` derives from `RunStatus::is_finished`
 // (bead `hsm-run-lifecycle-terminality-authority-u2q.1`).
 pub mod run_status;
+pub mod prompt_prefix;
 pub mod run_steer;
+pub mod run_tree_budget;
 // The single authority for task-state vocabulary and transitions. Raw
 // `SET state='…'` writers on `tasks` outside this module are ratcheted down by
 // `scripts/check-task-state-authority.sh`.
@@ -119,6 +122,7 @@ pub mod dead_star;
 pub(crate) mod decision_calibration;
 pub(crate) mod decision_evidence;
 pub mod desktop_control;
+pub mod detached_work;
 mod diagnostics_store;
 pub mod dialogue_api;
 pub mod dialogue_continuation;
@@ -210,6 +214,8 @@ pub mod memory_jsonld;
 pub(crate) mod memory_ppr;
 pub(crate) mod memory_retrieval;
 pub(crate) mod memory_summaries;
+pub mod model_escalation;
+pub mod model_escalation_http;
 pub mod model_gateway;
 pub mod model_governance;
 pub mod models_api;

@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
+pub mod shell_effect;
+
 pub const SCHEMA: &str = "hsm.company_os.run_capability_grant.v1";
 pub const ACTION_SCHEMA: &str = "hsm.company_os.run_capability_action.v1";
 const DOMAIN: &[u8] = b"hsm.company_os.run_capability_grant.v1\0";
@@ -324,6 +326,24 @@ pub fn eligible_native_action(
         match kind.as_str() {
             "file_read" if READ_ONLY_SUBAGENT_NATIVE_TOOLS.contains(&tool_name.as_str()) => {}
             "mcp" if READ_ONLY_SUBAGENT_MCP_TOOLS.contains(&tool_name.as_str()) => {}
+            // A shell command is admitted for a read-only role only when the
+            // parsed command admits no write: the classifier's ReadOnly verdict
+            // maps to the registry's ReadOnly authority; Mutating and Unknown
+            // stay privileged and are refused here.
+            "shell" => {
+                let command = action
+                    .command
+                    .as_deref()
+                    .ok_or_else(|| "shell action requires a command".to_owned())?;
+                let classification = shell_effect::classify(command);
+                if classification.effect != shell_effect::ShellEffect::ReadOnly {
+                    return Err(format!(
+                        "shell is outside the read-only subagent role ceiling: command classified {} ({})",
+                        classification.effect.as_str(),
+                        classification.reason_code
+                    ));
+                }
+            }
             _ => {
                 return Err(format!(
                     "{kind} is outside the read-only subagent role ceiling"
@@ -654,8 +674,21 @@ pub fn issue_child(
     let mut native_tools = parent.native_tools.clone();
     if is_read_only_subagent_role(Some(&subagent_role)) {
         mcp_tools = retain_allowlisted(&mcp_tools, READ_ONLY_SUBAGENT_MCP_TOOLS);
-        command_prefixes.clear();
+        // Shell stays available to read-only roles only through the parsed
+        // read-only classifier (`shell_effect`): the prefix ceiling is kept
+        // from the parent, and `eligible_native_action` refuses any command
+        // the parse does not prove read-only. Without a parent `bash` grant
+        // there is nothing to narrow.
+        let parent_shell: Vec<String> = native_tools
+            .iter()
+            .filter(|tool| tool.as_str() == "bash")
+            .cloned()
+            .collect();
         native_tools = retain_allowlisted(&native_tools, READ_ONLY_SUBAGENT_NATIVE_TOOLS);
+        native_tools.extend(parent_shell);
+        if !native_tools.iter().any(|tool| tool == "bash") {
+            command_prefixes.clear();
+        }
     }
     sign_claims(
         &signing_key,
@@ -1003,8 +1036,10 @@ mod tests {
             let claims = child(role);
             assert!(!claims.mcp_tools.contains(&"company_os_update_task".into()));
             assert!(!claims.native_tools.contains(&"write".into()));
-            assert!(!claims.native_tools.contains(&"bash".into()));
-            assert!(claims.command_prefixes.is_empty());
+            // Shell survives into the read-only grant, bounded by the parsed
+            // read-only classifier rather than removed outright.
+            assert!(claims.native_tools.contains(&"bash".into()));
+            assert!(claims.command_prefixes.contains(&"cargo test".into()));
 
             let mut write = action("file_write");
             write.tool_name = "write".into();
@@ -1022,9 +1057,20 @@ mod tests {
                 .expect_err("read-only role must refuse a mutating tool disguised as a read")
                 .contains("read-only"));
 
-            for kind in ["shell", "browser", "subagent"] {
+            for kind in ["browser", "subagent"] {
                 assert!(eligible_native_action(&claims, &action(kind))
                     .expect_err("read-only role must refuse non-read actions")
+                    .contains("read-only"));
+            }
+            // A shell action without a command, or with a mutating or
+            // unclassifiable command, is refused by the role gate.
+            let mut shell = action("shell");
+            shell.tool_name = "bash".into();
+            assert!(eligible_native_action(&claims, &shell).is_err());
+            for command in ["cargo test --all", "rm -rf target", "frobnicate"] {
+                shell.command = Some(command.into());
+                assert!(eligible_native_action(&claims, &shell)
+                    .expect_err("read-only role must refuse a non-read-only shell command")
                     .contains("read-only"));
             }
 
@@ -1046,6 +1092,84 @@ mod tests {
         write.tool_name = "write".into();
         write.targets = vec!["/var/lib/hsm/workspace-child/src/lib.rs".into()];
         assert!(eligible_native_action(&worker, &write).is_ok());
+    }
+
+    #[test]
+    fn a_scout_subagent_may_run_a_read_only_classified_bash_command_but_not_a_mutating_one() {
+        let mut selected = request();
+        selected.allow_subagents = true;
+        let mut parent = issue(&TEST_SIGNING_KEY, selected).unwrap().claims;
+        parent.native_tools.push("bash".into());
+        parent
+            .command_prefixes
+            .extend(["git".into(), "ls".into(), "rm".into()]);
+        let scout = issue_child(
+            &TEST_SIGNING_KEY,
+            &parent,
+            ChildGrantRequest {
+                run_id: Uuid::new_v4(),
+                task_id: Uuid::new_v4(),
+                spawn_id: Uuid::new_v4(),
+                root_run_id: parent.run_id,
+                subagent_role: "scout".into(),
+                provider: parent.provider.clone(),
+                model: parent.model.clone(),
+                workspace_root: "/var/lib/hsm/workspace-child".into(),
+                budget_monthly_cents: 1200,
+                issued_at_unix: parent.issued_at_unix + 10,
+                expires_at_unix: parent.expires_at_unix,
+            },
+        )
+        .unwrap()
+        .claims;
+
+        let mut shell = action("shell");
+        shell.tool_name = "bash".into();
+        shell.command = Some("git status --short".into());
+        let admitted = eligible_native_action(&scout, &shell).expect("read-only command admitted");
+        assert_eq!(admitted.action_kind, "tool_execution");
+
+        shell.command = Some("ls -la".into());
+        assert!(eligible_native_action(&scout, &shell).is_ok());
+
+        // Within the prefix ceiling but mutating: refused by the role gate
+        // before the prefix check is even reached.
+        shell.command = Some("rm -rf target".into());
+        assert!(eligible_native_action(&scout, &shell)
+            .expect_err("mutating command refused for a scout")
+            .contains("mutating"));
+        shell.command = Some("git push origin main".into());
+        assert!(eligible_native_action(&scout, &shell)
+            .expect_err("mutating git subcommand refused for a scout")
+            .contains("mutating"));
+        // Read-only by parse but outside the signed prefix ceiling: still refused.
+        shell.command = Some("cat Cargo.toml".into());
+        assert!(eligible_native_action(&scout, &shell)
+            .expect_err("prefix ceiling still applies")
+            .contains("command-prefix"));
+
+        // A worker child keeps ordinary shell authority for the same command.
+        let worker = issue_child(
+            &TEST_SIGNING_KEY,
+            &parent,
+            ChildGrantRequest {
+                run_id: Uuid::new_v4(),
+                task_id: Uuid::new_v4(),
+                spawn_id: Uuid::new_v4(),
+                root_run_id: parent.run_id,
+                subagent_role: "worker".into(),
+                provider: parent.provider.clone(),
+                model: parent.model.clone(),
+                workspace_root: "/var/lib/hsm/workspace-child".into(),
+                budget_monthly_cents: 1200,
+                issued_at_unix: parent.issued_at_unix + 10,
+                expires_at_unix: parent.expires_at_unix,
+            },
+        )
+        .unwrap()
+        .claims;
+        shell.command = Some("rm -rf target".into());
+        assert!(eligible_native_action(&worker, &shell).is_ok());
     }
 
     #[test]

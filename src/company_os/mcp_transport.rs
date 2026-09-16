@@ -1015,6 +1015,7 @@ fn stringify(error: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::routing::post;
     use hsm_agent_tools::mcp_config::{McpBuilder, McpServer};
     use serde_json::{json, Map, Value};
     use std::net::SocketAddr;

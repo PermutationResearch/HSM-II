@@ -974,6 +974,58 @@ pub(crate) async fn post_runtime_control(
             receipt_event_id: None,
             payload: bounded_rewind_preview(run_id, &run),
         },
+        super::runtime_control_protocol::ControlOperation::DetachToolCall
+        | super::runtime_control_protocol::ControlOperation::UndetachToolCall => {
+            // Validated at the protocol boundary: `call_id` is present.
+            let call_id = request
+                .payload
+                .get("call_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_owned();
+            let detach = matches!(
+                request.operation,
+                super::runtime_control_protocol::ControlOperation::DetachToolCall
+            );
+            let outcome = if detach {
+                let reason = request
+                    .payload
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|reason| !reason.is_empty() && reason.len() <= 1024)
+                    .unwrap_or("operator detach");
+                super::detached_work::request_detach(company_id, run_id, &call_id, reason)
+            } else {
+                super::detached_work::request_undetach(company_id, run_id, &call_id)
+            };
+            match outcome {
+                Ok(snapshot) => ControlResponse {
+                    schema: RUNTIME_CONTROL_SCHEMA_V1.into(),
+                    request_id: request.request_id,
+                    run_id,
+                    accepted: true,
+                    status: "requested".into(),
+                    error_code: None,
+                    capability: request.operation.clone().capability().into(),
+                    receipt_event_id: None,
+                    payload: json!({
+                        "effect": if detach {
+                            "tool_call_detach_requested"
+                        } else {
+                            "tool_call_undetach_requested"
+                        },
+                        "call_id": call_id,
+                        "session_id": snapshot.session_id,
+                        "running_detached": snapshot.running_detached,
+                        "delivery": "in_process",
+                        "executor_owns_stub_and_landing": true,
+                    }),
+                },
+                Err(error) => request.typed_refusal(error.code(), &error.to_string()),
+            }
+        }
         super::runtime_control_protocol::ControlOperation::PermissionResponse
         | super::runtime_control_protocol::ControlOperation::SetModel
         | super::runtime_control_protocol::ControlOperation::RewindApply
@@ -1079,20 +1131,29 @@ pub(crate) async fn post_runtime_control(
         &governance,
     )
     .await?;
-    tx.commit()
-        .await
-        .map_err(|error| super::db_err("runtime control commit", error))?;
-    if matches!(
+    let cancels_run = matches!(
         request.operation,
         super::runtime_control_protocol::ControlOperation::Interrupt
             | super::runtime_control_protocol::ControlOperation::StopTask
-    ) && response.accepted
-    {
+    ) && response.accepted;
+    if cancels_run {
+        // The durable job ledger settles in the same transaction as the
+        // cancel receipt; the live abort below is best-effort after commit.
+        super::background_jobs::cancel_run_jobs_tx(&mut tx, company_id, run_id, &actor)
+            .await
+            .map_err(|error| super::db_err("runtime control background job cancel", error))?;
+    }
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("runtime control commit", error))?;
+    if cancels_run {
         // The durable row is authoritative and the response carrying it has
         // already been persisted for exact idempotent replay. Live delivery is
         // deliberately best-effort after commit, so its process-local outcome
         // must not mutate that replayable response.
         let _ = super::run_steer::cancel(run_id);
+        // Detached tool work must not outlive the run that admitted it.
+        let _ = super::detached_work::cancel_run(company_id, run_id);
     }
     Ok(Json(response))
 }

@@ -333,6 +333,7 @@ impl Tool for ProcessRestartSideEffectTool {
             effect: Some("database_mutation".to_string()),
             permissions: vec!["database:write".to_string()],
             approval: Some("none".to_string()),
+            compaction: None,
         }
     }
 

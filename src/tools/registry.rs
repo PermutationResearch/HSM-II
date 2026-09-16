@@ -818,6 +818,7 @@ fn merge_call_sensitive_annotations(
         effect,
         permissions,
         approval: Some(stricter_approval_policy(descriptor_approval, dynamic_approval).to_string()),
+        compaction: None,
     }
 }
 
@@ -4248,6 +4249,7 @@ mod tests {
                 effect: Some("read_only".into()),
                 permissions: vec!["filesystem:read".into()],
                 approval: Some("none".into()),
+                compaction: None,
             }
         }
 
@@ -4322,6 +4324,7 @@ mod tests {
                 effect: Some("read_only".into()),
                 permissions: vec!["filesystem:read".into()],
                 approval: Some("none".into()),
+                compaction: None,
             }
         }
 
@@ -4351,6 +4354,7 @@ mod tests {
                 effect: Some("read_only".into()),
                 permissions: vec!["filesystem:read".into()],
                 approval: Some("none".into()),
+                compaction: None,
             }
         }
 
@@ -4620,6 +4624,7 @@ mod tests {
                 effect: Some("read_only".into()),
                 permissions: vec!["filesystem:write".into()],
                 approval: Some("none".into()),
+                compaction: None,
             }
         }
 
@@ -4828,6 +4833,7 @@ mod tests {
                 effect: Some("network_request".into()),
                 permissions: vec!["network:read".into()],
                 approval: Some("required".into()),
+                compaction: None,
             }
         }
 
@@ -4856,6 +4862,7 @@ mod tests {
                 effect: Some("external_mutation".into()),
                 permissions: vec!["network:write".into()],
                 approval: Some("none".into()),
+                compaction: None,
             }
         }
 
@@ -5056,6 +5063,7 @@ mod tests {
                 effect: Some("database_mutation".into()),
                 permissions: vec!["database:write".into()],
                 approval: Some("required".into()),
+                compaction: None,
             }
         }
 
@@ -5266,6 +5274,7 @@ mod tests {
                 effect: Some("read_only".into()),
                 permissions: vec!["database:read".into()],
                 approval: Some("never".into()),
+                compaction: None,
             })
         }
 

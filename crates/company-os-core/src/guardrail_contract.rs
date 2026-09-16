@@ -1136,6 +1136,281 @@ fn source_sort_key(source: &GuardrailSourceRef) -> (u8, &str, &str) {
     (precedence, source.id.as_str(), source.digest.as_str())
 }
 
+/// Verdict of the run-tree spend ceiling for one run of the tree.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeSpendVerdict {
+    pub root_run_id: Uuid,
+    pub spent_micros: i64,
+    pub ceiling_micros: i64,
+    /// Recorded spend has reached the ceiling: the next model call of any
+    /// run in the tree is refused.
+    pub refused: bool,
+}
+
+/// The root of `run_id`'s tree: the spawn row's root when the run is a
+/// bound subagent, else the run itself.
+pub async fn root_run_id_for_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+) -> Result<Uuid, sqlx::Error> {
+    let root: Option<Uuid> = sqlx::query_scalar(
+        "SELECT root_run_id FROM company_os_subagent_spawns WHERE company_id=$1 AND child_run_id=$2",
+    )
+    .bind(company_id)
+    .bind(run_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(root.unwrap_or(run_id))
+}
+
+/// Recorded USD spend (micros) across every task of the tree rooted at
+/// `root_run_id`: the root run's task plus every child task ever spawned
+/// under it, failed dispatches included, because their spend was incurred.
+pub async fn tree_spend_micros_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    root_run_id: Uuid,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT COALESCE(ROUND(SUM(spend.amount) * 1000000),0)::bigint
+           FROM spend_events spend
+           WHERE spend.company_id=$1 AND spend.unit='usd'
+             AND spend.task_id IN (
+                 SELECT run.task_id FROM agent_runs_stored run
+                  WHERE run.company_id=$1 AND run.id=$2 AND run.task_id IS NOT NULL
+                 UNION
+                 SELECT spawn.child_task_id FROM company_os_subagent_spawns spawn
+                  WHERE spawn.company_id=$1 AND spawn.root_run_id=$2)"#,
+    )
+    .bind(company_id)
+    .bind(root_run_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// The ceiling set for a tree, if any.
+pub async fn run_tree_ceiling_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    root_run_id: Uuid,
+) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT ceiling_micros FROM company_os_run_tree_budgets WHERE company_id=$1 AND root_run_id=$2",
+    )
+    .bind(company_id)
+    .bind(root_run_id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+/// Sets (or raises/lowers) the ceiling for a tree. Returns the previous
+/// ceiling so the caller's receipt can record the change.
+pub async fn set_run_tree_ceiling_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    root_run_id: Uuid,
+    ceiling_micros: i64,
+    created_by: &str,
+) -> Result<Option<i64>, sqlx::Error> {
+    if ceiling_micros <= 0 {
+        return Err(sqlx::Error::Protocol(
+            "run tree ceiling must be a positive number of USD micros".into(),
+        ));
+    }
+    let previous = run_tree_ceiling_tx(tx, company_id, root_run_id).await?;
+    sqlx::query(
+        r#"INSERT INTO company_os_run_tree_budgets(company_id, root_run_id, ceiling_micros, created_by)
+           VALUES ($1,$2,$3,$4)
+           ON CONFLICT (company_id, root_run_id) DO UPDATE
+             SET ceiling_micros=EXCLUDED.ceiling_micros, created_by=EXCLUDED.created_by,
+                 updated_at=clock_timestamp()"#,
+    )
+    .bind(company_id)
+    .bind(root_run_id)
+    .bind(ceiling_micros)
+    .bind(created_by)
+    .execute(&mut **tx)
+    .await?;
+    Ok(previous)
+}
+
+/// Checks the tree ceiling for `run_id`. `None` when the tree has no
+/// ceiling; otherwise the verdict, refused once recorded spend has reached
+/// the ceiling. Read-only: the caller writes the refusal receipt.
+pub async fn check_run_tree_spend_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+) -> Result<Option<TreeSpendVerdict>, sqlx::Error> {
+    let root_run_id = root_run_id_for_tx(tx, company_id, run_id).await?;
+    let Some(ceiling_micros) = run_tree_ceiling_tx(tx, company_id, root_run_id).await? else {
+        return Ok(None);
+    };
+    let spent_micros = tree_spend_micros_tx(tx, company_id, root_run_id).await?;
+    Ok(Some(TreeSpendVerdict {
+        root_run_id,
+        spent_micros,
+        ceiling_micros,
+        refused: spent_micros >= ceiling_micros,
+    }))
+}
+
+#[cfg(test)]
+mod tree_spend_tests {
+    use super::*;
+
+    async fn seed(pool: &sqlx::PgPool, slug: &str) -> (Uuid, Uuid, Uuid) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,'Tree Spend') RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Root task','in_progress',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let run_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO agent_runs(company_id,task_id,status,external_system,meta)
+               VALUES($1,$2,'running','tree-test','{"task_lifecycle_authority":"none"}'::jsonb) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (company_id, task_id, run_id)
+    }
+
+    async fn spend(pool: &sqlx::PgPool, company_id: Uuid, task_id: Uuid, usd: f64) {
+        sqlx::query(
+            "INSERT INTO spend_events(company_id,task_id,kind,amount,unit) VALUES($1,$2,'llm_output_tokens',$3,'usd')",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(usd)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_run_tree_over_its_ceiling_refuses_any_member_run(pool: sqlx::PgPool) {
+        let (company_id, root_task, root_run) = seed(&pool, "tree-spend-root").await;
+        // A child task + run spawned under the root.
+        let child_task: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Child task','in_progress',2) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let child_run: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO agent_runs(company_id,task_id,status,external_system,meta)
+               VALUES($1,$2,'running','tree-test','{"task_lifecycle_authority":"none"}'::jsonb) RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(child_task)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_os_subagent_spawns
+                 (company_id,parent_run_id,parent_task_id,root_run_id,spawn_depth,role,directive,spawn_key,actor,
+                  child_task_id,child_run_id,dispatch_generation,state,dispatch_started_at,bound_at)
+               VALUES ($1,$2,$3,$2,1,'scout','look around',$4,'parent',$5,$6,gen_random_uuid(),'bound',
+                       clock_timestamp(),clock_timestamp())"#,
+        )
+        .bind(company_id)
+        .bind(root_run)
+        .bind(root_task)
+        .bind(format!("sha256:{}", "a".repeat(64)))
+        .bind(child_task)
+        .bind(child_run)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = crate::database::begin_tenant_transaction(&pool, company_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            check_run_tree_spend_tx(&mut tx, company_id, child_run)
+                .await
+                .unwrap(),
+            None,
+            "no ceiling row means no tree cap"
+        );
+        assert_eq!(
+            set_run_tree_ceiling_tx(&mut tx, company_id, root_run, 1_000_000, "operator")
+                .await
+                .unwrap(),
+            None
+        );
+        tx.commit().await.unwrap();
+
+        // Spend lands on the root's task and on the child's task.
+        spend(&pool, company_id, root_task, 0.40).await;
+        spend(&pool, company_id, child_task, 0.30).await;
+        let mut tx = crate::database::begin_tenant_transaction(&pool, company_id)
+            .await
+            .unwrap();
+        let under = check_run_tree_spend_tx(&mut tx, company_id, child_run)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(under.root_run_id, root_run, "the child resolves to its root");
+        assert_eq!(under.spent_micros, 700_000);
+        assert!(!under.refused);
+        tx.commit().await.unwrap();
+
+        spend(&pool, company_id, child_task, 0.30).await;
+        let mut tx = crate::database::begin_tenant_transaction(&pool, company_id)
+            .await
+            .unwrap();
+        let root_verdict = check_run_tree_spend_tx(&mut tx, company_id, root_run)
+            .await
+            .unwrap()
+            .unwrap();
+        let child_verdict = check_run_tree_spend_tx(&mut tx, company_id, child_run)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(root_verdict.refused, "the root is refused once the tree is over");
+        assert!(
+            child_verdict.refused,
+            "the child is refused too, although its own task spent only 0.60"
+        );
+        assert_eq!(child_verdict.spent_micros, 1_000_000);
+        // Raising the ceiling admits the tree again; the previous value is returned.
+        assert_eq!(
+            set_run_tree_ceiling_tx(&mut tx, company_id, root_run, 2_000_000, "operator")
+                .await
+                .unwrap(),
+            Some(1_000_000)
+        );
+        assert!(
+            !check_run_tree_spend_tx(&mut tx, company_id, child_run)
+                .await
+                .unwrap()
+                .unwrap()
+                .refused
+        );
+        assert!(
+            set_run_tree_ceiling_tx(&mut tx, company_id, root_run, 0, "operator")
+                .await
+                .is_err(),
+            "a non-positive ceiling is refused"
+        );
+        tx.commit().await.unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

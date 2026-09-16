@@ -345,6 +345,48 @@ test("permission preview is read-only and maps to the permission-read capability
   assert.equal(body.principal.capability, "run:permission_read");
 });
 
+test("tool detach controls carry the call id and map to the tool-detach capability", async () => {
+  const { fetchImpl, requests } = mockFetch({
+    schema: "hsm.company_os.runtime_control.v1",
+    accepted: true,
+    status: "requested",
+    payload: { effect: "tool_call_detach_requested", call_id: "call-1" },
+  });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    actor: "operator-a",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+
+  await assert.rejects(
+    async () =>
+      tools.company_os_runtime_control({
+        run_id: "00000000-0000-0000-0000-000000000001",
+        operation: "detach_tool_call",
+        idempotency_key: "detach-1",
+        payload: { call_id: "call-1", reason: "slow" },
+      }),
+    ApprovalRequiredError,
+  );
+  assert.equal(requests.length, 0, "detaching a tool call is an effect and needs confirmation");
+
+  await tools.company_os_runtime_control({
+    run_id: "00000000-0000-0000-0000-000000000001",
+    operation: "undetach_tool_call",
+    idempotency_key: "undetach-1",
+    payload: { call_id: "call-1" },
+    confirm: true,
+  });
+  const body = requests[0].body as Record<string, any>;
+  assert.equal(body.operation, "undetach_tool_call");
+  assert.equal(body.principal.capability, "run:tool_detach");
+  assert.equal(body.payload.call_id, "call-1");
+});
+
 test("MCP lifecycle adapters keep connector reads redacted and mutations explicitly confirmed", async () => {
   const { fetchImpl, requests } = mockFetch({ schema: "hsm.company_os.mcp_lifecycle.v1" });
   const client = new CompanyOsMcpClient({

@@ -20,8 +20,9 @@
 //!   `CycleKey` contract.
 
 use hsm_agent_context::{
-    CompactionGate, ContextConfig, ContextManager, DeferredCompactor, DeferredConfig,
-    DeferredOutcome, MessageRole, OutputPart, ProjectionFact, SummaryProvider, TranscriptItem,
+    ClearPolicy, CompactionGate, ContextConfig, ContextManager, DeferredCompactor,
+    DeferredConfig, DeferredOutcome, MessageRole, MicrocompactionPolicy, OutputPart,
+    ProjectionFact, RestoreHint, SummaryProvider, TranscriptItem,
 };
 use hsm_agent_core::{
     AgentError, AgentEventKind, EventSink, Prompt, TurnCancellation, TurnExecutor,
@@ -38,6 +39,7 @@ use crate::{
         BoundaryOutcome, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
         TraceContext, TransportError,
     },
+    detach::{detached_stub, DetachedWork, DetachedWorkHost, LandedResult},
     retry::{ProviderRetryPolicy, RecoveryCapability},
     spill::{spill_tool_result, SpillStore},
     tool_loop::{ToolLoopGuard, ToolLoopPolicy},
@@ -137,6 +139,19 @@ pub trait ToolExecutionJournal: Send + Sync {
         result: &ToolExecution,
         trace: &TraceContext,
     ) -> Result<(), String>;
+
+    /// Persists the real result of a call that was detached. `complete`
+    /// already holds the stub the model saw as the tool result; this is the
+    /// landing, delivered to the model as a later user message. Journals that
+    /// do not track detached work keep the default no-op.
+    async fn record_detached_result(
+        &self,
+        _session_id: &str,
+        _landed: &LandedResult,
+        _trace: &TraceContext,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl DurableTurnCursor {
@@ -204,6 +219,8 @@ where
     deferred_catalog: Option<hsm_agent_tools::tool_search::DeferredCatalog>,
     tool_policy: Arc<dyn ToolPolicy>,
     tool_journal: Option<Arc<dyn ToolExecutionJournal>>,
+    detach_host: Option<Arc<dyn DetachedWorkHost>>,
+    microcompaction: Option<MicrocompactionPolicy>,
     deferred: Option<DeferredCompactionLane>,
     spill_store: Option<Arc<dyn SpillStore>>,
     spill_preview_bytes: usize,
@@ -254,6 +271,8 @@ where
                 )
             }),
             tool_journal: None,
+            detach_host: None,
+            microcompaction: None,
             deferred: None,
             spill_store: None,
             spill_preview_bytes: 12 * 1024,
@@ -458,6 +477,76 @@ where
     /// Installs governed storage for oversized tool-result previews. The
     /// complete result is journaled first, then persisted to this store before
     /// the model receives a locator-bearing preview.
+    /// Installs the host for detached tool work. With a host attached, every
+    /// registered tool call is raced against a detach request for its exact
+    /// call id; landed results are drained from the host before each model
+    /// call. Without a host, tool calls block the loop as before.
+    #[must_use]
+    pub fn detach_host(mut self, host: Arc<dyn DetachedWorkHost>) -> Self {
+        self.detach_host = Some(host);
+        self
+    }
+
+    /// Enables per-tool microcompaction: before each model call, stale
+    /// outputs of tools whose definition declares them clearable are
+    /// replaced by stubs, which can avert a full compaction. Tools without
+    /// a declaration are never touched.
+    #[must_use]
+    pub fn microcompaction(mut self, policy: MicrocompactionPolicy) -> Self {
+        self.microcompaction = Some(policy);
+        self
+    }
+
+    /// Runs the microcompaction pass against the declared tool policies.
+    fn run_microcompaction(&mut self, events: &EventSink) {
+        let Some(policy) = self.microcompaction.as_ref() else {
+            return;
+        };
+        let declared: std::collections::HashMap<String, hsm_agent_tools::ToolCompaction> = self
+            .tools
+            .definitions()
+            .into_iter()
+            .filter_map(|definition| {
+                definition
+                    .compaction
+                    .map(|compaction| (definition.name, compaction))
+            })
+            .collect();
+        // The prompt being answered is not yet committed history, so it is
+        // the newest turn the policy protects: count it here.
+        let effective = MicrocompactionPolicy {
+            min_age_turns: policy.min_age_turns.saturating_sub(1),
+            min_output_bytes: policy.min_output_bytes,
+        };
+        let plan = self.context.plan_microcompaction(&effective, |name| {
+            declared.get(name).map(|compaction| ClearPolicy {
+                clearable: compaction.clearable,
+                restore: match compaction.restore {
+                    hsm_agent_tools::RestorePolicy::None => RestoreHint::None,
+                    hsm_agent_tools::RestorePolicy::ReRun => RestoreHint::ReRun,
+                    hsm_agent_tools::RestorePolicy::FromReceipt => RestoreHint::FromReceipt,
+                },
+            })
+        });
+        if plan.cleared.is_empty() {
+            return;
+        }
+        let receipt = self.context.apply_microcompaction(&plan);
+        if let Some(lane) = &mut self.deferred {
+            lane.compactor.invalidate();
+        }
+        let turn = self.turn;
+        drop(events.emit_lazy(AgentEventKind::ModelCallStarted, || {
+            serde_json::json!({
+                "turn": turn,
+                "note": "microcompaction",
+                "cleared": receipt.cleared,
+                "estimated_tokens_before": receipt.estimated_tokens_before,
+                "estimated_tokens_after": receipt.estimated_tokens_after,
+            })
+        }));
+    }
+
     #[must_use]
     pub fn spill_store(mut self, store: Arc<dyn SpillStore>, preview_bytes: usize) -> Self {
         self.spill_store = Some(store);
@@ -711,7 +800,20 @@ where
             }
             self.park_if_paused(events, &cancellation, "model_call")
                 .await?;
+            deliver_landed_results(
+                self.detach_host.clone(),
+                self.tool_journal.clone(),
+                self.trace.clone(),
+                self.event_detail,
+                events,
+                &mut pending_messages,
+                &mut pending_transcript,
+            )
+            .await?;
             self.turn += 1;
+            // Cheap, per-tool clearing first: it may avert the full
+            // compaction and the lossy trim below.
+            self.run_microcompaction(events);
             if self.context.active_context_tokens() >= self.context.config().context_window_tokens {
                 self.drive_deferred(events, "pre_call", true);
             }
@@ -977,15 +1079,25 @@ where
                                         ))
                                     })? {
                                     ToolAdmission::Execute => {
-                                        let mut result = tool
-                                            .execute(
-                                                input,
-                                                ToolContext {
-                                                    session_id: events.session_id(),
-                                                    call_id: &call.id,
-                                                },
-                                            )
-                                            .await;
+                                        let (mut result, detached) = execute_or_detach(
+                                            self.detach_host.clone(),
+                                            self.turn,
+                                            Arc::clone(tool),
+                                            input,
+                                            events.session_id().to_owned(),
+                                            &call,
+                                        )
+                                        .await;
+                                        if detached {
+                                            drop(events.emit_lazy(AgentEventKind::ToolResult, || {
+                                                serde_json::json!({
+                                                    "call_id": call.id,
+                                                    "name": call.name,
+                                                    "status": "detached",
+                                                    "detached": true,
+                                                })
+                                            }));
+                                        }
                                         result.tool_policy =
                                             Some(match result.tool_policy.take() {
                                                 Some(registry_decision) => {
@@ -1120,6 +1232,123 @@ where
             "model/tool loop exceeded {} model calls",
             self.max_model_calls
         )))
+    }
+}
+
+/// Delivers detached results that landed since the last model call as
+/// user-role messages, journaling each landing first. A landing that cannot
+/// be journaled stops the loop: the model must never act on a result the
+/// durable record does not hold.
+///
+/// A free function taking owned handles: the executor's base service is not
+/// required to be `Sync`, so no `&self` may live across these awaits.
+async fn deliver_landed_results(
+    host: Option<Arc<dyn DetachedWorkHost>>,
+    journal: Option<Arc<dyn ToolExecutionJournal>>,
+    trace: TraceContext,
+    event_detail: EventDetail,
+    events: &EventSink,
+    pending_messages: &mut Vec<ChatMessage>,
+    pending_transcript: &mut Vec<TranscriptItem>,
+) -> Result<(), AgentError> {
+    let Some(host) = host else {
+        return Ok(());
+    };
+    let landed = host.drain_landed(events.session_id()).await;
+    for result in landed {
+        if let Some(journal) = journal.as_ref() {
+            journal
+                .record_detached_result(events.session_id(), &result, &trace)
+                .await
+                .map_err(|error| {
+                    AgentError::ReconciliationRequired(format!(
+                        "detached tool result could not be journaled: {error}"
+                    ))
+                })?;
+        }
+        drop(events.emit_lazy(AgentEventKind::ToolResult, || {
+            let mut tool_result = serde_json::json!({
+                "call_id": result.call_id,
+                "name": result.tool_name,
+                "status": "landed",
+                "detached": true,
+                "outcome": result.result.outcome,
+                "cleanup": result.result.cleanup,
+                "result_bytes": result.result.output.len(),
+            });
+            if event_detail == EventDetail::Full {
+                tool_result["result"] = serde_json::json!(result.result.output.clone());
+            }
+            tool_result
+        }));
+        let text = result.model_text();
+        pending_transcript.push(TranscriptItem::user(text.clone()));
+        pending_messages.push(ChatMessage::text(ChatRole::User, text));
+    }
+    Ok(())
+}
+
+/// Runs one admitted tool call. With a detach host, the call is spawned and
+/// raced against a detach request for its exact id: if the detach wins, the
+/// running work goes to the host and the model receives the permanent stub.
+/// Returns the result and whether the call was detached.
+async fn execute_or_detach(
+    host: Option<Arc<dyn DetachedWorkHost>>,
+    turn: u64,
+    tool: Arc<dyn hsm_agent_tools::Tool>,
+    input: ToolInput,
+    session_id: String,
+    call: &ProviderToolCall,
+) -> (ToolExecution, bool) {
+    let Some(host) = host else {
+        let result = tool
+            .execute(
+                input,
+                ToolContext {
+                    session_id: &session_id,
+                    call_id: &call.id,
+                },
+            )
+            .await;
+        return (result, false);
+    };
+    let spawned_session = session_id.clone();
+    let spawned_call = call.id.clone();
+    let mut handle = tokio::spawn(async move {
+        tool.execute(
+            input,
+            ToolContext {
+                session_id: &spawned_session,
+                call_id: &spawned_call,
+            },
+        )
+        .await
+    });
+    enum Raced {
+        Joined(Result<ToolExecution, tokio::task::JoinError>),
+        Detach(String),
+    }
+    let raced = tokio::select! {
+        joined = &mut handle => Raced::Joined(joined),
+        reason = host.detach_requested(&session_id, &call.id) => Raced::Detach(reason),
+    };
+    match raced {
+        Raced::Joined(Ok(result)) => (result, false),
+        Raced::Joined(Err(error)) => (
+            ToolExecution::error(format!("tool task failed before completing: {error}")),
+            false,
+        ),
+        Raced::Detach(reason) => {
+            host.accept(DetachedWork {
+                session_id,
+                turn,
+                call_id: call.id.clone(),
+                tool_name: call.name.clone(),
+                reason: reason.clone(),
+                handle,
+            });
+            (detached_stub(&call.id, &call.name, &reason), true)
+        }
     }
 }
 

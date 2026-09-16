@@ -50,9 +50,11 @@ pub use estimate::{
 };
 pub use manager::{
     compose_installed_text, default_pinned_sink_kinds, eviction_receipt, pinned_block_lines,
-    pinned_block_text, CompactionGate, CompactionPlan, CompactionReceipt, CompactionStrategy,
-    ContextConfig, ContextManager, GateDecision, GateMarker, GateMarkerKind, GateProposal,
-    CONTEXT_WINDOW_TRUNCATED_OUTPUT_MESSAGE, PINNED_EVIDENCE_END, PINNED_EVIDENCE_START,
+    pinned_block_text, ClearPolicy, ClearedOutput, CompactionGate, CompactionPlan,
+    CompactionReceipt, CompactionStrategy, ContextConfig, ContextManager, GateDecision,
+    GateMarker, GateMarkerKind, GateProposal, MicrocompactionPlan, MicrocompactionPolicy,
+    MicrocompactionReceipt, RestoreHint, CONTEXT_WINDOW_TRUNCATED_OUTPUT_MESSAGE,
+    MICROCOMPACTED_OUTPUT_PREFIX, PINNED_EVIDENCE_END, PINNED_EVIDENCE_START,
 };
 pub use projection::{
     ConsumerReferences, ProjectionDecision, ProjectionFact, TranscriptProjection,
@@ -65,4 +67,7 @@ pub enum ContextError {
     /// The admission gate refused the compaction; history is untouched.
     #[error("compaction refused by admission gate: {reason}")]
     CompactionRefused { reason: String },
+    /// A restore named a call whose output was not cleared (or is gone).
+    #[error("tool output for call `{call_id}` is not a cleared microcompaction stub")]
+    OutputNotCleared { call_id: String },
 }

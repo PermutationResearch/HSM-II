@@ -308,9 +308,14 @@ fn rlm_tool_allowed(name: &str, worker_lane: super::worker_lane::WorkerLane) -> 
             | "company_papercut"
             | "agent_channel"
     );
+    // The channel tool is admitted on every lane: scout-lane subagents
+    // coordinate with siblings and their parent through it, and its
+    // authority is bounded by construction (attested principal, immutable
+    // scope, broadcast off by default), not by the lane's effect ceiling.
     generally_allowed
         && (worker_lane == super::worker_lane::WorkerLane::Full
-            || (name != "agent_channel" && super::worker_lane::lite_lane_tool_allowed(name)))
+            || name == "agent_channel"
+            || super::worker_lane::lite_lane_tool_allowed(name))
 }
 
 fn build_rlm_registry(
@@ -749,7 +754,10 @@ mod tests {
             "company_list_tasks",
             WorkerLane::Lite
         ));
-        assert!(!super::rlm_tool_allowed("agent_channel", WorkerLane::Lite));
+        // Scout-lane subagents message siblings and their parent; the tool's
+        // own construction (no broadcast, attested sender) bounds the effect.
+        assert!(super::rlm_tool_allowed("agent_channel", WorkerLane::Lite));
+        assert!(!super::rlm_tool_allowed("background_job", WorkerLane::Lite));
     }
 
     #[sqlx::test(migrations = "./migrations")]

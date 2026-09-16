@@ -81,6 +81,7 @@ pub mod web_search;
 pub mod agent_channel_tool;
 pub mod agent_tools_facade;
 pub mod api_tools;
+pub mod background_job_tool;
 pub mod apple_container_tool;
 pub mod browser_tools;
 pub mod browser_use_tool;
@@ -288,9 +289,28 @@ pub struct ToolAnnotations {
     pub permissions: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<String>,
+    /// Microcompaction declaration: `pinned`, `clearable`, `rerun`, or
+    /// `from_receipt`. Host-only metadata, never serialized into descriptor
+    /// projections, so client contracts and the prompt prefix are unchanged.
+    #[serde(default, skip_serializing)]
+    pub compaction: Option<String>,
 }
 
 impl ToolAnnotations {
+    /// The `hsm-agent-tools` compaction declaration this annotation carries.
+    pub fn tool_compaction(&self) -> Option<hsm_agent_tools::ToolCompaction> {
+        match self.compaction.as_deref()? {
+            "pinned" => Some(hsm_agent_tools::ToolCompaction::PINNED),
+            "clearable" => Some(hsm_agent_tools::ToolCompaction {
+                clearable: true,
+                restore: hsm_agent_tools::RestorePolicy::None,
+            }),
+            "rerun" | "re_run" => Some(hsm_agent_tools::ToolCompaction::RERUNNABLE),
+            "from_receipt" => Some(hsm_agent_tools::ToolCompaction::RECEIPTED),
+            _ => None,
+        }
+    }
+
     /// Derive the policy metadata used by both descriptor projection and live
     /// registry enforcement. Unknown names fail closed as unclassified mutations.
     pub fn for_tool(tool_name: &str, params_or_schema: &Value) -> Self {
@@ -312,6 +332,14 @@ impl ToolAnnotations {
         {
             approval = "required";
         }
+        // Read-only tools are idempotent by contract: their stale outputs may
+        // be cleared from context and re-run on demand. Everything else is
+        // pinned so an effect's evidence is never dropped by microcompaction.
+        let compaction = if effect == "read_only" {
+            "rerun"
+        } else {
+            "pinned"
+        };
         Self {
             safety: Some(safety.into()),
             effect: Some(effect.into()),
@@ -320,6 +348,7 @@ impl ToolAnnotations {
                 .map(str::to_string)
                 .collect(),
             approval: Some(approval.into()),
+            compaction: Some(compaction.into()),
         }
     }
 }
