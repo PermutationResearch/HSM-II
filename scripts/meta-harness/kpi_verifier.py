@@ -711,9 +711,12 @@ async def score_robustness(
 #
 # Used only where deterministic verifiers cannot decide (tone, correctness of
 # a free-text answer against a rubric). Rules that bind it:
-# - The judge model is PINNED by HSM_EVAL_JUDGE_MODEL and recorded in the
-#   score provenance; no model configured -> score 0.0 with tag
-#   `judge_unavailable` (fail closed, never silently pass).
+# - The judge grades with the model Company OS itself runs on: the company's
+#   active governed model (swap-parity adopted), else the model its desktop
+#   lane used on the latest completed turn; HSM_EVAL_JUDGE_MODEL is an
+#   operator override. No usable model -> score 0.0 with tag
+#   `judge_unavailable` (fail closed, never silently pass). The chosen model,
+#   provider and source are recorded in the score provenance.
 # - Free/random-backend routes are refused (`:free`, `openrouter/free`): a
 #   paired eval graded by a lottery backend is not evidence.
 # - Responses are cached by (model, rubric, answer) so a rerun is exact.
@@ -737,7 +740,80 @@ JUDGE_SYSTEM_PROMPT = (
 
 
 def _judge_model() -> str:
+    """Operator pin only. The governed default comes from `_resolve_judge_model`."""
     return (os.environ.get("HSM_EVAL_JUDGE_MODEL") or "").strip()
+
+
+def _provider_for(model: str, explicit: str = "") -> str:
+    explicit = (explicit or "").strip()
+    if explicit:
+        return explicit
+    lowered = model.lower()
+    if lowered.startswith("openrouter/"):
+        return "openrouter"
+    if lowered.startswith("ollama/"):
+        return "ollama"
+    if lowered.startswith("claude") or lowered.startswith("anthropic/"):
+        return "claude-code"
+    return "openrouter"
+
+
+async def _resolve_judge_model(
+    client: httpx.AsyncClient | None, api_base: str, company_id: str
+) -> dict:
+    """Pick the judge model the way Company OS picks its own.
+
+    Order: (1) operator pin HSM_EVAL_JUDGE_MODEL; (2) the company's active
+    governed model (`GET .../models/active`, adopted through the swap-parity
+    gate); (3) the model the company's desktop lane actually used on its most
+    recent completed turn (`runtime_turn_completed` receipt: provider +
+    effective_model). Free/random routes are skipped with a note, so a
+    company whose active model is a free tier still gets a real judge if its
+    desktop turns ran on one. Returns {model, provider, source, skipped}.
+    """
+    skipped: list[str] = []
+    pinned = _judge_model()
+    if pinned:
+        return {"model": pinned, "provider": _provider_for(pinned, os.environ.get("HSM_EVAL_JUDGE_BACKEND", "")), "source": "operator_pin", "skipped": skipped}
+    if client is None or not api_base or not company_id:
+        return {"model": "", "provider": "", "source": "none", "skipped": skipped}
+    base = api_base.rstrip("/")
+    try:
+        active = await _get_json(client, f"{base}/api/company/companies/{company_id}/models/active")
+    except Exception:
+        active = None
+    model = str((active or {}).get("active_model") or "").strip() if isinstance(active, dict) else ""
+    if model:
+        if _judge_model_is_refused(model):
+            skipped.append(f"active_model_refused:{model}")
+        else:
+            return {"model": model, "provider": _provider_for(model), "source": "active_model", "skipped": skipped}
+    try:
+        runs = await _get_json(client, f"{base}/api/company/companies/{company_id}/agent-runs?limit=20")
+    except Exception:
+        runs = None
+    run_list = runs.get("runs") if isinstance(runs, dict) else (runs if isinstance(runs, list) else [])
+    for run in run_list or []:
+        run_id = run.get("id") if isinstance(run, dict) else None
+        if not run_id:
+            continue
+        try:
+            events = await _get_json(client, f"{base}/api/company/companies/{company_id}/agent-runs/{run_id}/execution-events?limit=500")
+        except Exception:
+            continue
+        rows = events.get("events") if isinstance(events, dict) else (events if isinstance(events, list) else [])
+        for row in reversed(rows or []):
+            if not isinstance(row, dict) or row.get("event_type") != "runtime_turn_completed":
+                continue
+            candidate = str(row.get("effective_model") or row.get("model") or "").strip()
+            provider = str(row.get("provider") or "").strip()
+            if not candidate:
+                continue
+            if _judge_model_is_refused(candidate):
+                skipped.append(f"desktop_model_refused:{candidate}")
+                continue
+            return {"model": candidate, "provider": _provider_for(candidate, provider if provider not in ("omp",) else ""), "source": "desktop_turn_receipt", "skipped": skipped}
+    return {"model": "", "provider": "", "source": "none", "skipped": skipped}
 
 
 def _judge_model_is_refused(model: str) -> bool:
@@ -789,11 +865,34 @@ def _judge_call_ollama(*, model: str, system: str, user: str) -> str:
     return resp.json()["message"]["content"]
 
 
-def _judge_call(*, model: str, system: str, user: str) -> str:
-    backend = (os.environ.get("HSM_EVAL_JUDGE_BACKEND") or ("ollama" if model.startswith("ollama/") else "openrouter")).strip()
-    if backend == "ollama":
+def _judge_call_claude_cli(*, model: str, system: str, user: str) -> str:
+    """Grade through the same `claude` CLI the desktop's claude-code lane uses.
+
+    Print mode, one turn, no tools, and our own system prompt in place of the
+    default so the call is a grader, not an agent session.
+    """
+    import subprocess
+    binary = os.environ.get("HSM_EVAL_JUDGE_CLAUDE_BIN") or "claude"
+    cmd = [binary, "-p", user, "--output-format", "json", "--model", model,
+           "--max-turns", "1", "--tools", "", "--system-prompt", system]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    if proc.returncode != 0:
+        raise RuntimeError(f"claude CLI exit {proc.returncode}: {proc.stderr.strip()[:200]}")
+    data = json.loads(proc.stdout)
+    if data.get("is_error"):
+        raise RuntimeError(f"claude CLI reported an error: {str(data.get('result'))[:200]}")
+    return str(data.get("result") or "")
+
+
+def _judge_call(*, model: str, system: str, user: str, provider: str = "") -> str:
+    provider = provider or _provider_for(model, os.environ.get("HSM_EVAL_JUDGE_BACKEND", ""))
+    if provider == "ollama":
         return _judge_call_ollama(model=model, system=system, user=user)
-    return _judge_call_openrouter(model=model, system=system, user=user)
+    if provider == "claude-code":
+        return _judge_call_claude_cli(model=model, system=system, user=user)
+    if provider == "openrouter":
+        return _judge_call_openrouter(model=model, system=system, user=user)
+    raise RuntimeError(f"no judge backend for provider '{provider}' (model '{model}')")
 
 
 # Tests and callers may replace this with a fake; it is the only network seam.
@@ -824,7 +923,13 @@ def _parse_judge_json(raw: str) -> dict | None:
     return {"score": score, "reasons": [str(r)[:300] for r in reasons[:10]]}
 
 
-def score_judge(ndjson_lines: list[dict], kpis: dict) -> float:
+async def score_judge(
+    ndjson_lines: list[dict],
+    kpis: dict,
+    client: httpx.AsyncClient | None = None,
+    api_base: str = "",
+    company_id: str = "",
+) -> float:
     """Semantic grade of the final answer against `kpis['judge_rubric']`.
 
     Returns the judge's score in [0, 1], gated by `judge_min_score` (default
@@ -841,8 +946,17 @@ def score_judge(ndjson_lines: list[dict], kpis: dict) -> float:
     except (TypeError, ValueError):
         min_score = 0.7
     answer = _extract_final_answer(ndjson_lines).strip()
-    model = _judge_model()
-    provenance: dict = {"scorer_version": JUDGE_SCORER_VERSION, "model": model or None, "tags": []}
+    resolved = await _resolve_judge_model(client, api_base, company_id)
+    model = resolved["model"]
+    provider = resolved["provider"]
+    provenance: dict = {
+        "scorer_version": JUDGE_SCORER_VERSION,
+        "model": model or None,
+        "provider": provider or None,
+        "model_source": resolved["source"],
+        "skipped_models": resolved["skipped"],
+        "tags": [],
+    }
     if not rubric:
         provenance["tags"].append("judge_rubric_missing")
         LAST_JUDGE_PROVENANCE = provenance
@@ -850,7 +964,7 @@ def score_judge(ndjson_lines: list[dict], kpis: dict) -> float:
     if not model:
         provenance["tags"].append("judge_unavailable")
         LAST_JUDGE_PROVENANCE = provenance
-        print("[kpi_verifier] judge scorer requested but HSM_EVAL_JUDGE_MODEL is unset; scoring 0.0", file=sys.stderr)
+        print("[kpi_verifier] judge scorer: no usable model (no operator pin, no governed active model, no desktop turn model); scoring 0.0", file=sys.stderr)
         return 0.0
     if _judge_model_is_refused(model):
         provenance["tags"].append("judge_model_refused")
@@ -861,7 +975,7 @@ def score_judge(ndjson_lines: list[dict], kpis: dict) -> float:
         provenance["tags"].append("judge_no_answer")
         LAST_JUDGE_PROVENANCE = provenance
         return 0.0
-    key = _judge_cache_key(model, rubric, answer, expected)
+    key = _judge_cache_key(f"{provider}:{model}", rubric, answer, expected)
     cached = _JUDGE_CACHE.get(key)
     if cached is None:
         user = (
@@ -871,7 +985,7 @@ def score_judge(ndjson_lines: list[dict], kpis: dict) -> float:
             "Return JSON only."
         )
         try:
-            raw = JUDGE_CALL(model=model, system=JUDGE_SYSTEM_PROMPT, user=user)
+            raw = JUDGE_CALL(model=model, system=JUDGE_SYSTEM_PROMPT, user=user, provider=provider)
         except Exception as error:  # network/backend failure is not a pass
             provenance["tags"].append("judge_call_failed")
             provenance["error"] = str(error)[:300]
@@ -946,7 +1060,7 @@ async def verify_kpis(
         return await score_answer_keywords(ndjson_lines, kpis)
 
     if scorer == "judge":
-        return score_judge(ndjson_lines, kpis)
+        return await score_judge(ndjson_lines, kpis, client, api_base, company_id)
 
     if scorer == "composite":
         # Run all applicable scorers and average
@@ -983,7 +1097,7 @@ async def verify_kpis(
         # judge runs last and only when a rubric is declared; deterministic
         # scorers above keep their weight, the judge cannot outvote them.
         if "judge_rubric" in kpis:
-            sub_scores.append(score_judge(ndjson_lines, kpis))
+            sub_scores.append(await score_judge(ndjson_lines, kpis, client, api_base, company_id))
 
         return sum(sub_scores) / len(sub_scores) if sub_scores else 0.0
 

@@ -134,10 +134,20 @@ Each scorer returns a float in `[0.0, 1.0]`. Deterministic checks are preferred 
 
 The judge is the only scorer that calls a model. Its rules:
 
-- `HSM_EVAL_JUDGE_MODEL` pins the model (`openrouter/...` or `ollama/...`;
-  `HSM_EVAL_JUDGE_BACKEND` overrides the backend). Unset means the scorer
-  returns 0 with tag `judge_unavailable`; a paired eval never passes because a
-  judge was missing.
+- The judge grades with the model Company OS itself runs on, resolved in this
+  order: `HSM_EVAL_JUDGE_MODEL` (operator override), the company's active
+  governed model (`GET .../models/active`, adopted through the swap-parity
+  gate), then the model the company's desktop lane used on its latest
+  completed turn (`runtime_turn_completed` receipt: provider and
+  effective model). No usable model means the scorer returns 0 with tag
+  `judge_unavailable`; a paired eval never passes because a judge was missing.
+  The chosen model, provider and source (`operator_pin`, `active_model`,
+  `desktop_turn_receipt`) are recorded in the provenance.
+- Dispatch follows the provider: `openrouter/...` over the OpenRouter API,
+  `ollama/...` over the local Ollama API, and `claude-code` turns through the
+  same `claude` CLI the desktop lane uses (print mode, one turn, no tools, the
+  grader's own system prompt). `HSM_EVAL_JUDGE_BACKEND` overrides the
+  provider for a pinned model.
 - Free or random-backend routes (`:free`, `openrouter/free`) are refused with
   `judge_model_refused`.
 - The judge must answer strict JSON `{"score": 0..1, "reasons": [...]}` at
