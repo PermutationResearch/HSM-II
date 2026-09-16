@@ -211,8 +211,8 @@ export HSM_E2E_PRINCIPAL_TOKEN="$PRINCIPAL_TOKEN"
 
 echo "[4/6] Calling /api/agent-chat-reply with assertions..."
 REPLY_JSON="$(python3 - "$WEB_BASE" "$COMPANY_ID" "$TASK_ID" "$PERSONA" "$ACTIVE_MODEL" "${BINDING_SOURCE:-company}" "$REPLY_TIMEOUT_SECS" "$REPLY_RETRIES" "$REPLY_RETRY_DELAY_SECS" <<'PY'
-import json, os, socket, sys, time, urllib.request
-from urllib.error import URLError
+import json, os, socket, sys, time, urllib.request, uuid
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 
 web, company_id, task_id, persona, active_model, binding_source, timeout_s, retries_s, delay_s = sys.argv[1:10]
@@ -285,19 +285,32 @@ if principal:
 operator = os.environ.get("HSM_E2E_OPERATOR_TOKEN", "").strip()
 if operator:
     headers["Authorization"] = f"Bearer {operator}"
-req = urllib.request.Request(
-    web + "/api/agent-chat-reply",
-    data=json.dumps(body).encode(),
-    headers=headers,
-    method="POST",
-)
 last_err = None
 for attempt in range(1, retries + 1):
+    # Every attempt is its own billed turn: a fresh explicit Idempotency-Key
+    # keeps a retry from colliding with the derived-key claim of the attempt
+    # it replaces (that collision reads as 409 chat_turn_duplicate and hides
+    # the error that caused the retry).
+    req = urllib.request.Request(
+        web + "/api/agent-chat-reply",
+        data=json.dumps(body).encode(),
+        headers={**headers, "Idempotency-Key": f"release-probe-{uuid.uuid4()}"},
+        method="POST",
+    )
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as r:
             print(r.read().decode("utf-8", "replace"))
         break
+    except HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")[:2000]
+        print(f"error: /api/agent-chat-reply attempt {attempt}/{retries} returned HTTP {e.code}: {detail}", file=sys.stderr)
+        last_err = e
+        # A 4xx is a contract answer, not a transport fault; retrying it only masks it.
+        if e.code < 500 or attempt >= retries:
+            raise
+        time.sleep(delay_s * attempt)
     except (socket.timeout, TimeoutError, URLError) as e:
+        print(f"error: /api/agent-chat-reply attempt {attempt}/{retries} failed: {e}", file=sys.stderr)
         last_err = e
         if attempt >= retries:
             raise
