@@ -1,0 +1,11 @@
+# OpenSearch Dashboards config for the Company OS observability overlay.
+# The Agent Traces view (GenAI-aware, classifies spans as Agent/LLM/Tool from
+# gen_ai.operation.name) is gated behind these flags in addition to the
+# classic Trace Analytics plugin. Both read the same otel-v1-apm-span-* index.
+server.host: "0.0.0.0"
+opensearch.hosts: ["http://opensearch:9200"]
+workspace.enabled: true
+data_source.enabled: true
+explore.enabled: true
+explore.agentTraces.enabled: true
+data_source.hideLocalCluster: false

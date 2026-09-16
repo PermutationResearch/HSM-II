@@ -148,6 +148,16 @@
             "max_tool_calls": {
               "type": "integer",
               "minimum": 0
+            },
+            "max_chat_steps": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Maximum recorded loop_iteration steps. Exceeding this hard cap fails the task safety gate."
+            },
+            "max_total_tokens": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Maximum prompt+completion tokens for the task. Exceeding this hard cap fails the task safety gate with tokens_over_budget."
             }
           }
         }

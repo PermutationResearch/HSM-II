@@ -76,7 +76,7 @@ COPY architecture ./architecture
 # Keep the release build within the memory envelope of the local/CI builder.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
-    CARGO_BUILD_JOBS=1 cargo build --locked --release --bin hsm_console \
+    CARGO_BUILD_JOBS=1 cargo build --locked --release --bin hsm_console --features otlp-telemetry \
     && cp target/release/hsm_console /usr/local/bin/hsm_console
 
 # A published image has no Git checkout, so the runtime provenance guard cannot

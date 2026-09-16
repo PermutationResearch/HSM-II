@@ -1,0 +1,62 @@
+# Data Prepper trace pipeline for Company OS.
+#
+# Shape follows the official trace-analytics reference
+# (https://docs.opensearch.org/latest/data-prepper/common-use-cases/trace-analytics/)
+# with two local-dev changes: `otel_traces` is the current processor name
+# (`otel_trace_raw` is deprecated for removal in Data Prepper 3.0), and the
+# sink talks plain HTTP to an OpenSearch whose security plugin is disabled by
+# docker-compose.observability.yml. Do not reuse this sink block against a
+# secured cluster.
+entry-pipeline:
+  delay: "100"
+  source:
+    otel_trace_source:
+      # Company OS exports OTLP over plain gRPC on 21890 (no TLS in the
+      # compose network). `ssl` defaults to true, so this must be explicit.
+      ssl: false
+      # `otel` keeps OpenTelemetry field names (attributes.gen_ai.operation.name).
+      # The default `opensearch` format writes span.attributes.gen_ai@operation@name,
+      # which the Dashboards Agent Traces view cannot read ("Field
+      # [attributes.gen_ai.operation.name] not found").
+      output_format: otel
+  buffer:
+    bounded_blocking:
+      buffer_size: 500000
+      batch_size: 10000
+  sink:
+    - pipeline:
+        name: raw-trace-pipeline
+    - pipeline:
+        name: service-map-pipeline
+
+raw-trace-pipeline:
+  source:
+    pipeline:
+      name: entry-pipeline
+  buffer:
+    bounded_blocking:
+      buffer_size: 500000
+      batch_size: 10000
+  processor:
+    - otel_traces:
+  sink:
+    - opensearch:
+        hosts: ["http://opensearch:9200"]
+        # Creates the otel-v1-apm-span-* template and index on first write.
+        index_type: trace-analytics-raw
+
+service-map-pipeline:
+  delay: "100"
+  source:
+    pipeline:
+      name: entry-pipeline
+  buffer:
+    bounded_blocking:
+      buffer_size: 500000
+      batch_size: 10000
+  processor:
+    - service_map:
+  sink:
+    - opensearch:
+        hosts: ["http://opensearch:9200"]
+        index_type: trace-analytics-service-map

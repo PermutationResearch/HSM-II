@@ -66,7 +66,7 @@ pub fn init_otel_tracing() -> Option<OtelGuard> {
 
     let provider = SdkTracerProvider::builder()
         .with_resource(Resource::builder().with_service_name(service_name).build())
-        .with_simple_exporter(exporter)
+        .with_batch_exporter(exporter)
         .build();
 
     let tracer = provider.tracer("hsm-ii");

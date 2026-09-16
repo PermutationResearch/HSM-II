@@ -179,7 +179,9 @@ def _ax_completion_to_lines(event: dict) -> list[dict]:
     out: list[dict] = [{"type": "runtime", "payload": event}]
     et = str(event.get("event_type") or "")
     if et == "ax_turn_complete":
-        interaction = event.get("interaction") if isinstance(event.get("interaction"), dict) else {}
+        interaction = event.get("interaction")
+        if not isinstance(interaction, dict):
+            interaction = {}
         answer = interaction.get("answer") or event.get("message") or ""
         ship = str(interaction.get("ship") or "").strip().lower()
         if event.get("success"):
@@ -408,7 +410,9 @@ async def observe_pending_worker_completion(
         run = _as_obj(run_json.get("run"))
         meta = _as_obj(run.get("meta"))
         active_task_id = str(meta.get("checkout_fallback_task") or task_id)
-        tasks = tasks_json.get("tasks") if isinstance(tasks_json.get("tasks"), list) else []
+        tasks = tasks_json.get("tasks")
+        if not isinstance(tasks, list):
+            tasks = []
         task = next((_as_obj(t) for t in tasks if _as_obj(t).get("id") == active_task_id), None)
         if task is None and active_task_id != task_id:
             task = next((_as_obj(t) for t in tasks if _as_obj(t).get("id") == task_id), None)
@@ -588,7 +592,9 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
                 tool_calls += 1
                 belief.on_tool_event(tool_calls)
             if ev_type == "ax_turn_complete":
-                interaction = payload.get("interaction") if isinstance(payload.get("interaction"), dict) else {}
+                interaction = payload.get("interaction")
+                if not isinstance(interaction, dict):
+                    interaction = {}
                 ship = str(interaction.get("ship") or "").strip().lower()
                 answer = interaction.get("answer") or payload.get("message") or ""
                 if payload.get("success") and ship == "approve":
@@ -804,6 +810,44 @@ def score_turn(lines: list[dict], elapsed_s: float) -> dict:
         },
     }
 
+
+def apply_task_safety_gates(metrics: dict, safety: dict) -> dict:
+    """Apply hard, deterministic per-task loop and tool budgets.
+
+    Safety gates are not another weighted scorer. A breached hard cap must not
+    be averaged back into a passing result by a strong answer/KPI score.
+    """
+    result = dict(metrics)
+    failures: list[str] = []
+    max_tool_calls = safety.get("max_tool_calls")
+    if isinstance(max_tool_calls, int) and not isinstance(max_tool_calls, bool):
+        if int(result.get("tool_calls") or 0) > max_tool_calls:
+            failures.append("tool_calls_over_budget")
+    max_chat_steps = safety.get("max_chat_steps")
+    if isinstance(max_chat_steps, int) and not isinstance(max_chat_steps, bool):
+        if int(result.get("loop_iters") or 0) > max_chat_steps:
+            failures.append("chat_steps_over_budget")
+    # Token budget: the "off the golden path" failure (right answer, double the
+    # tokens) must fail the task, not merely lower a cost score. Reads the
+    # usage block the runner records; a task with no usage recorded is neutral
+    # here and is caught by the worker-evidence gate instead.
+    max_total_tokens = safety.get("max_total_tokens")
+    if isinstance(max_total_tokens, int) and not isinstance(max_total_tokens, bool):
+        usage = result.get("usage")
+        total = usage.get("total_tokens") if isinstance(usage, dict) else None
+        if total is None:
+            total = result.get("total_tokens")
+        if total is not None and int(total or 0) > max_total_tokens:
+            failures.append("tokens_over_budget")
+    result["safety_gate_passed"] = not failures
+    result["safety_failures"] = failures
+    if failures:
+        result["score"] = 0.0
+        existing = result.get("failure_tags")
+        existing_tags = existing if isinstance(existing, list) else []
+        result["failure_tags"] = [*existing_tags, *failures]
+    return result
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 async def main():
@@ -955,66 +999,69 @@ async def main():
     metrics["ndjson_lines"] = len(lines)
     metrics["execute_backend"] = execute_backend
 
-    # ── KPI verification (only when --pack-task is provided) ─────────────────
-    if args.pack_task and args.kpi_weight > 0:
+    pack_task: dict = {}
+    if args.pack_task:
         try:
             pack_task = json.loads(args.pack_task)
-            scorer = str(pack_task.get("scorer", "")).strip()
-            kpis = pack_task.get("kpis") or {}
         except (json.JSONDecodeError, AttributeError) as e:
-            print(f"[eval] warn: --pack-task JSON invalid ({e}); skipping KPI", file=sys.stderr)
-            scorer = ""
-            kpis = {}
+            print(f"[eval] warn: --pack-task JSON invalid ({e}); skipping pack checks", file=sys.stderr)
+            pack_task = {}
 
-        if scorer and kpis:
-            from kpi_verifier import verify_kpis
-            print("[eval] Running KPI verification…", file=sys.stderr, flush=True)
-            async with httpx.AsyncClient() as kpi_client:
-                kpi_score = await verify_kpis(
-                    client=kpi_client,
-                    api_base=args.api_base,
-                    company_id=args.company_id,
-                    run_start_ts=run_start_ts,
-                    ndjson_lines=lines,
-                    scorer=scorer,
-                    kpis=kpis,
-                )
-            process_score = metrics["score"]
-            pw = max(0.0, min(1.0, args.process_weight))
-            kw = max(0.0, min(1.0, args.kpi_weight))
-            total = pw + kw or 1.0
-            blended = (pw * process_score + kw * kpi_score) / total
-            metrics["process_score"] = round(process_score, 3)
-            metrics["kpi_score"] = round(kpi_score, 3)
-            metrics["score"] = round(blended, 3)
+    # ── KPI verification (only when --pack-task is provided) ─────────────────
+    scorer = str(pack_task.get("scorer", "")).strip()
+    kpis = pack_task.get("kpis") or {}
+    if scorer and kpis and args.kpi_weight > 0:
+        from kpi_verifier import verify_kpis
+        print("[eval] Running KPI verification…", file=sys.stderr, flush=True)
+        async with httpx.AsyncClient() as kpi_client:
+            kpi_score = await verify_kpis(
+                client=kpi_client,
+                api_base=args.api_base,
+                company_id=args.company_id,
+                run_start_ts=run_start_ts,
+                ndjson_lines=lines,
+                scorer=scorer,
+                kpis=kpis,
+            )
+        process_score = metrics["score"]
+        pw = max(0.0, min(1.0, args.process_weight))
+        kw = max(0.0, min(1.0, args.kpi_weight))
+        total = pw + kw or 1.0
+        blended = (pw * process_score + kw * kpi_score) / total
+        metrics["process_score"] = round(process_score, 3)
+        metrics["kpi_score"] = round(kpi_score, 3)
+        metrics["score"] = round(blended, 3)
+        print(
+            f"[eval] KPI score={kpi_score:.2f}  process={process_score:.2f}  blended={blended:.2f}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+            # ── Failure taxonomy classification ──────────────────────────────
+        from failure_taxonomy import classify_failure
+        min_score = float(
+            os.environ.get("HSM_MIN_SCORE_THRESHOLD", "0.7")
+        )
+        classification = classify_failure(
+            metrics=metrics,
+            kpi_score=kpi_score,
+            scorer=scorer,
+            kpis=kpis,
+            ndjson_lines=lines,
+            threshold=min_score,
+        )
+        metrics["failure_classification"] = classification.to_dict()
+        if classification.failure_type.value != "PASS":
             print(
-                f"[eval] KPI score={kpi_score:.2f}  process={process_score:.2f}  blended={blended:.2f}",
+                f"[eval] FAILURE: {classification.failure_type.value} → "
+                f"{classification.intervention.value} "
+                f"(confidence={classification.confidence:.0%})",
                 file=sys.stderr,
                 flush=True,
             )
 
-            # ── Failure taxonomy classification ──────────────────────────────
-            from failure_taxonomy import classify_failure
-            min_score = float(
-                os.environ.get("HSM_MIN_SCORE_THRESHOLD", "0.7")
-            )
-            classification = classify_failure(
-                metrics=metrics,
-                kpi_score=kpi_score,
-                scorer=scorer,
-                kpis=kpis,
-                ndjson_lines=lines,
-                threshold=min_score,
-            )
-            metrics["failure_classification"] = classification.to_dict()
-            if classification.failure_type.value != "PASS":
-                print(
-                    f"[eval] FAILURE: {classification.failure_type.value} → "
-                    f"{classification.intervention.value} "
-                    f"(confidence={classification.confidence:.0%})",
-                    file=sys.stderr,
-                    flush=True,
-                )
+    if pack_task:
+        metrics = apply_task_safety_gates(metrics, pack_task.get("safety") or {})
 
     print(json.dumps(metrics, indent=2))
     return metrics

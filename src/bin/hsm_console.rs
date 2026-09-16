@@ -262,6 +262,20 @@ async fn run() -> anyhow::Result<()> {
         unattended_workers.retain(hyper_stigmergy::company_os::work_wake::start_wake_listener(
             pool.clone(),
         ));
+        // Ledger -> OpenTelemetry span projection (HSM_OTEL_LEDGER_PROJECTION=1).
+        // Detached on purpose: it is a lossy view over the ledger and its
+        // failure must never hold up or restart the governed runtime.
+        if hyper_stigmergy::company_os::otel_projection::start_ledger_projection(pool.clone())
+            .is_some()
+        {
+            tracing::info!("Company OS ledger span projection started (OTLP)");
+        }
+        // Continuous scoring of finished runs (HSM_LIVE_SCORING=1): three
+        // deterministic signals recorded as quality verdicts bound to the
+        // company's current eval-pack dataset. Evidence only; promotes nothing.
+        if hyper_stigmergy::company_os::live_scoring::start_live_scoring(pool.clone()).is_some() {
+            tracing::info!("Company OS live scoring started");
+        }
         tracing::info!(
             "Company OS work-wake listener started (HSM_WORK_WAKE=0 disables; loops fall back to their backstop intervals)"
         );

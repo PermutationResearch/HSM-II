@@ -1,0 +1,78 @@
+# Company OS observability overlay: OpenSearch + Dashboards + Data Prepper.
+#
+# Gives operators fleet-level trace views (P50/P99, tokens, ad hoc PPL queries,
+# Agent/LLM/Tool span trees) over Company OS runs. The Postgres ledger stays the
+# source of truth; this stack is a lossy, queryable projection of it.
+#
+#   docker compose -f docker-compose.company-os.yml -f docker-compose.observability.yml up -d
+#   # or standalone, for an hsm_console running on the host:
+#   docker compose -f docker-compose.observability.yml up -d
+#
+# Then set on the Company OS server (built with --features otlp-telemetry):
+#   HSM_OTEL_LEDGER_PROJECTION=1
+#   HSM_OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:21890   # or http://data-prepper:21890 in compose
+#
+# Dashboards: http://127.0.0.1:5601  ->  Observability -> Agent monitoring -> Traces
+#
+# Local-dev posture: the OpenSearch security plugin is DISABLED and every port
+# is bound to loopback. Do not expose this overlay beyond the host as-is.
+
+name: company-os
+
+services:
+  opensearch:
+    image: opensearchproject/opensearch:${COMPANY_OS_OPENSEARCH_VERSION:-3.8.0}
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      bootstrap.memory_lock: "true"
+      OPENSEARCH_JAVA_OPTS: ${COMPANY_OS_OPENSEARCH_JAVA_OPTS:--Xms512m -Xmx512m}
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    ports:
+      - "127.0.0.1:${COMPANY_OS_OPENSEARCH_PORT:-9200}:9200"
+    volumes:
+      - company-os-opensearch:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9200/_cluster/health >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
+    restart: unless-stopped
+
+  opensearch-dashboards:
+    image: opensearchproject/opensearch-dashboards:${COMPANY_OS_OPENSEARCH_VERSION:-3.8.0}
+    environment:
+      DISABLE_SECURITY_DASHBOARDS_PLUGIN: "true"
+    volumes:
+      - ./config/observability/opensearch-dashboards/opensearch_dashboards.yml:/usr/share/opensearch-dashboards/config/opensearch_dashboards.yml:ro
+    ports:
+      - "127.0.0.1:${COMPANY_OS_OPENSEARCH_DASHBOARDS_PORT:-5601}:5601"
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    restart: unless-stopped
+
+  data-prepper:
+    image: opensearchproject/data-prepper:${COMPANY_OS_DATA_PREPPER_VERSION:-2.16.0}
+    volumes:
+      - ./config/observability/data-prepper/pipelines.yaml:/usr/share/data-prepper/pipelines/pipelines.yaml:ro
+      - ./config/observability/data-prepper/data-prepper-config.yaml:/usr/share/data-prepper/config/data-prepper-config.yaml:ro
+    ports:
+      # OTLP/gRPC trace ingest (plain, see pipelines.yaml).
+      - "127.0.0.1:${COMPANY_OS_DATA_PREPPER_OTLP_PORT:-21890}:21890"
+      # Data Prepper server API (health, metrics).
+      - "127.0.0.1:${COMPANY_OS_DATA_PREPPER_API_PORT:-4900}:4900"
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  company-os-opensearch:

@@ -1,0 +1,46 @@
+{
+  "index_patterns": ["otel-v1-apm-span-*"],
+  "priority": 500,
+  "template": {
+    "settings": { "number_of_shards": 1, "number_of_replicas": 0 },
+    "mappings": {
+      "date_detection": false,
+      "dynamic_templates": [
+        { "resource_attributes_strings": { "path_match": "resource.attributes.*", "match_mapping_type": "string", "mapping": { "type": "keyword" } } },
+        { "attributes_strings": { "path_match": "attributes.*", "match_mapping_type": "string", "mapping": { "type": "keyword" } } },
+        { "span_attributes_strings": { "path_match": "span.attributes.*", "match_mapping_type": "string", "mapping": { "type": "keyword" } } }
+      ],
+      "properties": {
+        "traceId": { "type": "keyword" },
+        "spanId": { "type": "keyword" },
+        "parentSpanId": { "type": "keyword" },
+        "name": { "type": "keyword" },
+        "kind": { "type": "keyword" },
+        "serviceName": { "type": "keyword" },
+        "traceGroup": { "type": "keyword" },
+        "startTime": { "type": "date_nanos" },
+        "endTime": { "type": "date_nanos" },
+        "durationInNanos": { "type": "long" },
+        "attributes": {
+          "properties": {
+            "eval": {
+              "properties": {
+                "verdict": { "type": "keyword" },
+                "score": { "type": "double" },
+                "run": { "properties": { "id": { "type": "keyword" } } },
+                "scorer": { "properties": { "version": { "type": "keyword" } } },
+                "evaluated_at": { "type": "date_nanos" },
+                "expires_at": { "type": "date_nanos" }
+              }
+            }
+          }
+        },
+        "status": { "properties": { "code": { "type": "integer" }, "message": { "type": "keyword" } } },
+        "events": { "type": "nested", "properties": { "time": { "type": "date_nanos" } } },
+        "links": { "type": "nested" },
+        "traceGroupFields": { "properties": { "durationInNanos": { "type": "long" }, "endTime": { "type": "date_nanos" }, "statusCode": { "type": "integer" } } }
+      }
+    }
+  },
+  "_meta": { "owner": "company-os", "why": "Data Prepper's trace-analytics-raw template maps every resource.attributes.* / span.attributes.* value as keyword, which rejects OTel-format documents (output_format: otel) whose dotted attribute keys expand into objects. This template maps only string leaves as keyword so attributes.gen_ai.* stays queryable by the Dashboards Agent Traces view." }
+}

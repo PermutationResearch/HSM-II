@@ -1,0 +1,3 @@
+# Data Prepper server settings (the :4900 health/metrics API), separate from
+# the otel_trace_source TLS flag in pipelines.yaml. Local dev only.
+ssl: false

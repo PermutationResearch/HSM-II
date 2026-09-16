@@ -100,7 +100,7 @@ pub mod subagent_delegation;
 // Crate-internal so the retrieval benchmark (`src/eval`) can measure the REAL
 // `reciprocal_rank_fusion_weighted` rather than reimplementing it
 // (bead `hsm-memory-retrieval-benchmark-1lq`).
-pub(crate) mod company_memory_hybrid;
+pub mod company_memory_hybrid; // pub: used by src/bin/hsm_memory_embed_backfill.rs
 mod company_ralph;
 pub mod company_search;
 mod connectors;
@@ -208,7 +208,7 @@ pub(crate) mod memory_communities;
 pub(crate) mod memory_engine;
 pub mod memory_jsonld;
 pub(crate) mod memory_ppr;
-pub(crate) mod memory_retrieval;
+pub mod memory_retrieval; // pub: used by src/bin/hsm_memory_embed_backfill.rs
 pub(crate) mod memory_summaries;
 pub mod model_gateway;
 pub mod model_governance;
@@ -265,6 +265,8 @@ pub mod review_rollout_eval;
 pub(crate) mod risk_posture;
 mod rlm_repl;
 mod rlm_tools_bridge;
+pub mod live_scoring;
+pub mod otel_projection;
 pub mod run_execution_events;
 pub mod runtime_composition;
 mod runtime_console;

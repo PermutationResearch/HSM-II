@@ -243,6 +243,11 @@ path = "src/main.rs"
 required-features = ["legacy-binaries"]
 
 [[bin]]
+name = "hsm_otel_ledger_backfill"
+path = "src/bin/hsm_otel_ledger_backfill.rs"
+required-features = ["otlp-telemetry"]
+
+[[bin]]
 name = "hypergraphd"
 path = "src/bin/hypergraphd.rs"
 required-features = ["legacy-binaries"]

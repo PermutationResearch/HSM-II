@@ -84,6 +84,13 @@ services:
       DEFAULT_LLM_MODEL: ${DEFAULT_LLM_MODEL:-}
       HSM_AGENT_CHAT_MODEL: ${HSM_AGENT_CHAT_MODEL:-}
       HSM_COMPANY_LLM_MAX_CONCURRENT: ${HSM_COMPANY_LLM_MAX_CONCURRENT:-4}
+      # Ledger -> OpenTelemetry span projection. Off unless the observability
+      # overlay (docker-compose.observability.yml) is up AND the image was built
+      # with the `otlp-telemetry` feature; otherwise the server logs a warning
+      # and runs normally.
+      HSM_OTEL_LEDGER_PROJECTION: ${HSM_OTEL_LEDGER_PROJECTION:-0}
+      HSM_OTEL_EXPORTER_OTLP_ENDPOINT: ${HSM_OTEL_EXPORTER_OTLP_ENDPOINT:-http://data-prepper:21890}
+      HSM_OTEL_SERVICE_NAME: ${HSM_OTEL_SERVICE_NAME:-company-os}
     volumes:
       - company-os-data:/app/data
       - company-os-logs:/app/logs

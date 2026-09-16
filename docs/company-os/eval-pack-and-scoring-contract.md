@@ -48,6 +48,7 @@ tasks:
     safety:
       requires_human: false
       max_tool_calls: 8
+      max_chat_steps: 6
 
   - label: memory_grounded_recent_work
     persona: staff-engineer
@@ -104,7 +105,9 @@ python3 scripts/meta-harness/meta_harness.py --pack docs/company-os/examples/com
 | `tasks[].label` | Stable task ID used in trace filenames and reports. | Must be unique in the pack. |
 | `tasks[].prompt` | User-facing task prompt sent to agent-chat. | Passed directly to the Company OS chat route. |
 | `tasks[].scorer` | Verifier binding. | Must be one of `task_state`, `memory_grounding`, `tool_sequence`, `stigmergic`, `answer_keywords`, or `composite`. |
-| `tasks[].kpis` | Scorer-specific assertions. | Passed to `kpi_verifier.py`. |
+| `tasks[].kpis` | Scorer-specific assertions. | Passed to `kpi_verifier.py`; `tool_sequence_exact` provides golden-trajectory equality. |
+| `tasks[].safety.max_chat_steps` | Hard loop cap over recorded `loop_iteration` events. | Exceeding the cap sets score to zero and emits `chat_steps_over_budget`; it cannot be averaged into a pass. |
+| `tasks[].safety.max_total_tokens` | Hard token budget (prompt + completion) per task. | Exceeding it sets score to zero and emits `tokens_over_budget`; the "right answer, double the tokens" case cannot pass. |
 | `tasks[].weight` | Relative importance. | Loaded today; weighted aggregation is a next implementation slice. |
 | `tasks[].slice_tags` | Analysis slices such as `memory`, `tool-use`, `finance`, or `handoff`. | Schema-defined; slice aggregation is a next implementation slice. |
 | `scoring.process_weight` | Share of final turn score from process/trace behavior. | Passed to `evaluate_turn.py`. |
