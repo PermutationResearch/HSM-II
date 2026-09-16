@@ -929,3 +929,37 @@ the installed empty, typing and multiline states alongside the Home reference.
   `docs/company-os/evidence/COMPACTION_WINDOW_BENCHMARK.md`.
 - **Verification:** `./target/debug/hsm-compaction-window-bench --gate both`
   (500 questions, artifact `docs/company-os/evidence/runs/compaction_window_bench.json`).
+
+## 2026-09-15 — Ledger "drift" measured from psql is a session-timezone artifact
+
+- **Evidence:** every sampled `company_memory_entries_stored` row looked drifted
+  from its `company_memory_entry_events` baseline (300/300), differing only in
+  `created_at`/`updated_at`; the psql session ran in `America/Toronto` and
+  `to_jsonb(timestamptz)` renders in the session zone, while the runtime pools
+  (sqlx) connect in UTC. Under `SET TimeZone='UTC'` the same sample drifted 0/2000
+  and the 365 non-snapshot rows drifted 0/365.
+- **Guardrail:** before reporting projection drift, or running any DELETE/UPDATE
+  that the row triggers ledger, pin `SET LOCAL TimeZone = 'UTC'` (or the runtime
+  pool's zone) in that session. A one-off maintenance tool should be a sqlx bin
+  like `src/bin/hsm_dream_snapshot_dedupe.rs`, not an interactive psql session.
+- **Verification:** `psql ... -Atc "SET TimeZone='UTC'; WITH s AS (SELECT * FROM
+  company_memory_entries_stored ORDER BY random() LIMIT 200) SELECT count(*)
+  FILTER (WHERE e.snapshot IS DISTINCT FROM to_jsonb(s.*)) FROM s LEFT JOIN LATERAL
+  (SELECT snapshot FROM company_memory_entry_events e WHERE e.memory_id=s.id
+  ORDER BY aggregate_version DESC LIMIT 1) e ON true"` returns 0.
+
+## 2026-09-15 — Per-tick writers need an idempotency check against what the sink stores
+
+- **Evidence:** `dream_routing_tick` appended a memory row and a governance event
+  on every automation tick since 2026-05-24: 182,110 snapshot rows for 337
+  distinct bodies (99.8% of company memory) and 335k governance events (81% of
+  the ledger). The arbitrator's exact-duplicate merge (2026-08-04) stopped the
+  memory growth but the governance event was still written per tick, ~10k/day
+  with 17 console processes ticking the shared database.
+- **Guardrail:** a periodic writer checks for an existing row before writing,
+  compares against the canonical stored form (`memory_arbitrator::canonical_memory_body`,
+  not the raw payload), serializes its body deterministically (sort ties), and
+  skips every side effect, including receipts, when the primary write is refused.
+- **Verification:** `DATABASE_URL=postgres://hsm:hsm@127.0.0.1:5432/hsm_company_os
+  bash scripts/cargo-reliable.sh test --lib -- intelligence_operator::tests` leaves
+  one memory row and one governance event after three unchanged ticks.

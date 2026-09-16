@@ -180,19 +180,30 @@ pub async fn dream_routing_tick(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> 
         }));
     }
 
-    for (company_id, weights) in by_company {
+    for (company_id, mut weights) in by_company {
+        // The stats query orders by done_count only, so ties would reshuffle
+        // personas between ticks and give an unchanged snapshot a new body.
+        weights.sort_by(|left, right| {
+            left["owner_persona"]
+                .as_str()
+                .cmp(&right["owner_persona"].as_str())
+        });
         let body = serde_json::to_string_pretty(&weights).unwrap_or_else(|_| "[]".into());
+        // Compare what the sink stores, not the raw payload.
+        let body = super::memory_arbitrator::canonical_memory_body(&body);
         let title = format!(
             "Dream routing snapshot · {}",
             chrono::Utc::now().format("%Y-%m-%d")
         );
         // Idempotency guard. This tick runs many times a day and, before this
-        // check, appended a new memory row and a governance event on every
-        // run even when nothing changed: by 2026-09-15 the shared database
-        // held 182,108 "Dream routing snapshot" memory rows (99.8% of all
-        // company memory) with a handful of distinct bodies, which drowned
-        // vector retrieval in exact duplicates. A snapshot is written only
-        // when today's title+body for this company is not already recorded.
+        // check, appended a memory row and a governance event on every run
+        // even when nothing changed: by 2026-09-15 the shared database held
+        // 182,108 "Dream routing snapshot" memory rows (99.8% of all company
+        // memory, 337 distinct bodies) and 335,348 dream_routing_snapshot
+        // governance events (81% of the ledger). The arbitrator merges exact
+        // duplicates since 2026-08-04, but the governance event was still
+        // written per tick. A snapshot and its event are written only when
+        // today's title+body for this company is not already recorded.
         if dream_snapshot_already_recorded(pool, company_id, &title, &body).await? {
             continue;
         }
@@ -203,8 +214,19 @@ pub async fn dream_routing_tick(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> 
             vec!["dream".into(), "routing".into()],
             "dream_routing_tick",
         );
-        let _ = super::memory_arbitrator::write_memory(pool, mem_req).await;
-        let _ = sqlx::query(
+        // A refused write (budget, quarantine, denial) must not leave a
+        // governance event claiming a snapshot that does not exist, and must
+        // not be retried into the ledger on every tick.
+        if let Err(error) = super::memory_arbitrator::write_memory(pool, mem_req).await {
+            tracing::warn!(
+                target: "hsm_dream_routing",
+                %company_id,
+                %error,
+                "dream routing snapshot memory write refused; governance event skipped"
+            );
+            continue;
+        }
+        if let Err(error) = sqlx::query(
             r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
                VALUES ($1, 'dream_routing_tick', 'dream_routing_snapshot', 'company', $2, $3, 'info')"#,
         )
@@ -212,7 +234,15 @@ pub async fn dream_routing_tick(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> 
         .bind(company_id.to_string())
         .bind(sqlx::types::Json(json!({ "persona_weights": weights })))
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::warn!(
+                target: "hsm_dream_routing",
+                %company_id,
+                %error,
+                "dream routing snapshot governance event not recorded"
+            );
+        }
     }
     Ok(())
 }
@@ -259,4 +289,87 @@ pub fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/intelligence/dreams",
             get(get_dreams),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::PgPool;
+
+    async fn seed_company(pool: &PgPool, slug: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO companies (slug, display_name) VALUES ($1,$1) RETURNING id")
+            .bind(slug)
+            .fetch_one(pool)
+            .await
+            .expect("seed company")
+    }
+
+    /// Three recently updated tasks for one persona: the minimum the stats
+    /// query needs (HAVING COUNT(*) >= 3) to produce a routing weight.
+    async fn seed_persona_tasks(pool: &PgPool, company_id: Uuid, persona: &str, from: i32) {
+        for offset in 0..3 {
+            sqlx::query(
+                r#"INSERT INTO tasks (company_id, title, state, owner_persona, display_number)
+                   VALUES ($1, $2, 'done', $3, $4)"#,
+            )
+            .bind(company_id)
+            .bind(format!("{persona} task {offset}"))
+            .bind(persona)
+            .bind(from + offset)
+            .execute(pool)
+            .await
+            .expect("seed task");
+        }
+    }
+
+    async fn snapshot_counts(pool: &PgPool, company_id: Uuid) -> (i64, i64) {
+        let memory: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_memory_entries_stored WHERE company_id=$1 AND source='dream_engine'",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("count memory rows");
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='dream_routing_snapshot'",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("count governance events");
+        (memory, events)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn dream_routing_tick_records_an_unchanged_snapshot_once(pool: PgPool) {
+        let company_id = seed_company(&pool, "dream-idempotent").await;
+        seed_persona_tasks(&pool, company_id, "ops", 1).await;
+
+        for _ in 0..3 {
+            dream_routing_tick(&pool).await.expect("tick");
+        }
+
+        assert_eq!(
+            snapshot_counts(&pool, company_id).await,
+            (1, 1),
+            "three ticks over unchanged stats must leave one memory row and one governance event"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn dream_routing_tick_records_a_changed_snapshot_again(pool: PgPool) {
+        let company_id = seed_company(&pool, "dream-changed").await;
+        seed_persona_tasks(&pool, company_id, "ops", 1).await;
+        dream_routing_tick(&pool).await.expect("first tick");
+
+        seed_persona_tasks(&pool, company_id, "research", 10).await;
+        dream_routing_tick(&pool).await.expect("second tick");
+        dream_routing_tick(&pool).await.expect("third tick");
+
+        assert_eq!(
+            snapshot_counts(&pool, company_id).await,
+            (2, 2),
+            "a changed routing table is a new snapshot; repeating it is not"
+        );
+    }
 }

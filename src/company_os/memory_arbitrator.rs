@@ -480,6 +480,15 @@ pub fn truncate_to_byte_budget(body: &str, max_bytes: usize) -> String {
     format!("{}…", &body[..end])
 }
 
+/// The exact body bytes the canonical sink stores for a request: secret
+/// redaction, trim, then the byte budget, in the order
+/// `admit_and_insert_memory_tx` applies them. A writer that checks for an
+/// existing row before calling `write_memory` must compare against this, never
+/// against its raw payload, or the check silently never matches.
+pub fn canonical_memory_body(body: &str) -> String {
+    truncate_to_byte_budget(redact_secret_text(body).trim(), memory_body_byte_budget())
+}
+
 pub fn task_memory_auto_promote_enabled() -> bool {
     env_flags::task_memory_auto_promote_enabled()
 }
@@ -1758,6 +1767,25 @@ pub fn format_memory_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canonical_memory_body_matches_the_admission_pipeline() {
+        let raw = "  token=sk-live-abcdefghijklmnopqrstuvwxyz0123456789 persona weights  ";
+        let mut req = MemoryWriteRequest::dream_episodic(
+            Uuid::nil(),
+            "t".into(),
+            raw.into(),
+            vec![],
+            "test",
+        );
+        minimize_memory_request(&mut req);
+        req.body = truncate_to_byte_budget(req.body.trim(), memory_body_byte_budget());
+        assert_eq!(
+            canonical_memory_body(raw),
+            req.body,
+            "canonical_memory_body must mirror admit_and_insert_memory_tx exactly"
+        );
+    }
 
     async fn admission_test_company(pool: &PgPool, slug: &str) -> Uuid {
         sqlx::query_scalar("INSERT INTO companies(slug, display_name) VALUES($1,$1) RETURNING id")
