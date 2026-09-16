@@ -58,6 +58,7 @@ pub mod file_tools;
 pub mod harness_gate;
 pub mod integrated_executor;
 pub mod registry;
+mod rtk_output;
 pub mod scored_tool_router;
 pub mod secret_scanner;
 pub mod security;

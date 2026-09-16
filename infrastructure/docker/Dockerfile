@@ -7,7 +7,8 @@
 # Stages:
 #   console-builder — Next standalone bundle (no npm at install time)
 #   rust-builder    — hsm_console, with migrations embedded by `sqlx::migrate!`
-#   runtime         — both, on a Node base so the console's 29 route handlers run
+#   runtime         — both plus the pinned RTK output projector, on a Node base
+#                     so the console's API route handlers run
 
 # ---------------------------------------------------------------------------
 # Console
@@ -98,6 +99,7 @@ ARG SOURCE_DATE_EPOCH=0
 ARG DEBIAN_SNAPSHOT=20250115T000000Z
 ARG VCS_REF=unknown
 ARG VERSION=dev
+ARG TARGETARCH
 LABEL org.opencontainers.image.source="https://github.com/PermutationResearch/HSM-II" \
       org.opencontainers.image.revision="$VCS_REF" \
       org.opencontainers.image.version="$VERSION"
@@ -118,6 +120,35 @@ deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/%
       postgresql-client \
       tini \
     && rm -rf /var/lib/apt/lists/*
+
+# RTK is a model-facing output projector, not an execution authority. Pin the
+# exact release payload per architecture and verify it in the shipped runtime.
+# The adapter disables telemetry and retains Company OS admission, receipts,
+# timeouts, and recovery ownership around every rewritten command.
+RUN set -eu; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+      amd64) \
+        rtk_archive=rtk-x86_64-unknown-linux-musl.tar.gz; \
+        rtk_sha=7278231dfd7e6a730a4ab7f847b195bcf02289c2d57622b0dab75a6411100c8f ;; \
+      arm64) \
+        rtk_archive=rtk-aarch64-unknown-linux-gnu.tar.gz; \
+        rtk_sha=c8ea4b6560841e73157c134fd4a3293914c6ede42e786ee985cf491fde691ba7 ;; \
+      *) echo "unsupported RTK runtime architecture: ${TARGETARCH:-unknown}" >&2; exit 1 ;; \
+    esac; \
+    curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+      "https://github.com/rtk-ai/rtk/releases/download/v0.49.0/${rtk_archive}" \
+      --output "/tmp/${rtk_archive}"; \
+    echo "${rtk_sha}  /tmp/${rtk_archive}" | sha256sum --check --strict; \
+    tar -xzf "/tmp/${rtk_archive}" -C /tmp; \
+    install -m 0755 /tmp/rtk /usr/local/bin/rtk; \
+    mkdir -p /usr/share/licenses/rtk; \
+    curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+      https://raw.githubusercontent.com/rtk-ai/rtk/v0.49.0/LICENSE \
+      --output /usr/share/licenses/rtk/LICENSE; \
+    echo '4044ade9c21d8b084d3d16a03375cf3b7e166b946a327bb37a3fbbdb53287cfd  /usr/share/licenses/rtk/LICENSE' \
+      | sha256sum --check --strict; \
+    rtk --version | grep -F 'rtk 0.49.0'; \
+    rm -f "/tmp/${rtk_archive}" /tmp/rtk
 
 RUN groupadd -r hsm && useradd -r -g hsm -m -d /home/hsm hsm
 
@@ -151,6 +182,10 @@ EXPOSE 3847 3050
 ENV RUST_LOG=info \
     HSM_DATA_DIR=/app/data \
     HSM_LOG_DIR=/app/logs \
+    HSM_RTK_BIN=/usr/local/bin/rtk \
+    HSM_RTK_MODE=auto \
+    HSM_RTK_RECALL_DB=/app/data/rtk/recall.db \
+    RTK_TELEMETRY_DISABLED=1 \
     NEXT_TELEMETRY_DISABLED=1 \
     NODE_ENV=production
 

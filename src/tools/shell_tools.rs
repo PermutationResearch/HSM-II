@@ -136,10 +136,28 @@ impl BashTool {
         }))
     }
 
+    fn with_rtk_metadata(mut output: ToolOutput, rtk: Value) -> ToolOutput {
+        match output.metadata.take() {
+            Some(Value::Object(mut metadata)) => {
+                metadata.insert("rtk".into(), rtk);
+                output.metadata = Some(Value::Object(metadata));
+            }
+            Some(metadata) => {
+                output.metadata = Some(serde_json::json!({
+                    "tool_metadata": metadata,
+                    "rtk": rtk,
+                }));
+            }
+            None => output.metadata = Some(serde_json::json!({"rtk": rtk})),
+        }
+        output
+    }
+
     async fn execute_bash_owned(
         command: String,
         working_dir: Option<String>,
         timeout: Duration,
+        rtk_plan: &crate::tools::rtk_output::RtkExecutionPlan,
     ) -> Result<(String, String, i32), String> {
         if crate::harness::srt_sandbox_enabled() {
             return Err(
@@ -148,8 +166,9 @@ impl BashTool {
         }
         warn_host_bash_unsafe_once();
         let cwd = working_dir.as_deref().map(std::path::Path::new);
-        let command =
+        let mut command =
             tokio::process::Command::from(crate::harness::host_bash_command(&command, cwd));
+        rtk_plan.apply_execution_env(&mut command);
         crate::harness::run_owned_command(command, timeout, MAX_OUTPUT_SIZE)
             .await
             .map_err(|error| error.to_string())
@@ -259,15 +278,44 @@ impl Tool for BashTool {
         debug!("Executing bash: {}", command);
 
         let timeout = Duration::from_secs(CMD_TIMEOUT_SECS);
-        let result = if crate::harness::docker_bash_enabled() {
-            crate::harness::run_in_docker(&command, cwd.as_deref(), timeout).await
+        let (result, rtk_metadata) = if crate::harness::docker_bash_enabled() {
+            let metadata = serde_json::json!({
+                "schema": "company_os.rtk_output_projection.v1",
+                "mode": "disabled",
+                "status": "docker_managed",
+                "applied": false,
+                "original_command_admitted": true,
+                "telemetry_disabled": true,
+                "recovery": "company_os_raw",
+                "measurement": {
+                    "status": "not_applicable",
+                    "source": "rtk_private_history",
+                },
+            });
+            (
+                crate::harness::run_in_docker(&command, cwd.as_deref(), timeout).await,
+                metadata,
+            )
         } else {
-            Self::execute_bash_owned(command, cwd, timeout).await
+            let plan = match crate::tools::rtk_output::prepare(&command, cwd.as_deref()).await {
+                Ok(plan) => plan,
+                Err(error) => {
+                    return ToolOutput::error(error.message)
+                        .with_metadata(serde_json::json!({"rtk": error.metadata}));
+                }
+            };
+            let execution_command = plan.command.clone();
+            let result = Self::execute_bash_owned(execution_command, cwd, timeout, &plan).await;
+            let metadata = plan.finalize_metadata();
+            (result, metadata)
         };
 
         match result {
-            Ok((stdout, stderr, code)) => Self::format_bash_triple(stdout, stderr, code),
-            Err(error) => ToolOutput::error(error),
+            Ok((stdout, stderr, code)) => Self::with_rtk_metadata(
+                Self::format_bash_triple(stdout, stderr, code),
+                rtk_metadata,
+            ),
+            Err(error) => Self::with_rtk_metadata(ToolOutput::error(error), rtk_metadata),
         }
     }
 }

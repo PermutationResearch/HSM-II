@@ -33,6 +33,8 @@
 #   HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH=1 — explicit test-only opt-in to the insecure local bypass
 #   HSM_SUPERVISOR_STABLE_UPTIME_SECONDS — healthy uptime before restart backoff resets (default 30)
 #   HSM_DOCKER_BASH               — default `0` for Company OS up (avoid docker-wrapped bash in worker runs)
+#   HSM_RTK_MODE                  — `auto` (default), `disabled`, or `required` for governed bash output projection
+#   HSM_RTK_BIN                   — RTK executable name/path (default: `rtk`)
 #                                 Default is `HSM_SRT=0 HSM_TOOL_SANDBOX=docker`.
 #   OLLAMA_URL                    — default http://127.0.0.1:11434
 #   OLLAMA_MODEL / HSM_AGENT_CHAT_MODEL — local model tag to use for company-console agent chat
@@ -117,6 +119,16 @@ if [[ "${HSM_COMPANY_OS_IGNORE_ENV_FILES:-0}" != "1" ]]; then
   fi
   unset _env_list
 fi
+
+# RTK is an optional projection after the original bash command passes Company
+# OS admission. Its local recall store sits under the Company OS data home, and
+# telemetry is disabled for product and development runs.
+export HSM_RTK_MODE="${HSM_RTK_MODE:-auto}"
+export HSM_RTK_BIN="${HSM_RTK_BIN:-rtk}"
+_rtk_data_home="${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}"
+export HSM_RTK_RECALL_DB="${HSM_RTK_RECALL_DB:-${_rtk_data_home}/rtk/recall.db}"
+export RTK_TELEMETRY_DISABLED=1
+unset _rtk_data_home
 
 # An explicit isolated binding wins over the normal repo binding loaded by the
 # shared env contract. This supports proof/recovery environments without
@@ -1492,6 +1504,11 @@ echo "   • Chat backend:    ${HSM_AGENT_CHAT_PROVIDER}"
 echo "   • Exec backend:    ${HSM_EXECUTION_BACKEND}"
 echo "   • Worker backend:  ${HSM_EXECUTE_WORKER_BACKEND}"
 echo "   • Tool sandbox:    HSM_SRT=${HSM_SRT} (${HSM_TOOL_SANDBOX})"
+if command -v "${HSM_RTK_BIN}" >/dev/null 2>&1; then
+  echo "   • RTK projection:  ${HSM_RTK_MODE} (${HSM_RTK_BIN})"
+else
+  echo "   • RTK projection:  fallback to raw output (${HSM_RTK_BIN} not found)"
+fi
 echo "   • Console launch:  ${HSM_CONSOLE_FALLBACK_MODE}"
 if [[ -n "${HSM_CLAUDE_HARNESS_URL:-}" ]]; then
   echo "   • Claude harness:  ${HSM_CLAUDE_HARNESS_URL}  (POST /run, /run-ax, /optimize-ax)"

@@ -5,6 +5,8 @@ readonly HSM_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 readonly DESKTOP_ROOT="$HSM_ROOT/external/company-os-desktop"
 readonly SOURCE_BINARY="${COMPANY_OS_DESKTOP_BINARY:-$HSM_ROOT/target/debug/company-os-desktop}"
 readonly SOURCE_CONSOLE_BINARY="${COMPANY_OS_CONSOLE_BINARY:-$HSM_ROOT/target/debug/hsm_console}"
+readonly SOURCE_RTK_BINARY="${COMPANY_OS_RTK_BINARY:-}"
+readonly SOURCE_RTK_LICENSE="${COMPANY_OS_RTK_LICENSE:-}"
 readonly USER_APPLICATIONS="${COMPANY_OS_USER_APPLICATIONS:-${HOME:?HOME is required}/Applications}"
 readonly INSTALLED_APP="$USER_APPLICATIONS/Company OS.app"
 readonly RUNTIME_TARGET="${COMPANY_OS_RUNTIME_TARGET_DIR:-${HOME:?HOME is required}/.company-os-desktop/runtime-target}"
@@ -38,6 +40,20 @@ iconset="$bundle_tmp/company-os.iconset"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$iconset"
 install -m 755 "$SOURCE_BINARY" "$bundle/Contents/MacOS/company-os-desktop"
 printf '%s\n' "$HSM_ROOT" >"$bundle/Contents/Resources/hsmii-home"
+if [[ -n "$SOURCE_RTK_BINARY" || -n "$SOURCE_RTK_LICENSE" ]]; then
+  [[ -x "$SOURCE_RTK_BINARY" && -f "$SOURCE_RTK_LICENSE" ]] || {
+    echo 'COMPANY_OS_RTK_BINARY and COMPANY_OS_RTK_LICENSE must name an executable and its license together.' >&2
+    exit 2
+  }
+  mkdir -p "$bundle/Contents/Resources/bin" "$bundle/Contents/Resources/licenses/rtk"
+  install -m 755 "$SOURCE_RTK_BINARY" "$bundle/Contents/Resources/bin/rtk"
+  install -m 644 "$SOURCE_RTK_LICENSE" "$bundle/Contents/Resources/licenses/rtk/LICENSE"
+else
+  "$DESKTOP_ROOT/scripts/fetch-rtk.sh" \
+    "$bundle/Contents/Resources/bin/rtk" \
+    "$bundle/Contents/Resources/licenses/rtk/LICENSE"
+fi
+"$bundle/Contents/Resources/bin/rtk" --version | grep -F 'rtk 0.49.0' >/dev/null
 cp "$DESKTOP_ROOT/dist/macos/Info.plist" "$bundle/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$bundle/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$VERSION" "$bundle/Contents/Info.plist"

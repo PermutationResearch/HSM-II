@@ -84,6 +84,12 @@ services:
       DEFAULT_LLM_MODEL: ${DEFAULT_LLM_MODEL:-}
       HSM_AGENT_CHAT_MODEL: ${HSM_AGENT_CHAT_MODEL:-}
       HSM_COMPANY_LLM_MAX_CONCURRENT: ${HSM_COMPANY_LLM_MAX_CONCURRENT:-4}
+      # RTK only compacts eligible model-facing shell output. ToolRegistry still
+      # admits the original command and RTK absence falls back to raw output.
+      HSM_RTK_MODE: ${HSM_RTK_MODE:-auto}
+      HSM_RTK_BIN: /usr/local/bin/rtk
+      HSM_RTK_RECALL_DB: /app/data/rtk/recall.db
+      RTK_TELEMETRY_DISABLED: "1"
       # Ledger -> OpenTelemetry span projection. Off unless the observability
       # overlay (docker-compose.observability.yml) is up AND the image was built
       # with the `otlp-telemetry` feature; otherwise the server logs a warning

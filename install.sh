@@ -236,6 +236,10 @@ COMPANY_OS_API_TOKEN=$(secret)
 COMPANY_OS_API_PORT=$API_PORT
 COMPANY_OS_CONSOLE_PORT=$CONSOLE_PORT
 COMPANY_OS_POSTGRES_PORT=${COMPANY_OS_POSTGRES_PORT:-55432}
+
+# RTK v0.49.0 ships in the Company OS image. Auto mode compresses eligible
+# model-facing shell output and falls back to the original command if needed.
+HSM_RTK_MODE=auto
 EOF
   if [[ "$PROFILE" == "companion" ]]; then
     cat >>"$env_tmp" <<'EOF'

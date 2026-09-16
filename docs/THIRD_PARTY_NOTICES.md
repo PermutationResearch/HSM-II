@@ -1,5 +1,12 @@
 # Third-party notices
 
+## RTK 0.49.0
+
+- Source: <https://github.com/rtk-ai/rtk/releases/tag/v0.49.0>
+- License: Apache-2.0
+- Used by: optional Company OS `bash` output projection in local/native coding-worker lanes
+- Scope: The pinned release binary is included in the Company OS runtime image. Company OS admits and receipts the original command before RTK rewriting, accepts only simple attestable rewrites beginning with the configured RTK executable, disables RTK telemetry, and falls back to the original command in `auto` mode. RTK does not replace ToolRegistry authority, approvals, sandboxing, timeouts, or Company OS result spilling.
+
 ## `@pierre/diffs` 1.2.12
 
 - Source: npm package `@pierre/diffs`
