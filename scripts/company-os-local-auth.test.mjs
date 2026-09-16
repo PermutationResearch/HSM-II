@@ -362,3 +362,38 @@ test("MCP launcher loads the canonical private bearer and principal binding with
   assert.doesNotMatch(`${result.stdout}${result.stderr}`, new RegExp(bearer));
   assert.doesNotMatch(`${result.stdout}${result.stderr}`, new RegExp(principal));
 });
+
+test("MCP launcher loads an optional mode-0600 private corpus binding", () => {
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-mcp-corpus-"));
+  const bearerFile = resolve(fixture, "company-os-api.bearer");
+  const bindingFile = resolve(fixture, "company-binding.env");
+  const corpusBinding = resolve(fixture, "active-corpus.env");
+  writeFileSync(bearerFile, "transport-secret\n", { mode: 0o600 });
+  writeFileSync(
+    bindingFile,
+    "HSM_COMPANY_ID=0af683d6-f3f5-486d-940b-b5836ca795dc\nHSM_PRINCIPAL_TOKEN=principal-secret\n",
+    { mode: 0o600 },
+  );
+  writeFileSync(
+    corpusBinding,
+    `HSM_AI_CORPUS_INDEX=${resolve(fixture, "semantic-index.sqlite3")}\nHSM_AI_CORPUS_SHA256=${"a".repeat(64)}\n`,
+    { mode: 0o600 },
+  );
+
+  const result = spawnSync(mcpLauncher, [], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      HSM_COMPANY_OS_BINDING_FILE: bindingFile,
+      HSM_COMPANY_API_BEARER_FILE: bearerFile,
+      HSM_AI_CORPUS_BINDING_FILE: corpusBinding,
+      HSM_AI_CORPUS_INDEX: "",
+      HSM_AI_CORPUS_SHA256: "",
+      HSM_COMPANY_OS_MCP_CORPUS_PROBE: "1",
+    },
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(result.stdout, "corpus_set=yes digest_set=yes\n");
+  assert.doesNotMatch(`${result.stdout}${result.stderr}`, /semantic-index|a{64}/);
+});

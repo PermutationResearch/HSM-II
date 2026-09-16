@@ -11,6 +11,14 @@ use uuid::Uuid;
 /// Protocol major version; negotiation rejects mismatched majors.
 pub const WORKER_PROTOCOL_MAJOR: u32 = 1;
 
+/// Event names callers may not submit through the generic event-append API.
+/// This is deliberately additive; it does not certify other historical names.
+pub fn is_host_only_execution_event(event_type: &str) -> bool {
+    event_type
+        .trim()
+        .eq_ignore_ascii_case("coding_worker_prompt_supplied")
+}
+
 /// Identity carried on every frame.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrameIdentity {
@@ -18,6 +26,37 @@ pub struct FrameIdentity {
     pub task_id: Option<Uuid>,
     pub run_id: Uuid,
     pub attempt_id: Uuid,
+}
+
+/// Host-authored observation, not a worker grant or proof of model attention.
+/// The runtime may persist this only after successful manifest transmission
+/// and verification of the worker's one-time-token handshake.
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkerPromptDeliveryReceipt {
+    pub schema: &'static str,
+    pub identity: FrameIdentity,
+    pub prompt_digest: String,
+    pub prompt_bytes: usize,
+    pub stage: &'static str,
+    pub boundary: &'static str,
+    pub acknowledgement: &'static str,
+    pub model_consumption: &'static str,
+}
+
+impl WorkerPromptDeliveryReceipt {
+    pub fn after_verified_handshake(identity: FrameIdentity, prompt: &str) -> Self {
+        use sha2::{Digest, Sha256};
+        Self {
+            schema: "hsm.company_os.worker_prompt_delivery.v1",
+            identity,
+            prompt_digest: format!("sha256:{:x}", Sha256::digest(prompt.as_bytes())),
+            prompt_bytes: prompt.len(),
+            stage: "manifest_written_handshake_verified",
+            boundary: "subprocess_stdin",
+            acknowledgement: "run_token_only",
+            model_consumption: "not_attested",
+        }
+    }
 }
 
 /// Terminal outcome of a run attempt.

@@ -6,6 +6,7 @@ import { ExternalLink, Newspaper, RefreshCw, Settings2 } from "lucide-react";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { getConsoleApiBase } from "@/app/lib/console-api-base";
 import { WorkspaceMarkdownBody } from "@/app/components/console/WorkspaceMarkdownBody";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 const DEFAULT_FEED_URL = "https://alignednews.com/feed.xml";
 
@@ -60,8 +61,8 @@ type DigestDetail = DigestSummary & {
 
 async function readError(r: Response, fallback: string): Promise<string> {
   try {
-    const j = (await r.json()) as { error?: string };
-    return j.error ?? fallback;
+    const j = await r.json();
+    return isRecordValue(j) && isStringValue(j.error) ? j.error : fallback;
   } catch {
     return fallback;
   }
@@ -73,6 +74,7 @@ function useNewsFeedPolicy(apiBase: string, companyId: string | null) {
     queryFn: async () => {
       const r = await fetch(`${apiBase}/api/company/companies/${companyId}/news-feed-policy`);
       if (!r.ok) throw new Error(await readError(r, `news-feed-policy ${r.status}`));
+      // SAFETY: the news-feed-policy endpoint owns this stable response envelope; only the declared configured/policy fields are consumed below.
       return (await r.json()) as { configured: boolean; policy: FeedPolicy | null };
     },
     enabled: !!companyId,
@@ -85,6 +87,7 @@ function useNewsDigests(apiBase: string, companyId: string | null) {
     queryFn: async () => {
       const r = await fetch(`${apiBase}/api/company/companies/${companyId}/news-digests`);
       if (!r.ok) throw new Error(await readError(r, `news-digests ${r.status}`));
+      // SAFETY: the news-digests endpoint owns this stable response envelope; the panel consumes only its declared digest rows.
       return (await r.json()) as { digests: DigestSummary[] };
     },
     enabled: !!companyId,
@@ -99,6 +102,7 @@ function useNewsDigest(apiBase: string, companyId: string | null, digestId: stri
         `${apiBase}/api/company/companies/${companyId}/news-digests/${digestId}`,
       );
       if (!r.ok) throw new Error(await readError(r, `news-digest ${r.status}`));
+      // SAFETY: the news-digest detail endpoint owns this stable response envelope; the selected digest is rendered through DigestDetailView.
       return (await r.json()) as { digest: DigestDetail };
     },
     enabled: !!companyId && !!digestId,
@@ -174,7 +178,7 @@ function PolicyEditor({
             {save.isPending ? "Saving…" : "Save policy"}
           </button>
           {save.isError ? (
-            <span className="text-[11px] text-red-400">{(save.error as Error).message}</span>
+            <span className="text-[11px] text-red-400">{save.error?.message ?? "Save failed"}</span>
           ) : null}
           {save.isSuccess ? <span className="text-[11px] text-emerald-400">Saved</span> : null}
         </div>
@@ -325,6 +329,7 @@ export function NewsDigestPanel() {
         body: "{}",
       });
       if (!r.ok) throw new Error(await readError(r, `digest run ${r.status}`));
+      // SAFETY: the news-digests mutation owns this stable response envelope; on success it always returns the created digest for selection.
       return (await r.json()) as { digest: DigestDetail };
     },
     onSuccess: (data) => {
@@ -368,7 +373,7 @@ export function NewsDigestPanel() {
           </button>
         </div>
         {run.isError ? (
-          <p className="text-[11px] text-red-400 mb-2">{(run.error as Error).message}</p>
+          <p className="text-[11px] text-red-400 mb-2">{run.error?.message ?? "Digest run failed"}</p>
         ) : null}
         {rows.length === 0 ? (
           <p className="text-[11px] text-muted-foreground">No digests yet — run one.</p>
@@ -401,7 +406,7 @@ export function NewsDigestPanel() {
           {detail.isLoading ? (
             <p className="text-[11px] text-muted-foreground">Loading digest…</p>
           ) : detail.isError ? (
-            <p className="text-[11px] text-red-400">{(detail.error as Error).message}</p>
+            <p className="text-[11px] text-red-400">{detail.error?.message ?? "Digest detail failed"}</p>
           ) : selected ? (
             <DigestDetailView digest={selected} />
           ) : null}

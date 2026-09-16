@@ -81,6 +81,8 @@ pub struct ExecutionOperation {
     pub retry_policy: RetryPolicy,
     pub idempotency: IdempotencyPolicy,
     pub receipt_schema: String,
+    #[serde(default)]
+    pub stdio: StdioMode,
 }
 
 /// The six standard verification commands owned by one capability.
@@ -172,6 +174,14 @@ pub enum ApprovalClass {
     Required,
     Delegated,
     NotApplicable,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StdioMode {
+    #[default]
+    Captured,
+    Streaming,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -279,6 +289,10 @@ impl CommandRegistry {
             .with_context(|| format!("failed to parse command registry {}", path.display()))
     }
 
+    #[allow(
+        clippy::excessive_nesting,
+        reason = "registry validation reports every field error"
+    )]
     pub fn validate(&self, repository_root: &Path) -> ValidationReport {
         let mut errors = Vec::new();
         if self.schema != COMMAND_REGISTRY_SCHEMA {
@@ -568,6 +582,14 @@ impl CommandRegistry {
                         "{operation_label}: executable operation cannot delegate authority or approval"
                     ));
                 }
+                if operation.stdio == StdioMode::Streaming
+                    && (operation.retry_policy.strategy != RetryStrategy::None
+                        || operation.retry_policy.max_attempts != 1)
+                {
+                    errors.push(format!(
+                        "{operation_label}: streaming stdio requires a single non-retried attempt"
+                    ));
+                }
                 if command.migration.status != MigrationStatus::TypedImplementation {
                     errors.push(format!(
                         "{operation_label}: executable operations require typed-implementation migration status"
@@ -705,6 +727,7 @@ fn require_existing_path(
     }
 }
 
+#[allow(clippy::excessive_nesting, reason = "recursive inventory traversal")]
 fn discover_inventory(root: &Path, rule: &InventoryRule) -> Result<BTreeSet<String>> {
     let inventory_root = root.join(&rule.root);
     let mut pending = vec![inventory_root.clone()];

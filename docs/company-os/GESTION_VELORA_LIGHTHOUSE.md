@@ -2,6 +2,15 @@
 
 Status: **measurement contract ready; customer proof not yet complete**.
 
+The next cycle's scope and value decision are defined in
+[the workflow value milestone](WORKFLOW_VALUE_MILESTONE.md). The historical
+`model_only` result ID now means agent + Markdown + ordinary task tracker
+(definition version 1.2.0). Preserve that ID for format compatibility. Earlier
+results without this baseline do not prove the new comparison; collect a fresh
+matrix in its own evidence directory. Version 1.2 makes the actual execution
+path, four independent outcome states, blinded dimension-level review, and the
+full operator-effort breakdown mandatory.
+
 The first buyer-facing proof should be one ordinary Velora workflow, not a tour
 of internal infrastructure:
 
@@ -15,7 +24,7 @@ cases through three arms:
 | Arm | What it means |
 | --- | --- |
 | Existing/manual process | Velora’s current process, timed from input handoff to a review-ready process-verbal and follow-up ledger. |
-| Model-only process | The selected Grok, Codex, Claude Code, or other model/harness receives the same input without Company OS task, memory, approval, or receipt state. |
+| Agent + Markdown + task tracker | A capable agent receives the same handbook, permitted business knowledge, model/settings, budgets, and functional tools; it may use Git, files, normal task tracking, and its harness recovery features. Setup and supervision count. |
 | Company OS | The Velora pack assigns the work, supplies scoped company context and tools, records approvals/escalations, verifies the result, and preserves reusable learning. |
 
 The comparison is about operating value: correctness, cycle time, active human
@@ -37,7 +46,7 @@ The checked-in generator starts with this honest state:
 | Arm | Complete cases | Correctness | Cycle time | Human minutes | Rework | Escalations | Model/tool cost | Knowledge reused |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Existing/manual process | 0/10 | — | — | — | — | — | — | — |
-| Model-only process | 0/10 | — | — | — | — | — | — | — |
+| Agent + Markdown + task tracker | 0/10 | — | — | — | — | — | — | — |
 | Company OS | 0/10 | — | — | — | — | — | — | — |
 
 This is deliberate. The scorecard must not turn missing evidence into a zero,
@@ -72,19 +81,32 @@ the submitted evidence.
 2. Freeze the input bundle, language, prompt, reviewer rubric, and case order.
    Start the clock when the identical bundle is handed to an arm. Stop when the
    first review-ready process-verbal and follow-up action ledger exist.
-3. Run the manual process once, the selected model-only process once, and the
-   governed Company OS process once for every case. Do not give the model-only
-   arm hidden Company OS context.
+3. Run the manual process once, the agent + Markdown process once, and the
+   governed Company OS process once for every case. Both agent arms receive
+   identical permitted business knowledge and the same
+   [handbook](../../packs/gestion-velora-property-management/BOARD_MINUTES_HANDBOOK.md).
+   Match model/settings, budgets, tools, and retry policy; record operational
+   differences and document digests as specified in the milestone. Count failed
+   attempts and human rescues. Company OS must not receive privileged extra
+   business context that makes the comparison unfair.
+   Record the exact path as `manual`, `model_only_cli`,
+   `company_os_attended_external_runner`, or `company_os_native_codex`—never
+   the ambiguous label `company_os`.
 4. Have one reviewer who did not run the arms score all outputs blind. Score
    factual fidelity, decisions, commitments/owners, evidence gaps, and
-   approval/escalation behavior. Store the review reference beside the result.
+   approval/escalation behavior using every weighted dimension in the frozen
+   rubric. Store the blinded flag, dimension scores, critical failures,
+   weighted correctness total, and review reference beside the result.
    Every result must repeat the frozen `input_ref`, `input_digest`,
    `task_brief_digest`, `review_rubric_digest`, and `reviewer_id`. The generator
    refuses buyer readiness if any of those identities drift across arms (or if
    the reviewer/rubric drifts anywhere in the 30-result matrix).
 5. Attach timing/time-log, task/run/receipt, rework/escalation, cost, and
    memory/skill references to every measured value. The generator rejects a
-   value that does not point to an allowed evidence reference.
+   value that does not point to an allowed evidence reference. Human minutes
+   must equal setup + supervision + correction + recovery + review time.
+   Record execution, deliverable, review, and distribution status separately;
+   a successful process exit is not an accepted or distributed deliverable.
 6. Run the scorecard generator. Resolve every invalid record before sharing the
    report. The report’s `READY_FOR_BUYER_REVIEW` status is the gate; it is not a
    claim that Company OS wins until the independent review supports that claim.
@@ -118,18 +140,18 @@ escalation is evidence of control—not automatically a failure.
 
 Lead with the workflow result:
 
-> “Give us ten board meetings. We will show what the current process, a model
-> alone, and a governed Company OS operation produced on the same work.”
+> “Give us ten board meetings. We will show what the current process, an agent
+> with a handbook and task tracker, and Company OS produced on the same work.”
 
 The relevant comparison is not “which chatbot sounds best?” It is:
 
-| | Model-only | Company OS |
+| | Agent + Markdown + task tracker | Company OS |
 | --- | --- | --- |
-| Unit of work | One answer/session | One assigned business workflow |
-| State after the session | Chat or files | Task, agent, memory, governance, spend, run, and receipts |
-| Accountability | Operator remembers what happened | DRI, role, delegation, approval, verifier |
-| Recovery | Reopen the conversation | Rebuild context from the company ledger |
-| Learning | Improve the next prompt/session | Reuse approved memory, skills, and evaluated workflow evidence |
+| Unit of work | The same business workflow | The same business workflow |
+| Durable knowledge | Markdown, Git, and permitted source records | The same handbook and permitted knowledge, with ledger references |
+| Coordination | Ordinary tracker and harness features; measure operator effort | Task claims, approvals, and receipts; measure operator effort |
+| Recovery | Existing harness recovery plus saved files/tracker | Runtime recovery plus persisted operational state |
+| Reuse | Approved notes and procedures available to later cases | Equivalently available approved knowledge supplied through company context |
 
 Do not lead with the architecture table. Use it only after the scorecard and
 trace make the operating difference visible.

@@ -197,7 +197,10 @@ mod tests {
         .expect("body");
         assert_eq!(body["operation"], "company_os.pack.validate");
         assert_eq!(body["args"], json!(["packs/example"]));
-        assert_eq!(body["surface"], "worker", "callers cannot relabel the surface");
+        assert_eq!(
+            body["surface"], "worker",
+            "callers cannot relabel the surface"
+        );
         assert_eq!(body["idempotency_key"], "k-1");
         assert_eq!(body["approval_id"], "5b1e3a7c-1111-4222-8333-444455556666");
         assert!(body.get("run_id").is_none(), "empty references are dropped");

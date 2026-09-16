@@ -67,7 +67,7 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 
 use super::mcp_discovery::McpToolCaller;
-use super::mcp_transport::{connect_http, HttpMcpConnection};
+use super::mcp_transport::{connect_http_resolved, HttpMcpConnection};
 use super::no_db;
 
 // ── Configuration ─────────────────────────────────────────────────────────────
@@ -114,7 +114,11 @@ fn executor_mcp_cache() -> &'static tokio::sync::Mutex<Option<CachedExecutorMcp>
 
 async fn executor_mcp_connection() -> Result<Arc<HttpMcpConnection>, String> {
     let endpoint = executor_mcp_endpoint();
-    validate_executor_endpoint(&endpoint)?;
+    let vetted_endpoint = crate::tools::security::vet_endpoint(
+        &endpoint,
+        &crate::tools::security::OutboundTrustProfile::TrustedInfrastructure,
+    )
+    .await?;
     let protocol_version = executor_mcp_protocol_version();
     let mut cache = executor_mcp_cache().lock().await;
     if let Some(cached) = cache.as_ref() {
@@ -132,9 +136,15 @@ async fn executor_mcp_connection() -> Result<Arc<HttpMcpConnection>, String> {
             config = config.bearer_token(token);
         }
     }
-    let (_, connection) = connect_http("executor", &config, &protocol_version)
-        .await
-        .map_err(|error| format!("Executor MCP session initialization failed: {error}"))?;
+    let (_, connection) = connect_http_resolved(
+        "executor",
+        &config,
+        &protocol_version,
+        &vetted_endpoint.hostname,
+        &vetted_endpoint.addresses,
+    )
+    .await
+    .map_err(|error| format!("Executor MCP session initialization failed: {error}"))?;
     *cache = Some(CachedExecutorMcp {
         endpoint,
         protocol_version,
@@ -201,22 +211,6 @@ async fn executor_list_tools() -> Result<Vec<Value>, String> {
     result
 }
 
-#[derive(Debug, Serialize, sqlx::FromRow)]
-struct ExecutorExecutionRow {
-    id: Uuid,
-    company_id: Uuid,
-    tool_key: String,
-    status: String,
-    args: SqlxJson<Value>,
-    flow: SqlxJson<Value>,
-    result: Option<SqlxJson<Value>>,
-    error: Option<String>,
-    resume_token: Option<String>,
-    resumed_from: Option<Uuid>,
-    created_at: String,
-    updated_at: String,
-}
-
 /// Dispatches one already-prepared catalog effect to a configured remote MCP
 /// Executor. The endpoint is process configuration, never catalog metadata:
 /// importing a tool cannot redirect Company OS to an arbitrary host.
@@ -224,7 +218,7 @@ pub(super) async fn execute_prepared_mcp_tool(
     pool: &sqlx::PgPool,
     prepared: &super::governed_effect::PreparedGovernedEffect,
     args: Value,
-    flow: Value,
+    _flow: Value,
     request: &super::integration_executor::ExecutorRequest,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let endpoint = executor_mcp_endpoint();
@@ -244,6 +238,38 @@ pub(super) async fn execute_prepared_mcp_tool(
         ));
     }
 
+    let vetted_endpoint = match crate::tools::security::vet_endpoint(
+        &endpoint,
+        &crate::tools::security::OutboundTrustProfile::TrustedInfrastructure,
+    )
+    .await
+    {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            let message = "Executor MCP call failed to reach the configured endpoint";
+            tracing::warn!(
+                execution_id = %prepared.execution_id,
+                error = %super::work_package_governance::redact_secret_text(&error),
+                "Executor MCP endpoint vetting failed"
+            );
+            return finish_executor_failure(
+                pool,
+                prepared,
+                request,
+                message,
+                None,
+                None,
+                json!({
+                    "adapter": "executor_mcp",
+                    "endpoint": "configured_executor",
+                    "dispatch_attempted": true,
+                }),
+                StatusCode::BAD_GATEWAY,
+            )
+            .await;
+        }
+    };
+
     let payload = mcp_tool_call_payload(request.execution_id, &remote_tool_name, &arguments);
     let headers = match executor_identity_headers(request) {
         Ok(headers) => headers,
@@ -252,10 +278,11 @@ pub(super) async fn execute_prepared_mcp_tool(
             return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": message }))));
         }
     };
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(EXECUTOR_HTTP_TIMEOUT_SECS))
-        .build()
-    {
+    let client = match crate::tools::security::client_for_vetted_endpoint(
+        &vetted_endpoint,
+        &crate::tools::security::OutboundTrustProfile::TrustedInfrastructure,
+        Duration::from_secs(EXECUTOR_HTTP_TIMEOUT_SECS),
+    ) {
         Ok(client) => client,
         Err(error) => {
             let message = "Executor HTTP client initialization failed";
@@ -273,7 +300,7 @@ pub(super) async fn execute_prepared_mcp_tool(
     };
 
     let response = match client
-        .post(&endpoint)
+        .post(vetted_endpoint.url)
         .headers(headers)
         .json(&payload)
         .send()
@@ -287,30 +314,19 @@ pub(super) async fn execute_prepared_mcp_tool(
                 error = %super::work_package_governance::redact_secret_text(&error.to_string()),
                 "Executor MCP dispatch failed"
             );
-            let executor_response = super::integration_executor::response_value(
-                request,
-                "error",
-                None,
-                json!({
-                    "adapter": "executor_mcp",
-                    "endpoint": "configured_executor",
-                    "dispatch_attempted": true,
-                    "settlement_state": super::governed_effect::settlement_state(
-                        &prepared.effect_class,
-                        false,
-                    ),
-                }),
-                Some(message.to_string()),
-            );
+            let response_evidence = json!({
+                "adapter": "executor_mcp",
+                "endpoint": "configured_executor",
+                "dispatch_attempted": true,
+            });
             return finish_executor_failure(
                 pool,
                 prepared,
                 request,
-                flow,
                 message,
                 None,
                 None,
-                executor_response,
+                response_evidence,
                 StatusCode::BAD_GATEWAY,
             )
             .await;
@@ -327,30 +343,19 @@ pub(super) async fn execute_prepared_mcp_tool(
     if content_type.starts_with("text/event-stream") {
         let message =
             "Executor MCP streaming responses are not supported by the governed integration lane";
-        let executor_response = super::integration_executor::response_value(
-            request,
-            "error",
-            None,
-            json!({
-                "adapter": "executor_mcp",
-                "content_type": content_type,
-                "dispatch_attempted": true,
-                "settlement_state": super::governed_effect::settlement_state(
-                    &prepared.effect_class,
-                    false,
-                ),
-            }),
-            Some(message.to_string()),
-        );
+        let response_evidence = json!({
+            "adapter": "executor_mcp",
+            "content_type": content_type,
+            "dispatch_attempted": true,
+        });
         return finish_executor_failure(
             pool,
             prepared,
             request,
-            flow,
             message,
             Some(http_status.as_u16()),
             None,
-            executor_response,
+            response_evidence,
             StatusCode::BAD_GATEWAY,
         )
         .await;
@@ -360,30 +365,19 @@ pub(super) async fn execute_prepared_mcp_tool(
         Ok(body_text) => body_text,
         Err(error) => {
             let message = format!("Executor MCP response could not be read: {error}");
-            let executor_response = super::integration_executor::response_value(
-                request,
-                "error",
-                None,
-                json!({
-                    "adapter": "executor_mcp",
-                    "http_status": http_status.as_u16(),
-                    "dispatch_attempted": true,
-                    "settlement_state": super::governed_effect::settlement_state(
-                        &prepared.effect_class,
-                        false,
-                    ),
-                }),
-                Some(message.clone()),
-            );
+            let response_evidence = json!({
+                "adapter": "executor_mcp",
+                "http_status": http_status.as_u16(),
+                "dispatch_attempted": true,
+            });
             return finish_executor_failure(
                 pool,
                 prepared,
                 request,
-                flow,
                 &message,
                 Some(http_status.as_u16()),
                 None,
-                executor_response,
+                response_evidence,
                 StatusCode::BAD_GATEWAY,
             )
             .await;
@@ -394,30 +388,19 @@ pub(super) async fn execute_prepared_mcp_tool(
         Ok(body) => body,
         Err(error) => {
             let message = format!("Executor MCP response was not valid JSON: {error}");
-            let executor_response = super::integration_executor::response_value(
-                request,
-                "error",
-                None,
-                json!({
-                    "adapter": "executor_mcp",
-                    "http_status": http_status.as_u16(),
-                    "dispatch_attempted": true,
-                    "settlement_state": super::governed_effect::settlement_state(
-                        &prepared.effect_class,
-                        false,
-                    ),
-                }),
-                Some(message.clone()),
-            );
+            let response_evidence = json!({
+                "adapter": "executor_mcp",
+                "http_status": http_status.as_u16(),
+                "dispatch_attempted": true,
+            });
             return finish_executor_failure(
                 pool,
                 prepared,
                 request,
-                flow,
                 &message,
                 Some(http_status.as_u16()),
                 None,
-                executor_response,
+                response_evidence,
                 StatusCode::BAD_GATEWAY,
             )
             .await;
@@ -434,31 +417,20 @@ pub(super) async fn execute_prepared_mcp_tool(
         let public_result = executor_result
             .as_ref()
             .map(super::work_package_governance::redact_value);
-        let executor_response = super::integration_executor::response_value(
-            request,
-            "error",
-            public_result.clone(),
-            json!({
-                "adapter": "executor_mcp",
-                "http_status": http_status.as_u16(),
-                "dispatch_attempted": true,
-                "provider_refused": provider_refused,
-                "settlement_state": super::governed_effect::settlement_state(
-                    &prepared.effect_class,
-                    false,
-                ),
-            }),
-            Some(message.clone()),
-        );
+        let response_evidence = json!({
+            "adapter": "executor_mcp",
+            "http_status": http_status.as_u16(),
+            "dispatch_attempted": true,
+            "provider_refused": provider_refused,
+        });
         return finish_executor_failure(
             pool,
             prepared,
             request,
-            flow,
             &message,
             Some(http_status.as_u16()),
             public_result,
-            executor_response,
+            response_evidence,
             StatusCode::BAD_GATEWAY,
         )
         .await;
@@ -466,60 +438,38 @@ pub(super) async fn execute_prepared_mcp_tool(
 
     let Some(result) = body.get("result").cloned() else {
         let message = "Executor MCP response omitted result";
-        let executor_response = super::integration_executor::response_value(
-            request,
-            "error",
-            None,
-            json!({
-                "adapter": "executor_mcp",
-                "http_status": http_status.as_u16(),
-                "dispatch_attempted": true,
-                "settlement_state": super::governed_effect::settlement_state(
-                    &prepared.effect_class,
-                    false,
-                ),
-            }),
-            Some(message.to_string()),
-        );
+        let response_evidence = json!({
+            "adapter": "executor_mcp",
+            "http_status": http_status.as_u16(),
+            "dispatch_attempted": true,
+        });
         return finish_executor_failure(
             pool,
             prepared,
             request,
-            flow,
             message,
             Some(http_status.as_u16()),
             None,
-            executor_response,
+            response_evidence,
             StatusCode::BAD_GATEWAY,
         )
         .await;
     };
     let public_result = super::work_package_governance::redact_value(&result);
     if let Err(message) = super::integration_executor::ensure_bounded_result(&public_result) {
-        let executor_response = super::integration_executor::response_value(
-            request,
-            "error",
-            None,
-            json!({
-                "adapter": "executor_mcp",
-                "http_status": http_status.as_u16(),
-                "dispatch_attempted": true,
-                "settlement_state": super::governed_effect::settlement_state(
-                    &prepared.effect_class,
-                    false,
-                ),
-            }),
-            Some(message.clone()),
-        );
+        let response_evidence = json!({
+            "adapter": "executor_mcp",
+            "http_status": http_status.as_u16(),
+            "dispatch_attempted": true,
+        });
         return finish_executor_failure(
             pool,
             prepared,
             request,
-            flow,
             &message,
             Some(http_status.as_u16()),
             None,
-            executor_response,
+            response_evidence,
             StatusCode::BAD_GATEWAY,
         )
         .await;
@@ -531,31 +481,20 @@ pub(super) async fn execute_prepared_mcp_tool(
         .unwrap_or(false);
     if is_provider_error {
         let message = mcp_result_error_message(&result);
-        let executor_response = super::integration_executor::response_value(
-            request,
-            "error",
-            Some(public_result.clone()),
-            json!({
-                "adapter": "executor_mcp",
-                "http_status": http_status.as_u16(),
-                "dispatch_attempted": true,
-                "provider_refused": true,
-                "settlement_state": super::governed_effect::settlement_state(
-                    &prepared.effect_class,
-                    false,
-                ),
-            }),
-            Some(message.clone()),
-        );
+        let response_evidence = json!({
+            "adapter": "executor_mcp",
+            "http_status": http_status.as_u16(),
+            "dispatch_attempted": true,
+            "provider_refused": true,
+        });
         return finish_executor_failure(
             pool,
             prepared,
             request,
-            flow,
             &message,
             Some(http_status.as_u16()),
             Some(public_result),
-            executor_response,
+            response_evidence,
             StatusCode::BAD_GATEWAY,
         )
         .await;
@@ -565,7 +504,6 @@ pub(super) async fn execute_prepared_mcp_tool(
         pool,
         prepared,
         request,
-        flow,
         public_result,
         http_status.as_u16(),
         remote_tool_name,
@@ -609,15 +547,11 @@ fn mcp_tool_call_payload(execution_id: Uuid, tool_name: &str, arguments: &Value)
 }
 
 fn validate_executor_endpoint(endpoint: &str) -> Result<(), String> {
-    let parsed =
-        url::Url::parse(endpoint).map_err(|error| format!("invalid Executor endpoint: {error}"))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("Executor endpoint must use http or https".to_string());
-    }
-    if parsed.host_str().is_none() || !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("Executor endpoint must have a host and no URL credentials".to_string());
-    }
-    Ok(())
+    crate::tools::security::validate_endpoint(
+        endpoint,
+        &crate::tools::security::OutboundTrustProfile::TrustedInfrastructure,
+    )
+    .map(|_| ())
 }
 
 fn executor_identity_headers(
@@ -772,37 +706,21 @@ async fn finish_executor_success(
     pool: &sqlx::PgPool,
     prepared: &super::governed_effect::PreparedGovernedEffect,
     request: &super::integration_executor::ExecutorRequest,
-    flow: Value,
     public_result: Value,
     http_status: u16,
     remote_tool_name: String,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
-    let settlement_state = super::governed_effect::settlement_state(&prepared.effect_class, true);
-    let (execution, executor_response) = settle_executor_execution(
+    super::integration_executor::settle_terminal(
         pool,
         prepared,
         request,
-        flow,
-        "success",
-        Some(public_result.clone()),
-        None,
-        json!({
-            "adapter": "executor_mcp",
-            "remote_tool": remote_tool_name,
-            "http_status": http_status,
-            "dispatch_attempted": true,
-            "settlement_state": settlement_state,
-        }),
+        super::integration_executor::TerminalOutcome::executor_success(
+            public_result,
+            http_status,
+            remote_tool_name,
+        ),
     )
-    .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({
-            "execution": execution,
-            "result": public_result,
-            "executor_response": executor_response,
-        })),
-    ))
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -810,140 +728,25 @@ async fn finish_executor_failure(
     pool: &sqlx::PgPool,
     prepared: &super::governed_effect::PreparedGovernedEffect,
     request: &super::integration_executor::ExecutorRequest,
-    flow: Value,
     message: &str,
     http_status: Option<u16>,
     public_result: Option<Value>,
-    executor_response: Value,
+    response_evidence: Value,
     response_status: StatusCode,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
-    let settlement_state = super::governed_effect::settlement_state(&prepared.effect_class, false);
-    let (execution, _) = settle_executor_execution(
+    super::integration_executor::settle_terminal(
         pool,
         prepared,
         request,
-        flow,
-        "error",
-        public_result.clone(),
-        Some(message),
-        json!({
-            "adapter": "executor_mcp",
-            "http_status": http_status,
-            "dispatch_attempted": true,
-            "settlement_state": settlement_state,
-        }),
+        super::integration_executor::TerminalOutcome::executor_failure(
+            public_result,
+            message,
+            http_status,
+            response_evidence,
+            response_status,
+        ),
     )
-    .await?;
-    Err((
-        response_status,
-        Json(json!({
-            "error": super::work_package_governance::redact_secret_text(message),
-            "execution": execution,
-            "result": public_result,
-            "executor_response": executor_response,
-        })),
-    ))
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn settle_executor_execution(
-    pool: &sqlx::PgPool,
-    prepared: &super::governed_effect::PreparedGovernedEffect,
-    request: &super::integration_executor::ExecutorRequest,
-    _flow: Value,
-    status: &str,
-    result: Option<Value>,
-    error: Option<&str>,
-    dispatch: Value,
-) -> Result<(Value, Value), (StatusCode, Json<Value>)> {
-    let public_result = result.map(|value| super::work_package_governance::redact_value(&value));
-    if let Some(ref value) = public_result {
-        super::integration_executor::ensure_bounded_result(value).map_err(|message| {
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": message, "code": "executor_result_too_large" })),
-            )
-        })?;
-    }
-    let error = error.map(super::work_package_governance::redact_secret_text);
-    let settlement_state =
-        super::governed_effect::settlement_state(&prepared.effect_class, status == "success");
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|error| super::db_err("Executor MCP terminal", error))?;
-    let exec = sqlx::query_as::<_, ExecutorExecutionRow>(
-        r#"UPDATE company_tool_executions
-              SET status=$2, result=$3, error=$4,
-                  flow=jsonb_set(
-                      jsonb_set(flow,'{executor,dispatch}',$5::jsonb,true),
-                      '{governed_effect,state}',to_jsonb($6::text),true
-                  ), updated_at=NOW()
-            WHERE id=$1 AND company_id=$7 AND status='running'
-            RETURNING id, company_id, tool_key, status, args, flow, result, error,
-                      resume_token, resumed_from, created_at::text, updated_at::text"#,
-    )
-    .bind(prepared.execution_id)
-    .bind(status)
-    .bind(public_result.clone().map(SqlxJson))
-    .bind(error.clone())
-    .bind(SqlxJson(dispatch.clone()))
-    .bind(settlement_state)
-    .bind(prepared.company_id)
-    .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| super::db_err("Executor MCP terminal", error))?;
-    let Some(exec) = exec else {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({ "error": "prepared Executor effect changed before settlement" })),
-        ));
-    };
-    let action = if status == "success" {
-        "authored_executor_mcp_tool_executed"
-    } else {
-        "authored_executor_mcp_tool_failed"
-    };
-    super::tool_catalog::record_governed_receipt_tx(
-        &mut tx,
-        prepared.company_id,
-        &prepared.actor,
-        action,
-        "tool_execution",
-        &prepared.execution_id.to_string(),
-        json!({
-            "tool_key": prepared.tool_key,
-            "status": status,
-            "settlement_state": settlement_state,
-            "executor_contract": request.schema,
-            "executor_adapter": request.adapter,
-            "provider_key": request.provider_key,
-            "error": error,
-        }),
-        &prepared.governance,
-    )
-    .await?;
-    tx.commit()
-        .await
-        .map_err(|error| super::db_err("Executor MCP terminal commit", error))?;
-
-    let execution = serde_json::to_value(exec).unwrap_or_else(|_| {
-        json!({
-            "id": prepared.execution_id,
-            "company_id": prepared.company_id,
-            "tool_key": prepared.tool_key,
-            "status": status,
-            "error": error,
-        })
-    });
-    let executor_response = super::integration_executor::response_value(
-        request,
-        status,
-        public_result,
-        dispatch,
-        error,
-    );
-    Ok((execution, executor_response))
 }
 
 // ── Namespace → provider_key ──────────────────────────────────────────────────
@@ -1105,27 +908,39 @@ pub fn router() -> Router<ConsoleState> {
 
 async fn executor_status() -> Json<Value> {
     let base = executor_base_url();
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(3))
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => {
-            return Json(
-                json!({ "running": false, "url": base, "error": "http client init failed" }),
-            );
-        }
-    };
-
     // A healthy HTTP process is not sufficient: the integration lane requires
     // a valid JSON-RPC tools/list response from the configured Executor.
     let health_url = format!("{}/health", base);
-    let health_ok = client
-        .get(&health_url)
-        .send()
-        .await
-        .map(|r| r.status().is_success())
-        .unwrap_or(false);
+    let health_ok = match crate::tools::security::vet_endpoint(
+        &health_url,
+        &crate::tools::security::OutboundTrustProfile::TrustedInfrastructure,
+    )
+    .await
+    {
+        Ok(vetted_endpoint) => {
+            let client = match crate::tools::security::client_for_vetted_endpoint(
+                &vetted_endpoint,
+                &crate::tools::security::OutboundTrustProfile::TrustedInfrastructure,
+                std::time::Duration::from_secs(3),
+            ) {
+                Ok(client) => client,
+                Err(_) => {
+                    return Json(json!({
+                        "running": false,
+                        "url": base,
+                        "error": "http client init failed"
+                    }));
+                }
+            };
+            client
+                .get(vetted_endpoint.url)
+                .send()
+                .await
+                .map(|response| response.status().is_success())
+                .unwrap_or(false)
+        }
+        Err(_) => false,
+    };
 
     // Use the initialized, cached MCP session for the authoritative probe.
     // The health result is diagnostic context only when MCP is unavailable.

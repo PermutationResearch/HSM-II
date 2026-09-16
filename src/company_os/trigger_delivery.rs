@@ -139,6 +139,22 @@ async fn load_subscription_by_id(
     .await
 }
 
+/// Authorize webhook ingress against the subscription's shared secret.
+///
+/// This is the ONLY credential check on `POST /api/company/webhooks/triggers/:id`:
+/// that path is deliberately exempt from the Company API transport bearer in
+/// `http_ops::require_company_api_transport`, because webhook senders cannot hold
+/// it. Two properties therefore matter and are covered by the tests below.
+///
+/// It fails closed. A subscription with no `filter_spec.webhook_secret`, or an
+/// empty/whitespace one, authorizes nothing - an unconfigured subscription must
+/// not become an open ingress.
+///
+/// It compares in constant time. Ordinary `==` on `&str` short-circuits at the
+/// first differing byte, which turns a caller who can time many requests against
+/// a known subscription id into a byte-at-a-time oracle for the secret. The
+/// transport bearer in `http_ops` has always used the constant-time comparison;
+/// this path used `==` only because no crate-visible helper existed to reach for.
 fn webhook_secret_matches(
     filter_spec: &Value,
     headers: &HeaderMap,
@@ -152,15 +168,19 @@ fn webhook_secret_matches(
     let Some(expected) = expected else {
         return false;
     };
-    let header = headers
+    let expected = expected.as_bytes();
+    let header_matches = headers
         .get("x-company-os-trigger-secret")
         .or_else(|| headers.get("X-Company-OS-Trigger-Secret"))
         .and_then(|h| h.to_str().ok())
-        .map(str::trim);
-    if header == Some(expected) {
-        return true;
-    }
-    body_secret.map(str::trim) == Some(expected)
+        .map(str::trim)
+        .is_some_and(|presented| {
+            super::http_ops::constant_time_eq_bytes(presented.as_bytes(), expected)
+        });
+    let body_matches = body_secret.map(str::trim).is_some_and(|presented| {
+        super::http_ops::constant_time_eq_bytes(presented.as_bytes(), expected)
+    });
+    header_matches || body_matches
 }
 
 pub(crate) async fn deliver_subscription(
@@ -671,4 +691,112 @@ pub fn public_webhook_router() -> Router<ConsoleState> {
         "/api/company/webhooks/triggers/:subscription_id",
         post(post_webhook_trigger_deliver),
     )
+}
+
+#[cfg(test)]
+mod webhook_secret_tests {
+    use super::*;
+
+    const HEADER: &str = "x-company-os-trigger-secret";
+
+    fn spec(secret: &str) -> Value {
+        json!({ "webhook_secret": secret })
+    }
+
+    fn headers_with(secret: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(HEADER, secret.parse().expect("header value"));
+        headers
+    }
+
+    /// Fail closed: an unconfigured subscription is not an open ingress.
+    ///
+    /// This is the property that matters most on this route, because it is the
+    /// only credential check standing in front of it.
+    #[test]
+    fn unconfigured_secret_authorizes_nothing() {
+        for filter_spec in [
+            json!({}),
+            json!({ "webhook_secret": "" }),
+            json!({ "webhook_secret": "   " }),
+            json!({ "webhook_secret": null }),
+            json!({ "webhook_secret": 42 }),
+        ] {
+            assert!(
+                !webhook_secret_matches(&filter_spec, &headers_with("anything"), Some("anything")),
+                "unconfigured subscription authorized ingress: {filter_spec}"
+            );
+        }
+    }
+
+    #[test]
+    fn correct_secret_is_accepted_from_either_header_or_body() {
+        let spec = spec("s3cr3t");
+        assert!(webhook_secret_matches(&spec, &headers_with("s3cr3t"), None));
+        assert!(webhook_secret_matches(
+            &spec,
+            &HeaderMap::new(),
+            Some("s3cr3t")
+        ));
+        // Surrounding whitespace is trimmed on both sides of the comparison.
+        assert!(webhook_secret_matches(
+            &spec,
+            &headers_with("  s3cr3t  "),
+            None
+        ));
+    }
+
+    #[test]
+    fn wrong_secret_is_rejected_from_both_sources() {
+        let spec = spec("s3cr3t");
+        for presented in ["", "s3cr3", "s3cr3t7", "S3CR3T", "wrong"] {
+            assert!(
+                !webhook_secret_matches(&spec, &headers_with(presented), None),
+                "header {presented:?} was accepted"
+            );
+            assert!(
+                !webhook_secret_matches(&spec, &HeaderMap::new(), Some(presented)),
+                "body {presented:?} was accepted"
+            );
+        }
+        assert!(!webhook_secret_matches(&spec, &HeaderMap::new(), None));
+    }
+
+    /// A wrong header must not be rescued or masked by the body fallback, and a
+    /// wrong body must not veto a correct header.
+    #[test]
+    fn header_and_body_are_independent_paths() {
+        let spec = spec("s3cr3t");
+        assert!(webhook_secret_matches(
+            &spec,
+            &headers_with("s3cr3t"),
+            Some("wrong")
+        ));
+        assert!(webhook_secret_matches(
+            &spec,
+            &headers_with("wrong"),
+            Some("s3cr3t")
+        ));
+        assert!(!webhook_secret_matches(
+            &spec,
+            &headers_with("wrong"),
+            Some("also-wrong")
+        ));
+    }
+
+    /// The comparison is constant-time, so a secret that differs only in its
+    /// last byte must be rejected exactly like one that differs in its first.
+    /// This locks behavior, not timing - timing assertions are flaky and prove
+    /// nothing on a loaded host. The constant-time property itself is enforced
+    /// by review against `http_ops::constant_time_eq_bytes`.
+    #[test]
+    fn near_miss_secrets_are_rejected_regardless_of_where_they_diverge() {
+        let spec = spec("abcdefghijklmnop");
+        for presented in ["Xbcdefghijklmnop", "abcdefghijklmnoX", "abcdefghijklmno"] {
+            assert!(
+                !webhook_secret_matches(&spec, &headers_with(presented), None),
+                "near-miss {presented:?} was accepted"
+            );
+        }
+    }
 }

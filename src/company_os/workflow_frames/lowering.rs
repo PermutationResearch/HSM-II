@@ -138,7 +138,7 @@ async fn lower_queued_frame(
                 condition_id,
                 WaitPredicateKind::TaskReachesState,
                 json!({"task_id": child_task_id, "states": ["done", "closed"]}),
-                deadline.clone(),
+                deadline,
             )
             .await?;
             Ok(json!({

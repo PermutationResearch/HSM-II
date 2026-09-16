@@ -930,6 +930,100 @@ the installed empty, typing and multiline states alongside the Home reference.
 - **Verification:** `./target/debug/hsm-compaction-window-bench --gate both`
   (500 questions, artifact `docs/company-os/evidence/runs/compaction_window_bench.json`).
 
+## 2026-09-14 — A desktop window opens only after its managed API is healthy
+
+- **Evidence:** the installed Company OS app rendered an `Offline` badge and a
+  raw `127.0.0.1:3847` refresh error while its launcher was still starting; an
+  update had also discarded the exact private-development migration allowlist,
+  causing `hsm_console` to exit its provenance check.
+- **Guardrail:** preserve an existing exact unpublished-migration authorization
+  across app updates, keep auto-migration disabled, and gate native window
+  creation on a successful `/api/company/health` response while retaining the
+  launcher as the live supervisor. Never use launcher-process exit as readiness.
+- **Verification:** cold-stop the repo-owned stack, open the installed app, prove
+  API health returns 200, and inspect Workflows for live records with no offline
+  badge or raw transport error.
+
+## 2026-09-14 — Registry coverage drift must not disable provider runtime
+
+- **Evidence:** one unregistered `company_os_*` inventory file caused the typed
+  command runner to reject every provider-readiness operation, repeating raw
+  registry diagnostics on each selectable Codex model card. A second script
+  appeared during the rebuild and reproduced the outage immediately.
+- **Guardrail:** explicit registry validation and CI still fail on inventory
+  drift, but runtime dispatch ignores only additive count/unregistered-file
+  coverage errors; all malformed policy, duplicate, stale, or missing-target
+  errors remain blocking. Unknown readiness stays selectable and never renders
+  backend stderr on a model card.
+- **Verification:** reproduce additive drift against the runner, prove an
+  already-registered readiness operation still dispatches, run the explicit
+  registry validator separately, and inspect the installed model picker for
+  green readiness without internal diagnostics.
+
+## 2026-09-14 — Governed OMP reads inherit the signed workspace, not its private launch directory
+
+- **Evidence:** run `204b7ea7-65cc-45d5-8e15-675003a59167` had a valid signed
+  Company OS grant containing `company_os_health` and repository-read authority,
+  yet OMP reported missing tools, failed relative reads, joined multiple search
+  roots with semicolons, and requested approval for `pwd`. OMP was intentionally
+  launched from a private directory to prevent environment autoloading; the
+  broker and hook mistakenly treated that isolation directory as the workspace,
+  and the grant omitted OMP's `bash` spelling.
+- **Guardrail:** carry the one exact signed workspace root through broker launch
+  and hook verification, resolve every relative OMP file target from that root,
+  register the Company OS MCP bridge before provider startup, and include each
+  adapter's real native tool spelling in the signed ceiling. A command already
+  admitted by a read-only signed prefix is allowed directly and must not create
+  a second approval card.
+- **Verification:** keep hook regressions for relative read/search resolution,
+  capability tests for `bash` + `pwd` direct allowance, and broker tests that
+  assert `company_os_health`, the exact workspace root, and the native guard
+  environment reach an isolated OMP launch.
+
+## 2026-09-14 — Nested typed wrappers must reuse their parent command runner
+
+- **Evidence:** provider launch receipt
+  `7b64e0be-a087-43de-85ee-ec00c4dbe0c5` failed with status 78 after its
+  provider-evidence child timed out. The broker had handed down the trusted
+  prebuilt runner, but `company-os-provider-evidence-recorder` ignored it and
+  invoked `cargo run` while its parent `cargo run` still held the same cache
+  lock, creating a deterministic 30-second self-deadlock.
+- **Guardrail:** every compatibility wrapper that can run below another typed
+  command must use `company-os-command-bootstrap.sh` and honor a regular,
+  non-symlink runner only from the wrapper-owned command cache. Standalone and
+  Finder launches may fall back to Cargo; nested launches must not re-enter it.
+- **Verification:** run the evidence-recorder test with a handed-down fake
+  runner and a fail-fast fake Cargo, then run the shared bootstrap contract,
+  command-runner crate tests, and the complete provider-broker suite.
+
+## 2026-09-15 — A "remediation completed" claim needs the runner that makes its test green, and the suite that runs it
+
+- **Evidence:** the platform-grade review recorded the first-run UI-only gate
+  as complete. Its test (`web/company-console/scripts/first-run-execution.test.mjs`)
+  passed 6/6 only under `--experimental-strip-types`, failed under plain
+  `node --test` with `ERR_UNKNOWN_FILE_EXTENSION`, and was absent from the
+  Console `npm test` script, so no gate would have caught a regression.
+- **Guardrail:** when a review or task note claims a test proves a change,
+  record the exact command that ran it and confirm the test is reachable from
+  the suite the release gate executes. A test that only passes by hand is
+  evidence of one run, not coverage.
+- **Verification:** `grep -c first-run-execution web/company-console/package.json`
+  returns 1 and `npm --prefix web/company-console test` reaches it.
+
+## 2026-09-15 — Never run whole-file rustfmt on a shared, dirty file
+
+- **Evidence:** fixing AG-1 touched one hunk each in `src/company_os/http_worker.rs`
+  and `src/company_os/external_adapter.rs`; the working diff showed 9 and 4
+  hunks and HEAD was not rustfmt-clean, so whole-file `rustfmt` looked like it
+  had churned other sessions' lines. `git diff -w` proved the extra hunks were
+  those sessions' substantive uncommitted edits, not formatting; the risk was
+  real even though this time nothing was reformatted.
+- **Guardrail:** on a shared tree, run `rustfmt --check` on `git show HEAD:<file>`
+  first. If HEAD is not clean, hand-format only the lines you changed (or
+  format a scratch copy and copy back just your hunk); never reformat the file.
+- **Verification:** `git diff -w -U0 -- <file> | grep -c '^@@'` should equal the
+  number of hunks you intended to change.
+
 ## 2026-09-15 — Ledger "drift" measured from psql is a session-timezone artifact
 
 - **Evidence:** every sampled `company_memory_entries_stored` row looked drifted

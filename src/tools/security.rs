@@ -1,5 +1,47 @@
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+/// Explicit trust posture for one outbound integration destination. Callers
+/// choose the profile; untrusted endpoint input can never choose its own
+/// exceptions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutboundTrustProfile {
+    /// Arbitrary OpenAPI/provider destinations: public addresses only, no
+    /// redirects, and DNS pinned before authority is consumed.
+    PublicInternet,
+    /// Operator-registered MCP destination with exact managed exceptions.
+    RegisteredMcp {
+        allowed_origins: Vec<String>,
+        allow_private: bool,
+        allow_insecure_http: bool,
+    },
+    /// Process-configured infrastructure such as the local Executor. Loopback
+    /// is intentional, but URL credentials and foreign schemes remain banned.
+    TrustedInfrastructure,
+}
+
+#[derive(Clone, Debug)]
+pub struct VettedEndpoint {
+    pub url: reqwest::Url,
+    pub hostname: String,
+    pub addresses: Vec<SocketAddr>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RedirectPosture {
+    Refuse,
+    Follow,
+}
+
+fn redirect_posture(profile: &OutboundTrustProfile) -> RedirectPosture {
+    match profile {
+        OutboundTrustProfile::TrustedInfrastructure => RedirectPosture::Follow,
+        OutboundTrustProfile::PublicInternet | OutboundTrustProfile::RegisteredMcp { .. } => {
+            RedirectPosture::Refuse
+        }
+    }
+}
 
 fn env_truthy(name: &str) -> bool {
     std::env::var(name)
@@ -51,6 +93,58 @@ fn blocked_ip(ip: IpAddr) -> bool {
     }
 }
 
+fn blocked_profile_ip(ip: IpAddr, profile: &OutboundTrustProfile) -> bool {
+    match profile {
+        OutboundTrustProfile::TrustedInfrastructure => false,
+        OutboundTrustProfile::RegisteredMcp { allow_private, .. } if *allow_private => false,
+        OutboundTrustProfile::RegisteredMcp { .. } => match ip {
+            IpAddr::V4(ip) => {
+                let [a, b, c, _] = ip.octets();
+                ip.is_private()
+                    || ip.is_loopback()
+                    || ip.is_link_local()
+                    || ip.is_unspecified()
+                    || ip.is_multicast()
+                    || a == 0
+                    || (a == 100 && (64..=127).contains(&b))
+                    || (a == 192 && b == 0 && c == 0)
+                    || (a == 198 && matches!(b, 18 | 19))
+                    || a >= 240
+            }
+            IpAddr::V6(ip) => {
+                ip.is_loopback()
+                    || ip.is_unspecified()
+                    || ip.is_multicast()
+                    || (ip.segments()[0] & 0xfe00) == 0xfc00
+                    || (ip.segments()[0] & 0xffc0) == 0xfe80
+                    || ip
+                        .to_ipv4_mapped()
+                        .is_some_and(|mapped| blocked_profile_ip(mapped.into(), profile))
+            }
+        },
+        OutboundTrustProfile::PublicInternet => match ip {
+            IpAddr::V4(v4) => {
+                v4.is_private()
+                    || v4.is_loopback()
+                    || v4.is_link_local()
+                    || v4.is_multicast()
+                    || v4.is_broadcast()
+                    || v4.is_unspecified()
+                    || v4.is_documentation()
+                    || v4.octets()[0] >= 240
+                    || (v4.octets()[0] == 198 && (v4.octets()[1] == 18 || v4.octets()[1] == 19))
+                    || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
+            }
+            IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || (v6.segments()[0] & 0xE000) != 0x2000
+                    || (v6.segments()[0] == 0x2001 && v6.segments()[1] == 0x0db8)
+            }
+        },
+    }
+}
+
 pub fn validate_outbound_url(raw: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(raw.trim()).map_err(|e| format!("invalid URL: {e}"))?;
     let scheme = url.scheme().to_ascii_lowercase();
@@ -72,6 +166,256 @@ pub fn validate_outbound_url(raw: &str) -> Result<reqwest::Url, String> {
         }
     }
     Ok(url)
+}
+
+pub fn validate_endpoint(
+    raw: &str,
+    profile: &OutboundTrustProfile,
+) -> Result<reqwest::Url, String> {
+    match profile {
+        OutboundTrustProfile::PublicInternet => {
+            let parsed =
+                reqwest::Url::parse(raw).map_err(|error| format!("invalid URL: {error}"))?;
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                return Err("URL userinfo is forbidden".to_string());
+            }
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(format!("disallowed scheme: {}", parsed.scheme()));
+            }
+            let host = parsed.host_str().ok_or("URL has no host")?;
+            if host == "localhost"
+                || host == "127.0.0.1"
+                || host == "::1"
+                || host == "[::1]"
+                || host == "0.0.0.0"
+                || host.ends_with(".local")
+                || host.ends_with(".internal")
+            {
+                return Err(format!("blocked host: {host}"));
+            }
+            if let Ok(ip) = host.parse::<IpAddr>() {
+                if blocked_profile_ip(ip, profile) {
+                    return Err(format!("non-public IP: {ip}"));
+                }
+            }
+            if host == "169.254.169.254" || host == "metadata.google.internal" {
+                return Err(format!("blocked metadata endpoint: {host}"));
+            }
+            Ok(parsed)
+        }
+        OutboundTrustProfile::RegisteredMcp {
+            allowed_origins,
+            allow_private,
+            allow_insecure_http,
+        } => {
+            let parsed = reqwest::Url::parse(raw)
+                .map_err(|error| format!("invalid MCP endpoint: {error}"))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err("MCP endpoint must use http or https".to_string());
+            }
+            if parsed.host_str().is_none()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+            {
+                return Err("MCP endpoint must have a host and no URL credentials".to_string());
+            }
+            if parsed.scheme() == "http" && !allow_insecure_http {
+                return Err(
+                    "remote MCP endpoints must use HTTPS; managed policy can explicitly allow HTTP"
+                        .to_string(),
+                );
+            }
+            let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+            if !allow_private
+                && (host == "localhost"
+                    || host.ends_with(".localhost")
+                    || host.ends_with(".local")
+                    || host.ends_with(".internal")
+                    || host.ends_with(".home.arpa")
+                    || host
+                        .parse::<IpAddr>()
+                        .ok()
+                        .is_some_and(|ip| blocked_profile_ip(ip, profile)))
+            {
+                return Err(
+                    "MCP endpoint resolves to a private, loopback, or link-local destination"
+                        .to_string(),
+                );
+            }
+            if !allowed_origins.is_empty() {
+                let origin = canonical_origin_without_default_port(&parsed)?;
+                let allowed = allowed_origins.iter().any(|candidate| {
+                    reqwest::Url::parse(candidate)
+                        .ok()
+                        .and_then(|url| canonical_origin_without_default_port(&url).ok())
+                        .as_deref()
+                        == Some(origin.as_str())
+                });
+                if !allowed {
+                    return Err(format!(
+                        "MCP endpoint origin `{origin}` is not in HSM_MCP_HTTP_ALLOWED_ORIGINS"
+                    ));
+                }
+            }
+            Ok(parsed)
+        }
+        OutboundTrustProfile::TrustedInfrastructure => {
+            let parsed = reqwest::Url::parse(raw)
+                .map_err(|error| format!("invalid Executor endpoint: {error}"))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err("Executor endpoint must use http or https".to_string());
+            }
+            if parsed.host_str().is_none()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+            {
+                return Err("Executor endpoint must have a host and no URL credentials".to_string());
+            }
+            Ok(parsed)
+        }
+    }
+}
+
+fn canonical_origin_without_default_port(parsed: &reqwest::Url) -> Result<String, String> {
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "MCP endpoint must have a host".to_string())?;
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| "MCP endpoint has no usable port".to_string())?;
+    let default_port =
+        (parsed.scheme() == "https" && port == 443) || (parsed.scheme() == "http" && port == 80);
+    Ok(if default_port {
+        format!("{}://{}", parsed.scheme(), host.to_ascii_lowercase())
+    } else {
+        format!("{}://{}:{port}", parsed.scheme(), host.to_ascii_lowercase())
+    })
+}
+
+pub fn canonical_origin_with_port(raw: &str) -> Option<String> {
+    let url = reqwest::Url::parse(raw).ok()?;
+    Some(format!(
+        "{}://{}:{}",
+        url.scheme(),
+        url.host_str()?.to_ascii_lowercase(),
+        url.port_or_known_default()?
+    ))
+}
+
+pub async fn vet_endpoint(
+    raw: &str,
+    profile: &OutboundTrustProfile,
+) -> Result<VettedEndpoint, String> {
+    let url = validate_endpoint(raw, profile)?;
+    let hostname = url
+        .host_str()
+        .ok_or_else(|| match profile {
+            OutboundTrustProfile::PublicInternet => "URL has no host".to_string(),
+            OutboundTrustProfile::RegisteredMcp { .. } => {
+                "MCP endpoint must have a host".to_string()
+            }
+            OutboundTrustProfile::TrustedInfrastructure => {
+                "Executor endpoint must have a host".to_string()
+            }
+        })?
+        .to_string();
+    let port = url.port_or_known_default().ok_or_else(|| match profile {
+        OutboundTrustProfile::PublicInternet => "URL has no usable port".to_string(),
+        OutboundTrustProfile::RegisteredMcp { .. } => "MCP endpoint has no usable port".to_string(),
+        OutboundTrustProfile::TrustedInfrastructure => {
+            "Executor endpoint has no usable port".to_string()
+        }
+    })?;
+    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((hostname.as_str(), port))
+        .await
+        .map_err(|error| match profile {
+            OutboundTrustProfile::PublicInternet => format!("DNS resolution failed: {error}"),
+            OutboundTrustProfile::RegisteredMcp { .. } => {
+                format!("MCP endpoint DNS lookup failed: {error}")
+            }
+            OutboundTrustProfile::TrustedInfrastructure => {
+                format!("Executor endpoint DNS lookup failed: {error}")
+            }
+        })?
+        .collect();
+    validate_resolved_addresses(profile, &addresses)?;
+    Ok(VettedEndpoint {
+        url,
+        hostname,
+        addresses,
+    })
+}
+
+fn validate_resolved_addresses(
+    profile: &OutboundTrustProfile,
+    addresses: &[SocketAddr],
+) -> Result<(), String> {
+    if addresses.is_empty() {
+        return Err(match profile {
+            OutboundTrustProfile::PublicInternet => {
+                "DNS resolution returned no addresses".to_string()
+            }
+            OutboundTrustProfile::RegisteredMcp { .. } => {
+                "MCP endpoint DNS lookup returned no addresses".to_string()
+            }
+            OutboundTrustProfile::TrustedInfrastructure => {
+                "Executor endpoint DNS lookup returned no addresses".to_string()
+            }
+        });
+    }
+    if let Some(blocked) = addresses
+        .iter()
+        .find(|address| blocked_profile_ip(address.ip(), profile))
+    {
+        return Err(match profile {
+            OutboundTrustProfile::PublicInternet => {
+                format!("DNS resolved to non-public IP: {}", blocked.ip())
+            }
+            OutboundTrustProfile::RegisteredMcp { .. } => {
+                "MCP endpoint DNS resolved to a private, loopback, or link-local destination"
+                    .to_string()
+            }
+            OutboundTrustProfile::TrustedInfrastructure => unreachable!(),
+        });
+    }
+    Ok(())
+}
+
+pub async fn public_internet_client(
+    raw: &str,
+    timeout: Duration,
+) -> Result<reqwest::Client, String> {
+    let vetted = vet_endpoint(raw, &OutboundTrustProfile::PublicInternet).await?;
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve(&vetted.hostname, vetted.addresses[0])
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+pub fn validate_oauth_token_endpoint(
+    default_url: &str,
+    configured_url: &str,
+    allowed_origins_csv: &str,
+) -> Result<(), String> {
+    let parsed = validate_endpoint(configured_url, &OutboundTrustProfile::PublicInternet)?;
+    if parsed.scheme() != "https" {
+        return Err("OAuth token endpoints require HTTPS".to_string());
+    }
+    let configured_origin = canonical_origin_with_port(configured_url)
+        .ok_or("OAuth token URL has no canonical origin")?;
+    let default_origin = canonical_origin_with_port(default_url)
+        .ok_or("default OAuth token URL has no canonical origin")?;
+    let explicitly_allowed = allowed_origins_csv
+        .split(',')
+        .map(str::trim)
+        .filter(|origin| !origin.is_empty())
+        .any(|origin| origin.eq_ignore_ascii_case(&configured_origin));
+    if configured_origin != default_origin && !explicitly_allowed {
+        return Err("OAuth token endpoint origin is not allowlisted".to_string());
+    }
+    Ok(())
 }
 
 /// Resolves `host` and returns the validated socket addresses, or an error if
@@ -137,6 +481,13 @@ pub async fn resolve_and_validate_host(
 pub async fn governed_outbound_client(
     raw: &str,
 ) -> Result<(reqwest::Client, reqwest::Url), String> {
+    governed_outbound_client_with_timeout(raw, None).await
+}
+
+pub async fn governed_outbound_client_with_timeout(
+    raw: &str,
+    timeout: Option<Duration>,
+) -> Result<(reqwest::Client, reqwest::Url), String> {
     let url = validate_outbound_url(raw)?;
     let host = url
         .host_str()
@@ -148,12 +499,29 @@ pub async fn governed_outbound_client(
     let addrs = resolve_and_validate_host(&host, port).await?;
 
     let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    if let Some(timeout) = timeout {
+        builder = builder.timeout(timeout);
+    }
     // Pin the resolver for THIS host to the validated addresses only.
     builder = builder.resolve_to_addrs(&host, &addrs);
     let client = builder
         .build()
         .map_err(|error| format!("failed to build governed HTTP client: {error}"))?;
     Ok((client, url))
+}
+
+pub fn client_for_vetted_endpoint(
+    vetted: &VettedEndpoint,
+    profile: &OutboundTrustProfile,
+    timeout: Duration,
+) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .timeout(timeout)
+        .resolve_to_addrs(&vetted.hostname, &vetted.addresses);
+    if redirect_posture(profile) == RedirectPosture::Refuse {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
+    builder.build().map_err(|error| error.to_string())
 }
 
 pub fn sanitize_working_dir_input(raw: &str) -> Result<&str, String> {
@@ -298,6 +666,81 @@ pub fn validate_archive_member_path(entry: &str) -> Result<(), String> {
 #[cfg(test)]
 mod ssrf_dns_tests {
     use super::*;
+
+    fn registered_mcp(
+        allowed_origins: &[&str],
+        allow_private: bool,
+        allow_insecure_http: bool,
+    ) -> OutboundTrustProfile {
+        OutboundTrustProfile::RegisteredMcp {
+            allowed_origins: allowed_origins
+                .iter()
+                .map(|origin| (*origin).to_string())
+                .collect(),
+            allow_private,
+            allow_insecure_http,
+        }
+    }
+
+    #[test]
+    fn outbound_trust_profile_matrix_keeps_intentional_policy_differences() {
+        let public = OutboundTrustProfile::PublicInternet;
+        let mcp = registered_mcp(&["https://mcp.example.com"], false, false);
+        let managed_private = registered_mcp(&[], true, true);
+        let infrastructure = OutboundTrustProfile::TrustedInfrastructure;
+
+        assert!(validate_endpoint("https://api.example.com/v1", &public).is_ok());
+        assert!(validate_endpoint("http://127.0.0.1:4788/mcp", &public).is_err());
+        assert!(validate_endpoint("https://mcp.example.com/tools", &mcp).is_ok());
+        assert!(validate_endpoint("https://other.example.com/tools", &mcp).is_err());
+        assert!(validate_endpoint("http://127.0.0.1:3849/mcp", &managed_private).is_ok());
+        assert!(validate_endpoint("http://127.0.0.1:4788/mcp", &infrastructure).is_ok());
+        assert_eq!(redirect_posture(&public), RedirectPosture::Refuse);
+        assert_eq!(redirect_posture(&mcp), RedirectPosture::Refuse);
+        assert_eq!(redirect_posture(&infrastructure), RedirectPosture::Follow);
+
+        for profile in [&public, &mcp, &managed_private, &infrastructure] {
+            assert!(validate_endpoint("file:///tmp/socket", profile).is_err());
+            assert!(validate_endpoint("https://user:secret@example.com", profile).is_err());
+        }
+    }
+
+    #[test]
+    fn public_and_registered_profiles_reject_any_blocked_dns_answer() {
+        let mixed = [
+            SocketAddr::from(([93, 184, 216, 34], 443)),
+            SocketAddr::from(([127, 0, 0, 1], 443)),
+        ];
+        assert!(
+            validate_resolved_addresses(&OutboundTrustProfile::PublicInternet, &mixed).is_err()
+        );
+        assert!(validate_resolved_addresses(&registered_mcp(&[], false, false), &mixed).is_err());
+        assert!(validate_resolved_addresses(&registered_mcp(&[], true, true), &mixed).is_ok());
+        assert!(
+            validate_resolved_addresses(&OutboundTrustProfile::TrustedInfrastructure, &mixed)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn oauth_composes_public_https_and_exact_origin_restrictions() {
+        let default = "https://github.com/login/oauth/access_token";
+        assert!(validate_oauth_token_endpoint(default, default, "").is_ok());
+        assert!(validate_oauth_token_endpoint(default, "http://github.com/token", "").is_err());
+        assert!(validate_oauth_token_endpoint(default, "https://127.0.0.1/token", "").is_err());
+        assert!(validate_oauth_token_endpoint(
+            default,
+            "https://oauth.example.com/token",
+            "https://oauth.example.com:443"
+        )
+        .is_ok());
+        assert!(validate_oauth_token_endpoint(
+            default,
+            "https://oauth.example.com/token",
+            "https://other.example.com:443"
+        )
+        .is_err());
+    }
 
     #[test]
     fn literal_private_ip_url_is_still_rejected() {

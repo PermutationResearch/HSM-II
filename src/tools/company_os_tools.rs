@@ -34,8 +34,8 @@ use super::company_papercut::CompanyPapercutTool;
 pub use super::company_tool_http::with_company_tool_scope;
 use super::company_tool_http::{
     apply_company_api_auth_values, company_client, company_memory_http_client, nonempty_env_value,
-    resolve_company_bearer, resolve_company_principal, resolve_from_llm_context, resolve_task_id,
-    response_text_limited, scope_company_id, scope_task_id,
+    resolve_company_principal, resolve_from_llm_context, resolve_task_id, response_text_limited,
+    scope_company_id, scope_task_id,
 };
 pub(crate) use super::company_tool_http::{
     apply_company_bearer, company_api_base, resolve_company_id_param,
@@ -7266,7 +7266,7 @@ fn authenticated_agent_mail_request(
             "agent mail requires HSM_COMPANY_PRINCIPAL_TOKEN or HSM_PRINCIPAL_TOKEN; anonymous identity fallback is forbidden",
         )
     })?;
-    let bearer = resolve_company_bearer(|key| std::env::var(key).ok());
+    let bearer = super::company_tool_http::scoped_company_bearer(|key| std::env::var(key).ok());
     Ok(apply_company_api_auth_values(
         req,
         bearer.as_deref(),

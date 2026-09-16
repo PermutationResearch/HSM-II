@@ -6,6 +6,24 @@ import json
 import random
 import statistics
 from pathlib import Path
+from typing import TypedDict
+
+
+class PairSummary(TypedDict):
+    n: int
+    by: str
+    conv90_impr_mean: float
+    conv_abs_impr_mean: float
+    disagree_red_mean: float
+    coh_delta_mean: float
+    rew_delta_mean: float
+    reward_noninferior_share: float
+    coherence_noninferior_share: float
+    conv90_impr_ci: tuple[float, float, float]
+    conv_abs_impr_ci: tuple[float, float, float]
+    disagree_red_ci: tuple[float, float, float]
+    coh_delta_ci: tuple[float, float, float]
+    rew_delta_ci: tuple[float, float, float]
 
 
 def load_run_metrics(experiment_dir: Path):
@@ -204,8 +222,41 @@ def main():
     )
 
     pairs, pair_key = pair_runs(base_rows, treat_rows)
-    pair_summary = None
+    pair_summary: PairSummary | None = None
     if pairs:
+        conv90_impr_ci = bootstrap_ci_paired(
+            pairs,
+            lambda ps: statistics.mean(
+                pct_reduction(b["conv90"], t["conv90"]) for b, t in ps
+            ),
+        )
+        conv_abs_impr_ci = bootstrap_ci_paired(
+            pairs,
+            lambda ps: statistics.mean(
+                pct_reduction(b["conv_abs"], t["conv_abs"]) for b, t in ps
+            ),
+        )
+        disagree_red_ci = bootstrap_ci_paired(
+            pairs,
+            lambda ps: statistics.mean(
+                pct_reduction(b["disagreement_rate"], t["disagreement_rate"])
+                for b, t in ps
+            ),
+        )
+        coh_delta_ci = bootstrap_ci_paired(
+            pairs,
+            lambda ps: statistics.mean(
+                pct_change(t["final_coherence"], b["final_coherence"])
+                for b, t in ps
+            ),
+        )
+        rew_delta_ci = bootstrap_ci_paired(
+            pairs,
+            lambda ps: statistics.mean(
+                pct_change(t["mean_reward_per_tick"], b["mean_reward_per_tick"])
+                for b, t in ps
+            ),
+        )
         pair_summary = {
             "n": len(pairs),
             "by": pair_key,
@@ -232,33 +283,12 @@ def main():
                 1.0 if t["final_coherence"] >= b["final_coherence"] else 0.0
                 for b, t in pairs
             ),
+            "conv90_impr_ci": conv90_impr_ci,
+            "conv_abs_impr_ci": conv_abs_impr_ci,
+            "disagree_red_ci": disagree_red_ci,
+            "coh_delta_ci": coh_delta_ci,
+            "rew_delta_ci": rew_delta_ci,
         }
-        pair_summary["conv90_impr_ci"] = bootstrap_ci_paired(
-            pairs,
-            lambda ps: statistics.mean(pct_reduction(b["conv90"], t["conv90"]) for b, t in ps),
-        )
-        pair_summary["conv_abs_impr_ci"] = bootstrap_ci_paired(
-            pairs,
-            lambda ps: statistics.mean(pct_reduction(b["conv_abs"], t["conv_abs"]) for b, t in ps),
-        )
-        pair_summary["disagree_red_ci"] = bootstrap_ci_paired(
-            pairs,
-            lambda ps: statistics.mean(
-                pct_reduction(b["disagreement_rate"], t["disagreement_rate"]) for b, t in ps
-            ),
-        )
-        pair_summary["coh_delta_ci"] = bootstrap_ci_paired(
-            pairs,
-            lambda ps: statistics.mean(
-                pct_change(t["final_coherence"], b["final_coherence"]) for b, t in ps
-            ),
-        )
-        pair_summary["rew_delta_ci"] = bootstrap_ci_paired(
-            pairs,
-            lambda ps: statistics.mean(
-                pct_change(t["mean_reward_per_tick"], b["mean_reward_per_tick"]) for b, t in ps
-            ),
-        )
 
     print("Baseline summary:", bs)
     print("Treatment summary:", ts)

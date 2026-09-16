@@ -49,22 +49,6 @@ const MAX_SPEC_BYTES: usize = 16 * 1024 * 1024;
 /// Default HTTP timeout for external calls.
 const HTTP_TIMEOUT_SECS: u64 = 30;
 
-#[derive(Debug, Serialize, sqlx::FromRow)]
-struct ExecRow {
-    id: Uuid,
-    company_id: Uuid,
-    tool_key: String,
-    status: String,
-    args: SqlxJson<Value>,
-    flow: SqlxJson<Value>,
-    result: Option<SqlxJson<Value>>,
-    error: Option<String>,
-    resume_token: Option<String>,
-    resumed_from: Option<Uuid>,
-    created_at: String,
-    updated_at: String,
-}
-
 // ── Router ────────────────────────────────────────────────────────────────────
 
 pub fn router() -> Router<ConsoleState> {
@@ -86,112 +70,25 @@ pub fn router() -> Router<ConsoleState> {
 // ── SSRF protection ──────────────────────────────────────────────────────────
 
 pub(super) fn is_safe_url(url_str: &str) -> Result<(), String> {
-    let parsed = url::Url::parse(url_str).map_err(|e| format!("invalid URL: {e}"))?;
-
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("URL userinfo is forbidden".to_string());
-    }
-
-    match parsed.scheme() {
-        "http" | "https" => {}
-        other => return Err(format!("disallowed scheme: {other}")),
-    }
-
-    let host = parsed.host_str().ok_or("URL has no host")?;
-
-    // Block obvious internal targets
-    if host == "localhost"
-        || host == "127.0.0.1"
-        || host == "::1"
-        || host == "[::1]"
-        || host == "0.0.0.0"
-        || host.ends_with(".local")
-        || host.ends_with(".internal")
-    {
-        return Err(format!("blocked host: {host}"));
-    }
-
-    // Block RFC-1918 / link-local by parsing the IP
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        if !ip_is_global(&ip) {
-            return Err(format!("non-public IP: {ip}"));
-        }
-    }
-
-    // Block common cloud metadata endpoints
-    if host == "169.254.169.254" || host == "metadata.google.internal" {
-        return Err(format!("blocked metadata endpoint: {host}"));
-    }
-
-    Ok(())
-}
-
-fn ip_is_global(ip: &std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => {
-            !v4.is_private()
-                && !v4.is_loopback()
-                && !v4.is_link_local()
-                && !v4.is_multicast()
-                && !v4.is_broadcast()
-                && !v4.is_unspecified()
-                && !v4.is_documentation()
-                && v4.octets()[0] < 240
-                && !(v4.octets()[0] == 198 && (v4.octets()[1] == 18 || v4.octets()[1] == 19))
-                // 100.64.0.0/10 (CGNAT)
-                && !(v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
-        }
-        // Left in the "reject these, then require global unicast" shape clippy
-        // wants to De Morgan into one negated disjunction. This is the SSRF
-        // allowlist; each clause is annotated with the RFC it implements, and
-        // the collapsed form loses that line-by-line correspondence for a
-        // reviewer checking the ranges against the RFCs.
-        #[allow(clippy::nonminimal_bool)]
-        std::net::IpAddr::V6(v6) => {
-            !v6.is_loopback() && !v6.is_unspecified()
-            // Simplified: block all non-global unicast
-            && (v6.segments()[0] & 0xE000) == 0x2000
-            // RFC 3849 documentation prefix 2001:db8::/32
-            && !(v6.segments()[0] == 0x2001 && v6.segments()[1] == 0x0db8)
-        }
-    }
+    crate::tools::security::validate_endpoint(
+        url_str,
+        &crate::tools::security::OutboundTrustProfile::PublicInternet,
+    )
+    .map(|_| ())
 }
 
 pub(super) fn canonical_origin(url_str: &str) -> Option<String> {
-    let url = url::Url::parse(url_str).ok()?;
-    Some(format!(
-        "{}://{}:{}",
-        url.scheme(),
-        url.host_str()?.to_ascii_lowercase(),
-        url.port_or_known_default()?
-    ))
+    crate::tools::security::canonical_origin_with_port(url_str)
 }
 
 /// Resolve once, reject any non-public answer, and pin the request client to a
 /// vetted address. This closes DNS-rebinding between validation and dispatch.
 pub(super) async fn pinned_public_client(url_str: &str) -> Result<reqwest::Client, String> {
-    is_safe_url(url_str)?;
-    let parsed = url::Url::parse(url_str).map_err(|e| format!("invalid URL: {e}"))?;
-    let host = parsed.host_str().ok_or("URL has no host")?.to_string();
-    let port = parsed
-        .port_or_known_default()
-        .ok_or("URL has no usable port")?;
-    let addresses = tokio::net::lookup_host((host.as_str(), port))
-        .await
-        .map_err(|e| format!("DNS resolution failed: {e}"))?
-        .collect::<Vec<_>>();
-    if addresses.is_empty() {
-        return Err("DNS resolution returned no addresses".to_string());
-    }
-    if let Some(blocked) = addresses.iter().find(|addr| !ip_is_global(&addr.ip())) {
-        return Err(format!("DNS resolved to non-public IP: {}", blocked.ip()));
-    }
-    reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve(&host, addresses[0])
-        .build()
-        .map_err(|e| e.to_string())
+    crate::tools::security::public_internet_client(
+        url_str,
+        std::time::Duration::from_secs(HTTP_TIMEOUT_SECS),
+    )
+    .await
 }
 
 // ── Spec ingestion ────────────────────────────────────────────────────────────
@@ -384,6 +281,7 @@ async fn ingest_openapi_spec(
         let authorized_ref: bool = sqlx::query_scalar(
             r#"SELECT EXISTS(SELECT 1 FROM connector_accounts
                WHERE company_id=$1 AND status='active'
+                 AND config_meta->>'connection_source' IS DISTINCT FROM 'native_oauth'
                  AND (lower(provider)=$2 OR lower(credential_provider_key)=$2)
                  AND COALESCE(config_meta->'allowed_origins','[]'::jsonb) ? $3)"#,
         )
@@ -725,11 +623,7 @@ pub(super) async fn execute_prepared_governed_http_tool(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let path_template = meta
-        .get("path")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let path_template = meta.get("path").and_then(Value::as_str).unwrap_or("");
     let method = meta
         .get("method")
         .and_then(|v| v.as_str())
@@ -764,69 +658,34 @@ pub(super) async fn execute_prepared_governed_http_tool(
         match validated_idempotency_key(&method, requested_idempotency_key.as_deref()) {
             Ok(key) => key,
             Err(message) => {
-                reject_prepared_openapi_effect(pool, &prepared, &message).await?;
+                super::integration_executor::reject_prepared_openapi_effect(
+                    pool, prepared, &message,
+                )
+                .await?;
                 return Err((StatusCode::BAD_REQUEST, Json(json!({"error":message}))));
             }
         };
 
-    // Separate path params, query params, and body args
-    let path_params: Vec<String> = meta
-        .get("path_params")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let query_params: Vec<String> = meta
-        .get("query_params")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    // Build URL: substitute path params (percent-encode values for safety)
-    let mut path = path_template.clone();
-    let mut query_parts: Vec<String> = Vec::new();
-    let mut body_obj = serde_json::Map::new();
-
-    if let Some(obj) = args.as_object() {
-        for (k, v) in obj {
-            if k == "idempotency_key" {
-                continue;
-            }
-            let placeholder = format!("{{{k}}}");
-            if path.contains(&placeholder) {
-                let val = v
-                    .as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| v.to_string());
-                path = path.replace(&placeholder, &percent_encode(&val));
-            } else if query_params.contains(k) {
-                let val = v
-                    .as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| v.to_string());
-                query_parts.push(format!("{}={}", percent_encode(k), percent_encode(&val)));
-            } else if !path_params.contains(k) {
-                body_obj.insert(k.clone(), v.clone());
-            }
+    // The original args (including account_id) remain bound to the prepared
+    // effect. Only the provider request omits the native account selector.
+    let ProviderHttpRequest {
+        mut url,
+        body: body_obj,
+        native_account,
+    } = match provider_http_request(meta, &args) {
+        Ok(request) => request,
+        Err(message) => {
+            super::integration_executor::reject_prepared_openapi_effect(pool, prepared, message)
+                .await?;
+            return Err((StatusCode::BAD_REQUEST, Json(json!({"error":message}))));
         }
-    }
-
-    let mut url = format!("{}{}", base_url.trim_end_matches('/'), path);
-    if !query_parts.is_empty() {
-        url = format!("{}?{}", url, query_parts.join("&"));
-    }
+    };
 
     // SSRF check on the final outbound URL
     if let Err(error) = is_safe_url(&url) {
         let message = format!("outbound URL blocked: {error}");
-        reject_prepared_openapi_effect(pool, &prepared, &message).await?;
+        super::integration_executor::reject_prepared_openapi_effect(pool, prepared, &message)
+            .await?;
         return Err((StatusCode::FORBIDDEN, Json(json!({"error":message}))));
     }
     if auth_scheme != "none"
@@ -836,9 +695,9 @@ pub(super) async fn execute_prepared_governed_http_tool(
             .as_deref()
             != Some("https")
     {
-        reject_prepared_openapi_effect(
+        super::integration_executor::reject_prepared_openapi_effect(
             pool,
-            &prepared,
+            prepared,
             "credential-bearing OpenAPI calls require HTTPS",
         )
         .await?;
@@ -855,7 +714,21 @@ pub(super) async fn execute_prepared_governed_http_tool(
     let cassette_body = body_obj.clone();
 
     // Resolve credential just-in-time
-    let secret = match resolve_credential(pool, company_id, &credential_key, &url).await {
+    let mut native_account_version = None;
+    let mut native_stripe_account = None;
+    let credential = match native_account.as_ref() {
+        Some(account) => resolve_native_oauth_credential(pool, company_id, account, &url)
+            .await
+            .map(|credential| {
+                credential.map(|credential| {
+                    native_account_version = Some(credential.observed_updated_at);
+                    native_stripe_account = credential.stripe_account;
+                    credential.access_token
+                })
+            }),
+        None => resolve_credential(pool, company_id, &credential_key, &url).await,
+    };
+    let secret = match credential {
         Ok(secret) => secret,
         Err(error) => {
             tracing::warn!(
@@ -865,7 +738,12 @@ pub(super) async fn execute_prepared_governed_http_tool(
                 %error,
                 "credential lookup failed"
             );
-            reject_prepared_openapi_effect(pool, &prepared, "credential lookup failed").await?;
+            super::integration_executor::reject_prepared_openapi_effect(
+                pool,
+                prepared,
+                "credential lookup failed",
+            )
+            .await?;
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error":"credential lookup failed"})),
@@ -873,9 +751,9 @@ pub(super) async fn execute_prepared_governed_http_tool(
         }
     };
     if auth_scheme != "none" && secret.is_none() {
-        reject_prepared_openapi_effect(
+        super::integration_executor::reject_prepared_openapi_effect(
             pool,
-            &prepared,
+            prepared,
             "company credential is missing or not authorized for this host",
         )
         .await?;
@@ -891,7 +769,8 @@ pub(super) async fn execute_prepared_governed_http_tool(
         Ok(client) => client,
         Err(error) => {
             let message = error.to_string();
-            reject_prepared_openapi_effect(pool, &prepared, &message).await?;
+            super::integration_executor::reject_prepared_openapi_effect(pool, prepared, &message)
+                .await?;
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error":message})),
@@ -907,7 +786,8 @@ pub(super) async fn execute_prepared_governed_http_tool(
         "DELETE" => client.delete(&url),
         other => {
             let message = format!("unsupported method: {other}");
-            reject_prepared_openapi_effect(pool, &prepared, &message).await?;
+            super::integration_executor::reject_prepared_openapi_effect(pool, prepared, &message)
+                .await?;
             return Err((StatusCode::BAD_REQUEST, Json(json!({"error":message}))));
         }
     };
@@ -942,6 +822,19 @@ pub(super) async fn execute_prepared_governed_http_tool(
         }
     }
 
+    // Reviewed account APIs require provider-specific protocol headers. The
+    // caller cannot supply or override these through tool arguments.
+    if let Some(account) = native_account.as_ref() {
+        req = req.header("User-Agent", "Company-OS");
+        if account.provider == "notion" {
+            req = req.header("Notion-Version", "2022-06-28");
+        }
+    }
+
+    if let Some(account) = native_stripe_account {
+        req = req.header("Stripe-Account", account);
+    }
+
     // Attach body for non-GET methods
     if !matches!(method.as_str(), "GET" | "DELETE") && !body_obj.is_empty() {
         if content_type.contains("json") {
@@ -968,19 +861,33 @@ pub(super) async fn execute_prepared_governed_http_tool(
     let dispatch_metadata = sqlx::query(
         r#"UPDATE company_tool_executions
               SET flow = flow || $2::jsonb
-            WHERE id=$1 AND status='running'"#,
+            WHERE id=$1 AND company_id=$3 AND status='running'"#,
     )
     .bind(execution_id)
     .bind(SqlxJson(json!({
         "source_kind":"openapi_http", "url":audit_url, "method":method,
         "sandbox":"outbound_http"
     })))
+    .bind(prepared.company_id)
     .execute(pool)
     .await;
-    if let Err(error) = dispatch_metadata {
-        reject_prepared_openapi_effect(pool, &prepared, "dispatch metadata persistence failed")
+    match dispatch_metadata {
+        Err(error) => {
+            super::integration_executor::reject_prepared_openapi_effect(
+                pool,
+                prepared,
+                "dispatch metadata persistence failed",
+            )
             .await?;
-        return Err(super::db_err("governed OpenAPI dispatch metadata", error));
+            return Err(super::db_err("governed OpenAPI dispatch metadata", error));
+        }
+        Ok(result) if result.rows_affected() != 1 => {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({"error":"prepared OpenAPI effect changed before dispatch"})),
+            ));
+        }
+        Ok(_) => {}
     }
 
     if let Some(key) = idempotency_key.as_deref() {
@@ -992,14 +899,59 @@ pub(super) async fn execute_prepared_governed_http_tool(
         Err(error) => {
             tracing::warn!(execution_id=%execution_id, error=%super::work_package_governance::redact_secret_text(&error.to_string()), "OpenAPI HTTP dispatch failed");
             let message = "HTTP call failed".to_string();
-            finalize_openapi_failure(pool, company_id, execution_id, tool_key, &message, &flow)
-                .await?;
-            return Err((StatusCode::BAD_GATEWAY, Json(json!({"error":message}))));
+            return super::integration_executor::settle_terminal(
+                pool,
+                prepared,
+                request,
+                super::integration_executor::TerminalOutcome::openapi_failure(message),
+            )
+            .await;
         }
     };
 
     let http_status = http_resp.status();
     let succeeded = http_status.is_success();
+    if http_status == reqwest::StatusCode::UNAUTHORIZED {
+        if let (Some(account), Some(version)) = (native_account.as_ref(), native_account_version) {
+            // Never replay an admitted provider request. A stale 401 must also
+            // not invalidate an account that was refreshed or reconnected while
+            // this call was in flight. The response still gives a reconnect hint.
+            if let Err(error) =
+                mark_native_oauth_reconsent(pool, company_id, account.account_id, version).await
+            {
+                tracing::warn!(%company_id, account_id=%account.account_id, %error, "could not record native OAuth reconsent state");
+            }
+            return super::integration_executor::settle_terminal(
+                pool,
+                prepared,
+                request,
+                super::integration_executor::TerminalOutcome::openapi_response(
+                    json!({
+                        "code":"connector_reconnect_required", "account_id":account.account_id,
+                        "error":"The provider rejected this account's credentials. Reconnect the account before trying again."
+                    }),
+                    http_status.as_u16(),
+                    false,
+                ),
+            ).await;
+        }
+    }
+    if http_status == reqwest::StatusCode::FORBIDDEN {
+        if let (Some(account), Some(version)) = (native_account.as_ref(), native_account_version) {
+            if let Err(error) = record_native_oauth_access_result(
+                pool,
+                company_id,
+                account.account_id,
+                version,
+                &method,
+                http_status.as_u16(),
+            )
+            .await
+            {
+                tracing::warn!(%company_id, account_id=%account.account_id, %error, "could not record native OAuth permission failure");
+            }
+        }
+    }
     // `read_response_capped` consumes the response, so headers are taken first.
     let cassette_headers = super::provider_cassette::recorded_headers(http_resp.headers());
 
@@ -1008,11 +960,44 @@ pub(super) async fn execute_prepared_governed_http_tool(
         Ok(text) => text,
         Err(error) => {
             let message = format!("response read failed: {error}");
-            finalize_openapi_failure(pool, company_id, execution_id, tool_key, &message, &flow)
-                .await?;
-            return Err((StatusCode::BAD_GATEWAY, Json(json!({"error":message}))));
+            return super::integration_executor::settle_terminal(
+                pool,
+                prepared,
+                request,
+                super::integration_executor::TerminalOutcome::openapi_failure(message),
+            )
+            .await;
         }
     };
+
+    // Slack returns HTTP 200 for logical failures such as missing_scope.
+    // Those responses cannot settle a successful tool read or light up Connected.
+    let succeeded = succeeded
+        && !(native_account
+            .as_ref()
+            .is_some_and(|a| a.provider == "slack")
+            && serde_json::from_str::<Value>(&resp_text)
+                .ok()
+                .is_none_or(|value| value["ok"] != true));
+
+    // A successful status alone does not prove usable data access: record a
+    // successful native read only after the complete bounded body was received.
+    if succeeded && method == "GET" {
+        if let (Some(account), Some(version)) = (native_account.as_ref(), native_account_version) {
+            if let Err(error) = record_native_oauth_access_result(
+                pool,
+                company_id,
+                account.account_id,
+                version,
+                &method,
+                http_status.as_u16(),
+            )
+            .await
+            {
+                tracing::warn!(%company_id, account_id=%account.account_id, %error, "could not record successful native OAuth read");
+            }
+        }
+    }
 
     super::provider_cassette::record_best_effort(
         tool_key,
@@ -1028,216 +1013,17 @@ pub(super) async fn execute_prepared_governed_http_tool(
 
     let result: Value =
         serde_json::from_str(&resp_text).unwrap_or_else(|_| json!({ "raw": resp_text }));
-    let public_result = super::work_package_governance::redact_value(&result);
-
-    let exec_status = if succeeded { "success" } else { "error" };
-    let settlement_state =
-        super::governed_effect::settlement_state(&prepared.effect_class, succeeded);
-
-    let mut tx = pool.begin().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":e.to_string()})),
-        )
-    })?;
-    let exec = sqlx::query_as::<_, ExecRow>(
-        r#"UPDATE company_tool_executions
-           SET status=$2, result=$3, error=$4,
-               flow=jsonb_set(
-                    jsonb_set(flow,'{http_status}',$5::jsonb,true),
-                    '{governed_effect,state}',to_jsonb($6::text),true
-               ), updated_at=NOW()
-           WHERE id=$1
-           RETURNING id, company_id, tool_key, status, args, flow, result, error, resume_token, resumed_from,
-                     created_at::text, updated_at::text"#,
-    )
-    .bind(execution_id)
-    .bind(exec_status)
-    .bind(Some(SqlxJson(super::work_package_governance::redact_value(
-        &result,
-    ))))
-    .bind(if succeeded { None } else { Some(format!("HTTP {}", http_status.as_u16())) })
-    .bind(SqlxJson(json!(http_status.as_u16())))
-    .bind(settlement_state)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
-    if let Some(governance) = flow.get("governance") {
-        let actor = governance
-            .pointer("/identity/actor")
-            .and_then(Value::as_str)
-            .unwrap_or("authenticated_principal");
-        super::tool_catalog::record_governed_receipt_tx(
-            &mut tx,
-            company_id,
-            actor,
-            "authored_openapi_tool_executed",
-            "tool_execution",
-            &execution_id.to_string(),
-            json!({
-                "tool_key":tool_key,
-                "status":exec_status,
-                "settlement_state":settlement_state,
-                "executor_contract": request.schema,
-                "executor_adapter": request.adapter,
-                "provider_key": request.provider_key,
-            }),
-            governance,
-        )
-        .await?;
-    }
-    tx.commit().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":e.to_string()})),
-        )
-    })?;
-
-    let executor_response = super::integration_executor::response_value(
+    super::integration_executor::settle_terminal(
+        pool,
+        prepared,
         request,
-        exec_status,
-        Some(public_result.clone()),
-        json!({
-            "adapter": "openapi_http",
-            "sandbox": "outbound_http",
-            "http_status": http_status.as_u16(),
-            "settlement_state": settlement_state,
-        }),
-        if succeeded {
-            None
-        } else {
-            Some(format!("HTTP {}", http_status.as_u16()))
-        },
-    );
-
-    Ok((
-        if succeeded {
-            StatusCode::CREATED
-        } else {
-            StatusCode::BAD_GATEWAY
-        },
-        Json(json!({
-            "execution": exec,
-            "result": public_result,
-            "sandbox": "outbound_http",
-            "http_status": http_status.as_u16(),
-            "executor_response": executor_response,
-        })),
-    ))
-}
-
-async fn finalize_openapi_failure(
-    pool: &sqlx::PgPool,
-    company_id: Uuid,
-    execution_id: Uuid,
-    tool_key: &str,
-    message: &str,
-    flow: &Value,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    let mut tx = pool.begin().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":e.to_string()})),
-        )
-    })?;
-    let effect_class = flow
-        .pointer("/governed_effect/effect_class")
-        .and_then(Value::as_str)
-        .unwrap_or("unclassified_mutation");
-    let settlement_state = super::governed_effect::settlement_state(effect_class, false);
-    sqlx::query(
-        r#"UPDATE company_tool_executions
-              SET status='error',error=$2,
-                  flow=jsonb_set(flow,'{governed_effect,state}',to_jsonb($3::text),true),
-                  updated_at=NOW()
-            WHERE id=$1"#,
+        super::integration_executor::TerminalOutcome::openapi_response(
+            result,
+            http_status.as_u16(),
+            succeeded,
+        ),
     )
-    .bind(execution_id)
-    .bind(message)
-    .bind(settlement_state)
-    .execute(&mut *tx)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":e.to_string()})),
-        )
-    })?;
-    if let Some(governance) = flow.get("governance") {
-        let actor = governance
-            .pointer("/identity/actor")
-            .and_then(Value::as_str)
-            .unwrap_or("authenticated_principal");
-        super::tool_catalog::record_governed_receipt_tx(
-            &mut tx,
-            company_id,
-            actor,
-            "authored_openapi_tool_failed",
-            "tool_execution",
-            &execution_id.to_string(),
-            json!({"tool_key":tool_key,"error":message,"settlement_state":settlement_state}),
-            governance,
-        )
-        .await?;
-    }
-    tx.commit().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":e.to_string()})),
-        )
-    })?;
-    Ok(())
-}
-
-async fn reject_prepared_openapi_effect(
-    pool: &sqlx::PgPool,
-    prepared: &super::governed_effect::PreparedGovernedEffect,
-    message: &str,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    let message = super::work_package_governance::redact_secret_text(message);
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|error| super::db_err("OpenAPI prepared-effect rejection", error))?;
-    let updated = sqlx::query(
-        r#"UPDATE company_tool_executions
-              SET status='error',error=$2,
-                  flow=jsonb_set(flow,'{governed_effect,state}',to_jsonb('failed'::text),true),
-                  updated_at=NOW()
-            WHERE id=$1 AND company_id=$3 AND status='running'"#,
-    )
-    .bind(prepared.execution_id)
-    .bind(&message)
-    .bind(prepared.company_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| super::db_err("OpenAPI prepared-effect rejection", error))?;
-    if updated.rows_affected() != 1 {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({"error":"prepared OpenAPI effect changed before rejection settlement"})),
-        ));
-    }
-    super::tool_catalog::record_governed_receipt_tx(
-        &mut tx,
-        prepared.company_id,
-        &prepared.actor,
-        "authored_tool_effect_rejected",
-        "tool_execution",
-        &prepared.execution_id.to_string(),
-        json!({
-            "tool_key":prepared.tool_key,
-            "settlement_state":"failed",
-            "dispatch_attempted":false,
-            "reason":message,
-        }),
-        &prepared.governance,
-    )
-    .await?;
-    tx.commit()
-        .await
-        .map_err(|error| super::db_err("OpenAPI prepared-effect rejection commit", error))?;
-    Ok(())
 }
 
 // ── OpenAPI spec parsing ──────────────────────────────────────────────────────
@@ -1424,6 +1210,447 @@ fn extract_operations(
 
 // ── Credential resolution ─────────────────────────────────────────────────────
 
+#[derive(Debug)]
+struct NativeOAuthAccountSelection {
+    account_id: Uuid,
+    provider: String,
+    connector_key: String,
+    required_scopes: Vec<String>,
+}
+
+#[derive(Debug)]
+struct ProviderHttpRequest {
+    url: String,
+    body: serde_json::Map<String, Value>,
+    native_account: Option<NativeOAuthAccountSelection>,
+}
+
+/// Native catalog contract: connection_source=native_oauth, credential_key is
+/// the canonical provider, connector_key identifies the OAuth grant, and
+/// required_scopes matches the reviewed descriptor (Notion uses page capabilities).
+/// The top-level args.account_id selects a company account, never a provider
+/// path/query/body operand. All other OpenAPI entries retain their old contract.
+fn provider_http_request(meta: &Value, args: &Value) -> Result<ProviderHttpRequest, &'static str> {
+    let native_account = if meta.get("connection_source").and_then(Value::as_str)
+        == Some("native_oauth")
+    {
+        let account_id = args
+            .get("account_id")
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .ok_or("native OAuth calls require an explicit UUID account_id")?;
+        let provider = meta
+            .get("credential_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or("native OAuth catalog entry requires credential_key")?
+            .to_ascii_lowercase();
+        let connector_key = meta
+            .get("connector_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or("native OAuth catalog entry requires connector_key")?
+            .to_ascii_lowercase();
+        let required_scopes = meta
+            .get("required_scopes")
+            .and_then(Value::as_array)
+            .filter(|scopes| {
+                !scopes.is_empty() || (provider == "notion" && connector_key == "notion")
+            })
+            .ok_or("native OAuth catalog entry requires reviewed required_scopes")?
+            .iter()
+            .map(|scope| {
+                scope
+                    .as_str()
+                    .filter(|scope| !scope.is_empty() && !scope.chars().any(char::is_whitespace))
+                    .map(str::to_string)
+                    .ok_or("native OAuth required_scopes must contain nonempty scope strings")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        match meta.get("auth_scheme") {
+            None => {}
+            Some(Value::String(scheme)) if scheme == "bearer" => {}
+            _ => return Err("native OAuth catalog entries require bearer authentication"),
+        }
+        if meta
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .contains("{account_id}")
+        {
+            return Err("native OAuth account_id cannot be a provider path parameter");
+        }
+        let spec = super::account_connectors::connector(&connector_key)
+            .ok_or("Unreviewed native account connector")?;
+        if spec.account_provider != provider
+            || meta["base_url"].as_str() != Some(spec.base_url)
+            || meta.get("method").and_then(Value::as_str).unwrap_or("GET") != "GET"
+            || required_scopes.len() != spec.scopes.len()
+            || required_scopes
+                .iter()
+                .any(|s| !spec.scopes.contains(&s.as_str()))
+            || !super::account_connectors::tools(spec)
+                .iter()
+                .any(|tool| Some(tool.path) == meta["path"].as_str())
+        {
+            return Err("Native account request differs from the reviewed provider tools");
+        }
+        Some(NativeOAuthAccountSelection {
+            account_id,
+            provider,
+            connector_key,
+            required_scopes,
+        })
+    } else {
+        None
+    };
+
+    let parameter_names = |key: &str| -> Vec<&str> {
+        meta.get(key)
+            .and_then(Value::as_array)
+            .map(|names| names.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default()
+    };
+    let path_params = parameter_names("path_params");
+    let query_params = parameter_names("query_params");
+    let mut path = meta
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut query_parts = Vec::new();
+    let mut body = serde_json::Map::new();
+    if let Some(obj) = args.as_object() {
+        for (key, value) in obj {
+            if key == "idempotency_key" || (native_account.is_some() && key == "account_id") {
+                continue;
+            }
+            let placeholder = format!("{{{key}}}");
+            if path.contains(&placeholder) {
+                let value = value
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| value.to_string());
+                path = path.replace(&placeholder, &percent_encode(&value));
+            } else if query_params.contains(&key.as_str()) {
+                let value = value
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| value.to_string());
+                query_parts.push(format!(
+                    "{}={}",
+                    percent_encode(key),
+                    percent_encode(&value)
+                ));
+            } else if !path_params.contains(&key.as_str()) {
+                body.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    let base_url = meta.get("base_url").and_then(Value::as_str).unwrap_or("");
+    let mut url = format!("{}{}", base_url.trim_end_matches('/'), path);
+    if !query_parts.is_empty() {
+        url = format!("{}?{}", url, query_parts.join("&"));
+    }
+    Ok(ProviderHttpRequest {
+        url,
+        body,
+        native_account,
+    })
+}
+
+#[cfg(test)]
+mod native_oauth_request_tests {
+    use super::*;
+
+    const ACCOUNT_ID: &str = "d2a90991-bd48-48f3-b6ac-a2d62fe98897";
+
+    #[test]
+    fn reviewed_notion_and_stripe_reads_keep_account_selection_scoped() {
+        for key in ["notion", "stripe"] {
+            let spec = super::super::account_connectors::connector(key).unwrap();
+            for tool in super::super::account_connectors::tools(spec) {
+                let meta = json!({"connection_source":"native_oauth", "credential_key":key,
+                    "connector_key":key,"required_scopes":spec.scopes,"base_url":spec.base_url,
+                    "path":tool.path,"method":"GET","auth_scheme":"bearer"});
+                assert!(
+                    provider_http_request(&meta, &json!({"account_id":ACCOUNT_ID})).is_ok(),
+                    "reviewed {key} read must be accepted"
+                );
+                for (field, value) in [
+                    ("method", json!("POST")),
+                    ("path", json!("/accounts/another_account")),
+                    ("base_url", json!("https://other.example")),
+                ] {
+                    let mut altered = meta.clone();
+                    altered[field] = value;
+                    assert!(
+                        provider_http_request(&altered, &json!({"account_id":ACCOUNT_ID})).is_err(),
+                        "must not redirect {key} authority through {field}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn native_meta() -> Value {
+        json!({
+            "connection_source":"native_oauth", "credential_key":"microsoft_graph",
+            "connector_key":"microsoft_365_mail", "required_scopes":["User.Read", "Mail.Read"],
+            "base_url":"https://graph.microsoft.com/v1.0", "path":"/me/messages",
+            "auth_scheme":"bearer"
+        })
+    }
+
+    #[test]
+    fn native_oauth_request_requires_an_explicit_uuid() {
+        for args in [
+            json!({}),
+            json!({"account_id":null}),
+            json!({"account_id":7}),
+            json!({"account_id":"primary"}),
+        ] {
+            assert_eq!(
+                provider_http_request(&native_meta(), &args).unwrap_err(),
+                "native OAuth calls require an explicit UUID account_id",
+                "invalid selection must not fall back to another account: {args}"
+            );
+        }
+    }
+
+    #[test]
+    fn native_oauth_request_requires_a_complete_bearer_contract() {
+        for (key, invalid) in [
+            ("credential_key", json!("")),
+            ("connector_key", Value::Null),
+            ("required_scopes", Value::Null),
+            ("required_scopes", json!([])),
+            ("required_scopes", json!(["Mail.Read", 7])),
+            ("required_scopes", json!(["User.Read Mail.Read"])),
+            ("auth_scheme", Value::Null),
+            ("auth_scheme", json!("none")),
+            ("auth_scheme", json!("api_key_query")),
+        ] {
+            let mut meta = native_meta();
+            meta[key] = invalid;
+            assert!(
+                provider_http_request(&meta, &json!({"account_id":ACCOUNT_ID})).is_err(),
+                "invalid native catalog contract must be refused: {meta}"
+            );
+        }
+    }
+
+    #[test]
+    fn native_oauth_request_omits_account_id_from_query_and_body() {
+        // Both declared query parameters and undeclared body fields used to
+        // receive every argument. Neither may receive the native selector.
+        for query_params in [json!(["q", "account_id"]), json!(["q"])] {
+            let mut meta = native_meta();
+            meta["path"] = json!("/me/messages/{message_id}");
+            meta["query_params"] = query_params;
+            let request = provider_http_request(
+                &meta,
+                &json!({
+                    "account_id":ACCOUNT_ID, "message_id":"message/1", "q":"a b",
+                    "subject":"hello", "idempotency_key":"call-1"
+                }),
+            )
+            .unwrap();
+            assert_eq!(
+                request.url,
+                "https://graph.microsoft.com/v1.0/me/messages/message%2F1?q=a%20b"
+            );
+            assert_eq!(Value::Object(request.body), json!({"subject":"hello"}));
+        }
+    }
+
+    #[test]
+    fn native_oauth_request_refuses_account_id_as_a_provider_path_parameter() {
+        let mut meta = native_meta();
+        meta["path"] = json!("/users/{account_id}/messages");
+        assert_eq!(
+            provider_http_request(&meta, &json!({"account_id":ACCOUNT_ID})).unwrap_err(),
+            "native OAuth account_id cannot be a provider path parameter"
+        );
+    }
+
+    #[test]
+    fn generic_openapi_request_keeps_account_id_as_a_provider_argument() {
+        for (path, query_params, expected_url, expected_body) in [
+            (
+                "/accounts/{account_id}",
+                json!([]),
+                "https://api.example.com/accounts/external%2F1",
+                json!({}),
+            ),
+            (
+                "/accounts",
+                json!(["account_id"]),
+                "https://api.example.com/accounts?account_id=external%2F1",
+                json!({}),
+            ),
+            (
+                "/accounts",
+                json!([]),
+                "https://api.example.com/accounts",
+                json!({"account_id":"external/1"}),
+            ),
+        ] {
+            let request = provider_http_request(
+                &json!({
+                    "connection_source":"openapi", "required_scopes":null,
+                    "base_url":"https://api.example.com/", "path":path, "query_params":query_params
+                }),
+                &json!({"account_id":"external/1", "idempotency_key":"call-1"}),
+            )
+            .unwrap();
+            assert_eq!(request.url, expected_url);
+            assert_eq!(Value::Object(request.body), expected_body);
+            assert!(request.native_account.is_none());
+        }
+    }
+}
+
+// No Debug/Serialize: this is a brokered token, never public execution metadata.
+struct NativeOAuthCredential {
+    access_token: String,
+    stripe_account: Option<String>,
+    observed_updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+async fn resolve_native_oauth_credential(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    selected: &NativeOAuthAccountSelection,
+    outbound_url: &str,
+) -> Result<Option<NativeOAuthCredential>, super::credential_service::CredentialError> {
+    // No secrets are read until the selected account passes every predicate.
+    // In particular, a provider alias or a newer account can never substitute
+    // for this UUID. Refreshing/failed/reconsent/unknown states fail closed;
+    // get_access_token may initiate its usual refresh from an eligible `ok` row.
+    // Registry precedence matches connector_oauth::registered_service: a
+    // company override wins over the platform row, including a disabled row.
+    if is_safe_url(outbound_url).is_err() {
+        return Ok(None);
+    }
+    let Some(origin) =
+        canonical_origin(outbound_url).filter(|origin| origin.starts_with("https://"))
+    else {
+        return Ok(None);
+    };
+    let account: Option<(Uuid, chrono::DateTime<chrono::Utc>, String)> = sqlx::query_as(
+        r#"SELECT id, updated_at, account_ref FROM connector_accounts
+           WHERE id=$1 AND company_id=$2 AND lower(provider)=$3
+             AND connector_key=$4 AND status='active' AND token_refresh_status='ok'
+             AND config_meta->>'connection_source'='native_oauth'
+             AND jsonb_typeof(scopes)='array' AND scopes @> $5::jsonb
+             AND jsonb_typeof(config_meta->'allowed_origins')='array'
+             AND (config_meta->'allowed_origins') ? $6
+             AND NOT EXISTS (
+                 SELECT 1 FROM (
+                     SELECT provider_key, auth_mode, status FROM company_mcp_connectors
+                      WHERE connector_key=$4 AND (company_id=$2 OR company_id IS NULL)
+                      ORDER BY (company_id IS NOT NULL) DESC LIMIT 1
+                 ) effective
+                 WHERE effective.provider_key IS DISTINCT FROM $3
+                    OR effective.auth_mode IS DISTINCT FROM 'oauth2'
+                    OR effective.status IS DISTINCT FROM 'available'
+             )"#,
+    )
+    .bind(selected.account_id)
+    .bind(company_id)
+    .bind(&selected.provider)
+    .bind(&selected.connector_key)
+    .bind(SqlxJson(json!(selected.required_scopes)))
+    .bind(origin)
+    .fetch_optional(pool)
+    .await?;
+    let Some((account_id, _, account_ref)) = account else {
+        return Ok(None);
+    };
+    let stripe_account = if selected.provider == "stripe" {
+        let Some(id) = account_ref
+            .strip_prefix("oauth:stripe:")
+            .filter(|id| super::connector_oauth::valid_stripe_account(id))
+        else {
+            return Ok(None);
+        };
+        Some(id.to_owned())
+    } else {
+        None
+    };
+    match super::credential_service::get_access_token_versioned(pool, account_id).await {
+        Ok(access_token) => Ok(Some(NativeOAuthCredential {
+            access_token: access_token.value,
+            stripe_account,
+            observed_updated_at: access_token.updated_at,
+        })),
+        Err(
+            super::credential_service::CredentialError::NotFound
+            | super::credential_service::CredentialError::NoToken
+            | super::credential_service::CredentialError::NeedsReconsent,
+        ) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+async fn mark_native_oauth_reconsent(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    account_id: Uuid,
+    observed_updated_at: chrono::DateTime<chrono::Utc>,
+) -> Result<bool, sqlx::Error> {
+    let updated = sqlx::query(
+        r#"UPDATE connector_accounts
+              SET token_refresh_status='needs_reconsent', last_failure_at=now(),
+                  last_error='provider HTTP 401; reconnect required', updated_at=now()
+            WHERE id=$1 AND company_id=$2 AND updated_at=$3
+              AND status='active' AND token_refresh_status='ok'
+              AND config_meta->>'connection_source'='native_oauth'"#,
+    )
+    .bind(account_id)
+    .bind(company_id)
+    .bind(observed_updated_at)
+    .execute(pool)
+    .await?;
+    Ok(updated.rows_affected() == 1)
+}
+
+async fn record_native_oauth_access_result(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    account_id: Uuid,
+    observed_updated_at: chrono::DateTime<chrono::Utc>,
+    method: &str,
+    http_status: u16,
+) -> Result<bool, sqlx::Error> {
+    let succeeded = method == "GET" && (200..300).contains(&http_status);
+    if !succeeded && http_status != 403 {
+        // In particular, an inaccessible/missing document (404) does not
+        // revoke the account or replace its last access evidence.
+        return Ok(false);
+    }
+    let updated = sqlx::query(
+        r#"UPDATE connector_accounts
+              SET last_success_at=CASE WHEN $4 THEN now() ELSE last_success_at END,
+                  last_failure_at=CASE WHEN $4 THEN last_failure_at ELSE now() END,
+                  last_error=CASE WHEN $4 THEN NULL ELSE 'Provider denied this request; check account permissions.' END,
+                  updated_at=now()
+            WHERE id=$1 AND company_id=$2 AND updated_at=$3
+              AND status='active' AND token_refresh_status='ok'
+              AND config_meta->>'connection_source'='native_oauth'"#,
+    )
+    .bind(account_id)
+    .bind(company_id)
+    .bind(observed_updated_at)
+    .bind(succeeded)
+    .execute(pool)
+    .await?;
+    Ok(updated.rows_affected() == 1)
+}
+
 pub(super) async fn resolve_credential(
     pool: &sqlx::PgPool,
     company_id: Uuid,
@@ -1440,6 +1667,7 @@ pub(super) async fn resolve_credential(
            WHERE company_id = $1
              AND (lower(provider) = $2 OR lower(credential_provider_key) = $2)
              AND status = 'active'
+             AND config_meta->>'connection_source' IS DISTINCT FROM 'native_oauth'
              AND COALESCE(config_meta->'allowed_origins', '[]'::jsonb) ? $3
            ORDER BY updated_at DESC
            LIMIT 1"#,
@@ -1668,6 +1896,401 @@ mod security_tests {
             .expect_err("credential database failure must not become missing authentication");
 
         assert!(error.to_string().contains("credential_provider_key"));
+    }
+
+    fn native_test_meta() -> Value {
+        json!({
+            "source_kind":"openapi_http", "connection_source":"native_oauth",
+            "credential_key":"microsoft_graph", "connector_key":"microsoft_365_mail",
+            "required_scopes":["User.Read","Mail.Read"], "auth_scheme":"bearer",
+            "base_url":"https://graph.microsoft.com/v1.0", "path":"/me/messages", "method":"GET"
+        })
+    }
+
+    async fn native_test_company(pool: &sqlx::PgPool) -> Uuid {
+        sqlx::query_scalar("INSERT INTO companies(slug,display_name) VALUES($1,'Native OAuth execution test') RETURNING id")
+            .bind(format!("native-oauth-{}", Uuid::new_v4())).fetch_one(pool).await.unwrap()
+    }
+
+    async fn native_test_account(pool: &sqlx::PgPool, company_id: Uuid, token: &str) -> Uuid {
+        sqlx::query_scalar(
+            r#"INSERT INTO connector_accounts
+               (company_id,provider,account_ref,connector_key,status,token_refresh_status,scopes,
+                config_meta,auth_state,token_expires_at)
+               VALUES($1,'microsoft_graph',$2,'microsoft_365_mail','active','ok',
+                      '["User.Read","Mail.Read"]'::jsonb,
+                      '{"connection_source":"native_oauth","allowed_origins":["https://graph.microsoft.com:443"]}'::jsonb,
+                      $3,now()+interval '1 hour') RETURNING id"#,
+        ).bind(company_id).bind(format!("oauth:microsoft_365_mail:{}",Uuid::new_v4()))
+            .bind(SqlxJson(json!({"access_token":token}))).fetch_one(pool).await.unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn native_oauth_selects_exact_account_and_generic_lookup_excludes_native_accounts(
+        pool: sqlx::PgPool,
+    ) {
+        let company_id = native_test_company(&pool).await;
+        let selected_id = native_test_account(&pool, company_id, "selected-token").await;
+        let other_id = native_test_account(&pool, company_id, "other-token").await;
+        sqlx::query("UPDATE connector_accounts SET updated_at=now()-interval '1 day' WHERE id=$1")
+            .bind(selected_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let selected =
+            provider_http_request(&native_test_meta(), &json!({"account_id":selected_id}))
+                .unwrap()
+                .native_account
+                .unwrap();
+        let url = "https://graph.microsoft.com/v1.0/me/messages";
+        let credential = resolve_native_oauth_credential(&pool, company_id, &selected, url)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            credential.access_token, "selected-token",
+            "a newer native account must not replace the requested account"
+        );
+        assert_eq!(
+            resolve_credential(&pool, company_id, "microsoft_graph", url)
+                .await
+                .unwrap(),
+            None,
+            "generic catalog tools cannot implicitly use either native mailbox"
+        );
+
+        // A genuinely generic credential remains usable even with newer native
+        // accounts for the same provider and allowed host.
+        sqlx::query("UPDATE connector_accounts SET config_meta=config_meta-'connection_source',updated_at=now()-interval '2 days' WHERE id=$1")
+            .bind(other_id).execute(&pool).await.unwrap();
+        assert_eq!(
+            resolve_credential(&pool, company_id, "microsoft_graph", url)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("other-token")
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn native_oauth_call_refusals_are_receipted_before_provider_io(pool: sqlx::PgPool) {
+        let company_id = native_test_company(&pool).await;
+        let other_company = native_test_company(&pool).await;
+        let selected_id = native_test_account(&pool, company_id, "never-read-token").await;
+        let foreign_id = native_test_account(&pool, other_company, "foreign-token").await;
+        // An eligible alternative is deliberately present: every refusal must
+        // occur without taking the generic latest-account fallback.
+        native_test_account(&pool, company_id, "must-not-fallback-token").await;
+        let principal_id: Uuid = sqlx::query_scalar("INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'native-owner','owner','active') RETURNING id")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        let raw = format!("hsmp_{}_test", Uuid::new_v4());
+        sqlx::query("INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'native-owner',$2,'native-owner','company_agent',$3)")
+            .bind(company_id).bind(super::super::work_package_governance::hash_principal_token(&raw))
+            .bind(principal_id).execute(&pool).await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            raw.parse().unwrap(),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "native-owner".into(),
+            platform_authority: false,
+        };
+        let cases = [
+            (
+                "missing",
+                json!({}),
+                json!({}),
+                json!({}),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "invalid",
+                json!({"account_id":"primary"}),
+                json!({}),
+                json!({}),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "unknown",
+                json!({"account_id":Uuid::nil()}),
+                json!({}),
+                json!({}),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "foreign",
+                json!({"account_id":foreign_id}),
+                json!({}),
+                json!({}),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "provider_alias",
+                json!({"account_id":selected_id}),
+                json!({"provider":"gmail"}),
+                json!({}),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "connector",
+                json!({"account_id":selected_id}),
+                json!({"connector_key":"google_drive"}),
+                json!({}),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "configured",
+                json!({"account_id":selected_id}),
+                json!({"status":"configured"}),
+                json!({}),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "inactive",
+                json!({"account_id":selected_id}),
+                json!({"status":"disabled"}),
+                json!({}),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "failed",
+                json!({"account_id":selected_id}),
+                json!({"token_refresh_status":"failed"}),
+                json!({}),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "refreshing",
+                json!({"account_id":selected_id}),
+                json!({"token_refresh_status":"refreshing"}),
+                json!({}),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "reconsent",
+                json!({"account_id":selected_id}),
+                json!({"token_refresh_status":"needs_reconsent"}),
+                json!({}),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "scopes",
+                json!({"account_id":selected_id}),
+                json!({"scopes":["User.Read","mail.read"]}),
+                json!({}),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "origin",
+                json!({"account_id":selected_id}),
+                json!({"allowed_origins":["https://graph.microsoft.com:8443"]}),
+                json!({}),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "origin_object",
+                json!({"account_id":selected_id}),
+                json!({"allowed_origins":{"https://graph.microsoft.com:443":true}}),
+                json!({}),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "http",
+                json!({"account_id":selected_id}),
+                json!({}),
+                json!({"base_url":"http://graph.microsoft.com/v1.0"}),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "userinfo",
+                json!({"account_id":selected_id}),
+                json!({}),
+                json!({"base_url":"https://user:pass@graph.microsoft.com/v1.0"}),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "registry_disabled",
+                json!({"account_id":selected_id}),
+                json!({}),
+                json!({}),
+                StatusCode::UNAUTHORIZED,
+            ),
+        ];
+        for (name, args, account_patch, meta_patch, expected_status) in cases {
+            if name == "registry_disabled" {
+                sqlx::query("INSERT INTO company_mcp_connectors(connector_key,label,provider_key,auth_mode,builtin,status) VALUES('microsoft_365_mail','Outlook','microsoft_graph','oauth2',true,'available') ON CONFLICT DO NOTHING")
+                    .execute(&pool).await.unwrap();
+                sqlx::query("INSERT INTO company_mcp_connectors(company_id,connector_key,label,provider_key,auth_mode,status,endpoint_url) VALUES($1,'microsoft_365_mail','Disabled Outlook','microsoft_graph','oauth2','disabled','https://graph.microsoft.com/v1.0')")
+                    .bind(company_id).execute(&pool).await.unwrap();
+            }
+            let mut account = json!({"provider":"microsoft_graph","connector_key":"microsoft_365_mail",
+                "status":"active","token_refresh_status":"ok","scopes":["User.Read","Mail.Read"],
+                "allowed_origins":["https://graph.microsoft.com:443"]});
+            account
+                .as_object_mut()
+                .unwrap()
+                .extend(account_patch.as_object().unwrap().clone());
+            sqlx::query("UPDATE connector_accounts SET provider=$2,credential_provider_key='microsoft_graph',connector_key=$3,status=$4,token_refresh_status=$5,scopes=$6,config_meta=jsonb_build_object('connection_source','native_oauth','allowed_origins',$7::jsonb) WHERE id=$1")
+                .bind(selected_id).bind(account["provider"].as_str().unwrap()).bind(account["connector_key"].as_str().unwrap())
+                .bind(account["status"].as_str().unwrap()).bind(account["token_refresh_status"].as_str().unwrap())
+                .bind(SqlxJson(account["scopes"].clone())).bind(SqlxJson(account["allowed_origins"].clone()))
+                .execute(&pool).await.unwrap();
+            let mut meta = native_test_meta();
+            meta.as_object_mut()
+                .unwrap()
+                .extend(meta_patch.as_object().unwrap().clone());
+            let tool_key = format!("native_oauth_refusal_{name}");
+            sqlx::query("INSERT INTO company_tool_catalog(company_id,tool_key,display_name,schema,meta,active) VALUES($1,$2,$2,'{}'::jsonb,$3,true)")
+                .bind(company_id).bind(&tool_key).bind(SqlxJson(meta)).execute(&pool).await.unwrap();
+            let (status, _) = execute_governed_http_tool(
+                &pool,
+                &headers,
+                &admission,
+                company_id,
+                &tool_key,
+                args.clone(),
+                json!({}),
+            )
+            .await
+            .expect_err("ineligible native request must stop before provider I/O");
+            assert_eq!(status, expected_status, "wrong refusal for {name}");
+            let (execution_id,execution_status,recorded_args): (Uuid,String,Value) = sqlx::query_as("SELECT id,status,args FROM company_tool_executions WHERE company_id=$1 AND tool_key=$2")
+                .bind(company_id).bind(&tool_key).fetch_one(&pool).await.unwrap();
+            assert_eq!(
+                execution_status, "error",
+                "prepared effect left unsettled for {name}"
+            );
+            assert_eq!(
+                recorded_args.get("account_id"),
+                args.get("account_id"),
+                "account selection must remain in execution evidence for {name}"
+            );
+            let receipt: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM governance_events WHERE company_id=$1 AND action='authored_tool_effect_rejected' AND subject_id=$2 AND payload->>'dispatch_attempted'='false')")
+                .bind(company_id).bind(execution_id.to_string()).fetch_one(&pool).await.unwrap();
+            assert!(receipt, "missing refusal receipt for {name}");
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn native_oauth_reconsent_does_not_invalidate_a_newer_connection(pool: sqlx::PgPool) {
+        let company_id = native_test_company(&pool).await;
+        let account_id = native_test_account(&pool, company_id, "old-token").await;
+        let old_version =
+            sqlx::query_scalar("SELECT updated_at FROM connector_accounts WHERE id=$1")
+                .bind(account_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query("UPDATE connector_accounts SET updated_at=updated_at+interval '1 second',auth_state=$2 WHERE id=$1")
+            .bind(account_id).bind(SqlxJson(json!({"access_token":"reconnected-token"}))).execute(&pool).await.unwrap();
+        assert!(
+            !mark_native_oauth_reconsent(&pool, company_id, account_id, old_version)
+                .await
+                .unwrap(),
+            "stale provider 401 cannot invalidate a reconnect"
+        );
+        let (status, new_version): (String, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+            "SELECT token_refresh_status,updated_at FROM connector_accounts WHERE id=$1",
+        )
+        .bind(account_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "ok");
+        assert!(
+            mark_native_oauth_reconsent(&pool, company_id, account_id, new_version)
+                .await
+                .unwrap()
+        );
+        let status: String =
+            sqlx::query_scalar("SELECT token_refresh_status FROM connector_accounts WHERE id=$1")
+                .bind(account_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "needs_reconsent");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn native_oauth_read_evidence_preserves_newer_connections_and_document_failures(
+        pool: sqlx::PgPool,
+    ) {
+        let company_id = native_test_company(&pool).await;
+        let account_id = native_test_account(&pool, company_id, "read-token").await;
+        let version = sqlx::query_scalar("SELECT updated_at FROM connector_accounts WHERE id=$1")
+            .bind(account_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(record_native_oauth_access_result(
+            &pool, company_id, account_id, version, "GET", 403
+        )
+        .await
+        .unwrap());
+        let denied: Value = sqlx::query_scalar("SELECT jsonb_build_object('success',last_success_at,'failure',last_failure_at,'error',last_error,'refresh',token_refresh_status,'version',updated_at) FROM connector_accounts WHERE id=$1")
+            .bind(account_id).fetch_one(&pool).await.unwrap();
+        assert!(denied["success"].is_null());
+        assert!(!denied["failure"].is_null());
+        assert_eq!(
+            denied["error"],
+            "Provider denied this request; check account permissions."
+        );
+        assert_eq!(
+            denied["refresh"], "ok",
+            "403 is a permission failure, not a revoked account"
+        );
+        let version = sqlx::query_scalar("SELECT updated_at FROM connector_accounts WHERE id=$1")
+            .bind(account_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(!record_native_oauth_access_result(
+            &pool, company_id, account_id, version, "GET", 404
+        )
+        .await
+        .unwrap());
+        let after_404: Value = sqlx::query_scalar("SELECT jsonb_build_object('success',last_success_at,'failure',last_failure_at,'error',last_error,'refresh',token_refresh_status,'version',updated_at) FROM connector_accounts WHERE id=$1")
+            .bind(account_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            after_404, denied,
+            "document 404 must leave account evidence untouched"
+        );
+
+        sqlx::query("UPDATE connector_accounts SET updated_at=updated_at+interval '1 second',last_error=NULL WHERE id=$1")
+            .bind(account_id).execute(&pool).await.unwrap();
+        for status in [200, 403] {
+            assert!(
+                !record_native_oauth_access_result(
+                    &pool, company_id, account_id, version, "GET", status
+                )
+                .await
+                .unwrap(),
+                "stale {status} must not overwrite a reconnect"
+            );
+        }
+        let version = sqlx::query_scalar("SELECT updated_at FROM connector_accounts WHERE id=$1")
+            .bind(account_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(
+            !record_native_oauth_access_result(&pool, company_id, account_id, version, "POST", 200)
+                .await
+                .unwrap(),
+            "a write is not read-access evidence"
+        );
+        assert!(record_native_oauth_access_result(
+            &pool, company_id, account_id, version, "GET", 200
+        )
+        .await
+        .unwrap());
+        let success: Value = sqlx::query_scalar("SELECT jsonb_build_object('success',last_success_at,'error',last_error,'refresh',token_refresh_status) FROM connector_accounts WHERE id=$1")
+            .bind(account_id).fetch_one(&pool).await.unwrap();
+        assert!(!success["success"].is_null());
+        assert!(success["error"].is_null());
+        assert_eq!(success["refresh"], "ok");
     }
 }
 

@@ -113,6 +113,13 @@ No AWS provider is considered approved until a disposable RDS candidate passes:
 9. representative vector retrieval quality and latency;
 10. cost per successful workflow across compute, database, provider, S3, and review labor.
 
+The deterministic [whole-product cost model](./COST_MODEL.md) now supplies the
+versioned 1×/10×/100× calculation and later-actuals backtest seam for gate 10.
+Its checked-in inputs are estimates: this gate remains closed until the exact
+deployment replaces them with dated provider prices, invoices, workload and
+retention measurements, review/support labor evidence, and a later observed
+backtest.
+
 Aurora PostgreSQL is an evidence-gated alternative. Select it only when the
 same workload proves ordinary RDS misses an approved SLO, recovery objective,
 I/O envelope, or scaling requirement at an acceptable comparative cost.

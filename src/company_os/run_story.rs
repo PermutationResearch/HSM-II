@@ -56,6 +56,7 @@ struct StorySnapshotRow {
     finished_at: Option<DateTime<Utc>>,
     summary: Option<String>,
     next_event_seq: i64,
+    dispatch_generation: Option<String>,
     turn_plan: SqlxJson<Value>,
     execution_policy: SqlxJson<Value>,
     tool_call_total: i64,
@@ -85,6 +86,8 @@ struct StorySnapshotRow {
     artifact_total: i64,
     bead_correlations: SqlxJson<Value>,
     bead_total: i64,
+    terminal_run_receipts: SqlxJson<Value>,
+    quality_verdict: Option<SqlxJson<Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -180,12 +183,29 @@ struct CanonicalRun {
 }
 
 #[derive(Debug, Serialize)]
+struct TrustAxis {
+    state: &'static str,
+    label: String,
+    reason_codes: Vec<&'static str>,
+    evidence_refs: Vec<EvidenceRef>,
+}
+
+#[derive(Debug, Serialize)]
+struct TrustVerdict {
+    schema: &'static str,
+    execution_integrity: TrustAxis,
+    outcome_quality: TrustAxis,
+    recommendation: &'static str,
+}
+
+#[derive(Debug, Serialize)]
 struct RunStory {
     schema: &'static str,
     revision: i64,
     scope: Value,
     projection: StoryProjection,
     run: CanonicalRun,
+    trust: TrustVerdict,
     definition: Option<Value>,
     node_tree: Vec<Value>,
     frames: Vec<Value>,
@@ -394,6 +414,7 @@ decision_page AS (
 )
 SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
        run.status, run.started_at, run.finished_at, run.summary, run.next_event_seq,
+       NULLIF(btrim(run.meta->>'dispatch_generation'),'') AS dispatch_generation,
        COALESCE(run.meta->'turn_plan','{}'::jsonb) AS turn_plan,
        jsonb_strip_nulls(jsonb_build_object(
            'worker_lane',run.meta->'execution_envelope'->'worker_lane',
@@ -719,7 +740,65 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
              ORDER BY correlation.created_at LIMIT $5
        ) bounded_beads),'[]'::jsonb) AS bead_correlations,
        (SELECT count(*) FROM bead_task_correlations correlation
-         WHERE correlation.company_id=$1 AND (correlation.run_id=$2 OR correlation.task_id=run.task_id)) AS bead_total
+         WHERE correlation.company_id=$1 AND (correlation.run_id=$2 OR correlation.task_id=run.task_id)) AS bead_total,
+       COALESCE((SELECT jsonb_agg(value ORDER BY seq) FROM (
+           SELECT jsonb_build_object(
+                    'id',event.id,
+                    'seq',event.seq,
+                    'event_type',event.event_type,
+                    'status',event.payload->>'status',
+                    'terminal_fingerprint',event.payload->>'terminal_fingerprint',
+                    'dispatch_generation',event.payload->>'dispatch_generation',
+                    'created_at',event.created_at
+                  ) AS value,
+                  event.seq
+             FROM task_events event
+             WHERE event.company_id=$1
+               AND event.task_id=run.task_id
+               AND event.event_type IN ('execution_complete','execution_dead_letter')
+               AND event.payload->>'run_id'=run.id::text
+               AND event.payload->>'dispatch_generation'=NULLIF(btrim(run.meta->>'dispatch_generation'),'')
+             ORDER BY event.seq DESC LIMIT 10
+       ) bounded_terminal_receipts),'[]'::jsonb) AS terminal_run_receipts,
+       (SELECT jsonb_build_object(
+                   'event_id',quality.id,
+                   'payload',jsonb_build_object(
+                       'schema','hsm.company_os.outcome_quality_verdict.v1',
+                       'run_id',quality.run_id,
+                       'state',quality.verdict_state,
+                       'evaluator',quality.evaluator,
+                       'evaluated_at',quality.evaluated_at,
+                       'expires_at',quality.expires_at,
+                       'instrument',jsonb_build_object(
+                           'eval_run_id',quality.eval_run_id,
+                           'scorer_version',quality.scorer_version,
+                           'dataset_content_hash',quality.dataset_content_hash
+                       ),
+                       'evidence_refs',quality.evidence_refs
+                   ),
+                   'instrument_verified',EXISTS(
+                       SELECT 1
+                         FROM company_eval_runs eval
+                        WHERE eval.company_id=quality.company_id
+                          AND eval.id=quality.eval_run_id
+                          AND eval.scorer_version=quality.scorer_version
+                          AND eval.dataset_content_hash=quality.dataset_content_hash
+                          AND eval.dataset_content_hash=company_eval_dataset_content_hash(quality.company_id)
+                          AND eval.summary #>> '{subject,kind}'='agent_run'
+                          AND eval.summary #>> '{subject,run_id}'=quality.run_id::text
+                          AND CASE quality.verdict_state
+                              WHEN 'pass' THEN eval.passed
+                              WHEN 'fail' THEN NOT eval.passed
+                              WHEN 'needs_review' THEN true
+                              ELSE false
+                          END
+                   ),
+                   'freshness_verified',quality.expires_at > clock_timestamp()
+               )
+          FROM company_run_quality_verdicts quality
+         WHERE quality.company_id=$1
+           AND quality.run_id=$2
+         ORDER BY quality.recorded_at DESC,quality.id DESC LIMIT 1) AS quality_verdict
   FROM target_run run
   LEFT JOIN tasks task ON task.company_id=run.company_id AND task.id=run.task_id
   LEFT JOIN company_agents agent ON agent.company_id=run.company_id AND agent.id=run.company_agent_id
@@ -742,6 +821,266 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
     })
 }
 
+fn projected_event_ref(
+    kind: &'static str,
+    value: &Value,
+    id_key: &str,
+    seq_key: &str,
+) -> Option<EvidenceRef> {
+    let id = value.get(id_key)?.as_str()?;
+    let mut evidence = EvidenceRef::new(kind, id);
+    evidence.event_seq = value.get(seq_key).and_then(Value::as_i64);
+    Some(evidence)
+}
+
+fn execution_integrity_axis(
+    status: RunStatus,
+    dispatch_generation: Option<&str>,
+    receipts: &Value,
+) -> TrustAxis {
+    if !status.is_finished() {
+        return TrustAxis {
+            state: "unknown",
+            label: if status == RunStatus::SettlementPending {
+                "Execution finished, but canonical settlement is still pending".into()
+            } else {
+                "Execution integrity will be decided after terminal settlement".into()
+            },
+            reason_codes: vec![if status == RunStatus::SettlementPending {
+                "settlement_pending"
+            } else {
+                "run_not_terminal"
+            }],
+            evidence_refs: Vec::new(),
+        };
+    }
+
+    if dispatch_generation.is_none() {
+        return TrustAxis {
+            state: "unknown",
+            label: "Terminal run predates or bypasses generation-bound settlement evidence".into(),
+            reason_codes: vec!["dispatch_generation_missing"],
+            evidence_refs: Vec::new(),
+        };
+    }
+
+    let rows = receipts.as_array().map(Vec::as_slice).unwrap_or_default();
+    let evidence_refs = rows
+        .iter()
+        .filter_map(|receipt| projected_event_ref("task_terminal_event", receipt, "id", "seq"))
+        .collect::<Vec<_>>();
+    if rows.is_empty() {
+        return TrustAxis {
+            state: "fail",
+            label: "Terminal run has no matching generation-bound settlement receipt".into(),
+            reason_codes: vec!["terminal_receipt_missing"],
+            evidence_refs,
+        };
+    }
+
+    let status_values = rows
+        .iter()
+        .filter_map(|receipt| receipt.get("status").and_then(Value::as_str))
+        .collect::<Vec<_>>();
+    let fingerprint_values = rows
+        .iter()
+        .filter_map(|receipt| {
+            receipt
+                .get("terminal_fingerprint")
+                .and_then(Value::as_str)
+                .filter(|fingerprint| !fingerprint.trim().is_empty())
+        })
+        .collect::<Vec<_>>();
+    let mut statuses = status_values.clone();
+    statuses.sort_unstable();
+    statuses.dedup();
+    let mut fingerprints = fingerprint_values.clone();
+    fingerprints.sort_unstable();
+    fingerprints.dedup();
+
+    let missing_fields =
+        status_values.len() != rows.len() || fingerprint_values.len() != rows.len();
+    let status_mismatch = statuses
+        .iter()
+        .any(|receipt_status| *receipt_status != status.as_str());
+    let duplicate_receipts = rows.len() > 1;
+    if missing_fields
+        || status_mismatch
+        || duplicate_receipts
+        || statuses.len() != 1
+        || fingerprints.len() != 1
+    {
+        let mut reasons = Vec::new();
+        if missing_fields {
+            reasons.push("terminal_receipt_fields_missing");
+        }
+        if status_mismatch {
+            reasons.push("terminal_receipt_status_mismatch");
+        }
+        if statuses.len() > 1 || fingerprints.len() > 1 {
+            reasons.push("terminal_receipt_conflict");
+        }
+        if duplicate_receipts && statuses.len() == 1 && fingerprints.len() == 1 {
+            reasons.push("terminal_receipt_duplicate");
+        }
+        if reasons.is_empty() {
+            reasons.push("terminal_receipt_invalid");
+        }
+        return TrustAxis {
+            state: "fail",
+            label: "Terminal settlement evidence conflicts with the canonical run".into(),
+            reason_codes: reasons,
+            evidence_refs,
+        };
+    }
+
+    TrustAxis {
+        state: "pass",
+        label: "Execution has a matching generation-bound terminal settlement receipt".into(),
+        reason_codes: vec!["terminal_receipt_matches"],
+        evidence_refs,
+    }
+}
+
+fn outcome_quality_axis(run_id: Uuid, verdict: Option<&Value>) -> TrustAxis {
+    let Some(envelope) = verdict else {
+        return TrustAxis {
+            state: "not_evaluated",
+            label: "Result quality has not been independently evaluated".into(),
+            reason_codes: vec!["quality_evidence_missing"],
+            evidence_refs: Vec::new(),
+        };
+    };
+    let evidence_refs =
+        projected_event_ref("outcome_quality_verdict", envelope, "event_id", "event_seq")
+            .into_iter()
+            .collect::<Vec<_>>();
+    let payload = envelope.get("payload").and_then(Value::as_object);
+    let instrument = payload
+        .and_then(|value| value.get("instrument"))
+        .and_then(Value::as_object);
+    let instrument_is_verified =
+        envelope.get("instrument_verified").and_then(Value::as_bool) == Some(true);
+    let required_text = |object: Option<&serde_json::Map<String, Value>>, key: &str| {
+        object
+            .and_then(|value| value.get(key))
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    let run_id_text = run_id.to_string();
+    let evaluated_at_is_valid = payload
+        .and_then(|value| value.get("evaluated_at"))
+        .and_then(Value::as_str)
+        .is_some_and(|value| DateTime::parse_from_rfc3339(value).is_ok());
+    let expires_at_is_valid = payload
+        .and_then(|value| value.get("expires_at"))
+        .and_then(Value::as_str)
+        .is_some_and(|value| DateTime::parse_from_rfc3339(value).is_ok());
+    let eval_run_id_is_valid = instrument
+        .and_then(|value| value.get("eval_run_id"))
+        .and_then(Value::as_str)
+        .is_some_and(|value| Uuid::parse_str(value).is_ok());
+    let underlying_evidence_is_valid = payload
+        .and_then(|value| value.get("evidence_refs"))
+        .and_then(Value::as_array)
+        .is_some_and(|refs| {
+            !refs.is_empty()
+                && refs.iter().all(|reference| {
+                    required_text(reference.as_object(), "kind")
+                        && required_text(reference.as_object(), "id")
+                })
+        });
+    let shape_is_valid = payload.is_some_and(|value| {
+        value.get("schema").and_then(Value::as_str)
+            == Some("hsm.company_os.outcome_quality_verdict.v1")
+            && value.get("run_id").and_then(Value::as_str) == Some(run_id_text.as_str())
+            && required_text(payload, "evaluator")
+            && evaluated_at_is_valid
+            && expires_at_is_valid
+            && eval_run_id_is_valid
+            && required_text(instrument, "scorer_version")
+            && required_text(instrument, "dataset_content_hash")
+            && underlying_evidence_is_valid
+    });
+    let state = payload
+        .and_then(|value| value.get("state"))
+        .and_then(Value::as_str);
+    if !shape_is_valid || !matches!(state, Some("pass" | "fail" | "needs_review")) {
+        return TrustAxis {
+            state: "needs_review",
+            label: "Quality evidence is present but malformed".into(),
+            reason_codes: vec!["quality_verdict_invalid"],
+            evidence_refs,
+        };
+    }
+    if !instrument_is_verified {
+        return TrustAxis {
+            state: "not_evaluated",
+            label: "Quality evidence does not match the current evaluation instrument".into(),
+            reason_codes: vec!["quality_instrument_revision_mismatch"],
+            evidence_refs,
+        };
+    }
+    let freshness_is_verified =
+        envelope.get("freshness_verified").and_then(Value::as_bool) == Some(true);
+    if !freshness_is_verified {
+        return TrustAxis {
+            state: "not_evaluated",
+            label: "Quality evidence has expired and must be re-evaluated".into(),
+            reason_codes: vec!["quality_evidence_stale"],
+            evidence_refs,
+        };
+    }
+
+    match state.expect("validated quality state") {
+        "pass" => TrustAxis {
+            state: "pass",
+            label: "Result passed an independently versioned quality evaluation".into(),
+            reason_codes: vec!["quality_evaluation_passed"],
+            evidence_refs,
+        },
+        "fail" => TrustAxis {
+            state: "fail",
+            label: "Result failed an independently versioned quality evaluation".into(),
+            reason_codes: vec!["quality_evaluation_failed"],
+            evidence_refs,
+        },
+        _ => TrustAxis {
+            state: "needs_review",
+            label: "Independent quality evaluation requires human review".into(),
+            reason_codes: vec!["quality_evaluation_needs_review"],
+            evidence_refs,
+        },
+    }
+}
+
+fn build_trust_verdict(
+    run_id: Uuid,
+    status: RunStatus,
+    dispatch_generation: Option<&str>,
+    receipts: &Value,
+    quality_verdict: Option<&Value>,
+) -> TrustVerdict {
+    let execution_integrity = execution_integrity_axis(status, dispatch_generation, receipts);
+    let outcome_quality = outcome_quality_axis(run_id, quality_verdict);
+    let recommendation = match (execution_integrity.state, outcome_quality.state) {
+        ("fail", _) => "Do not trust the result until execution-settlement evidence is repaired.",
+        ("unknown", _) => "Wait for or inspect canonical settlement before relying on the result.",
+        ("pass", "pass") => "Execution and outcome quality are both verified for this run.",
+        ("pass", "fail") => "Execution is verified, but the result failed quality evaluation.",
+        ("pass", "needs_review") => {
+            "Execution is verified; review the quality evidence before accepting the result."
+        }
+        _ => "Execution is verified; result quality has not been evaluated.",
+    };
+    TrustVerdict {
+        schema: "hsm.company_os.trust_verdict.v1",
+        execution_integrity,
+        outcome_quality,
+        recommendation,
+    }
+}
+
 fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiError> {
     let status = RunStatus::parse_agent_run(&row.status).map_err(|message| {
         internal_message(format!(
@@ -750,6 +1089,13 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
     })?;
     let terminal = status.is_finished();
     let settlement_pending = status == RunStatus::SettlementPending;
+    let trust = build_trust_verdict(
+        row.run_id,
+        status,
+        row.dispatch_generation.as_deref(),
+        &row.terminal_run_receipts.0,
+        row.quality_verdict.as_ref().map(|value| &value.0),
+    );
     let mut frames = json_array(row.frames.0);
     let mut events = json_array(row.events.0);
     let decisions = json_array(row.decisions.0);
@@ -906,6 +1252,7 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
             next_action,
             evidence_refs: std::iter::once(run_ref).chain(task_refs).collect(),
         },
+        trust,
         definition: row.definition.map(|value| value.0),
         node_tree: build_node_tree(&frames),
         frames,
@@ -1335,6 +1682,7 @@ mod tests {
             finished_at: Some(Utc::now()),
             summary: Some("untrusted terminal-looking summary".into()),
             next_event_seq: 7,
+            dispatch_generation: None,
             turn_plan: SqlxJson(json!({})),
             execution_policy: SqlxJson(json!({})),
             tool_call_total: 0,
@@ -1370,7 +1718,168 @@ mod tests {
             artifact_total: 0,
             bead_correlations: SqlxJson(json!([])),
             bead_total: 0,
+            terminal_run_receipts: SqlxJson(json!([])),
+            quality_verdict: None,
         }
+    }
+
+    fn quality_verdict(run_id: Uuid, state: &str) -> SqlxJson<Value> {
+        SqlxJson(json!({
+            "event_id": Uuid::new_v4(),
+            "instrument_verified": true,
+            "freshness_verified": true,
+            "payload": {
+                "schema": "hsm.company_os.outcome_quality_verdict.v1",
+                "run_id": run_id,
+                "state": state,
+                "evaluator": "quality-pack-verifier",
+                "evaluated_at": "2026-09-06T12:00:00Z",
+                "expires_at": "2099-09-13T12:00:00Z",
+                "instrument": {
+                    "eval_run_id": Uuid::new_v4(),
+                    "scorer_version": "scorer-v1",
+                    "dataset_content_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                },
+                "evidence_refs": [{
+                    "kind": "company_eval_run",
+                    "id": Uuid::new_v4()
+                }]
+            }
+        }))
+    }
+
+    fn settled_snapshot(quality_state: &str) -> StorySnapshotRow {
+        let mut row = snapshot("success", json!([]), json!([]));
+        row.dispatch_generation = Some(Uuid::new_v4().to_string());
+        row.terminal_run_receipts = SqlxJson(json!([{
+            "id": Uuid::new_v4(),
+            "seq": 9,
+            "event_type": "execution_complete",
+            "status": "success",
+            "terminal_fingerprint": "sha256:terminal-result"
+        }]));
+        row.quality_verdict = Some(quality_verdict(row.run_id, quality_state));
+        row
+    }
+
+    #[test]
+    fn trust_verdict_keeps_execution_and_quality_as_independent_axes() {
+        let both_pass = build_story(Uuid::new_v4(), settled_snapshot("pass")).unwrap();
+        assert_eq!(both_pass.trust.execution_integrity.state, "pass");
+        assert_eq!(both_pass.trust.outcome_quality.state, "pass");
+
+        let quality_fail = build_story(Uuid::new_v4(), settled_snapshot("fail")).unwrap();
+        assert_eq!(quality_fail.trust.execution_integrity.state, "pass");
+        assert_eq!(quality_fail.trust.outcome_quality.state, "fail");
+        assert!(quality_fail.trust.recommendation.contains("failed quality"));
+
+        let mut integrity_fail = settled_snapshot("pass");
+        integrity_fail.terminal_run_receipts.0[0]["status"] = json!("error");
+        let integrity_fail = build_story(Uuid::new_v4(), integrity_fail).unwrap();
+        assert_eq!(integrity_fail.trust.execution_integrity.state, "fail");
+        assert_eq!(integrity_fail.trust.outcome_quality.state, "pass");
+        assert!(integrity_fail.trust.recommendation.contains("Do not trust"));
+
+        let mut both_fail = settled_snapshot("fail");
+        both_fail.terminal_run_receipts = SqlxJson(json!([]));
+        let both_fail = build_story(Uuid::new_v4(), both_fail).unwrap();
+        assert_eq!(both_fail.trust.execution_integrity.state, "fail");
+        assert_eq!(both_fail.trust.outcome_quality.state, "fail");
+    }
+
+    #[test]
+    fn trust_verdict_covers_all_twelve_axis_combinations_without_aggregate_green() {
+        let positive = "Execution and outcome quality are both verified for this run.";
+        for execution_state in ["pass", "fail", "unknown"] {
+            for quality_state in ["pass", "fail", "needs_review", "not_evaluated"] {
+                let mut row = settled_snapshot(if quality_state == "not_evaluated" {
+                    "pass"
+                } else {
+                    quality_state
+                });
+                if quality_state == "not_evaluated" {
+                    row.quality_verdict = None;
+                }
+                match execution_state {
+                    "pass" => {}
+                    "fail" => row.terminal_run_receipts.0[0]["status"] = json!("error"),
+                    "unknown" => {
+                        row.dispatch_generation = None;
+                        row.terminal_run_receipts = SqlxJson(json!([]));
+                    }
+                    _ => unreachable!(),
+                }
+
+                let story = build_story(Uuid::new_v4(), row).unwrap();
+                assert_eq!(story.trust.execution_integrity.state, execution_state);
+                assert_eq!(story.trust.outcome_quality.state, quality_state);
+                assert_eq!(
+                    story.trust.recommendation == positive,
+                    execution_state == "pass" && quality_state == "pass",
+                    "only pass/pass may carry the positive recommendation; got {execution_state}/{quality_state}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn trust_verdict_never_turns_missing_or_invalid_quality_evidence_green() {
+        let mut missing = settled_snapshot("pass");
+        missing.quality_verdict = None;
+        let missing = build_story(Uuid::new_v4(), missing).unwrap();
+        assert_eq!(missing.trust.execution_integrity.state, "pass");
+        assert_eq!(missing.trust.outcome_quality.state, "not_evaluated");
+        assert!(missing.trust.recommendation.contains("not been evaluated"));
+
+        let mut invalid = settled_snapshot("pass");
+        invalid.quality_verdict = Some(SqlxJson(json!({
+            "event_id": Uuid::new_v4(),
+            "payload": {
+                "schema": "hsm.company_os.outcome_quality_verdict.v1",
+                "run_id": invalid.run_id,
+                "state": "pass"
+            }
+        })));
+        let invalid = build_story(Uuid::new_v4(), invalid).unwrap();
+        assert_eq!(invalid.trust.outcome_quality.state, "needs_review");
+        assert_eq!(
+            invalid.trust.outcome_quality.reason_codes,
+            vec!["quality_verdict_invalid"]
+        );
+
+        let mut stale = settled_snapshot("pass");
+        stale.quality_verdict.as_mut().unwrap().0["freshness_verified"] = json!(false);
+        let stale = build_story(Uuid::new_v4(), stale).unwrap();
+        assert_eq!(stale.trust.outcome_quality.state, "not_evaluated");
+        assert_eq!(
+            stale.trust.outcome_quality.reason_codes,
+            vec!["quality_evidence_stale"]
+        );
+
+        let mut mismatched = settled_snapshot("pass");
+        mismatched.quality_verdict.as_mut().unwrap().0["instrument_verified"] = json!(false);
+        let mismatched = build_story(Uuid::new_v4(), mismatched).unwrap();
+        assert_eq!(mismatched.trust.outcome_quality.state, "not_evaluated");
+        assert_eq!(
+            mismatched.trust.outcome_quality.reason_codes,
+            vec!["quality_instrument_revision_mismatch"]
+        );
+    }
+
+    #[test]
+    fn trust_verdict_keeps_active_and_legacy_terminal_runs_unproven() {
+        let active =
+            build_story(Uuid::new_v4(), snapshot("running", json!([]), json!([]))).unwrap();
+        assert_eq!(active.trust.execution_integrity.state, "unknown");
+        assert_eq!(active.trust.outcome_quality.state, "not_evaluated");
+
+        let legacy =
+            build_story(Uuid::new_v4(), snapshot("success", json!([]), json!([]))).unwrap();
+        assert_eq!(legacy.trust.execution_integrity.state, "unknown");
+        assert_eq!(
+            legacy.trust.execution_integrity.reason_codes,
+            vec!["dispatch_generation_missing"]
+        );
     }
 
     #[test]

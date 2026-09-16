@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://company-os.local/schemas/company_os_data_lifecycle.v1.json",
+  "title": "Company OS data lifecycle inventory",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "version", "reviewed_at", "approval_status", "release_authority", "owner_types", "stores"],
+  "properties": {
+    "$schema": {"type": "string"},
+    "schema": {"const": "hsm.company_os.data_lifecycle.v1"},
+    "version": {"const": 1},
+    "reviewed_at": {"type": "string", "format": "date"},
+    "approval_status": {"enum": ["unapproved", "approved"]},
+    "release_authority": {"enum": ["none", "candidate", "production"]},
+    "owner_types": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "stores": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/store"}}
+  },
+  "$defs": {
+    "status": {"enum": ["implemented", "partial", "planned", "unknown", "unapproved", "not_applicable"]},
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "evidence"],
+      "properties": {
+        "status": {"$ref": "#/$defs/status"},
+        "evidence": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "valueEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "value", "evidence"],
+      "properties": {
+        "status": {"$ref": "#/$defs/status"},
+        "value": {"type": ["string", "null"]},
+        "evidence": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "store": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "data_classes", "purpose", "authority", "tenancy_scope", "residency", "encryption_at_rest", "access", "retention", "export", "legal_hold", "deletion", "blockers"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
+        "kind": {"enum": ["primary_database", "append_only_ledger", "observability", "prompt_transcript", "embedding_index", "object_artifact", "ephemeral_state", "evaluation_fixture", "backup", "external_export", "external_processor"]},
+        "data_classes": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "purpose": {"type": "string", "minLength": 1},
+        "authority": {"type": "string", "minLength": 1},
+        "tenancy_scope": {"type": "string", "minLength": 1},
+        "residency": {"$ref": "#/$defs/valueEvidence"},
+        "encryption_at_rest": {"$ref": "#/$defs/valueEvidence"},
+        "access": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "readers", "writers", "evidence"],
+          "properties": {
+            "status": {"$ref": "#/$defs/status"},
+            "readers": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+            "writers": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+            "evidence": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+          }
+        },
+        "retention": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "value", "basis", "evidence"],
+          "properties": {
+            "status": {"$ref": "#/$defs/status"},
+            "value": {"type": ["string", "null"]},
+            "basis": {"type": ["string", "null"]},
+            "evidence": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+          }
+        },
+        "export": {"$ref": "#/$defs/evidence"},
+        "legal_hold": {"$ref": "#/$defs/evidence"},
+        "deletion": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "sla", "propagation", "evidence"],
+          "properties": {
+            "status": {"$ref": "#/$defs/status"},
+            "sla": {"type": ["string", "null"]},
+            "propagation": {"type": ["string", "null"]},
+            "evidence": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+          }
+        },
+        "blockers": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+      }
+    }
+  }
+}

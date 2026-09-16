@@ -739,14 +739,31 @@ pub(super) async fn execute_shadow_plan(
     let mut baseline = Vec::with_capacity(plan.pairs.len());
     let mut candidate = Vec::with_capacity(plan.pairs.len());
     for (index, pair) in plan.pairs.iter().enumerate() {
-        if index % 2 == 0 {
-            baseline.push(execute_request(client, &pair.baseline).await);
-            candidate.push(execute_request(client, &pair.candidate).await);
+        let arms = if index % 2 == 0 {
+            [(&pair.baseline, true), (&pair.candidate, false)]
         } else {
-            let candidate_observation = execute_request(client, &pair.candidate).await;
-            let baseline_observation = execute_request(client, &pair.baseline).await;
-            baseline.push(baseline_observation);
-            candidate.push(candidate_observation);
+            [(&pair.candidate, false), (&pair.baseline, true)]
+        };
+        for (request, is_baseline) in arms {
+            let observation = execute_request(client, request).await;
+            let failed = observation.error.is_some();
+            if is_baseline {
+                baseline.push(observation);
+            } else {
+                candidate.push(observation);
+            }
+            // Missing an arm makes the entire paired evaluation unusable.
+            // Preserve the observations already made, but do not spend more
+            // provider capacity on samples that cannot make it valid.
+            if failed {
+                return report_shell(
+                    plan,
+                    "arm_execution_failed",
+                    minimum_delta,
+                    baseline,
+                    candidate,
+                );
+            }
         }
     }
     compare_shadow_arms(plan, baseline, candidate, minimum_delta)
@@ -893,6 +910,72 @@ mod tests {
                 .unwrap_err(),
             PlanError::NoExecutableCases,
         );
+    }
+
+    #[tokio::test]
+    async fn failed_arm_stops_remaining_requests_and_keeps_incomplete_evidence_red() {
+        let requests = Arc::new(Mutex::new(0usize));
+        let captured = Arc::clone(&requests);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let captured = Arc::clone(&captured);
+                async move {
+                    let mut count = captured.lock().unwrap();
+                    *count += 1;
+                    if *count == 1 {
+                        (
+                            axum::http::StatusCode::OK,
+                            Json(json!({
+                                "model":"test-model",
+                                "choices":[{"message":{"role":"assistant","content":"PASS"}}],
+                                "usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}
+                            })),
+                        )
+                    } else {
+                        (
+                            axum::http::StatusCode::PAYMENT_REQUIRED,
+                            Json(json!({"error":{"message":"Insufficient credits"}})),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let (shutdown, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    stopped.await.ok();
+                })
+                .await
+                .unwrap();
+        });
+        let client = crate::llm::LlmClient::openai_compatible_for_test(base_url);
+        let plan =
+            build_shadow_plan(binding(), cases(), "2".repeat(64), "test-model".into(), 3).unwrap();
+
+        let report = execute_shadow_plan(&plan, &client, 0.01).await;
+        shutdown.send(()).unwrap();
+        server.await.unwrap();
+
+        assert_eq!(
+            *requests.lock().unwrap(),
+            2,
+            "later samples must not call a failing provider"
+        );
+        assert!(!report.evaluated);
+        assert!(!report.passed);
+        assert_eq!(report.reason, "arm_execution_failed");
+        assert_eq!(report.baseline_observations.len(), 1);
+        assert!(report.baseline_observations[0].output_digest.is_some());
+        assert_eq!(report.candidate_observations.len(), 1);
+        assert_eq!(
+            report.candidate_observations[0].error.as_deref(),
+            Some("provider_execution_failed")
+        );
+        assert!(report.metric_delta.is_none());
     }
 
     #[tokio::test]

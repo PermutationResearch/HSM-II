@@ -52,6 +52,9 @@ const DEFAULT_CHANNEL_LIST_LIMIT: i64 = 100;
 const MAX_MODERATION_LIST_LIMIT: i64 = 200;
 const DEFAULT_MODERATION_LIST_LIMIT: i64 = 100;
 const MAX_PENDING_MESSAGES_PER_CHANNEL: i64 = 2_000;
+const MAX_OVERDUE_ACKS_LIMIT: i64 = 500;
+const DEFAULT_OVERDUE_ACKS_LIMIT: i64 = 100;
+const MAX_OVERDUE_ACKS_RESPONSE_BYTES: usize = 256 * 1024;
 const MAX_MESSAGES_PER_SENDER_PER_MINUTE: i64 = 30;
 const MAX_PRESENCE_TTL_SECS: i64 = 300;
 const DEFAULT_PRESENCE_TTL_SECS: i64 = 60;
@@ -1066,7 +1069,22 @@ async fn send_message_with_reply_tx(
         return Err(ChannelError::Refused("unknown channel".into()));
     };
     let pending: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM agent_channel_messages WHERE company_id=$1 AND channel_id=$2"#,
+        r#"SELECT COUNT(*)
+             FROM agent_channel_messages m
+             LEFT JOIN LATERAL (
+                 SELECT action
+                   FROM agent_channel_moderation_events e
+                  WHERE e.company_id=m.company_id AND e.message_id=m.id
+                  ORDER BY e.sequence DESC
+                  LIMIT 1
+             ) moderation ON true
+            WHERE m.company_id=$1 AND m.channel_id=$2
+              AND COALESCE(moderation.action, 'restore') NOT IN ('hide','expire')
+              AND NOT EXISTS (
+                  SELECT 1
+                    FROM agent_channel_acks a
+                   WHERE a.company_id=m.company_id AND a.message_id=m.id
+              )"#,
     )
     .bind(company_id)
     .bind(channel_id)
@@ -1585,9 +1603,93 @@ pub async fn acknowledge(
     Ok(acked)
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct OverdueAcksPage {
+    pub entries: Vec<Value>,
+    pub next_sequence: Option<i64>,
+    pub truncated: bool,
+}
+
 /// Overdue-ack evidence: messages older than `deadline` on a channel with no
-/// acknowledgement from `principal`, up to the channel head. This is how the
-/// coordination layer surfaces "an agent has not confirmed the handoff."
+/// acknowledgement from `principal`, up to a bounded page and response size.
+/// `after_sequence` is an exclusive cursor for the next page.
+pub async fn overdue_acks_page(
+    pool: &PgPool,
+    company_id: Uuid,
+    channel_id: Uuid,
+    principal: &str,
+    older_than: DateTime<Utc>,
+    after_sequence: Option<i64>,
+    limit: i64,
+) -> Result<OverdueAcksPage, ChannelError> {
+    require_channel_access(pool, company_id, channel_id, principal).await?;
+    let limit = limit.clamp(1, MAX_OVERDUE_ACKS_LIMIT);
+    let rows = sqlx::query(
+        r#"SELECT m.id, m.sequence, m.sender, m.created_at
+           FROM agent_channel_messages m
+           LEFT JOIN LATERAL (
+             SELECT action FROM agent_channel_moderation_events e
+             WHERE e.company_id=m.company_id AND e.message_id=m.id
+             ORDER BY e.sequence DESC LIMIT 1
+           ) moderation ON true
+           WHERE m.company_id = $1 AND m.channel_id = $2 AND m.created_at < $3
+             AND m.sender <> $4
+             AND ($5::bigint IS NULL OR m.sequence > $5)
+             AND COALESCE(moderation.action, 'restore') NOT IN ('hide','expire')
+             AND NOT EXISTS (
+                 SELECT 1 FROM agent_channel_acks a
+                 WHERE a.company_id = m.company_id AND a.message_id = m.id AND a.principal = $4
+             )
+           ORDER BY m.sequence
+           LIMIT $6"#,
+    )
+    .bind(company_id)
+    .bind(channel_id)
+    .bind(older_than)
+    .bind(principal.trim())
+    .bind(after_sequence)
+    .bind(limit + 1)
+    .fetch_all(pool)
+    .await?;
+
+    let query_has_more = rows.len() > limit as usize;
+    let mut entries = Vec::new();
+    let mut response_bytes = 2usize;
+    let mut byte_truncated = false;
+    for row in rows.into_iter().take(limit as usize) {
+        let entry = json!({
+            "message_id": row.get::<Uuid, _>("id"),
+            "sequence": row.get::<i64, _>("sequence"),
+            "sender": row.get::<String, _>("sender"),
+            "created_at": row.get::<DateTime<Utc>, _>("created_at"),
+        });
+        let entry_bytes = serde_json::to_vec(&entry).map_err(|error| {
+            ChannelError::Refused(format!("overdue ack encoding failed: {error}"))
+        })?;
+        let separator = usize::from(!entries.is_empty());
+        if response_bytes
+            .saturating_add(separator)
+            .saturating_add(entry_bytes.len())
+            > MAX_OVERDUE_ACKS_RESPONSE_BYTES
+        {
+            byte_truncated = true;
+            break;
+        }
+        response_bytes = response_bytes.saturating_add(separator + entry_bytes.len());
+        entries.push(entry);
+    }
+    let truncated = query_has_more || byte_truncated;
+    let next_sequence = truncated
+        .then(|| entries.last().and_then(|entry| entry["sequence"].as_i64()))
+        .flatten();
+    Ok(OverdueAcksPage {
+        entries,
+        next_sequence,
+        truncated,
+    })
+}
+
+/// Compatibility wrapper for callers that only need one bounded page.
 pub async fn overdue_acks(
     pool: &PgPool,
     company_id: Uuid,
@@ -1595,35 +1697,17 @@ pub async fn overdue_acks(
     principal: &str,
     older_than: DateTime<Utc>,
 ) -> Result<Vec<Value>, ChannelError> {
-    require_channel_access(pool, company_id, channel_id, principal).await?;
-    let rows = sqlx::query(
-        r#"SELECT m.id, m.sequence, m.sender, m.created_at
-           FROM agent_channel_messages m
-           WHERE m.company_id = $1 AND m.channel_id = $2 AND m.created_at < $3
-             AND m.sender <> $4
-             AND NOT EXISTS (
-                 SELECT 1 FROM agent_channel_acks a
-                 WHERE a.company_id = m.company_id AND a.message_id = m.id AND a.principal = $4
-             )
-           ORDER BY m.sequence"#,
+    Ok(overdue_acks_page(
+        pool,
+        company_id,
+        channel_id,
+        principal,
+        older_than,
+        None,
+        MAX_OVERDUE_ACKS_LIMIT,
     )
-    .bind(company_id)
-    .bind(channel_id)
-    .bind(older_than)
-    .bind(principal.trim())
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| {
-            json!({
-                "message_id": r.get::<Uuid, _>("id"),
-                "sequence": r.get::<i64, _>("sequence"),
-                "sender": r.get::<String, _>("sender"),
-                "created_at": r.get::<DateTime<Utc>, _>("created_at"),
-            })
-        })
-        .collect())
+    .await?
+    .entries)
 }
 
 /// Advisory heartbeat: refresh a principal's presence with a bounded TTL.
@@ -2408,6 +2492,10 @@ async fn get_moderation_ledger(
 struct OverdueQuery {
     #[serde(default)]
     older_than_secs: Option<i64>,
+    #[serde(default)]
+    after_sequence: Option<i64>,
+    #[serde(default)]
+    limit: Option<i64>,
 }
 
 async fn get_overdue(
@@ -2421,10 +2509,23 @@ async fn get_overdue(
     };
     let actor = resolve_actor(pool, company_id, &headers, None).await?;
     let cutoff = Utc::now() - ChronoDuration::seconds(q.older_than_secs.unwrap_or(0).max(0));
-    let overdue = overdue_acks(pool, company_id, channel_id, &actor, cutoff)
-        .await
-        .map_err(channel_api_error)?;
-    Ok(Json(json!({ "overdue": overdue })))
+    let page = overdue_acks_page(
+        pool,
+        company_id,
+        channel_id,
+        &actor,
+        cutoff,
+        q.after_sequence,
+        q.limit.unwrap_or(DEFAULT_OVERDUE_ACKS_LIMIT),
+    )
+    .await
+    .map_err(channel_api_error)?;
+    Ok(Json(json!({
+        "overdue": page.entries,
+        "next_sequence": page.next_sequence,
+        "truncated": page.truncated,
+        "max_bytes": MAX_OVERDUE_ACKS_RESPONSE_BYTES,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -3039,6 +3140,59 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn should_allow_send_when_history_is_acknowledged(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named("acknowledged-cap".into()),
+            "alice",
+        )
+        .await
+        .expect("channel");
+        add_named_channel_member(&pool, company_id, channel.id, "bob", "alice")
+            .await
+            .expect("add bob");
+        sqlx::query(
+            "INSERT INTO agent_channel_messages(company_id,channel_id,sequence,sender,idempotency_key,body,attachment_refs) SELECT $1,$2,g,'alice','acked-'||g,'x','[]'::jsonb FROM generate_series(0,1999) g",
+        )
+        .bind(company_id)
+        .bind(channel.id)
+        .execute(&pool)
+        .await
+        .expect("seed acknowledged history");
+        sqlx::query(
+            "INSERT INTO agent_channel_acks(company_id,channel_id,message_id,principal) SELECT company_id,channel_id,id,'bob' FROM agent_channel_messages WHERE company_id=$1 AND channel_id=$2",
+        )
+        .bind(company_id)
+        .bind(channel.id)
+        .execute(&pool)
+        .await
+        .expect("acknowledge history");
+        sqlx::query("UPDATE agent_channels SET next_seq=2000 WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(channel.id)
+            .execute(&pool)
+            .await
+            .expect("advance channel sequence");
+
+        let result = send_message(
+            &pool,
+            company_id,
+            channel.id,
+            "alice",
+            "after-ack-history",
+            "new message",
+            json!([]),
+            &EnvelopeScope::default(),
+        )
+        .await
+        .expect("acknowledged history must not saturate channel");
+        assert!(result.1);
+        assert_eq!(result.0.sequence, 2000);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn sender_rate_cap_refuses_distinct_send_but_not_idempotent_replay(pool: PgPool) {
         let company_id = company(&pool).await;
         let channel = ensure_channel(
@@ -3557,6 +3711,71 @@ mod tests {
             self_overdue.is_empty(),
             "sender is not overdue on their own message"
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn should_page_overdue_acks(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let channel = ensure_channel(
+            &pool,
+            company_id,
+            &ChannelSpec::Named("overdue-page".into()),
+            "alice",
+        )
+        .await
+        .expect("channel");
+        add_named_channel_member(&pool, company_id, channel.id, "bob", "alice")
+            .await
+            .expect("add bob");
+        sqlx::query(
+        "INSERT INTO agent_channel_messages(company_id,channel_id,sequence,sender,idempotency_key,body,attachment_refs) SELECT $1,$2,g,'alice','overdue-'||g,'x','[]'::jsonb FROM generate_series(0,99999) g",
+    )
+    .bind(company_id)
+    .bind(channel.id)
+    .execute(&pool)
+    .await
+    .expect("seed overdue messages");
+        sqlx::query("UPDATE agent_channels SET next_seq=100000 WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(channel.id)
+            .execute(&pool)
+            .await
+            .expect("advance channel sequence");
+
+        let first = overdue_acks_page(
+            &pool,
+            company_id,
+            channel.id,
+            "bob",
+            Utc::now() + ChronoDuration::seconds(1),
+            None,
+            25,
+        )
+        .await
+        .expect("first overdue page");
+        assert_eq!(first.entries.len(), 25);
+        assert!(first.truncated);
+        assert_eq!(first.next_sequence, Some(24));
+        assert!(
+            serde_json::to_vec(&first.entries)
+                .expect("encode page")
+                .len()
+                <= MAX_OVERDUE_ACKS_RESPONSE_BYTES
+        );
+
+        let second = overdue_acks_page(
+            &pool,
+            company_id,
+            channel.id,
+            "bob",
+            Utc::now() + ChronoDuration::seconds(1),
+            first.next_sequence,
+            25,
+        )
+        .await
+        .expect("second overdue page");
+        assert_eq!(second.entries.len(), 25);
+        assert_eq!(second.entries[0]["sequence"], json!(25));
     }
 
     #[sqlx::test(migrations = "./migrations")]

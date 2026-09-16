@@ -114,6 +114,7 @@ fn ordered_parameter_names(order: &Value) -> Result<Vec<String>, ParameterContra
     Ok(names)
 }
 
+#[allow(clippy::excessive_nesting, reason = "SQL lexical state machine")]
 fn positional_placeholders(sql: &str) -> Result<BTreeSet<usize>, ParameterContractError> {
     let bytes = sql.as_bytes();
     let mut found = BTreeSet::new();

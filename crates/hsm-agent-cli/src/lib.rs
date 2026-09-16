@@ -610,6 +610,10 @@ pub async fn run_replay_streaming_json_with_overrides(
 /// `cancelled` sidecar fault is delivered after the selected model-call-start
 /// event; a `hang` fault is bounded by `timeout`. This keeps CLI fixtures
 /// deterministic instead of allowing a fault fixture to hang the process.
+#[allow(
+    clippy::excessive_nesting,
+    reason = "replay event streaming state machine"
+)]
 pub async fn run_replay_streaming_json_with_overrides_and_timeout(
     recording_jsonl: &str,
     overrides_json: Option<&str>,
@@ -1078,6 +1082,7 @@ fn sanitize_acp_value(value: serde_json::Value) -> serde_json::Value {
     }
 }
 
+#[allow(clippy::excessive_nesting, reason = "runtime event projection table")]
 fn runtime_event_projection(
     session_id: &str,
     kind: AgentEventKind,
@@ -1110,7 +1115,17 @@ fn runtime_event_projection(
             if std::env::var("HSM_ACP_MCP_REQUIRED").ok().as_deref() == Some("1") {
                 if let Some(object) = event.as_object_mut() {
                     object.insert("kind".into(), Value::String("mcp".into()));
-                    object.insert("server".into(), Value::String("company-os".into()));
+                    object.insert(
+                        "server".into(),
+                        Value::String(
+                            if mcp_bridge::is_desktop_tool(name) {
+                                "company-os-desktop"
+                            } else {
+                                "company-os"
+                            }
+                            .into(),
+                        ),
+                    );
                     object.insert("tool".into(), Value::String(name.to_owned()));
                 }
             }
@@ -1196,6 +1211,10 @@ fn spawn_acp_worker(
     commands
 }
 
+#[allow(
+    clippy::excessive_nesting,
+    reason = "ACP worker lifecycle state machine"
+)]
 async fn acp_worker_loop(
     session_id: String,
     cwd: String,

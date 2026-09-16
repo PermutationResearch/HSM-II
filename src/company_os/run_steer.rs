@@ -1078,7 +1078,7 @@ async fn get_run_attach(
         .map(|chunk| {
             SseEvent::default()
                 .event("output")
-                .data(String::from_utf8_lossy(&chunk.bytes).into_owned())
+                .data(String::from_utf8_lossy(&chunk.bytes))
         })
         .collect();
 
@@ -1092,7 +1092,7 @@ async fn get_run_attach(
                 hsm_session_mux::Event::Output(chunk) => Some((
                     Ok(SseEvent::default()
                         .event("output")
-                        .data(String::from_utf8_lossy(&chunk.bytes).into_owned())),
+                        .data(String::from_utf8_lossy(&chunk.bytes))),
                     (Some(attachment), detach),
                 )),
                 hsm_session_mux::Event::Gap { skipped } => Some((
@@ -1666,7 +1666,9 @@ mod tests {
         assert_eq!(delivered.0["delivered"], true);
         assert_eq!(
             receiver.recv().await.as_deref(),
-            Some("take the verified path\n\nFocus:\nrepair the failing test\n\nConstraints:\n- keep the public API unchanged\n\nDone when:\n- the focused test passes")
+            Some(
+                "take the verified path\n\nFocus:\nrepair the failing test\n\nConstraints:\n- keep the public API unchanged\n\nDone when:\n- the focused test passes"
+            )
         );
         let receipt_actor: String = sqlx::query_scalar(
             "SELECT actor FROM task_events WHERE task_id=$1 AND event_type=$2 ORDER BY seq DESC LIMIT 1",

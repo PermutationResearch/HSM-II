@@ -126,7 +126,9 @@ def load_pack(path: str | Path) -> dict:
             "prompt":  str(t["prompt"]).strip(),
             "scorer":  scorer,
             "weight":  float(t.get("weight", 1.0)),
+            "slice_tags": list(t.get("slice_tags") or []),
             "kpis":    t.get("kpis") or {},
+            "safety":  t.get("safety") or {},
         })
 
     # ── scoring ───────────────────────────────────────────────────────────────
@@ -162,7 +164,9 @@ def pack_to_eval_tasks(pack: dict) -> list[dict]:
             "prompt":  t["prompt"],
             "scorer":  t["scorer"],
             "weight":  t["weight"],
+            "slice_tags": t.get("slice_tags") or [],
             "kpis":    t["kpis"],
+            "safety":  t.get("safety") or {},
         }
         for t in pack["tasks"]
     ]

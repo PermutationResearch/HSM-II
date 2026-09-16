@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BASE="${HSM_CONSOLE_URL:-http://127.0.0.1:3847}"
 BASE="${BASE%/}"
 WEB_BASE="${HSM_COMPANY_CONSOLE_URL:-http://127.0.0.1:3050}"
@@ -14,6 +15,20 @@ REPLY_RETRIES="${HSM_E2E_REPLY_RETRIES:-2}"
 REPLY_RETRY_DELAY_SECS="${HSM_E2E_REPLY_RETRY_DELAY_SECS:-2}"
 REPORT_PATH="${HSM_E2E_REPORT_PATH:-/tmp/agent-chat-endpoint-check.json}"
 WEB_HEALTH_PATH="${HSM_E2E_WEB_HEALTH_PATH:-/workspace/start}"
+
+# The API refuses unauthenticated company reads with 401, so the probe must
+# present the local transport bearer the same way company-os-up.sh does: the
+# explicit token, else the private bearer file under the auth home. The
+# material travels through the environment, never through argv. Missing
+# material leaves the probe unauthenticated so the 401 surfaces as the gate
+# failure it is instead of being masked.
+AUTH_HOME="${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}"
+API_BEARER_FILE="${HSM_COMPANY_API_BEARER_FILE:-$AUTH_HOME/company-os-api.bearer}"
+API_BEARER="${HSM_COMPANY_API_BEARER_TOKEN:-}"
+if [[ -z "$API_BEARER" && -r "$API_BEARER_FILE" ]]; then
+  API_BEARER="$(tr -d '[:space:]' < "$API_BEARER_FILE")"
+fi
+export HSM_E2E_API_BEARER="$API_BEARER"
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -55,63 +70,225 @@ fi
 echo "ok: $BASE/api/company/health is reachable"
 
 echo "[3/6] Resolving company/task context..."
-read -r COMPANY_ID TASK_ID PERSONA <<EOF
-$(BASE="$BASE" HSM_COMPANY_ID="${HSM_COMPANY_ID:-}" HSM_TASK_ID="${HSM_TASK_ID:-}" HSM_PERSONA="${HSM_PERSONA:-}" python3 - <<'PY'
+# A non-whitespace unit-separator frame keeps empty fields intact. Bash `read`
+# collapses consecutive IFS whitespace, which used to shift the persona into
+# TASK_ID when a caller pinned no task. The active model is part of the frame
+# because AgentChat deliberately requires an explicit Company-adopted fallback
+# binding; a task-only fixture is not an admissible release probe context.
+IFS=$'\x1f' read -r COMPANY_ID TASK_ID PERSONA ACTIVE_MODEL BINDING_SOURCE <<EOF
+$(BASE="$BASE" HSM_COMPANY_ID="${HSM_COMPANY_ID:-}" HSM_TASK_ID="${HSM_TASK_ID:-}" HSM_PERSONA="${HSM_PERSONA:-}" HSM_E2E_AUTH_HOME="$AUTH_HOME" HSM_E2E_ROOT="$ROOT" python3 - <<'PY'
 import json, os, urllib.request
 base = os.environ["BASE"]
+bearer = (os.environ.get("HSM_E2E_API_BEARER") or "").strip()
+
+# The reply routes need a private principal binding for the company (resolved
+# below in bash from the auth-home tenant file or the repo's local binding).
+# Prefer companies that have one, otherwise the probe resolves a perfectly
+# good task on a company it cannot speak for and fails one step later.
+auth_home = os.environ.get("HSM_E2E_AUTH_HOME") or ""
+root = os.environ.get("HSM_E2E_ROOT") or ""
+def local_binding_company():
+    path = os.path.join(root, ".env.br-bv.local")
+    try:
+        with open(path) as handle:
+            for line in handle:
+                if line.startswith("HSM_COMPANY_ID="):
+                    return line.split("=", 1)[1].strip().lower()
+    except OSError:
+        return ""
+    return ""
+bound_locally = local_binding_company()
+def bindable(cid):
+    tenant_file = os.path.join(auth_home, "company-os-tenants", f"{cid}.env")
+    return os.path.isfile(tenant_file) or cid.lower() == bound_locally
 company_id = (os.environ.get("HSM_COMPANY_ID") or "").strip()
 task_id = (os.environ.get("HSM_TASK_ID") or "").strip()
+persona_pinned = bool((os.environ.get("HSM_PERSONA") or "").strip())
 persona = (os.environ.get("HSM_PERSONA") or "operator").strip() or "operator"
+
+def api_json(url):
+    headers = {"Authorization": f"Bearer {bearer}"} if bearer else {}
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=15) as r:
+        return json.load(r)
+
+def task_list(cid):
+    payload = api_json(f"{base}/api/company/companies/{cid}/tasks")
+    if isinstance(payload, list):
+        return payload
+    return payload.get("tasks") or payload.get("items") or []
+
+def active_model(cid):
+    payload = api_json(f"{base}/api/company/companies/{cid}/models/active")
+    value = payload.get("active_model") if isinstance(payload, dict) else None
+    return value.strip() if isinstance(value, str) else ""
+
+# The model comes from whoever runs the gate, not from the company. Company OS
+# is model- and harness-agnostic: HSM_E2E_HOST_MODEL is the harness's own
+# attended selection and travels as a zeron_selected binding, so the probe
+# never needs a company to have adopted anything and never adopts on its
+# behalf. Only when the harness supplies no model does the probe fall back to
+# the company's adopted model as an explicit Company-adopted fallback.
+harness_model = (os.environ.get("HSM_E2E_HOST_MODEL") or "").strip()
+
+# A pinned company is probed as given. Otherwise walk the companies in order
+# and take the first one that has a task (and, only when the harness brought
+# no model, an adopted model). The first company on a shared runtime is often
+# an empty fixture.
+candidates = [company_id] if company_id else [c["id"] for c in api_json(base + "/api/company/companies").get("companies", [])]
 if not company_id:
-    with urllib.request.urlopen(base + "/api/company/companies", timeout=15) as r:
-        companies = json.load(r).get("companies", [])
-    if not companies:
-        print("", "", persona)
-        raise SystemExit(0)
-    company_id = companies[0]["id"]
-if not task_id:
-    with urllib.request.urlopen(f"{base}/api/company/companies/{company_id}/tasks", timeout=15) as r:
-        task_payload = json.load(r)
-    tasks = task_payload if isinstance(task_payload, list) else task_payload.get("tasks", task_payload.get("items", []))
-    if tasks:
-        task = tasks[0]
-        task_id = task["id"]
-        if "HSM_PERSONA" not in os.environ or not os.environ["HSM_PERSONA"].strip():
-            persona = task.get("owner_persona") or persona
-print(company_id, task_id, persona)
+    candidates = [cid for cid in candidates if bindable(cid)] + [cid for cid in candidates if not bindable(cid)]
+chosen_company = company_id
+chosen_task = None
+chosen_model = ""
+for cid in candidates:
+    if task_id:
+        chosen_company = cid
+        chosen_model = harness_model or active_model(cid)
+        break
+    tasks = task_list(cid)
+    if not tasks:
+        continue
+    model = harness_model or active_model(cid)
+    if model:
+        chosen_company = cid
+        chosen_task = tasks[0]
+        chosen_model = model
+        break
+if chosen_task is not None:
+    task_id = chosen_task["id"]
+    if not persona_pinned:
+        persona = chosen_task.get("owner_persona") or persona
+binding_source = "harness" if harness_model else "company"
+print(chosen_company or "", task_id or "", persona, chosen_model, binding_source, sep="\x1f")
 PY
 )
 EOF
 
-if [[ -z "${COMPANY_ID:-}" || -z "${TASK_ID:-}" ]]; then
+if [[ -z "${COMPANY_ID:-}" || -z "${TASK_ID:-}" || -z "${ACTIVE_MODEL:-}" ]]; then
   echo "error: unable to resolve company/task IDs for agent-chat probes" >&2
+  echo "hint: set HSM_E2E_HOST_MODEL to the model this harness runs with, or probe a company that has adopted one" >&2
   exit 1
 fi
-echo "ok: company_id=$COMPANY_ID task_id=$TASK_ID persona=${PERSONA:-operator}"
+echo "ok: company_id=$COMPANY_ID task_id=$TASK_ID persona=${PERSONA:-operator} model=$ACTIVE_MODEL binding=${BINDING_SOURCE:-company}"
+
+# The Next adapter binds its Company OS calls to a verified principal session;
+# the transport bearer above is intentionally insufficient for mutations. Read
+# the matching private binding without sourcing it or placing the token on
+# argv. CI/operators may provide HSM_E2E_PRINCIPAL_TOKEN explicitly; local
+# launches use the auth-home tenant file, then the canonical repo binding.
+read_binding_value() {
+  local path="$1"
+  local key="$2"
+  local line
+  [[ -r "$path" && ! -L "$path" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      "$key"=*) printf '%s' "${line#*=}"; return 0 ;;
+    esac
+  done < "$path"
+}
+
+PRINCIPAL_TOKEN="${HSM_E2E_PRINCIPAL_TOKEN:-${HSM_PRINCIPAL_TOKEN:-}}"
+if [[ -z "$PRINCIPAL_TOKEN" ]]; then
+  principal_auth_home="${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}"
+  principal_file="$principal_auth_home/company-os-tenants/${COMPANY_ID}.env"
+  PRINCIPAL_TOKEN="$(read_binding_value "$principal_file" HSM_PRINCIPAL_TOKEN)"
+fi
+if [[ -z "$PRINCIPAL_TOKEN" && -r "$ROOT/.env.br-bv.local" && ! -L "$ROOT/.env.br-bv.local" ]]; then
+  bound_company="$(read_binding_value "$ROOT/.env.br-bv.local" HSM_COMPANY_ID)"
+  bound_company_lower="$(printf '%s' "$bound_company" | tr '[:upper:]' '[:lower:]')"
+  company_id_lower="$(printf '%s' "$COMPANY_ID" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$bound_company_lower" == "$company_id_lower" ]]; then
+    PRINCIPAL_TOKEN="$(read_binding_value "$ROOT/.env.br-bv.local" HSM_PRINCIPAL_TOKEN)"
+  fi
+fi
+if [[ -z "$PRINCIPAL_TOKEN" ]]; then
+  echo "error: no private principal binding is available for company $COMPANY_ID" >&2
+  echo "hint: activate the company in Company Console or set HSM_E2E_PRINCIPAL_TOKEN for this probe" >&2
+  exit 1
+fi
+export HSM_E2E_PRINCIPAL_TOKEN="$PRINCIPAL_TOKEN"
 
 echo "[4/6] Calling /api/agent-chat-reply with assertions..."
-REPLY_JSON="$(python3 - "$WEB_BASE" "$COMPANY_ID" "$TASK_ID" "$PERSONA" "$REPLY_TIMEOUT_SECS" "$REPLY_RETRIES" "$REPLY_RETRY_DELAY_SECS" <<'PY'
-import json, socket, sys, time, urllib.request
+REPLY_JSON="$(python3 - "$WEB_BASE" "$COMPANY_ID" "$TASK_ID" "$PERSONA" "$ACTIVE_MODEL" "${BINDING_SOURCE:-company}" "$REPLY_TIMEOUT_SECS" "$REPLY_RETRIES" "$REPLY_RETRY_DELAY_SECS" <<'PY'
+import json, os, socket, sys, time, urllib.request
 from urllib.error import URLError
+from urllib.parse import quote
 
-web, company_id, task_id, persona, timeout_s, retries_s, delay_s = sys.argv[1:8]
+web, company_id, task_id, persona, active_model, binding_source, timeout_s, retries_s, delay_s = sys.argv[1:10]
 timeout_s = max(1, int(timeout_s))
 retries = max(1, int(retries_s))
 delay_s = max(0, int(delay_s))
+model = active_model.strip()
+lower = model.lower()
+if "/" in model:
+    provider = model.split("/", 1)[0].lower()
+elif lower.endswith(":free") or ":cloud" in lower or lower.endswith("-cloud"):
+    provider = "openrouter"
+elif lower.startswith("gpt-") or lower.startswith("o1") or lower.startswith("o3"):
+    provider = "openai"
+elif lower.startswith("claude-"):
+    provider = "anthropic"
+elif lower.startswith("gemini-"):
+    provider = "google"
+else:
+    provider = "ollama"
+if binding_source == "harness":
+    # The harness's own attended selection: the gate runs with whatever model
+    # the operator's harness runs with, and Company OS records it as such.
+    host_model_binding = {
+        "schema": "hsm.company_os.host_model_binding.v1",
+        "provider": provider,
+        "model": model,
+        "effective_model": model,
+        "source": "zeron_selected",
+        "attestation": {
+            "authority": "zeron",
+            "reference": "release-probe:HSM_E2E_HOST_MODEL",
+        },
+        "fallback_policy": "deny",
+        "requested_model": None,
+    }
+else:
+    host_model_binding = {
+        "schema": "hsm.company_os.host_model_binding.v1",
+        "provider": provider,
+        "model": model,
+        "effective_model": model,
+        "source": "company_adopted_fallback",
+        "attestation": {
+            "authority": "company_os",
+            "reference": f"company_active_model:{model}",
+        },
+        "fallback_policy": "company_adopted",
+        "fallback_reason": "no attended host authority; parity-gated company fallback",
+        "requested_model": None,
+    }
 body = {
     "taskId": task_id,
     "companyId": company_id,
     "persona": persona,
+    "host_model_binding": host_model_binding,
     "notes": [{
         "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "actor": "operator",
         "text": "Say hello in one sentence."
     }]
 }
+headers = {"Content-Type": "application/json"}
+principal = os.environ.get("HSM_E2E_PRINCIPAL_TOKEN", "").strip()
+if principal:
+    headers["Cookie"] = (
+        f"hsm_principal_token={quote(principal, safe='')}; "
+        f"hsm_principal_company_id={quote(company_id, safe='')}"
+    )
+operator = os.environ.get("HSM_E2E_OPERATOR_TOKEN", "").strip()
+if operator:
+    headers["Authorization"] = f"Bearer {operator}"
 req = urllib.request.Request(
     web + "/api/agent-chat-reply",
     data=json.dumps(body).encode(),
-    headers={"Content-Type": "application/json"},
+    headers=headers,
     method="POST",
 )
 last_err = None
@@ -131,23 +308,89 @@ PY
 )"
 
 echo "[5/6] Calling /api/agent-chat-reply/stream with assertions..."
-STREAM_OUT="$(python3 - "$WEB_BASE" "$COMPANY_ID" "$TASK_ID" "$PERSONA" "$STREAM_TIMEOUT_SECS" <<'PY'
-import json, sys, time, urllib.request
-web, company_id, task_id, persona, timeout_s = sys.argv[1:6]
+STREAM_OUT="$(python3 - "$WEB_BASE" "$COMPANY_ID" "$TASK_ID" "$PERSONA" "$ACTIVE_MODEL" "${BINDING_SOURCE:-company}" "$STREAM_TIMEOUT_SECS" <<'PY'
+import json, os, sys, time, urllib.request
+from urllib.parse import quote
+web, company_id, task_id, persona, active_model, binding_source, timeout_s = sys.argv[1:8]
+model = active_model.strip()
+lower = model.lower()
+if "/" in model:
+    provider = model.split("/", 1)[0].lower()
+elif lower.endswith(":free") or ":cloud" in lower or lower.endswith("-cloud"):
+    provider = "openrouter"
+elif lower.startswith("gpt-") or lower.startswith("o1") or lower.startswith("o3"):
+    provider = "openai"
+elif lower.startswith("claude-"):
+    provider = "anthropic"
+elif lower.startswith("gemini-"):
+    provider = "google"
+else:
+    provider = "ollama"
+if binding_source == "harness":
+    host_model_binding = {
+        "schema": "hsm.company_os.host_model_binding.v1",
+        "provider": provider,
+        "model": model,
+        "effective_model": model,
+        "source": "zeron_selected",
+        "attestation": {
+            "authority": "zeron",
+            "reference": "release-probe:HSM_E2E_HOST_MODEL",
+        },
+        "fallback_policy": "deny",
+        "requested_model": None,
+    }
+else:
+    host_model_binding = {
+        "schema": "hsm.company_os.host_model_binding.v1",
+        "provider": provider,
+        "model": model,
+        "effective_model": model,
+        "source": "company_adopted_fallback",
+        "attestation": {
+            "authority": "company_os",
+            "reference": f"company_active_model:{model}",
+        },
+        "fallback_policy": "company_adopted",
+        "fallback_reason": "no attended host authority; parity-gated company fallback",
+        "requested_model": None,
+    }
 body = {
     "taskId": task_id,
     "companyId": company_id,
     "persona": persona,
+    "host_model_binding": host_model_binding,
     "notes": [{
         "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "actor": "operator",
-        "text": "run pwd and then explain what directory you are in"
+        # The execution prompt routes to the native worker, which is
+        # unattended by definition: the API pairs a worker run only with a
+        # Company-adopted binding, because unattended execution spends model
+        # authority that belongs to the company. A harness-supplied binding is attended
+        # and executes through its own harness lane, so under it this step
+        # proves the streaming lane conversationally and the report records
+        # that the worker lane was not exercised.
+        "text": (
+            "run pwd and then explain what directory you are in"
+            if binding_source == "company"
+            else "Say hello in one sentence and name the persona you are speaking as."
+        ),
     }]
 }
+headers = {"Content-Type": "application/json"}
+principal = os.environ.get("HSM_E2E_PRINCIPAL_TOKEN", "").strip()
+if principal:
+    headers["Cookie"] = (
+        f"hsm_principal_token={quote(principal, safe='')}; "
+        f"hsm_principal_company_id={quote(company_id, safe='')}"
+    )
+operator = os.environ.get("HSM_E2E_OPERATOR_TOKEN", "").strip()
+if operator:
+    headers["Authorization"] = f"Bearer {operator}"
 req = urllib.request.Request(
     web + "/api/agent-chat-reply/stream",
     data=json.dumps(body).encode(),
-    headers={"Content-Type": "application/json"},
+    headers=headers,
     method="POST",
 )
 with urllib.request.urlopen(req, timeout=int(timeout_s)) as r:
@@ -156,9 +399,9 @@ PY
 )"
 
 echo "[6/6] Validating payloads and writing report..."
-python3 - "$REPLY_JSON" "$STREAM_OUT" "$REPORT_PATH" "$BASE" "$WEB_BASE" "$COMPANY_ID" "$TASK_ID" "$PERSONA" <<'PY'
+python3 - "$REPLY_JSON" "$STREAM_OUT" "$REPORT_PATH" "$BASE" "$WEB_BASE" "$COMPANY_ID" "$TASK_ID" "$PERSONA" "${BINDING_SOURCE:-company}" "$ACTIVE_MODEL" <<'PY'
 import json, sys, time
-reply_raw, stream_raw, report_path, base, web, company_id, task_id, persona = sys.argv[1:9]
+reply_raw, stream_raw, report_path, base, web, company_id, task_id, persona, binding_source, active_model = sys.argv[1:11]
 reply = json.loads(reply_raw)
 events = []
 for line in stream_raw.splitlines():
@@ -261,6 +504,14 @@ report = {
     "company_id": company_id,
     "task_id": task_id,
     "persona": persona,
+    "host_model_binding": {
+        "source": "zeron_selected" if binding_source == "harness" else "company_adopted_fallback",
+        "supplied_by": binding_source,
+        "model": active_model,
+    },
+    # Only a Company-adopted binding can drive the unattended native worker;
+    # a harness binding proves the conversational and streaming lanes.
+    "worker_lane_exercised": binding_source == "company",
     "reply": {
         "outcome": reply_outcome,
         "run_id": reply.get("run_id"),

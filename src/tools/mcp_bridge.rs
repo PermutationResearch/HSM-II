@@ -18,7 +18,7 @@ use crate::coder_assistant::schemas::{
     ObjectSchema, ParameterType, ToolProviderKind, ToolProviderRuntime, ToolSchema,
 };
 use crate::tools::connector_runtime::{auth_header, enforce_policy};
-use crate::tools::security::validate_outbound_url;
+use crate::tools::security::governed_outbound_client_with_timeout;
 
 fn unix_now() -> u128 {
     SystemTime::now()
@@ -203,16 +203,13 @@ impl Tool for McpHttpTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
-        let client = match reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
+        let (client, endpoint) = match governed_outbound_client_with_timeout(
+            &self.endpoint,
+            Some(std::time::Duration::from_secs(120)),
+        )
+        .await
         {
-            Ok(c) => c,
-            Err(e) => return ToolOutput::error(format!("MCP HTTP client: {e}")),
-        };
-        let endpoint = match validate_outbound_url(&self.endpoint) {
-            Ok(u) => u,
+            Ok(vetted) => vetted,
             Err(e) => return ToolOutput::error(format!("MCP endpoint blocked by SSRF guard: {e}")),
         };
 
@@ -281,12 +278,10 @@ fn mcp_endpoint(
 }
 
 async fn discover_tools_list(endpoint: &str) -> Option<Vec<Value>> {
-    let endpoint = validate_outbound_url(endpoint).ok()?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .ok()?;
+    let (client, endpoint) =
+        governed_outbound_client_with_timeout(endpoint, Some(std::time::Duration::from_secs(30)))
+            .await
+            .ok()?;
     let body = json!({
         "jsonrpc": "2.0",
         "id": format!("list-{}", unix_now()),

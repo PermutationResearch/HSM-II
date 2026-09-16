@@ -408,6 +408,7 @@ struct StreamAccumulator {
 }
 
 impl StreamAccumulator {
+    #[allow(clippy::excessive_nesting, reason = "stream event state machine")]
     fn apply(&mut self, event: ProviderStreamEvent) -> Result<Option<String>, String> {
         match event {
             ProviderStreamEvent::TextDelta(text) => {
@@ -526,6 +527,7 @@ impl StreamAccumulator {
     }
 }
 
+#[allow(clippy::excessive_nesting, reason = "bounded streaming decode loop")]
 async fn read_streaming_response<C: HttpCodec>(
     inner: Arc<Inner<C>>,
     attempt: ProviderAttempt,

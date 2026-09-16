@@ -23,7 +23,7 @@ External events should continue to enter through their typed, authenticated
 Company OS adapters; those adapters may enqueue context or create work
 according to their existing policy.
 
-## Zeron desktop boundary
+## Company OS Desktop boundary
 
 The Company OS desktop engine exposes the same contract as authenticated RPC:
 
@@ -33,7 +33,7 @@ The Company OS desktop engine exposes the same contract as authenticated RPC:
 - `ObtainCompanyChat` maps to `operation=obtain` and runs one governed response
   over the pending inputs.
 
-The local Zeron chat id is a viewport/session identifier, not an implicit
+The legacy local cache chat id is a viewport/session identifier, not an implicit
 Company OS `thread_id`. The desktop must retain or receive the server-returned
 thread UUID before obtaining. Bearer/principal credentials stay in the engine;
 the renderer receives only the sanitized enqueue/obtain projection. Existing

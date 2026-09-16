@@ -10,6 +10,9 @@
     { "label": "Proof", "href": "#proof" },
     { "label": "Trust", "href": "#trust" },
     { "label": "How to use it", "href": "#channels" },
+    { "label": "Templates", "href": "templates.html" },
+    { "label": "Pricing", "href": "pricing.html" },
+    { "label": "Download", "href": "download.html" },
     { "label": "Docs", "href": "docs/" }
   ],
   "hero": {

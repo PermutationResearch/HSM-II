@@ -1,0 +1,47 @@
+name: Company OS supply chain
+
+on:
+  push:
+    branches: [main, "feat/**", "fix/**", "chore/**"]
+    paths:
+      - ".github/workflows/company-os-supply-chain.yml"
+      - "Cargo.lock"
+      - "web/company-console/package-lock.json"
+      - "config/company-os-vulnerability-exceptions.v1.json"
+      - "scripts/company-os-supply-chain-gate.mjs"
+  pull_request:
+    paths:
+      - ".github/workflows/company-os-supply-chain.yml"
+      - "Cargo.lock"
+      - "web/company-console/package-lock.json"
+      - "config/company-os-vulnerability-exceptions.v1.json"
+      - "scripts/company-os-supply-chain-gate.mjs"
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: company-os-supply-chain-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  vulnerability-admission:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Audit the Rust lockfile
+        run: cargo audit --json > cargo-audit.json || true
+      - name: Audit Console production dependencies
+        run: npm --prefix web/company-console audit --omit=dev --json > npm-audit.json || true
+      - name: Admit only fixed or unexpired-excepted findings
+        run: node scripts/company-os-supply-chain-gate.mjs --cargo-audit cargo-audit.json --npm-audit npm-audit.json
+      - name: Exception ledger and gate contract
+        run: node --test scripts/company-os-supply-chain-gate.test.mjs

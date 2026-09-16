@@ -274,13 +274,13 @@ impl DecisionEvidenceV1 {
                 return Err(DecisionEvidenceError::new(
                     "chosen_candidate_missing",
                     input.chosen_action,
-                ))
+                ));
             }
             Some(false) => {
                 return Err(DecisionEvidenceError::new(
                     "chosen_candidate_ineligible",
                     input.chosen_action,
-                ))
+                ));
             }
             Some(true) => {}
         }

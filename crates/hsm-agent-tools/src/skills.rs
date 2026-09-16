@@ -74,7 +74,6 @@ impl LazySkillCatalog {
         self.descriptors.insert(descriptor.name.clone(), descriptor);
     }
 
-    #[must_use]
     pub fn descriptors(&self) -> impl Iterator<Item = &SkillDescriptor> {
         self.descriptors.values()
     }

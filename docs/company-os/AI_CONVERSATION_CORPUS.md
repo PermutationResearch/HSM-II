@@ -11,6 +11,8 @@ Company OS memory, training, skills, or an external model.
 - Claude official conversation export (`--source claude-export`)
 - Claude Code JSONL session directory (`--source claude-code`)
 - Current Codex rollout JSONL directory (`--source codex`)
+- Privacy-filtered `@0xsero/pi-brain` portable `sessions.jsonl`
+  (`--source pi-brain`)
 
 ChatGPT branches are bounded to the export's active `current_node` ancestry.
 Claude attachments retain only names, sizes, media types, and timestamps; file
@@ -50,6 +52,23 @@ python3 scripts/ai_conversation_corpus.py normalize \
   --output /private/path/normalized/codex.redacted.jsonl
 ```
 
+An existing `pi-brain` portable export can be normalized without returning to
+the raw session archive. Verify its artifact digest against `manifest.json`
+first, then run the HSM-II redaction pass again:
+
+```bash
+python3 scripts/ai_conversation_corpus.py normalize \
+  --source pi-brain \
+  --input /private/path/pi-brain/codex/sessions.jsonl \
+  --output /private/path/normalized/pi-brain-codex.redacted.jsonl
+```
+
+The adapter streams the portable file, preserves messages and tool call/result
+roles, hashes session and call identifiers again, strips the project path, and
+fails atomically if the source changes while it is hashed or parsed. The output
+source identifies the embedded provider, such as `pi-brain-codex` or
+`pi-brain-claude`.
+
 The command exits nonzero if another production redaction pass would still
 change any string or if the output is not mode `0600`. Verify an existing
 artifact independently with:
@@ -80,6 +99,24 @@ are replaced before persistence. Symlink inputs are refused.
 operations: `build`, `search`, `analyze`, and `propose`. It can stream records directly
 from the same raw histories through the normalizers above, so a multi-gigabyte
 normalized JSONL intermediate is not required.
+
+When a verified normalized corpus already exists, index it directly instead of
+re-reading provider history:
+
+```bash
+python3 scripts/ai_corpus_semantic_index.py build \
+  --index /private/path/ai-corpus/index.sqlite3 \
+  --normalized /private/path/corpus/codex.redacted.jsonl \
+  --normalized /private/path/corpus/claude.redacted.jsonl \
+  --embedding-backend none \
+  --owner-only
+```
+
+Normalized inputs must be mode `0600`, stable regular non-symlink files with
+`hsm.ai_conversation.v1` and `untrusted_corpus` labels. Their SHA-256 digests
+are bound into index metadata. `--owner-only` stores only `user`/`human`
+messages and records `document_scope=owner_messages_only`; use this narrower
+form for personal identity review and Agent-Me.
 
 Build a private hybrid index outside the repository:
 
@@ -128,25 +165,68 @@ python3 scripts/ai_corpus_semantic_index.py search \
   --mode hybrid --limit 10
 ```
 
-To make this private history available to governed Company OS harnesses, set
-the absolute mode-0600 index path on the MCP process:
+To make this private history available to governed Company OS harnesses, bind
+both the absolute owner-only index path and its exact digest. Mode 0600 is
+preferred; mounted volumes that force 0400, 0500, or 0700 remain acceptable
+because all group/other permissions are still rejected. The repository MCP
+launcher automatically reads the mode-0600 file
+`$HSM_COMPANY_OS_AUTH_HOME/private-corpus/active.env` (normally
+`$HOME/.hsmii/private-corpus/active.env`) when neither value is already set:
 
 ```bash
-HSM_AI_CORPUS_INDEX="$HOME/.hsmii/private-corpus/index.sqlite3" \
-  npm --prefix services/company-os-mcp-server run mcp
+HSM_AI_CORPUS_INDEX=/absolute/path/semantic-index.sqlite3
+HSM_AI_CORPUS_SHA256=<64-character-sha256>
 ```
+
+The launcher parses only those two named assignments; it does not source the
+binding file. `HSM_AI_CORPUS_BINDING_FILE` can select another binding. Explicit
+environment values take precedence, and a malformed, symlinked, or non-0600
+binding fails closed. After creating or changing the binding, start a new Codex
+task (or restart the host app) so its MCP process inherits the new configuration.
+The current task cannot dynamically acquire a newly configured MCP tool.
 
 The advertised `company_os_private_corpus_search` tool accepts a bounded query,
 mode, source, kind, result limit, and excerpt limit. It invokes the fixed local
 search adapter without a shell, returns only bounded redacted excerpts and
 hashed provenance, and labels every result `instructionAuthority=none` and
 `corpusTrust=untrusted_redacted_evidence`. An unset index is reported as
-`available=false`; Company OS never guesses a path. Retrieval does not write
-tenant memory or promote a memory, skill, eval, or documentation candidate.
+`available=false`. The configured digest is verified before every search, the
+index contract must declare `owner_messages_only`, and non-owner results are
+rejected. Source filters include direct `codex` and `claude-code` histories plus
+the normalized `pi-brain-codex` and `pi-brain-claude` labels. Retrieval does not
+write tenant memory or promote a memory, skill, eval, or documentation candidate.
 
 `HSM_AI_CORPUS_SEARCH_SCRIPT` and `HSM_AI_CORPUS_PYTHON` are optional local
 operator overrides for packaged layouts. The index remains mandatory and must
-be an absolute regular non-symlink file with no group/other permissions.
+be an absolute regular non-symlink file with no group/other permissions, and
+`HSM_AI_CORPUS_SHA256` must match it exactly. The portable
+`skills/private-corpus-recall/scripts/search.sh` helper provides the same
+digest-pinned semantic retrieval when the current harness has no live corpus
+MCP tool. It requires the local embedding model, fails instead of silently
+falling back to lexical search, reads the active binding, and never promotes
+retrieved evidence.
+
+### Day-to-day recall loop
+
+In a new Codex task or a Company OS agent chat, ask naturally for historical
+context only when it could change the work, for example: “Search my private
+corpus for earlier decisions about the Company OS memory boundary.” The
+`private-corpus-recall` skill prefers `company_os_private_corpus_search` and
+falls back to the local helper when that MCP tool is unavailable in the current
+harness.
+
+Use a clear concept, decision, project, preference, or failed approach as the
+first semantic query. Start with five results, optionally filter by `codex`,
+`claude-code`, `pi-brain-codex`, or `pi-brain-claude`, and reformulate once if
+the original vocabulary was too narrow. The agent should then compare excerpts
+with current code and authoritative Company OS state, cite hashed provenance
+for any claim it relies on, and flag stale or contradictory evidence.
+
+Recall is not promotion. When repeated evidence looks durable, use the existing
+Company OS quality-pack and promotion-preview tools to prepare a reviewable
+memory, preference, project, decision, skill, eval, documentation, or working-
+pattern candidate. A human or governed admission step must still accept it
+before it becomes durable operating context.
 
 Generate aggregate-only quality analytics without emitting titles, excerpts,
 commands, paths, or conversation identifiers:

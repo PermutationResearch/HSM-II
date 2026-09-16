@@ -1,103 +1,176 @@
-# Run your first task in 5 minutes
+# Choose your Company OS path
 
-Get Company OS running locally, open the Workspace, and dispatch one agent task without hand-editing a dozen env vars.
+Company OS has three supported setup paths. Choose the job you are doing before
+you install anything; their prerequisites and execution authority are
+deliberately different.
 
-## Prerequisites
+| Profile | Choose it when | Execution owner |
+|---|---|---|
+| Default Docker companion | You want the Workspace and ledger alongside Codex or Claude | The connected host session |
+| Secured local native workers | You want Company OS to execute bounded native agent work | Company OS through the isolated credential gateway |
+| Source development | You are changing Company OS itself | The developer-configured local runtime |
 
-- macOS or Linux
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or local Postgres)
-- Rust toolchain (`rustup`) and Node 20+ for the console UI
+The supported product runtime is `hsm_console` plus the Company Console and
+PostgreSQL ledger. Legacy binaries and their startup instructions are not an
+onboarding path.
 
-## 1. Install And Start
+## Default Docker companion
 
-Fresh machine or no checkout:
+Use this for the fastest safe install. Docker is the only prerequisite for this
+profile. The installer pulls an image, provisions the database authority lanes,
+starts the API and Console, and opens the Workspace start page.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/install.sh | bash
 ```
 
-From an existing repo checkout, use the friendly launcher:
+The default profile is `companion`. It does not request a provider key or
+preselect a model. The start page remains UI-only until a backend confirms an
+execution lane. Host-managed work happens in a connected Codex or Claude Code
+session; do not treat a visible Run button or an HTTP health response as proof
+that native model execution is available.
+
+Connect that session with one command, run inside the project you work in:
 
 ```bash
+npx --yes @hsm/company-os-mcp-server connect claude   # or: connect codex
+```
+
+It runs the same installer when the stack is missing, then writes `.mcp.json`
+(Claude Code) or a managed `[mcp_servers.company-os]` block in
+`.codex/config.toml` (Codex). Neither file receives a credential. Reload the
+agent and ask it to start the Company Passport; commissioning creates a
+distinct `claude-code` or `codex` company agent with bounded 30-day scopes and
+stores its credentials in private `0600` files under `~/.hsm-ii`. Add
+`--no-start` to only regenerate the host configuration. Any other MCP host can
+register the same stdio server directly (see the README).
+
+First success means:
+
+1. the Console opens at `http://127.0.0.1:3050/workspace/start`;
+2. the API and Workspace readiness checks are healthy;
+3. the start page truthfully reports UI-only or a verified execution lane; and
+4. a host-managed continuation can read the selected company without receiving
+   a provider credential from Company OS.
+
+From a repository checkout, the non-mutating first-run check is:
+
+```bash
+bash scripts/company-os-first-run-check.sh
+```
+
+The public installer options are:
+
+| Option | Meaning |
+|---|---|
+| `--dir PATH` | Choose the installation directory; default is `~/.hsm-ii` |
+| `--image REF` | Select the runtime image; supported non-development installs resolve to an immutable digest |
+| `--profile NAME` | Select `companion`, `full`, or `dev`; default is `companion` |
+| `--no-start` | Write configuration without starting the stack; non-development use requires an immutable image reference |
+| `--no-open` | Do not open the browser after startup |
+| `--credential-gateway` | Route the supported native provider through the isolated local gateway |
+| `--provider-key-file PATH` | Supply the private OpenRouter key file for a fresh gateway installation |
+| `--uninstall` | Stop this installation while retaining its data volumes |
+
+Run `bash install.sh --help` from a checkout for the executable source of this
+option list.
+
+## Secured local native workers
+
+Use this only when Company OS itself must run native agent work. This path adds
+an isolated OpenRouter credential gateway, a selected model, explicit bounded
+tools, spend/admission controls, and receipt verification. It is not evidence
+for unattended shared multi-tenant hosting.
+
+Prerequisites are Docker, a reviewed immutable Company OS image, a source
+checkout containing the installer and gateway overlay, an explicitly selected
+model, and a private OpenRouter key file. Keep the provider key out of commands,
+`.env`, tasks, prompts, and chat messages.
+
+```bash
+chmod 600 /absolute/path/to/openrouter-key
+DEFAULT_LLM_MODEL='your-selected-model-id' \
+bash install.sh \
+  --profile full \
+  --credential-gateway \
+  --provider-key-file /absolute/path/to/openrouter-key \
+  --dir /absolute/path/to/company-os-install \
+  --image ghcr.io/permutationresearch/company-os@sha256:YOUR_RELEASE_DIGEST \
+  --no-open
+```
+
+First success means a bounded native task reaches a terminal state through the
+gateway and the Console shows the matching run, tool, spend, and verification
+receipts. A healthy gateway or model-list response alone is insufficient.
+
+Use the complete [secured local deployment
+contract](company-os/SECURED_LOCAL_DEPLOYMENT.md) for credential isolation,
+supported tools, exact-image proof, recovery, and rollback.
+
+## Source development
+
+Use this path when changing the Rust runtime, API, migrations, Console, or test
+harness. This profile requires Rust, Node.js 20+, PostgreSQL, and model access
+for any executed agent turn. Docker may provide PostgreSQL; an explicit
+`HSM_COMPANY_OS_DATABASE_URL` may point at a developer-owned database instead.
+
+```bash
+git clone https://github.com/PermutationResearch/HSM-II.git
+cd HSM-II
 bash scripts/company-os
 ```
 
-That command starts or reuses the local Company OS stack, waits for the API and AgentChat runtime, and opens `/workspace/start`.
-
-For a fresh install, the installer:
-
-1. Clones or updates HSM-II when needed
-2. Checks Docker, Rust, Node, npm, and curl
-3. Normalizes the local Company OS `.env` for Docker Postgres on **55432**
-4. Starts the same stack underneath the friendly launcher
-
-`scripts/company-os-up.sh` is still the canonical low-level stack script. Use it when you are debugging startup internals; use `bash scripts/company-os` when you just want AgentChat usable.
-
-If no model key is present, startup can fall back to UI/API-only degraded mode. Add `OPENROUTER_API_KEY` to `.env`, or run `bash install.sh --ollama <installed-model>`, for worker chat.
-
-## 2. Open the console
-
-The launcher opens `http://127.0.0.1:3050/workspace/start`.
+The friendly launcher builds or starts `hsm_console`, starts the Company
+Console, waits for API and AgentChat runtime readiness, and opens
+`/workspace/start`. `scripts/company-os-up.sh` is the low-level operator path
+for startup diagnostics.
 
 Useful commands:
 
 ```bash
 bash scripts/company-os --status
-bash scripts/company-os --stop
+bash scripts/company-os --no-open
+bash scripts/company-os --force-restart
 bash scripts/company-os --smoke
-bash scripts/company-os-market-readiness.sh
+bash scripts/company-os --stop
 ```
 
-`company-os-market-readiness.sh` writes one report under `runs/market-readiness/<timestamp>/report.md`. It checks live status, TypeScript, console tests, Rust library compile, red-squigglies, AgentChat endpoint behavior, and a mobile browser smoke.
-
-## 3. Add a model (no `.env` surgery)
-
-1. Go to **Models** in the sidebar (`/workspace/models`).
-2. Paste an API key for OpenRouter, OpenAI, or Anthropic (stored in `company_credentials`).
-3. Click **Test connection** — you should see `ok: true`.
-
-Runtime provider order still respects `HSM_LLM_PROVIDER_ORDER` when set; credentials unlock BYO keys per workspace.
-
-## 4. Create and run a task
-
-1. **Issues** → create a task with a short specification.
-2. Assign **owner_persona** to an agent (e.g. `eng-lead`).
-3. From the task or operator chat, dispatch **execute-worker**, or checkout the task and run:
+First success means both endpoints answer and the runtime response accurately
+identifies whether the selected provider is executable:
 
 ```bash
-export HSM_API_BASE=http://127.0.0.1:3847
-export HSM_COMPANY_ID=<your-company-uuid>
-export HSM_DAEMON_DEVICE_ID=<stable-device-id>
-export HSM_DAEMON_AGENT_REF=eng-lead
-export HSM_COMPANY_API_BEARER_TOKEN=<transport-token-from-bootstrap>
-export HSM_DAEMON_CREDENTIAL="$(cargo run --quiet --bin hsm_daemon_credential -- \
-  mint "$HSM_COMPANY_ID" "$HSM_DAEMON_DEVICE_ID" "$HSM_DAEMON_AGENT_REF")"
-cargo run --bin hsm_daemon
+curl -sfS http://127.0.0.1:3847/api/company/health
+curl -sfS http://127.0.0.1:3050/api/agent-chat-runtime
 ```
 
-The daemon credential is a show-once secret bound to exactly the three identity
-fields passed to `mint`. Store it in your secret manager before closing the
-terminal. The Company API bearer remains a separate transport credential; using
-either token in the other's header fails with `401`.
+If the runtime is unavailable, configure a supported provider for the developer
+profile and rerun the readiness check. Do not weaken the companion or secured
+profile to make a development configuration appear ready.
 
-4. Watch **Trace** (`/workspace/trace`) for the durable execution log (`seq`, catch-up, fork).
+## What to do after setup
 
-## 5. Check spend
+1. Open `/workspace/start` and create or select a company.
+2. Keep UI-only selected unless the page confirms the execution lane you intend
+   to use.
+3. Create a bounded task with an observable completion condition.
+4. Execute it only through the owner for the chosen profile.
+5. Verify the resulting state and immutable receipts; a successful transport
+   response is not completion evidence.
 
-Open **Costs** (`/workspace/costs`) for recorded LLM spend, 7-day burn, projected monthly, and cost-per-task.
+For deeper operation and development details, use:
+
+- [Company OS operator guide](company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md)
+- [Workspace and AgentChat source launch](company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md)
+- [Canonical product path](company-os/CANONICAL_PRODUCT_PATH.md)
+- [System threat and abuse model](security/company-os-threat-model.md)
 
 ## Troubleshooting
 
-| Symptom | Fix |
-|--------|-----|
-| `401` on API calls | Set `Authorization: Bearer <HSM_COMPANY_API_BEARER_TOKEN>` |
-| Daemon register `401` | Export the transport bearer and an identity-bound `HSM_DAEMON_CREDENTIAL`; mint/rotate it with `hsm_daemon_credential` and ensure company/device/agent match |
-| No LLM response | Add a key on **Models** or start Ollama (`ollama serve`) |
-| Postgres connection failed | `bash scripts/company_os_postgres.sh up` and check `.env` URL |
-
-## What’s next
-
-- Full stack: `docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`
-- Sales proof pack: `docs/company-os/AGENTCHAT_SALES_PROOF_PACK.md`
-- Execution substrate (fork, controller): `docs/company-os/execution-controller.md`
-- Roadmap: `docs/ROADMAP_TO_MARKET.md`
+| Symptom | Meaning and next action |
+|---|---|
+| Start page says UI-only | No verified provider lane is selected; continue in Codex/Claude or configure the intended non-companion profile |
+| Selected provider is blocked | Follow the named readiness action; do not repeatedly submit the task |
+| `401` from Company OS | Use the installation's transport bearer and the required principal/delegation; do not interchange credential classes |
+| Docker is unavailable | Start Docker Desktop/Engine and rerun the installer |
+| PostgreSQL fails in source development | Start the developer-owned database and verify all configured Company OS role URLs |
+| A secured native task cannot reach the provider | Inspect gateway health and safe status logs; never move the upstream key into the API environment |

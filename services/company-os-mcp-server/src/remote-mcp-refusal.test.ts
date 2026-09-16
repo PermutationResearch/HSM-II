@@ -2,6 +2,35 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { CompanyOsMcpClient } from "./client.js";
+import {
+  startCompanyOsRemoteMcpHttpServer,
+} from "./http-mcp-server.js";
+import type { CompanyOsRemoteMcpConfig } from "./remote-mcp-config.js";
+
+function refusalConfig(): CompanyOsRemoteMcpConfig {
+  return {
+    apiBase: "http://company-os.test",
+    apiBearerToken: "api-secret",
+    companyId: "company-1",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    actor: "company-principal",
+    approvalMode: "strict",
+    inboundToken: "grok-secret",
+    host: "127.0.0.1",
+    port: 0,
+    path: "/mcp",
+    maxBodyBytes: 256 * 1024,
+    maxRequestsPerMinute: 100,
+    maxSessions: 4,
+    sessionIdleTtlMs: 60_000,
+    maxRateLimitKeys: 8,
+    toolScope: new Set(["company_os_health"]),
+    allowMutations: false,
+    allowedHosts: [],
+    allowedOrigins: [],
+  };
+}
 
 test("remote refusal receipts use the bound Company OS governance route", async () => {
   let requestUrl = "";
@@ -51,4 +80,46 @@ test("remote refusal receipts use the bound Company OS governance route", async 
       transport: "mcp_streamable_http",
     },
   });
+});
+
+test("remote refusal stays authoritative when the receipt sink fails", async () => {
+  const failures: string[] = [];
+  const server = await startCompanyOsRemoteMcpHttpServer({
+    config: refusalConfig(),
+    loadAuthFiles: false,
+    recordRefusal: async () => {
+      throw new Error("governance sink unavailable");
+    },
+    onRefusalReceiptFailure: (observation) => failures.push(observation.code),
+  });
+
+  try {
+    const address = server.httpServer.address();
+    assert.ok(address && typeof address !== "string");
+    const response = await fetch(`http://127.0.0.1:${address.port}/mcp`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer grok-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "company_os_health",
+          arguments: { company_id: "company-2" },
+        },
+      }),
+    });
+
+    assert.equal(response.status, 403);
+    for (let attempt = 0; attempt < 10 && failures.length === 0; attempt += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.deepEqual(failures, ["remote_mcp_cross_company"]);
+    assert.equal(server.refusalReceiptFailures(), 1);
+  } finally {
+    await server.close();
+  }
 });

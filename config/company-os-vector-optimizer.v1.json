@@ -1,0 +1,42 @@
+{
+  "schema": "hsm.company_os.vector_optimizer_config.v1",
+  "optimizer_id": "company-os-vector-optimizer-v1",
+  "as_of": "2026-09-15",
+  "authority": {
+    "canonical_store": "postgres",
+    "parquet_role": "tenant_scoped_offline_projection",
+    "search_sink_role": "derived_candidate_index",
+    "apply_mode": "proposal_only"
+  },
+  "requirements": {
+    "min_embedding_coverage": 0.95,
+    "min_query_count": 500,
+    "min_ann_recall_at_10": null,
+    "min_retrieval_recall_at_10": 0.7379,
+    "min_retrieval_hit_at_10": 0.842,
+    "max_p95_latency_ms": null,
+    "max_index_bytes": null,
+    "max_build_seconds": null
+  },
+  "selection": {
+    "rank_by": [
+      "index_bytes_asc",
+      "p95_latency_ms_asc",
+      "build_seconds_asc",
+      "recall_at_10_desc",
+      "candidate_id_asc"
+    ]
+  },
+  "evidence": {
+    "state": "partially_measured",
+    "sources": [
+      "docs/company-os/evidence/RETRIEVAL_BENCHMARK.md",
+      "docs/company-os/MEMORY_INDEX_MAINTENANCE.md"
+    ],
+    "caveats": [
+      "The end-to-end quality floors are existing retrieval ratchets, not a complete production SLO.",
+      "No ANN-recall floor or p95 latency target has been approved, so the checked-in configuration cannot emit an apply-ready recommendation.",
+      "A recommendation requires candidate measurements bound to one exact Parquet snapshot and query-set digest."
+    ]
+  }
+}

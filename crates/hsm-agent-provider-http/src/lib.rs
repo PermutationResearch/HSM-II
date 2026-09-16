@@ -13,6 +13,7 @@ mod local;
 #[cfg(all(feature = "native-http", not(target_arch = "wasm32")))]
 mod native;
 mod openai;
+mod responses;
 mod transport;
 #[cfg(all(feature = "wasi-http", target_arch = "wasm32", target_os = "wasi"))]
 mod wasi_http;
@@ -30,6 +31,7 @@ pub use local::{LocalHttpConfig, LocalHttpModel};
 #[cfg(all(feature = "native-http", not(target_arch = "wasm32")))]
 pub use native::ReqwestTransport;
 pub use openai::{OpenAiCompatibleConfig, OpenAiCompatibleModel};
+pub use responses::{OpenAiResponsesConfig, OpenAiResponsesModel};
 pub use transport::{
     HttpChunkFuture, HttpDispatchBoundary, HttpDispatchError, HttpDispatchFuture, HttpRequest,
     HttpResponse, StreamingHttpBody, StreamingHttpTransport,
@@ -50,6 +52,7 @@ use hsm_agent_transport::{tower::Service, ChatResponse, ProviderAttempt, Transpo
 #[derive(Clone)]
 pub enum HttpModel {
     OpenAiCompatible(OpenAiCompatibleModel),
+    OpenAiResponses(OpenAiResponsesModel),
     Anthropic(AnthropicModel),
     Local(LocalHttpModel),
 }
@@ -62,6 +65,7 @@ impl Service<ProviderAttempt> for HttpModel {
     fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         match self {
             Self::OpenAiCompatible(model) => model.poll_ready(context),
+            Self::OpenAiResponses(model) => model.poll_ready(context),
             Self::Anthropic(model) => model.poll_ready(context),
             Self::Local(model) => model.poll_ready(context),
         }
@@ -70,6 +74,7 @@ impl Service<ProviderAttempt> for HttpModel {
     fn call(&mut self, attempt: ProviderAttempt) -> Self::Future {
         match self {
             Self::OpenAiCompatible(model) => model.call(attempt),
+            Self::OpenAiResponses(model) => model.call(attempt),
             Self::Anthropic(model) => model.call(attempt),
             Self::Local(model) => model.call(attempt),
         }

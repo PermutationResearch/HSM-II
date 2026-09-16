@@ -8,10 +8,14 @@
 
 pub mod ack;
 pub mod acp_session;
+pub mod cluster_roles;
 pub mod command_ledger;
 pub mod command_registry;
-pub mod cluster_roles;
+pub mod credential_boundary;
 pub mod database;
+pub mod decision_episode;
+pub mod decision_episode_store;
+pub mod decision_learning_consumer;
 pub mod deployment_profile;
 pub mod escalation;
 pub mod execution_state;
@@ -20,6 +24,8 @@ pub mod governed_analytics;
 pub mod governed_intelligence;
 pub mod guardrail_contract;
 pub mod identity;
+pub mod improvement_episode;
+pub mod improvement_episode_store;
 pub mod migration_provenance;
 pub mod pack;
 pub mod run_advisor;

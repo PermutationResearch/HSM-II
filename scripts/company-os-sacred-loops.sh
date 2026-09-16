@@ -35,8 +35,15 @@ if ! command -v psql >/dev/null 2>&1; then
   echo "error: psql is required to prove the sacred-loop target contains no operating companies" >&2
   exit 1
 fi
+# Under the five-role posture the runtime LOGIN holds no table privileges of
+# its own (NOINHERIT); the runtime assumes hsm_company_runtime with SET ROLE
+# before it reads. Do the same here when the login is a member, otherwise the
+# probe fails "permission denied" on a correctly provisioned lane and reads
+# as "cannot prove" instead of proving anything. A URL whose login already
+# owns the tables (a local hsm bootstrap) is left as it is.
 if ! production_rows="$(psql "$HSM_COMPANY_OS_DATABASE_URL" -tAc \
-  "SELECT count(*) FROM companies WHERE lifecycle = 'production'" 2>/dev/null)"; then
+  "SELECT set_config('role', CASE WHEN pg_has_role(session_user, 'hsm_company_runtime', 'MEMBER') THEN 'hsm_company_runtime' ELSE current_setting('role') END, false);
+   SELECT count(*) FROM companies WHERE lifecycle = 'production'" 2>/dev/null | tail -n 1)"; then
   echo "error: cannot prove the sacred-loop target contains no operating companies" >&2
   exit 1
 fi

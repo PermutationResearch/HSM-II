@@ -394,7 +394,7 @@ fn derive_observation(row: &CalibrationRow, as_of: DateTime<Utc>) -> Observation
             return Observation {
                 event: None,
                 censor_reason: Some(reason),
-            }
+            };
         }
     };
     let outcomes_agree = match status {

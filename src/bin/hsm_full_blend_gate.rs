@@ -6,8 +6,9 @@ use std::time::Instant;
 
 use hyper_stigmergy::company_os::RetrievalIntent;
 use hyper_stigmergy::eval::full_blend_bench::{
-    dense_route_diagnostics, ingest_pooled_corpus, ingested_corpus_text_variant,
-    meets_reported_threshold, rank_all_queries_for_route, score_rankings,
+    auto_route_traces, dense_route_diagnostics, ingest_pooled_corpus, ingested_corpus_text_variant,
+    meets_reported_threshold, rank_all_queries_for_route, route_distribution, score_rankings,
+    score_rankings_by_route, AUTO_HIT_AT_10_FLOOR, AUTO_RECALL_AT_10_FLOOR,
 };
 use hyper_stigmergy::eval::hybrid_retrieval::HybridWeights;
 use hyper_stigmergy::eval::longmemeval_bench::{load_pooled_corpus, run_embedded_arm};
@@ -35,6 +36,22 @@ async fn main() -> anyhow::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let corpus =
         load_pooled_corpus(&root.join("external/LongMemEval/data/longmemeval_oracle.json"))?;
+    if truthy_env("HSM_FULL_BLEND_ROUTES_ONLY") {
+        // Offline diagnostic: which rule routes each question, with no
+        // database, embeddings, or retrieval involved.
+        let traces = auto_route_traces(&corpus);
+        let distribution = route_distribution(&traces);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "diagnostic_mode": "routes_only",
+                "queries": traces.len(),
+                "auto_route_distribution": distribution,
+                "auto_route_traces": traces,
+            }))?
+        );
+        return Ok(());
+    }
     let embeddings: EmbeddingsFile = serde_json::from_str(&std::fs::read_to_string(
         root.join("runs/longmemeval_embeddings.json"),
     )?)?;
@@ -173,11 +190,29 @@ async fn main() -> anyhow::Result<()> {
         let auto_wall = auto_started.elapsed().as_secs_f64();
         let auto_metrics =
             score_rankings(&corpus, "postgres_adaptive_auto", &cutoffs, &auto_rankings)?;
+        let auto_traces = auto_route_traces(&corpus);
+        let auto_route_distribution = route_distribution(&auto_traces);
+        let auto_metrics_by_route = score_rankings_by_route(
+            &corpus,
+            "postgres_adaptive_auto",
+            &cutoffs,
+            &auto_rankings,
+            &auto_traces,
+        )?;
+        std::fs::write(
+            root.join("runs/retrieval_bench_auto_routes.json"),
+            serde_json::to_string_pretty(&json!({
+                "auto_route_distribution": auto_route_distribution,
+                "auto_route_traces": auto_traces,
+            }))?,
+        )?;
 
         let artifact = json!({
             "exact_metrics": exact_metrics,
             "semantic_metrics": semantic_metrics,
             "auto_metrics": auto_metrics,
+            "auto_route_distribution": auto_route_distribution,
+            "auto_metrics_by_route": auto_metrics_by_route,
             "embedder": {
                 "model": embeddings.model,
                 "source_dimensions": embeddings.dimensions,
@@ -211,6 +246,12 @@ async fn main() -> anyhow::Result<()> {
             auto_metrics.hit_at_k[&10],
             auto_wall,
         );
+        for (intent, metrics) in &auto_metrics_by_route {
+            println!(
+                "auto route {intent}: queries={} recall@10={:.4} hit@10={:.4}",
+                metrics.queries, metrics.recall_at_k[&10], metrics.hit_at_k[&10],
+            );
+        }
         anyhow::ensure!(
             meets_reported_threshold(exact_metrics.recall_at_k[&10], 0.7315),
             "exact recall@10 {:.4} is below BM25 baseline 0.7315",
@@ -225,6 +266,18 @@ async fn main() -> anyhow::Result<()> {
             meets_reported_threshold(semantic_metrics.recall_at_k[&10], 0.7517),
             "semantic recall@10 {:.4} is below keyword-dominant baseline 0.7517",
             semantic_metrics.recall_at_k[&10]
+        );
+        anyhow::ensure!(
+            meets_reported_threshold(auto_metrics.recall_at_k[&10], AUTO_RECALL_AT_10_FLOOR),
+            "auto recall@10 {:.4} is below the recorded auto-route floor {:.4}",
+            auto_metrics.recall_at_k[&10],
+            AUTO_RECALL_AT_10_FLOOR
+        );
+        anyhow::ensure!(
+            meets_reported_threshold(auto_metrics.hit_at_k[&10], AUTO_HIT_AT_10_FLOOR),
+            "auto hit@10 {:.4} is below the recorded auto-route floor {:.4}",
+            auto_metrics.hit_at_k[&10],
+            AUTO_HIT_AT_10_FLOOR
         );
         anyhow::Ok(())
     }

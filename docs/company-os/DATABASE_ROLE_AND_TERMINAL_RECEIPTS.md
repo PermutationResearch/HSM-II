@@ -82,6 +82,19 @@ GRANT hsm_vcs_broker TO hsm_vcs_broker_login WITH INHERIT FALSE, SET TRUE;
 CREATE EXTENSION IF NOT EXISTS vector;
 ```
 
+For an isolated proof or release lane on a cluster that already has the
+capability roles, `scripts/company-os-release-lane-provision.sh` applies this
+contract idempotently from the same inputs that
+`config/company-os-isolated-release-lane.env` consumes: it creates the five
+`company_release_*_login` principals with exactly one capability each, creates
+the lane database owned by `hsm_company_migration_owner`, creates `pgcrypto`
+and `vector` as the administrator (the NOSUPERUSER migration lane cannot), and
+verifies every LOGIN against the startup principal check before it reports
+success. It refuses `hsm_company_os` and an administrator URL that targets a
+different host or port than the lane. `--dry-run` prints the plan without
+connecting; `scripts/company-os-release-lane-provision.test.mjs` is its
+no-database contract.
+
 The migration principal must not be present in the live application
 environment after rollout. On a legacy installation where that LOGIN owns
 public Company OS tables, sequences, views, or routines, migration pool

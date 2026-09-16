@@ -28,11 +28,11 @@ pub(super) fn rename_direct_child_exclusive(
                 libc::RENAME_EXCL,
             )
         };
-        return rename_result(
+        rename_result(
             libc::c_long::from(result),
             "exclusive atomic rename",
             AtomicRenameKind::Exclusive,
-        );
+        )
     }
 
     #[cfg(target_os = "linux")]
@@ -48,11 +48,11 @@ pub(super) fn rename_direct_child_exclusive(
                 RENAME_NOREPLACE,
             )
         };
-        return rename_result(
+        rename_result(
             result,
             "exclusive atomic rename",
             AtomicRenameKind::Exclusive,
-        );
+        )
     }
 
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
@@ -89,11 +89,11 @@ pub(super) fn exchange_direct_children(
                 libc::RENAME_SWAP,
             )
         };
-        return rename_result(
+        rename_result(
             libc::c_long::from(result),
             "atomic child exchange",
             AtomicRenameKind::Exchange,
-        );
+        )
     }
 
     #[cfg(target_os = "linux")]
@@ -109,7 +109,7 @@ pub(super) fn exchange_direct_children(
                 RENAME_EXCHANGE,
             )
         };
-        return rename_result(result, "atomic child exchange", AtomicRenameKind::Exchange);
+        rename_result(result, "atomic child exchange", AtomicRenameKind::Exchange)
     }
 
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]

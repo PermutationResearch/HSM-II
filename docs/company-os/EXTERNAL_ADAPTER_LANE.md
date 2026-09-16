@@ -156,6 +156,32 @@ POST /api/company/companies/:company_id/agent-runs/:run_id/external-adapter/prog
 POST /api/company/companies/:company_id/agent-runs/:run_id/external-adapter/complete
 ```
 
+Use one stable, non-empty `runnerId` for the whole lifecycle:
+
+```json
+{ "runnerId": "velora-runner-01" }
+```
+
+After claiming, send `progress` as the heartbeat (optionally with `progress`,
+`message`, and a non-secret `payload`) and finish through `complete` with the
+same `runnerId` and a terminal `status`. The claim is exclusive under the
+run-row lock: simultaneous claimers produce one winner and one `409`; once an
+owner exists, another runner cannot report progress or complete the run.
+
+The supported local client reads transport and principal credentials from
+`HSM_COMPANY_API_BEARER_TOKEN` (or its private bearer file) and
+`HSM_COMPANY_PRINCIPAL_TOKEN`; credentials are never command arguments:
+
+```bash
+bash scripts/company-os external-runner claim \
+  --company-id "$COMPANY_ID" --run-id "$RUN_ID" --runner-id velora-runner-01
+bash scripts/company-os external-runner progress \
+  --company-id "$COMPANY_ID" --run-id "$RUN_ID" --runner-id velora-runner-01 --progress 0.5
+bash scripts/company-os external-runner complete \
+  --company-id "$COMPANY_ID" --run-id "$RUN_ID" --runner-id velora-runner-01 --status success
+bash scripts/company-os external-runner reconcile --company-id "$COMPANY_ID"
+```
+
 These endpoints only accept runs whose metadata marks them as
 `execution_mode = "external_adapter"`.
 
@@ -165,7 +191,9 @@ Runner receipts:
 - `external_adapter_runner_progress`
 - `external_adapter_runner_completed`
 
-`claim` and `progress` keep the run in `running`. `complete` maps runner status
+`claim` and `progress` keep the run in `running`. A legacy integration that
+never calls `claim` remains accepted, but new runners should always claim so
+ownership is enforced. `complete` maps runner status
 to `success`, `cancelled`, or `error`, stamps `finished_at`, and records
 `execution_verified = true` only for successful completion.
 The run mutation and its runner receipt are one transaction and require the

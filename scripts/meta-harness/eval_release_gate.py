@@ -201,6 +201,14 @@ def _nonnegative_number(value: Any) -> bool:
     return _is_number(value) and value >= 0
 
 
+def _nonnegative_float(value: Any) -> float | None:
+    return float(value) if _nonnegative_number(value) else None
+
+
+def _positive_float(value: Any) -> float | None:
+    return float(value) if _positive_number(value) else None
+
+
 def _nearest_rank(values: list[float], percentile: float) -> float:
     ordered = sorted(values)
     index = max(0, math.ceil(percentile * len(ordered)) - 1)
@@ -331,7 +339,8 @@ def _validate_thresholds(document: dict[str, Any], evaluation: GateEvaluation) -
     )
     for field in ranged:
         value = thresholds.get(field)
-        if not _nonnegative_number(value) or value > 1:
+        numeric_value = _nonnegative_float(value)
+        if numeric_value is None or numeric_value > 1:
             evaluation.add("threshold_invalid", "threshold must be between 0 and 1", field=field, actual=value)
     for field in ("max_p95_latency_ms", "max_mean_cost_usd"):
         value = thresholds.get(field)
@@ -494,8 +503,9 @@ def _validate_sample(
         ("latency_ms", "max_wall_time_ms"),
     )
     for field, limit_field in comparisons:
-        limit = budget.get(limit_field)
-        if _nonnegative_number(limit) and derived[field] > limit:
+        raw_limit = budget.get(limit_field)
+        limit = _nonnegative_float(raw_limit)
+        if limit is not None and float(derived[field]) > limit:
             evaluation.add(
                 "fixed_budget_exceeded",
                 f"{label} sample exceeded its fixed budget",
@@ -503,7 +513,7 @@ def _validate_sample(
                 sample_id=sample_id,
                 metric=field,
                 actual=derived[field],
-                limit=limit,
+                limit=raw_limit,
             )
     return derived if valid else None
 
@@ -539,10 +549,13 @@ def _validate_cells(
     for key in sorted(expected - set(seen), key=str):
         evaluation.add("matrix_cell_missing", f"{label} is missing a required matrix cell", artifact=label, cell=_key_label(key))
 
-    budget = document.get("fixed_budget") if isinstance(document.get("fixed_budget"), dict) else {}
-    minimum = document.get("matrix", {}).get("min_samples_per_cell", MIN_SAMPLES) if isinstance(document.get("matrix"), dict) else MIN_SAMPLES
+    raw_budget = document.get("fixed_budget")
+    budget = raw_budget if isinstance(raw_budget, dict) else {}
+    raw_matrix = document.get("matrix")
+    minimum = raw_matrix.get("min_samples_per_cell", MIN_SAMPLES) if isinstance(raw_matrix, dict) else MIN_SAMPLES
     minimum = minimum if isinstance(minimum, int) and not isinstance(minimum, bool) else MIN_SAMPLES
-    thresholds = document.get("thresholds") if isinstance(document.get("thresholds"), dict) else {}
+    raw_thresholds = document.get("thresholds")
+    thresholds = raw_thresholds if isinstance(raw_thresholds, dict) else {}
     measured: dict[tuple[Any, Any, Any], tuple[dict[str, Any], CellMetrics]] = {}
     globally_seen_sample_ids: set[str] = set()
     for key, cell in seen.items():
@@ -596,12 +609,15 @@ def _validate_cells(
         )
         measured[key] = (cell, metrics)
         if enforce_thresholds:
-            if _nonnegative_number(thresholds.get("min_success_rate")) and metrics.success_rate < thresholds["min_success_rate"]:
-                evaluation.add("success_rate_below_gate", "candidate cell success rate is below the release threshold", cell=_key_label(key), actual=metrics.success_rate, minimum=thresholds["min_success_rate"])
-            if _positive_number(thresholds.get("max_p95_latency_ms")) and metrics.p95_latency_ms > thresholds["max_p95_latency_ms"]:
-                evaluation.add("latency_over_gate", "candidate cell p95 latency exceeds the release threshold", cell=_key_label(key), actual=metrics.p95_latency_ms, maximum=thresholds["max_p95_latency_ms"])
-            if _positive_number(thresholds.get("max_mean_cost_usd")) and metrics.mean_cost_usd > thresholds["max_mean_cost_usd"]:
-                evaluation.add("cost_over_gate", "candidate cell mean cost exceeds the release threshold", cell=_key_label(key), actual=metrics.mean_cost_usd, maximum=thresholds["max_mean_cost_usd"])
+            min_success_rate = _nonnegative_float(thresholds.get("min_success_rate"))
+            if min_success_rate is not None and metrics.success_rate < min_success_rate:
+                evaluation.add("success_rate_below_gate", "candidate cell success rate is below the release threshold", cell=_key_label(key), actual=metrics.success_rate, minimum=min_success_rate)
+            max_p95_latency_ms = _positive_float(thresholds.get("max_p95_latency_ms"))
+            if max_p95_latency_ms is not None and metrics.p95_latency_ms > max_p95_latency_ms:
+                evaluation.add("latency_over_gate", "candidate cell p95 latency exceeds the release threshold", cell=_key_label(key), actual=metrics.p95_latency_ms, maximum=max_p95_latency_ms)
+            max_mean_cost_usd = _positive_float(thresholds.get("max_mean_cost_usd"))
+            if max_mean_cost_usd is not None and metrics.mean_cost_usd > max_mean_cost_usd:
+                evaluation.add("cost_over_gate", "candidate cell mean cost exceeds the release threshold", cell=_key_label(key), actual=metrics.mean_cost_usd, maximum=max_mean_cost_usd)
     return measured
 
 
@@ -671,16 +687,16 @@ def evaluate(
                 if candidate_cell.get(field) != baseline_cell.get(field):
                     evaluation.add("model_identity_drift", "candidate and baseline cells must use the same model identity", cell=_key_label(key), field=field)
             success_drop = previous.success_rate - current.success_rate
-            max_success_drop = thresholds.get("max_success_rate_drop")
-            if _nonnegative_number(max_success_drop) and success_drop > max_success_drop:
+            max_success_drop = _nonnegative_float(thresholds.get("max_success_rate_drop"))
+            if max_success_drop is not None and success_drop > max_success_drop:
                 evaluation.add("success_rate_regression", "candidate success rate regressed beyond tolerance", cell=_key_label(key), baseline=previous.success_rate, candidate=current.success_rate, maximum_drop=max_success_drop)
             latency_ratio = (current.p95_latency_ms - previous.p95_latency_ms) / previous.p95_latency_ms if previous.p95_latency_ms > 0 else (math.inf if current.p95_latency_ms > 0 else 0.0)
-            max_latency_ratio = thresholds.get("max_p95_latency_regression_ratio")
-            if _nonnegative_number(max_latency_ratio) and latency_ratio > max_latency_ratio:
+            max_latency_ratio = _nonnegative_float(thresholds.get("max_p95_latency_regression_ratio"))
+            if max_latency_ratio is not None and latency_ratio > max_latency_ratio:
                 evaluation.add("latency_regression", "candidate p95 latency regressed beyond tolerance", cell=_key_label(key), baseline=previous.p95_latency_ms, candidate=current.p95_latency_ms, regression_ratio=latency_ratio, maximum_ratio=max_latency_ratio)
             cost_ratio = (current.mean_cost_usd - previous.mean_cost_usd) / previous.mean_cost_usd if previous.mean_cost_usd > 0 else (math.inf if current.mean_cost_usd > 0 else 0.0)
-            max_cost_ratio = thresholds.get("max_mean_cost_regression_ratio")
-            if _nonnegative_number(max_cost_ratio) and cost_ratio > max_cost_ratio:
+            max_cost_ratio = _nonnegative_float(thresholds.get("max_mean_cost_regression_ratio"))
+            if max_cost_ratio is not None and cost_ratio > max_cost_ratio:
                 evaluation.add("cost_regression", "candidate mean cost regressed beyond tolerance", cell=_key_label(key), baseline=previous.mean_cost_usd, candidate=current.mean_cost_usd, regression_ratio=cost_ratio, maximum_ratio=max_cost_ratio)
 
     metrics = {key_label: metrics.as_dict() for key, (_, metrics) in candidate_cells.items() if (key_label := _key_label(key))}

@@ -78,25 +78,31 @@
     "scripts/company_os_restore.sh": [
       "company-os-command-runner"
     ],
+    "scripts/company-os-provider-broker": [
+      "company-os-command-bootstrap.sh",
+      "company_os_exec_typed_command"
+    ],
     "scripts/company-os-provider-evidence-recorder": [
-      "company-os-command-runner"
+      "company-os-command-bootstrap.sh",
+      "company_os_exec_typed_command"
     ],
     "scripts/company-os-resolve-binding.sh": [
-      "company-os-command-runner"
+      "company-os-command-bootstrap.sh",
+      "company_os_exec_typed_command"
     ]
   },
   "typed_wrapper_line_budgets": {
     "scripts/company-os-pack": 20,
     "scripts/company_os_backup.sh": 20,
     "scripts/company_os_restore.sh": 24,
-    "scripts/company-os-provider-evidence-recorder": 24,
+    "scripts/company-os-provider-evidence-recorder": 26,
     "scripts/company-os-resolve-binding.sh": 12
   },
   "frozen_legacy_wrappers": [
     {
       "path": "scripts/company-os",
-      "sha256": "8065f7de0dac22de3399b64b511d90fc11c021af9ae90279b1b89ad8554fad28",
-      "reason": "launcher compatibility branches await operation-level migration"
+      "sha256": "d290df00f7a5055c8209b9582961e7ff221afc41e289fee986ba9ea29a32b41d",
+      "reason": "launcher compatibility branches await operation-level migration; reviewed 2026-09-16: the doctor and external-runner branches only exec node scripts and never build the Rust runtime"
     },
     {
       "path": "scripts/company-os-meta-harness-ax.sh",
@@ -110,8 +116,8 @@
     },
     {
       "path": "scripts/company_os_postgres_local.sh",
-      "sha256": "162b59c27f318eeb01d413275e64b4ad9bfd6db2d6c793d4fddfb391f614c28d",
-      "reason": "local database bootstrap is a separately governed operational adapter"
+      "sha256": "67558d35cd7dfb02ba9b54a81ec5f24f53eabb622d4423ea0e3e26254fb7856f",
+      "reason": "local database bootstrap is a separately governed operational adapter; test harnesses may select an isolated database name"
     }
   ]
 }

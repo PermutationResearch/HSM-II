@@ -9,48 +9,54 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
-import { resolveCompanyPrincipalSession } from "@/app/lib/human-session";
+import { claimTurn, explicitIdempotencyKey } from "@/app/lib/agent-chat-turn-idempotency";
+import { resolveCompanyPrincipalSession, type CompanyPrincipalSession } from "@/app/lib/human-session";
 import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
-import { asObject } from "@/app/lib/runtime-contract";
-import { rateLimitFromRequest, strictSecurityEnabled } from "@/app/lib/strict-security";
+import {
+  CHAT_RATE_LIMITED_CODE,
+  bindChatPrincipal,
+  chatRateLimitFromRequest,
+  chatRateLimitedMessage,
+} from "@/app/lib/strict-security";
 import { agentChatTurnJsonResult, runAgentChatTurn } from "@/app/lib/agent-chat-turn-engine";
 import {
-  AGENT_CHAT_MAX_REQUEST_BYTES,
+  AgentChatRequestBodyTooLargeError,
   parseAgentChatTurnRequest,
+  readAgentChatRequestBody,
 } from "@/app/lib/agent-chat-turn-request";
 
 /** Allow long worker turns (skill dispatch + execute-worker telemetry). */
 export const maxDuration = 360;
 
-function requestBodyTooLarge(req: NextRequest): boolean {
-  const raw = req.headers.get("content-length");
-  if (!raw) return false;
-  const bytes = Number.parseInt(raw, 10);
-  return Number.isFinite(bytes) && bytes > AGENT_CHAT_MAX_REQUEST_BYTES;
-}
-
-async function handlePost(req: NextRequest): Promise<NextResponse> {
-  if (strictSecurityEnabled()) {
-    const limit = await rateLimitFromRequest(req, "agent-chat-reply");
-    if (!limit.ok) {
-      return NextResponse.json(
-        {
-          error: "Rate limit exceeded in strict security mode",
-          retry_after_ms: limit.retryAfterMs ?? 0,
-        },
-        { status: 429 },
-      );
-    }
-  }
-
-  if (requestBodyTooLarge(req)) {
+/**
+ * Transport order: operator token → rate limit → body parse → principal
+ * binding → turn. The limiter is always on (per principal when a session
+ * resolved) and the binding check runs before any upstream call so a missing
+ * or mismatched session can never run a turn under host authority.
+ */
+async function handlePost(req: NextRequest, session: CompanyPrincipalSession | null): Promise<NextResponse> {
+  const limit = await chatRateLimitFromRequest(req, "agent-chat-reply", session);
+  if (!limit.ok) {
+    const retryAfterMs = limit.retryAfterMs ?? 0;
     return NextResponse.json(
-      { error: `request body exceeds maximum size (${AGENT_CHAT_MAX_REQUEST_BYTES} bytes)` },
-      { status: 413 },
+      {
+        error: chatRateLimitedMessage(retryAfterMs),
+        code: CHAT_RATE_LIMITED_CODE,
+        retry_after_ms: retryAfterMs,
+      },
+      { status: 429, headers: { "Retry-After": String(Math.ceil(retryAfterMs / 1000)) } },
     );
   }
 
-  const body = asObject(await req.json().catch(() => null));
+  let body;
+  try {
+    body = await readAgentChatRequestBody(req);
+  } catch (error) {
+    if (error instanceof AgentChatRequestBodyTooLargeError) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: 413 });
+    }
+    body = null;
+  }
   if (!body) {
     return NextResponse.json(
       { error: "companyId, taskId, and persona required" },
@@ -66,13 +72,46 @@ async function handlePost(req: NextRequest): Promise<NextResponse> {
     );
   }
 
-  const result = await runAgentChatTurn(
-    {
-      ...parsed.request,
-      cookieHeader: req.headers.get("cookie"),
-      powerMode: parsePowerModeCookieHeader(req.headers.get("cookie")),
+  const binding = bindChatPrincipal(session, parsed.request.companyId);
+  if (!binding.ok) {
+    return NextResponse.json(
+      { error: binding.message, code: binding.code },
+      { status: binding.status },
+    );
+  }
+
+  // Replay protection: an explicit Idempotency-Key, or a key derived from the
+  // bound principal and the message, refuses a second billed turn.
+  const claim = await claimTurn({
+    explicitKey: explicitIdempotencyKey(req.headers.get("idempotency-key"), parsed.request.idempotencyKey),
+    identity: {
+      principal: binding.session.token,
+      companyId: binding.session.companyId,
+      taskId: parsed.request.taskId,
+      persona: parsed.request.persona,
+      lastOperatorText: [...parsed.request.notes].reverse().find((note) => note.actor === "operator")?.text ?? "",
     },
-    async () => {},
+  });
+  if (claim.duplicate) {
+    return NextResponse.json(
+      { error: "This message is already being processed.", code: "chat_turn_duplicate", idempotency: claim.source },
+      { status: 409 },
+    );
+  }
+
+  const result = await withCompanyOsPrincipal(
+    binding.session.token,
+    () =>
+      runAgentChatTurn(
+        {
+          ...parsed.request,
+          cookieHeader: req.headers.get("cookie"),
+          powerMode: parsePowerModeCookieHeader(req.headers.get("cookie")),
+          signal: req.signal,
+        },
+        async () => {},
+      ),
+    binding.session.companyId,
   );
   const response = agentChatTurnJsonResult(result);
   return NextResponse.json(response.body, { status: response.status });
@@ -81,9 +120,5 @@ async function handlePost(req: NextRequest): Promise<NextResponse> {
 export async function POST(req: NextRequest): Promise<Response> {
   if (!verifyOperatorToken(req)) return unauthorizedResponse("json");
   const session = await resolveCompanyPrincipalSession(req);
-  return withCompanyOsPrincipal(
-    session?.token,
-    () => handlePost(req),
-    session?.companyId,
-  );
+  return handlePost(req, session);
 }

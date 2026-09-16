@@ -1401,6 +1401,7 @@ pub async fn settle_subagent_spawn(
 
 /// Recover terminal child runs whose owner lost its lease after the child run
 /// committed but before the spawn projection reached `terminal`.
+/// One refused settlement must not prevent unrelated children from settling.
 pub async fn reconcile_terminal_bound_subagent_spawns(
     pool: &PgPool,
     limit: i64,
@@ -1412,7 +1413,23 @@ pub async fn reconcile_terminal_bound_subagent_spawns(
              ON child.company_id=spawn.company_id AND child.id=spawn.child_run_id
            WHERE spawn.state='bound'
              AND child.status IN ('waiting','success','error','cancelled')
-           ORDER BY child.finished_at ASC NULLS LAST, spawn.bound_at ASC, spawn.id ASC
+           -- Give unseen or newly repaired children the bounded batch slots
+           -- before failures for which we already have unchanged evidence.
+           ORDER BY EXISTS (
+             SELECT 1 FROM governance_events refusal
+              WHERE refusal.company_id=spawn.company_id
+                AND refusal.action='subagent_settlement_refused'
+                AND refusal.subject_type='subagent_spawn'
+                AND refusal.subject_id=spawn.id::text
+                AND refusal.payload->>'grant_receipt_id' IS NOT DISTINCT FROM (
+                  SELECT grant_event.id::text FROM governance_events grant_event
+                   WHERE grant_event.company_id=spawn.company_id
+                     AND grant_event.action='run_capability_grant_issued'
+                     AND grant_event.subject_type='agent_run'
+                     AND grant_event.subject_id=child.id::text
+                   ORDER BY grant_event.created_at DESC,grant_event.id DESC LIMIT 1
+                )
+           ) ASC, child.finished_at ASC NULLS LAST, spawn.bound_at ASC, spawn.id ASC
            LIMIT $1"#,
     )
     .bind(limit.clamp(1, 100))
@@ -1422,14 +1439,91 @@ pub async fn reconcile_terminal_bound_subagent_spawns(
 
     let mut reconciled = 0_u64;
     for (company_id, spawn_id) in candidates {
-        let settlement =
-            settle_subagent_spawn(pool, company_id, spawn_id, "subagent_settlement_reconciler")
-                .await?;
-        if settlement.settled {
-            reconciled += 1;
+        match settle_subagent_spawn(pool, company_id, spawn_id, "subagent_settlement_reconciler")
+            .await
+        {
+            Ok(settlement) => reconciled += u64::from(settlement.settled),
+            Err(error) => {
+                // The failed settlement transaction has rolled back. Record
+                // the refusal separately, without granting authority or
+                // claiming this child settled. Repeated ticks stay quiet
+                // once the same failure has durable evidence.
+                match record_settlement_refusal(pool, company_id, spawn_id, &error).await {
+                    Ok(true) => tracing::warn!(
+                        target: "hsm_company_automation", %company_id, %spawn_id, %error,
+                        "subagent settlement refused; continuing reconciliation"
+                    ),
+                    Ok(false) => {}
+                    Err(receipt_error) => tracing::warn!(
+                        target: "hsm_company_automation", %company_id, %spawn_id,
+                        %error, %receipt_error,
+                        "subagent settlement refusal receipt failed; continuing reconciliation"
+                    ),
+                }
+            }
         }
     }
     Ok(reconciled)
+}
+
+async fn record_settlement_refusal(
+    pool: &PgPool,
+    company_id: Uuid,
+    spawn_id: Uuid,
+    error: &str,
+) -> Result<bool, String> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| format!("subagent refusal transaction failed: {error}"))?;
+    // Serialize receipt deduplication with other reconcilers and settlement.
+    let spawn = load_spawn_tx(&mut tx, company_id, spawn_id)
+        .await?
+        .ok_or("unknown subagent spawn for settlement refusal")?;
+    if spawn.state != "bound" {
+        return Ok(false);
+    }
+    let grant_receipt_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM governance_events
+          WHERE company_id=$1 AND action='run_capability_grant_issued'
+            AND subject_type='agent_run' AND subject_id=$2
+          ORDER BY created_at DESC,id DESC LIMIT 1",
+    )
+    .bind(company_id)
+    .bind(spawn.child_run_id.map(|id| id.to_string()))
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| format!("subagent refusal grant lookup failed: {error}"))?;
+    let payload = SqlxJson(json!({
+        "schema": "company_os.subagent_settlement_refused.v1",
+        "reason_code": "subagent_settlement_failed",
+        "spawn_id": spawn_id,
+        "child_task_id": spawn.child_task_id,
+        "child_run_id": spawn.child_run_id,
+        "grant_receipt_id": grant_receipt_id,
+        "message": error,
+    }));
+    let inserted = sqlx::query(
+        r#"INSERT INTO governance_events
+             (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           SELECT $1,'subagent_settlement_reconciler','subagent_settlement_refused',
+                  'subagent_spawn',$2,$3,'warning','system'
+           WHERE NOT EXISTS (
+             SELECT 1 FROM governance_events
+              WHERE company_id=$1 AND action='subagent_settlement_refused'
+                AND subject_type='subagent_spawn' AND subject_id=$2 AND payload=$3
+           )"#,
+    )
+    .bind(company_id)
+    .bind(spawn_id.to_string())
+    .bind(payload)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("subagent settlement refusal receipt failed: {error}"))?
+    .rows_affected();
+    tx.commit()
+        .await
+        .map_err(|error| format!("subagent settlement refusal commit failed: {error}"))?;
+    Ok(inserted > 0)
 }
 
 /// Everything the canonical worker admission path needs to dispatch a claimed
@@ -2245,6 +2339,109 @@ mod tests {
         .await
         .expect("terminal event count");
         assert_eq!(terminal_events, 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn reconciliation_isolates_unreceipted_children_and_records_refusal_once(pool: PgPool) {
+        let company_id = company(&pool, "subagent-reconcile-isolation").await;
+        let parent_task = task(&pool, company_id, "parent", 1).await;
+        let parent_run = running_run(&pool, company_id, parent_task).await;
+        let mut children = Vec::new();
+        for (index, directive) in ["missing grant", "valid grant"].iter().enumerate() {
+            let prepared = prepare_subagent_spawn(
+                &pool,
+                company_id,
+                parent_run,
+                SubagentRole::Reviewer,
+                directive,
+                "operator",
+                Some(directive),
+                &SubagentSpawnLimits::default(),
+            )
+            .await
+            .expect("prepare child");
+            let generation = Uuid::new_v4();
+            claim_subagent_dispatch(&pool, company_id, prepared.spawn_id, generation, "rt")
+                .await
+                .expect("claim child");
+            let child_run =
+                child_worker_run(&pool, company_id, prepared.child_task_id, generation).await;
+            bind_subagent_run(&pool, company_id, prepared.spawn_id, child_run, "rt")
+                .await
+                .expect("bind child");
+            if index == 1 {
+                child_grant_receipt(&pool, company_id, &prepared, child_run).await;
+            }
+            // Guarantee the refused child is scanned first without timing sleeps.
+            sqlx::query(
+                "UPDATE agent_runs SET status='error',
+                    finished_at=TIMESTAMPTZ '2026-01-01' + $2::integer * INTERVAL '1 second'
+                  WHERE id=$1",
+            )
+            .bind(child_run)
+            .bind(index as i32)
+            .execute(&pool)
+            .await
+            .expect("finish child");
+            children.push((prepared, child_run));
+        }
+
+        assert_eq!(
+            reconcile_terminal_bound_subagent_spawns(&pool, 1)
+                .await
+                .expect("one refused child must not abort reconciliation"),
+            0
+        );
+        assert_eq!(
+            reconcile_terminal_bound_subagent_spawns(&pool, 1)
+                .await
+                .expect("known failure must not monopolize the bounded batch"),
+            1
+        );
+        assert_eq!(
+            reconcile_terminal_bound_subagent_spawns(&pool, 20)
+                .await
+                .expect("repeat reconciliation"),
+            0
+        );
+        let refused = &children[0].0;
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_os_subagent_spawns WHERE company_id=$1 AND id=$2",
+        )
+        .bind(company_id)
+        .bind(refused.spawn_id)
+        .fetch_one(&pool)
+        .await
+        .expect("refused spawn state");
+        assert_eq!(state, "bound", "missing authority must never be fabricated");
+        let receipts: Vec<SqlxJson<Value>> = sqlx::query_scalar(
+            "SELECT payload FROM governance_events
+              WHERE company_id=$1 AND action='subagent_settlement_refused'
+                AND subject_type='subagent_spawn' AND subject_id=$2",
+        )
+        .bind(company_id)
+        .bind(refused.spawn_id.to_string())
+        .fetch_all(&pool)
+        .await
+        .expect("refusal receipts");
+        assert_eq!(
+            receipts.len(),
+            1,
+            "unchanged failure has one durable receipt"
+        );
+        assert_eq!(receipts[0].0["child_run_id"], json!(children[0].1));
+        assert!(receipts[0].0["message"]
+            .as_str()
+            .expect("refusal message")
+            .contains("requires a child run_capability_grant_issued"));
+
+        child_grant_receipt(&pool, company_id, refused, children[0].1).await;
+        assert_eq!(
+            reconcile_terminal_bound_subagent_spawns(&pool, 20)
+                .await
+                .expect("a previously refused child remains eligible after repair"),
+            1
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

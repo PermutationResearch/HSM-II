@@ -218,7 +218,7 @@ async fn create_runtime_policy_delta(
         let actual_digest = active_policy
             .as_ref()
             .map(|policy| super::runtime_policy_activation::runtime_policy_digest(&policy.0))
-            .unwrap_or_else(|| super::runtime_policy_activation::no_active_policy_digest());
+            .unwrap_or_else(super::runtime_policy_activation::no_active_policy_digest);
         if expected_digest != actual_digest {
             return Err((
                 StatusCode::CONFLICT,

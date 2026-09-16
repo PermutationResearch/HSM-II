@@ -11,6 +11,27 @@ CONSOLE_URL="${HSM_COMPANY_CONSOLE_URL:-http://127.0.0.1:3050}"
 API_URL="${HSM_CONSOLE_URL:-http://127.0.0.1:3847}"
 EXIT_CODE=0
 
+# The ledger-integrity gates read the operational database directly. Take the
+# lane URL the stack exported when there is one; otherwise audit the same local
+# bootstrap endpoint company-os-up.sh provisions, so a run from a fresh shell
+# measures the ledger instead of reporting an unset variable as a gate failure.
+export HSM_COMPANY_OS_DATABASE_URL="${HSM_COMPANY_OS_DATABASE_URL:-${DATABASE_URL:-postgres://hsm:hsm@127.0.0.1:5432/hsm_company_os}}"
+DATABASE_URL_REDACTED="$(printf '%s' "$HSM_COMPANY_OS_DATABASE_URL" | sed -E 's#://[^/@]*@#://***@#')"
+
+# A default macOS shell does not put Homebrew Postgres on PATH even while the
+# server is running; the psql-backed gates would fail on the client, not the data.
+if ! command -v psql >/dev/null 2>&1; then
+  for psql_dir in /opt/homebrew/opt/postgresql@17/bin /opt/homebrew/opt/postgresql@16/bin \
+      /usr/local/opt/postgresql@17/bin /usr/local/opt/postgresql@16/bin \
+      /usr/lib/postgresql/17/bin /usr/lib/postgresql/16/bin; do
+    if [[ -x "$psql_dir/psql" ]]; then
+      export PATH="$psql_dir:$PATH"
+      break
+    fi
+  done
+fi
+PSQL_BIN="$(command -v psql 2>/dev/null || printf 'missing')"
+
 mkdir -p "$REPORT_DIR"
 : > "$SUMMARY"
 
@@ -21,6 +42,8 @@ cat > "$REPORT" <<EOF
 - Workspace: $ROOT
 - Console: $CONSOLE_URL
 - API: $API_URL
+- Database: $DATABASE_URL_REDACTED
+- psql: $PSQL_BIN
 
 | Gate | Status | Log |
 |---|---:|---|
@@ -93,6 +116,34 @@ run_velora_lighthouse() {
     --out "$REPORT_DIR/velora-lighthouse-scorecard.md"
 }
 
+run_step "Release manifest" \
+  env \
+    HSM_RELEASE_READINESS_REPORT_ID="$STAMP" \
+    node "$ROOT/scripts/company-os-release-digest.mjs" \
+    --write "$REPORT_DIR/release-manifest.json"
+
+# Product maturity is broader than process health. This gate consumes
+# independently produced, digest-verified evidence for the nine published
+# Company OS maturity claims and binds it to this release tree. Missing, stale,
+# mismatched, incomplete, or tampered evidence is a release failure.
+run_step "Nine-gap maturity evidence" \
+  node "$ROOT/scripts/company-os-maturity-report.mjs" \
+    --release-manifest "$REPORT_DIR/release-manifest.json" \
+    --write "$REPORT_DIR/maturity-report.json" \
+    --strict
+
+run_step "Canonical release spine contract" \
+  node --test "$ROOT/scripts/company-os-release-spine-contract.test.mjs"
+
+run_step "Run ledger drift" \
+  "$ROOT/scripts/company-os-run-ledger-drift.sh"
+
+run_step "Terminal settlement integrity report" \
+  "$ROOT/scripts/company-os-terminal-settlement-integrity.sh" --report
+
+run_step "Canonical write ownership contract" \
+  node --test "$ROOT/scripts/company-os-write-ownership-contract.test.mjs"
+
 run_step "Command registry" \
   "$ROOT/scripts/company-os" registry validate
 
@@ -110,6 +161,19 @@ run_step "Rust library check" \
 
 run_step "Agent red squigglies" \
   "$ROOT/scripts/agent-red-squigglies.sh"
+
+run_step "Console lint" \
+  npm --prefix "$ROOT/web/company-console" run lint
+
+run_step "Dependency boundaries" \
+  node "$ROOT/scripts/dependency-boundaries.mjs"
+
+# The release claim needs zero unexplained mutation-auth findings: every
+# mutation route either carries central or handler-owned admission, or an
+# explicit reviewed classification. CI runs the same check; the release gate
+# must not be greener than CI.
+run_step "Mutation-auth inventory" \
+  node "$ROOT/scripts/company-os-mutation-auth-inventory.mjs" --summary --check
 
 run_step "Fixed-budget eval release matrix" \
   run_eval_release_matrix

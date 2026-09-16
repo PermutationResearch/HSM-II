@@ -205,7 +205,6 @@ test("Beads Viewer mirrors upstream bv robot-mode workbench breadth", () => {
 test("ReferenceAtlas context is wired into live AgentChat and worker prompts", () => {
   const streamContext = read("web/company-console/app/lib/agent-chat-stream-context.ts");
   const streamServer = read("web/company-console/app/lib/agent-chat-stream-server.ts");
-  const conversation = read("web/company-console/app/lib/agent-chat-stream-conversation.ts");
   const agentServer = read("web/company-console/app/lib/agent-chat-server.ts");
   const envExample = read(".env.example");
   const integrationsDoc = read("config/COMPANY_OS_INTEGRATIONS.md");
@@ -220,7 +219,6 @@ test("ReferenceAtlas context is wired into live AgentChat and worker prompts", (
   assert.match(streamServer, /emitReferenceAtlasContextForTurn/, "main stream server must fetch ReferenceAtlas context");
   assert.match(streamServer, /reference_atlas_context:\s*referenceAtlasContextBlock/, "worker metadata must carry ReferenceAtlas context");
   assert.match(streamServer, /reference_atlas_item_count:\s*referenceAtlasItems\.length/, "worker metadata must expose ReferenceAtlas item count");
-  assert.match(conversation, /emitReferenceAtlasContextForTurn/, "conversational stream path must fetch ReferenceAtlas context");
   assert.match(agentServer, /extraMeta\?\.reference_atlas_context/, "execute-worker prompt must consume ReferenceAtlas metadata");
   assert.match(agentServer, /contextBlocks\.join/, "execute-worker prompt must join notebook and ReferenceAtlas context blocks");
 
@@ -235,7 +233,6 @@ test("task-aware quality evidence reaches every Company OS harness prompt withou
   const selector = read("web/company-console/app/lib/company-os-quality-context.ts");
   const agentServer = read("web/company-console/app/lib/agent-chat-server.ts");
   const streamServer = read("web/company-console/app/lib/agent-chat-stream-server.ts");
-  const conversation = read("web/company-console/app/lib/agent-chat-stream-conversation.ts");
   const turnEngine = read("web/company-console/app/lib/agent-chat-turn-engine.ts");
 
   assert.equal(pack.readOnly, true);
@@ -253,7 +250,6 @@ test("task-aware quality evidence reaches every Company OS harness prompt withou
   assert.match(agentServer, /quality_context:/, "worker runs must record the selected candidate receipt");
   assert.match(agentServer, /candidate_ids:/, "quality receipts must identify the exact candidates");
   assert.match(streamServer, /task: lastOperatorText/, "streaming chat must route on the current task");
-  assert.match(conversation, /task: lastOperatorText/, "conversation adapter must route on the current task");
   assert.match(turnEngine, /executeAgentChatTurnImplementation/, "both transports must share the same prompt implementation");
 });
 
@@ -379,12 +375,24 @@ test("agent chat routes bound request and note size", () => {
   const requestParser = read("web/company-console/app/lib/agent-chat-turn-request.ts");
 
   [jsonRoute, streamRoute].forEach((source) => {
-    assert.match(source, /AGENT_CHAT_MAX_REQUEST_BYTES/, "agent-chat route must cap request bytes");
+    assert.match(source, /readAgentChatRequestBody/, "agent-chat route must use the capped body reader");
+    assert.match(source, /AgentChatRequestBodyTooLargeError/, "agent-chat route must handle oversized bodies");
     assert.match(source, /parseAgentChatTurnRequest/, "agent-chat route must use the shared body parser");
-    assert.match(source, /content-length/, "agent-chat route must reject oversized declared bodies before JSON parse");
     assert.match(source, /413/, "agent-chat route must return payload-too-large for oversized requests");
   });
-  assert.match(requestParser, /AGENT_CHAT_MAX_NOTE_TEXT_CHARS/, "shared parser must cap per-note text");
+  [
+    "AGENT_CHAT_MAX_REQUEST_BYTES",
+    "content-length",
+    "getReader",
+    "reader.cancel",
+    "AGENT_CHAT_MAX_NOTE_TEXT_CHARS",
+  ].forEach((needle) => {
+    assert.match(
+      requestParser,
+      new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+      `shared request parser missing ${needle}`,
+    );
+  });
 });
 
 test("Company OS proxy routes require operator authentication", () => {

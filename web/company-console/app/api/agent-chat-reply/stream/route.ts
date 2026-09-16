@@ -10,63 +10,102 @@ import { NextRequest } from "next/server";
 
 import { runAgentChatTurn, type AgentChatTurnEventWriter } from "@/app/lib/agent-chat-turn-engine";
 import {
-  AGENT_CHAT_MAX_REQUEST_BYTES,
+  AgentChatRequestBodyTooLargeError,
   parseAgentChatTurnRequest,
+  readAgentChatRequestBody,
 } from "@/app/lib/agent-chat-turn-request";
-import { asObject } from "@/app/lib/runtime-contract";
-import { rateLimitFromRequest, strictSecurityEnabled } from "@/app/lib/strict-security";
+import {
+  CHAT_RATE_LIMITED_CODE,
+  bindChatPrincipal,
+  chatRateLimitFromRequest,
+  chatRateLimitedMessage,
+} from "@/app/lib/strict-security";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
 import { withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
+import { claimTurn, explicitIdempotencyKey } from "@/app/lib/agent-chat-turn-idempotency";
 import { resolveCompanyPrincipalSession } from "@/app/lib/human-session";
 
 /** Allow worker turns (telemetry wait up to 300s + model stream). */
 export const maxDuration = 360;
 
-function requestBodyTooLarge(req: NextRequest): boolean {
-  const raw = req.headers.get("content-length");
-  if (!raw) return false;
-  const n = Number.parseInt(raw, 10);
-  return Number.isFinite(n) && n > AGENT_CHAT_MAX_REQUEST_BYTES;
-}
+const NDJSON_HEADERS = { "Content-Type": "application/x-ndjson; charset=utf-8" };
 
+/**
+ * Transport order: operator token → rate limit → body parse → principal
+ * binding → turn. The limiter is always on (per principal when a session
+ * resolved) and the binding check runs before the stream opens so a missing
+ * or mismatched session can never run a turn under host authority.
+ */
 export async function POST(req: NextRequest) {
   if (!verifyOperatorToken(req)) {
     return unauthorizedResponse("ndjson");
   }
-  if (strictSecurityEnabled()) {
-    const rl = await rateLimitFromRequest(req, "agent-chat-reply-stream");
-    if (!rl.ok) {
-      return new Response(
-        JSON.stringify({ type: "error", message: "Rate limit exceeded in strict security mode", retry_after_ms: rl.retryAfterMs ?? 0 }) + "\n",
-        {
-          status: 429,
-          headers: { "Content-Type": "application/x-ndjson; charset=utf-8" },
-        },
-      );
-    }
-  }
-  if (requestBodyTooLarge(req)) {
+  const principalSession = await resolveCompanyPrincipalSession(req);
+  const rl = await chatRateLimitFromRequest(req, "agent-chat-reply-stream", principalSession);
+  if (!rl.ok) {
+    const retryAfterMs = rl.retryAfterMs ?? 0;
     return new Response(
-      JSON.stringify({ type: "error", message: `request body exceeds maximum size (${AGENT_CHAT_MAX_REQUEST_BYTES} bytes)` }) + "\n",
+      JSON.stringify({
+        type: "error",
+        message: chatRateLimitedMessage(retryAfterMs),
+        code: CHAT_RATE_LIMITED_CODE,
+        retry_after_ms: retryAfterMs,
+      }) + "\n",
       {
-        status: 413,
-        headers: { "Content-Type": "application/x-ndjson; charset=utf-8" },
+        status: 429,
+        headers: { ...NDJSON_HEADERS, "Retry-After": String(Math.ceil(retryAfterMs / 1000)) },
       },
     );
   }
-  const bodyRaw = await req.json().catch(() => null);
-  const bodyObject = asObject(bodyRaw);
+  let bodyObject;
+  try {
+    bodyObject = await readAgentChatRequestBody(req);
+  } catch (error) {
+    if (error instanceof AgentChatRequestBodyTooLargeError) {
+      return new Response(JSON.stringify({ type: "error", message: error.message }) + "\n", {
+        status: 413,
+        headers: { "Content-Type": "application/x-ndjson; charset=utf-8" },
+      });
+    }
+    bodyObject = null;
+  }
   const parsed = bodyObject ? parseAgentChatTurnRequest(bodyObject) : null;
   if (!parsed || !parsed.ok) {
     const message = parsed?.message ?? "companyId, taskId, and persona required";
     return new Response(JSON.stringify({ type: "error", message }) + "\n", {
       status: 400,
-      headers: { "Content-Type": "application/x-ndjson; charset=utf-8" },
+      headers: NDJSON_HEADERS,
     });
   }
   const body = parsed.request;
-  const principalSession = await resolveCompanyPrincipalSession(req);
+  const binding = bindChatPrincipal(principalSession, body.companyId);
+  if (!binding.ok) {
+    return new Response(
+      JSON.stringify({ type: "error", message: binding.message, code: binding.code }) + "\n",
+      { status: binding.status, headers: NDJSON_HEADERS },
+    );
+  }
+  const boundSession = binding.session;
+
+  // Replay protection: an explicit Idempotency-Key, or a key derived from the
+  // bound principal and the message, refuses a second billed turn.
+  const claim = await claimTurn({
+    explicitKey: explicitIdempotencyKey(req.headers.get("idempotency-key"), body.idempotencyKey),
+    identity: {
+      principal: boundSession.token,
+      companyId: boundSession.companyId,
+      taskId: body.taskId,
+      persona: body.persona,
+      lastOperatorText: [...body.notes].reverse().find((note) => note.actor === "operator")?.text ?? "",
+    },
+  });
+  if (claim.duplicate) {
+    return new Response(
+      JSON.stringify({ type: "error", message: "This message is already being processed.", code: "chat_turn_duplicate", idempotency: claim.source }) + "\n",
+      { status: 409, headers: NDJSON_HEADERS },
+    );
+  }
 
   const encoder = new TextEncoder();
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
@@ -76,6 +115,7 @@ export async function POST(req: NextRequest) {
 
   const writeLine: AgentChatTurnEventWriter = async (obj) => {
     if (streamClosed) return;
+    if (terminalEmitted && (obj.type === "done" || obj.type === "error")) return;
     if (obj.type === "done" || obj.type === "error") terminalEmitted = true;
     await streamWriter.write(encoder.encode(`${JSON.stringify(obj)}\n`));
   };
@@ -101,17 +141,18 @@ export async function POST(req: NextRequest) {
         persona: body.persona,
       });
       await withCompanyOsPrincipal(
-        principalSession?.token,
+        boundSession.token,
         () =>
           runAgentChatTurn(
             {
               ...body,
               cookieHeader: req.headers.get("cookie"),
               powerMode: parsePowerModeCookieHeader(req.headers.get("cookie")),
+              signal: req.signal,
             },
             writeLine,
           ),
-        principalSession?.companyId,
+        boundSession.companyId,
       );
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);

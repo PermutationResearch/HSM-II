@@ -211,13 +211,22 @@ mod tests {
     fn outcomes_map_to_http_status_without_hiding_refusals() {
         assert_eq!(http_status_for(CommandStatus::Succeeded), StatusCode::OK);
         assert_eq!(http_status_for(CommandStatus::Replayed), StatusCode::OK);
-        assert_eq!(http_status_for(CommandStatus::Refused), StatusCode::CONFLICT);
+        assert_eq!(
+            http_status_for(CommandStatus::Refused),
+            StatusCode::CONFLICT
+        );
         assert_eq!(
             http_status_for(CommandStatus::ReconciliationRequired),
             StatusCode::CONFLICT
         );
-        assert_eq!(http_status_for(CommandStatus::Failed), StatusCode::BAD_GATEWAY);
-        assert_eq!(http_status_for(CommandStatus::TimedOut), StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            http_status_for(CommandStatus::Failed),
+            StatusCode::BAD_GATEWAY
+        );
+        assert_eq!(
+            http_status_for(CommandStatus::TimedOut),
+            StatusCode::BAD_GATEWAY
+        );
     }
 
     #[test]

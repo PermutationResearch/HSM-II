@@ -34,7 +34,7 @@ private memory, issue a token, send a document, or execute a connector.
 
 The pack’s first proof case is the replayable board-minutes workflow. It holds
 ten redacted meeting inputs constant and compares the existing/manual process,
-a model-only process, and Company OS on correctness, time, human effort,
+an agent with Markdown and an ordinary task tracker, and Company OS on correctness, time, human effort,
 rework, escalation, cost, and knowledge reuse. The result is intentionally
 not populated from fixtures or architecture claims; run it only with private,
 evidence-linked records:
@@ -48,6 +48,10 @@ node scripts/gestion-velora-lighthouse.mjs \
 
 See [`docs/company-os/GESTION_VELORA_LIGHTHOUSE.md`](../../docs/company-os/GESTION_VELORA_LIGHTHOUSE.md)
 for the replay boundary, independent review rule, and complete trace.
+
+Both agent arms read the same [board-minutes handbook](BOARD_MINUTES_HANDBOOK.md).
+The [workflow value milestone](../../docs/company-os/WORKFLOW_VALUE_MILESTONE.md)
+defines fair comparison, document-revision evidence, and the value decision.
 
 ## Authority boundary
 

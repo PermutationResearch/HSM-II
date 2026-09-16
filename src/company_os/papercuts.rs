@@ -587,7 +587,7 @@ async fn post_promote_papercut(
         .unwrap_or_else(|| format!("Resolve Company OS papercut {papercut_id}."));
     let priority = body
         .priority
-        .unwrap_or_else(|| match severity.as_str() {
+        .unwrap_or(match severity.as_str() {
             "critical" => 100,
             "high" => 80,
             "medium" => 50,

@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+UPDATE=0
+case "${1:-}" in
+  --update) UPDATE=1; shift ;;
+  --help)
+    echo 'Usage: install-company-os-desktop-app.sh [--update]'
+    echo 'Set COMPANY_OS_DESKTOP_COMPUTER_CONTROL=1 plus HSM_COMPANY_DESKTOP_COMPANY_ID and HSM_COMPANY_DESKTOP_PRINCIPAL to bundle computer control.'
+    echo 'Set HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS to an exact comma-separated version list for a private development database.'
+    exit 0 ;;
+esac
+[[ $# -eq 0 ]] || { echo 'Unexpected installer argument; use --help.' >&2; exit 2; }
+
 readonly HSM_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 readonly DESKTOP_ROOT="$HSM_ROOT/external/company-os-desktop"
 readonly SOURCE_BINARY="${COMPANY_OS_DESKTOP_BINARY:-$HSM_ROOT/target/debug/company-os-desktop}"
@@ -11,6 +22,40 @@ readonly USER_APPLICATIONS="${COMPANY_OS_USER_APPLICATIONS:-${HOME:?HOME is requ
 readonly INSTALLED_APP="$USER_APPLICATIONS/Company OS.app"
 readonly RUNTIME_TARGET="${COMPANY_OS_RUNTIME_TARGET_DIR:-${HOME:?HOME is required}/.company-os-desktop/runtime-target}"
 readonly VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' "$DESKTOP_ROOT/Cargo.toml" | head -1)"
+readonly SOURCE_HELPER="${COMPANY_OS_DESKTOP_HELPER_BINARY:-$HSM_ROOT/services/company-os-desktop-control/build/company-os-desktop-control}"
+readonly CONTROL_ENABLED="${COMPANY_OS_DESKTOP_COMPUTER_CONTROL:-0}"
+readonly STOP_FILE="${HSM_COMPANY_DESKTOP_STOP_FILE:-${HOME:?HOME is required}/.company-os-desktop/computer-control.stop}"
+installed_unpublished_migrations=""
+if [[ -z "${HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS:-}" \
+  && "$UPDATE" == "1" \
+  && -f "$INSTALLED_APP/Contents/Info.plist" ]]; then
+  installed_unpublished_migrations="$(
+    plutil -extract LSEnvironment.HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS \
+      raw -o - "$INSTALLED_APP/Contents/Info.plist" 2>/dev/null || true
+  )"
+fi
+# An update must not silently discard the explicit private-development database
+# authorization that made the currently installed app bootable. A caller can
+# still replace it by passing a new exact list.
+readonly UNPUBLISHED_MIGRATIONS="${HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS:-$installed_unpublished_migrations}"
+
+if [[ "$CONTROL_ENABLED" == "1" ]]; then
+  [[ "${HSM_COMPANY_DESKTOP_COMPANY_ID:-}" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ \
+    && "${HSM_COMPANY_DESKTOP_PRINCIPAL:-}" =~ [^[:space:]] \
+    && "${HSM_COMPANY_DESKTOP_PRINCIPAL:-}" != *$'\n'* \
+    && "$STOP_FILE" == /* && "$USER_APPLICATIONS" == /* \
+    && -x "$SOURCE_HELPER" ]] || {
+    echo 'Computer control requires a company UUID, exact nonempty principal, executable helper, and absolute installation/stop paths.' >&2
+    exit 2
+  }
+elif [[ "$CONTROL_ENABLED" != "0" ]]; then
+  echo 'COMPANY_OS_DESKTOP_COMPUTER_CONTROL must be exactly 0 or 1.' >&2
+  exit 2
+fi
+if [[ -n "$UNPUBLISHED_MIGRATIONS" && ! "$UNPUBLISHED_MIGRATIONS" =~ ^[0-9]{14}(,[0-9]{14})*$ ]]; then
+  echo 'HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS must be an exact comma-separated list of 14-digit migration versions.' >&2
+  exit 2
+fi
 
 [[ -x "$SOURCE_BINARY" ]] || {
   echo "Company OS desktop binary is missing: $SOURCE_BINARY" >&2
@@ -26,14 +71,38 @@ readonly VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([^"]*\
   echo 'Could not determine the Company OS desktop version' >&2
   exit 1
 }
-[[ ! -e "$INSTALLED_APP" ]] || {
+[[ ! -e "$INSTALLED_APP" || "$UPDATE" == "1" ]] || {
   echo "Refusing to overwrite the existing app: $INSTALLED_APP" >&2
   exit 2
 }
 
-bundle_tmp="$(mktemp -d "${TMPDIR:-/tmp}/company-os-app.XXXXXX")"
+# Stage on the destination filesystems so publication and restoration use rename.
+mkdir -p "$USER_APPLICATIONS" "$RUNTIME_TARGET/debug"
+chmod 700 "$RUNTIME_TARGET"
+bundle_tmp="$(mktemp -d "$USER_APPLICATIONS/.company-os-install.XXXXXX")"
 runtime_stage=""
-trap 'rm -rf -- "$bundle_tmp"; if [[ -n "${runtime_stage:-}" ]]; then rm -rf -- "$runtime_stage"; fi' EXIT
+app_backup=""
+runtime_backup=""
+app_published=0
+runtime_published=0
+committed=0
+cleanup() {
+  local result=$?
+  if [[ "$committed" != "1" ]]; then
+    [[ "$app_published" == "0" ]] || rm -rf -- "$INSTALLED_APP"
+    [[ "$runtime_published" == "0" ]] || rm -f -- "$RUNTIME_TARGET/debug/hsm_console"
+    if [[ -n "$app_backup" && -e "$app_backup" ]]; then
+      mv "$app_backup" "$INSTALLED_APP" || echo "Restore app manually from: $app_backup" >&2
+    fi
+    if [[ -n "$runtime_backup" && -e "$runtime_backup" ]]; then
+      mv "$runtime_backup" "$RUNTIME_TARGET/debug/hsm_console" || echo "Restore runtime manually from: $runtime_backup" >&2
+    fi
+  fi
+  rm -rf -- "$bundle_tmp"
+  [[ -z "$runtime_stage" ]] || rm -rf -- "$runtime_stage"
+  return "$result"
+}
+trap cleanup EXIT
 bundle="$bundle_tmp/Company OS.app"
 iconset="$bundle_tmp/company-os.iconset"
 
@@ -57,6 +126,30 @@ fi
 cp "$DESKTOP_ROOT/dist/macos/Info.plist" "$bundle/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$bundle/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$VERSION" "$bundle/Contents/Info.plist"
+if [[ "$CONTROL_ENABLED" == "1" || -n "$UNPUBLISHED_MIGRATIONS" ]]; then
+  plutil -insert LSEnvironment -dictionary "$bundle/Contents/Info.plist"
+fi
+if [[ "$CONTROL_ENABLED" == "1" ]]; then
+  mkdir -p "$bundle/Contents/Helpers"
+  install -m 755 "$SOURCE_HELPER" "$bundle/Contents/Helpers/company-os-desktop-control"
+  codesign --force --sign - --identifier com.hsmii.companyos.desktop.control "$bundle/Contents/Helpers/company-os-desktop-control"
+  codesign --verify --strict "$bundle/Contents/Helpers/company-os-desktop-control"
+  # Only these non-secret installation values enter the bundle. Never capture
+  # the ambient environment, company binding tokens, or provider credentials.
+  for setting in \
+    "COMPANY_OS_DESKTOP_COMPUTER_CONTROL=1" \
+    "HSM_COMPANY_DESKTOP_HELPER_PATH=$INSTALLED_APP/Contents/Helpers/company-os-desktop-control" \
+    "HSM_COMPANY_DESKTOP_COMPANY_ID=$HSM_COMPANY_DESKTOP_COMPANY_ID" \
+    "HSM_COMPANY_DESKTOP_PRINCIPAL=$HSM_COMPANY_DESKTOP_PRINCIPAL" \
+    "HSM_COMPANY_DESKTOP_ALLOWED_BUNDLE_IDS=com.apple.TextEdit" \
+    "HSM_COMPANY_DESKTOP_STOP_FILE=$STOP_FILE"; do
+    plutil -insert "LSEnvironment.${setting%%=*}" -string "${setting#*=}" "$bundle/Contents/Info.plist"
+  done
+fi
+if [[ -n "$UNPUBLISHED_MIGRATIONS" ]]; then
+  plutil -insert LSEnvironment.HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS \
+    -string "$UNPUBLISHED_MIGRATIONS" "$bundle/Contents/Info.plist"
+fi
 
 for size in 16 32 128 256 512; do
   sips -z "$size" "$size" "$DESKTOP_ROOT/dist/macos/icon-1024.png" \
@@ -67,25 +160,35 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/company-os.icns"
 codesign --deep --force --sign - "$bundle"
+codesign --verify --deep --strict "$bundle"
+plutil -lint "$bundle/Contents/Info.plist"
 
-mkdir -p "$RUNTIME_TARGET/debug"
-chmod 700 "$RUNTIME_TARGET"
 runtime_stage="$(mktemp -d "$RUNTIME_TARGET/.install.XXXXXX")"
 if ! ln "$SOURCE_CONSOLE_BINARY" "$runtime_stage/hsm_console" 2>/dev/null; then
   install -m 755 "$SOURCE_CONSOLE_BINARY" "$runtime_stage/hsm_console"
 fi
-chmod 755 "$runtime_stage/hsm_console"
 cmp -s "$SOURCE_CONSOLE_BINARY" "$runtime_stage/hsm_console" || {
   echo 'Company OS managed runtime verification failed before publication' >&2
   exit 1
 }
-mv -f "$runtime_stage/hsm_console" "$RUNTIME_TARGET/debug/hsm_console"
-rm -f -- "$runtime_stage/hsm_console"
-rmdir "$runtime_stage"
-runtime_stage=""
-
-mkdir -p "$USER_APPLICATIONS"
-ditto "$bundle" "$INSTALLED_APP"
+# All validation precedes replacement. Preserve both old components, even when
+# only a managed runtime existed before this installation.
+backup_tag="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+if [[ -e "$INSTALLED_APP" ]]; then
+  app_backup="$USER_APPLICATIONS/Company OS.rollback-$backup_tag.app"
+  mv "$INSTALLED_APP" "$app_backup"
+fi
+if [[ -e "$RUNTIME_TARGET/debug/hsm_console" ]]; then
+  runtime_backup="$RUNTIME_TARGET/debug/hsm_console.rollback-$backup_tag"
+  mv "$RUNTIME_TARGET/debug/hsm_console" "$runtime_backup"
+fi
+mv "$runtime_stage/hsm_console" "$RUNTIME_TARGET/debug/hsm_console"
+runtime_published=1
+mv "$bundle" "$INSTALLED_APP"
+app_published=1
+committed=1
 
 echo "Installed managed Company OS runtime: $RUNTIME_TARGET/debug/hsm_console"
 echo "Installed clickable Company OS app: $INSTALLED_APP"
+[[ -z "$app_backup" ]] || echo "Previous app preserved: $app_backup"
+[[ -z "$runtime_backup" ]] || echo "Previous runtime preserved: $runtime_backup"

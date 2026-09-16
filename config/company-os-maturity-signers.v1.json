@@ -1,0 +1,24 @@
+{
+  "schema": "hsm.company_os.maturity_signers.v1",
+  "signers": [
+    {
+      "key_id": "producer-arnaud-bellemare-2026-09-15",
+      "role": "producer",
+      "principal": "arnaudbellemare@hotmail.com",
+      "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAijpQEFphsa+/k7TYSPeehOQFvp2pcyj6XUXnmiHchzE=\n-----END PUBLIC KEY-----\n",
+      "gate_ids": [
+        "customer_desktop_release",
+        "approval_projection_coverage",
+        "connector_lifecycle",
+        "memory_capture_coverage",
+        "memory_retrieval_quality",
+        "eval_runtime_activation",
+        "trace_skill_policy_promotion",
+        "harness_broker_conformance",
+        "integrity_quality_separation"
+      ],
+      "enrolled_at": "2026-09-15",
+      "private_key_location": "~/.hsmii/release-signing/producer-arnaud-bellemare.ed25519.pem (never in the repository)"
+    }
+  ]
+}

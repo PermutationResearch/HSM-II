@@ -48,6 +48,33 @@ fn workflow_decision_envelope_binds_revision_channel_choice_and_all_digests() {
         task_id, frame_id, "ship", "dri", "before release", None
     )});
     assert!(verify_decision_envelope(&tampered, &request_payload, "approved").is_err());
+
+    let unbound = ApprovalDecisionBody {
+        decision: "approved".into(),
+        ..Default::default()
+    };
+    assert!(
+        verify_decision_envelope(&unbound, &request_payload, "approved").is_err(),
+        "a digested decision envelope must never accept an unbound legacy submission"
+    );
+}
+
+fn bound_approval_body(
+    envelope: &Value,
+    decision: &str,
+    idempotency_key: &str,
+) -> ApprovalDecisionBody {
+    let digests = &envelope["digests"];
+    ApprovalDecisionBody {
+        decision: decision.into(),
+        reason: None,
+        request_digest: digests["request"].as_str().map(str::to_owned),
+        presentation_digest: digests["presentation"].as_str().map(str::to_owned),
+        subject_digest: digests["subject"].as_str().map(str::to_owned),
+        presentation_revision: envelope["presentation_revision"].as_i64(),
+        source_channel: Some(DECISION_CHANNEL_DESKTOP.into()),
+        idempotency_key: Some(idempotency_key.into()),
+    }
 }
 
 async fn seed_task_scope_admission(
@@ -408,6 +435,20 @@ async fn sequential_service_survives_restarts_and_hands_terminality_back_to_the_
     .unwrap();
     let approval_condition =
         Uuid::parse_str(approval["progress"]["wait_condition_id"].as_str().unwrap()).unwrap();
+    let request_payload: SqlxJson<Value> = sqlx::query_scalar(
+        "SELECT request_payload FROM company_approval_requests WHERE company_id=$1 AND id=$2",
+    )
+    .bind(fixture.company_id)
+    .bind(approval_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let decision_envelope = &request_payload.0["decision_envelope"];
+    let approval_body = bound_approval_body(
+        decision_envelope,
+        "approved",
+        "workflow-service-restart-approved",
+    );
     let denied_state = ConsoleState::new(
         std::path::PathBuf::from("/tmp/hsm-workflow-service-restart-denied"),
         Some(pool.clone()),
@@ -417,11 +458,11 @@ async fn sequential_service_survives_restarts_and_hands_terminality_back_to_the_
         Path((fixture.company_id, approval_id)),
         fixture.operator_headers.clone(),
         Extension(fixture.operator_admission.clone()),
-        Json(ApprovalDecisionBody {
-            decision: "approved".into(),
-            reason: None,
-            ..Default::default()
-        }),
+        Json(bound_approval_body(
+            decision_envelope,
+            "approved",
+            "workflow-service-restart-denied",
+        )),
     )
     .await
     .unwrap_err();
@@ -437,15 +478,52 @@ async fn sequential_service_survives_restarts_and_hands_terminality_back_to_the_
         Path((fixture.company_id, approval_id)),
         fixture.approver_headers.clone(),
         Extension(fixture.approver_admission.clone()),
-        Json(ApprovalDecisionBody {
-            decision: "approved".into(),
-            reason: None,
-            ..Default::default()
-        }),
+        Json(approval_body),
     )
     .await
     .unwrap();
     assert_eq!(approved.0["status"], "approved");
+    let replay = decide_approval(
+        State(ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-workflow-service-restart-replay"),
+            Some(pool.clone()),
+        )),
+        Path((fixture.company_id, approval_id)),
+        fixture.approver_headers.clone(),
+        Extension(fixture.approver_admission.clone()),
+        Json(bound_approval_body(
+            decision_envelope,
+            "approved",
+            "workflow-service-restart-approved",
+        )),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay.0["idempotent_replay"], true);
+
+    let mut changed_payload = bound_approval_body(
+        decision_envelope,
+        "approved",
+        "workflow-service-restart-approved",
+    );
+    changed_payload.reason = Some("changed after settlement".into());
+    let conflict = decide_approval(
+        State(ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-workflow-service-restart-conflict"),
+            Some(pool.clone()),
+        )),
+        Path((fixture.company_id, approval_id)),
+        fixture.approver_headers.clone(),
+        Extension(fixture.approver_admission.clone()),
+        Json(changed_payload),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(conflict.0, StatusCode::CONFLICT);
+    assert_eq!(
+        conflict.1 .0["code"],
+        "workflow_approval_idempotency_conflict"
+    );
     satisfy_condition(&pool, &fixture, approval_condition).await;
     let approval_done = admit_from_fresh_service(&pool, &fixture).await;
     assert_eq!(approval_done["progress"]["state"], "succeeded");

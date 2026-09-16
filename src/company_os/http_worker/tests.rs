@@ -1824,7 +1824,7 @@ async fn linked_native_success_is_idempotently_staged_close_pending(pool: PgPool
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn native_mismatched_terminal_retry_is_rejected(pool: PgPool) {
+async fn should_reject_stale_generation_after_redispatch(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-terminal-mismatch-retry").await;
     let identity = NativeWorkerDispatchIdentity::new();
@@ -1860,6 +1860,56 @@ async fn native_mismatched_terminal_retry_is_rejected(pool: PgPool) {
     )
     .await;
     assert!(replay.is_err());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn should_settle_cancelled_worker_exactly_once(pool: PgPool) {
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "native-cancelled-terminal-idempotent").await;
+    let identity = NativeWorkerDispatchIdentity::new();
+    begin_native_worker_dispatch(
+        &pool,
+        task_id,
+        company_id,
+        identity,
+        "worker-test",
+        "hsm_native_worker",
+        super::super::worker_lane::WorkerLane::Full,
+    )
+    .await
+    .expect("begin native dispatch");
+
+    for _ in 0..2 {
+        settle_native_worker_run(
+            &pool,
+            task_id,
+            company_id,
+            identity,
+            "worker-test",
+            NativeWorkerTerminal::cancelled("hsm_native_worker", Some("cancelled by operator")),
+        )
+        .await
+        .expect("cancelled terminal replay is idempotent");
+    }
+
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM task_events WHERE task_id=$1 AND event_type='execution_complete' AND payload->>'run_id'=$2",
+    )
+    .bind(task_id)
+    .bind(identity.run_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("count cancelled terminal receipts");
+    let (run_status, task_state): (String, String) = sqlx::query_as(
+        "SELECT run.status, task.state FROM agent_runs run JOIN tasks task ON task.id=run.task_id WHERE run.id=$1",
+    )
+    .bind(identity.run_id)
+    .fetch_one(&pool)
+    .await
+    .expect("load cancelled terminal state");
+    assert_eq!(receipts, 1);
+    assert_eq!(run_status, "cancelled");
+    assert_eq!(task_state, "open");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -2999,6 +3049,65 @@ async fn native_reclaim_rejects_prior_generation_heartbeat_receipts_and_terminal
     )
     .await
     .expect("current owner can settle");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn credential_boundary_tool_refusal_writes_dispatch_refused_receipt(pool: PgPool) {
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "native-credential-boundary-refusal").await;
+    let dispatch = begin_native_worker_dispatch(
+        &pool,
+        task_id,
+        company_id,
+        NativeWorkerDispatchIdentity::new(),
+        "worker-test",
+        "hsm_native_worker",
+        super::super::worker_lane::WorkerLane::Full,
+    )
+    .await
+    .expect("start native dispatch");
+    let identity = dispatch.identity();
+    let mut event = crate::runtime_control::CompletionEvent::tool_completion_with_output(
+        "test_tool",
+        "credential-boundary-call",
+        false,
+        "credential boundary denied model tool".to_owned(),
+        0,
+    );
+    event.task_key = Some(identity.correlation_key());
+    event.structured_data = Some(json!({
+        "reason_code": "credential_boundary_tool_denied"
+    }));
+    persist_native_live_receipt_for_run(
+        &pool,
+        task_id,
+        company_id,
+        identity,
+        "worker-test",
+        None,
+        event,
+    )
+    .await
+    .expect("persist credential boundary refusal");
+
+    let payload: Value = sqlx::query_scalar(
+        "SELECT payload FROM task_events WHERE task_id=$1 AND company_id=$2 AND event_type='dispatch_refused' ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("dispatch refusal receipt");
+    assert_eq!(payload["reason"], "credential_boundary_tool_denied");
+    assert_eq!(payload["code"], "credential_boundary_tool_denied");
+    assert_eq!(payload["tool_name"], "test_tool");
+    assert_eq!(payload["call_id"], "credential-boundary-call");
+    assert_eq!(payload["run_id"], identity.run_id.to_string());
+    assert_eq!(
+        payload["dispatch_generation"],
+        identity.dispatch_generation.to_string()
+    );
+    assert_eq!(payload["runtime_surface"], "native_worker");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -4278,6 +4387,96 @@ async fn dispatch_refusal_is_ledgered_as_task_event(pool: PgPool) {
     assert_eq!(payload["http_status"], 409);
     assert_eq!(payload["requested_actor"], "refused-requester");
     assert_eq!(payload["detail"]["error"], "human_approval_required");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn native_preflight_refusal_creates_no_run_and_is_ledgered(pool: PgPool) {
+    let _env_lock = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
+    let env_keys = ["HSM_VENDOR_CLI_SHIM_CMD", "HSM_VENDOR_CLI_EXEC_ALLOWLIST"];
+    let previous_env: Vec<_> = env_keys
+        .iter()
+        .map(|key| ((*key).to_string(), std::env::var_os(key)))
+        .collect();
+    struct RestoreEnv(Vec<(String, Option<std::ffi::OsString>)>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            for (key, value) in self.0.drain(..) {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+    let _restore_env = RestoreEnv(previous_env);
+    std::env::set_var(
+        "HSM_VENDOR_CLI_SHIM_CMD",
+        "/definitely/missing/company-os-vendor-cli-shim",
+    );
+    std::env::set_var(
+        "HSM_VENDOR_CLI_EXEC_ALLOWLIST",
+        "/definitely/missing/company-os-vendor-cli-shim",
+    );
+
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "native-preflight-refusal-receipt").await;
+    sqlx::query(
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'preflight-worker','worker','active')",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("seed preflight worker");
+    let host_model_binding = super::super::host_model_binding::HostModelBinding::host_selected(
+        super::super::host_model_binding::SOURCE_CODEX_HOST,
+        "codex",
+        "gpt-5.6-luna",
+        "sha256:native-preflight-refusal-test",
+    )
+    .expect("valid Codex host binding");
+    let authority = run_authority::RunAuthority::console(
+        company_id,
+        task_id,
+        ExecuteTaskWorkerBody {
+            actor: Some("preflight-worker".to_string()),
+            backend: Some("vendor_cli:codex".to_string()),
+            host_model_binding: Some(
+                serde_json::to_value(host_model_binding).expect("serialize host binding"),
+            ),
+            prompt: Some("extract the decision ledger".to_string()),
+            ..ExecuteTaskWorkerBody::default()
+        },
+        test_worker_turn_context("preflight-worker", "principal-token:preflight"),
+        None,
+    );
+    let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+
+    let (status, body) = execute_worker_with_authority(&state, authority)
+        .await
+        .expect_err("invalid native host must be refused before admission");
+
+    assert_eq!(status, StatusCode::FAILED_DEPENDENCY);
+    assert_eq!(body.0["code"], "native_execution_preflight_failed");
+    let runs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2")
+            .bind(company_id)
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count preflight runs");
+    assert_eq!(runs, 0, "failed preflight must not admit a durable run");
+    let receipts: Vec<SqlxJson<Value>> = sqlx::query_scalar(
+        "SELECT payload FROM task_events
+          WHERE task_id=$1 AND company_id=$2 AND event_type='dispatch_refused'",
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .fetch_all(&pool)
+    .await
+    .expect("load native preflight refusal receipt");
+    assert_eq!(receipts.len(), 1, "one preflight refusal, one receipt");
+    assert_eq!(receipts[0].0["reason"], "native_execution_preflight_failed");
+    assert_eq!(receipts[0].0["http_status"], 424);
 }
 
 /// hsm-refusal-receipts-g3ki: a 4xx from the subagent spawn surface must land

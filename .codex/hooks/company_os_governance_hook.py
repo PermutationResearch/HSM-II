@@ -164,6 +164,7 @@ def run_capability_context() -> dict[str, Any]:
         "signature": "HSM_COMPANY_OS_RUN_GRANT_SIGNATURE",
         "company_id": "HSM_COMPANY_ID",
         "run_id": "HSM_COMPANY_OS_RUN_ID",
+        "workspace_root": "HSM_COMPANY_OS_NATIVE_ACTION_WORKSPACE_ROOT",
         "state_dir": "HSM_COMPANY_OS_NATIVE_ACTION_STATE_DIR",
     }
     values = {key: os.environ.get(env_name, "").strip() for key, env_name in names.items()}
@@ -175,6 +176,8 @@ def run_capability_context() -> dict[str, Any]:
         raise HookRefusal("run capability grant contradicts the hook tenant or run")
     if claims.get("delegable") is not False:
         raise HookRefusal("run capability grant must be non-delegable")
+    if claims.get("workspace_roots") != [values["workspace_root"]]:
+        raise HookRefusal("run capability grant contradicts the admitted workspace root")
     try:
         uuid.UUID(values["company_id"])
         uuid.UUID(values["run_id"])
@@ -250,6 +253,49 @@ def _omp_xdev_company_os_call(
     return "company_os_" + suffix, arguments
 
 
+def _omp_xdev_tool_name(path: str) -> str | None:
+    """The virtual device an OMP ``write`` to ``xd://<name>`` invokes.
+
+    Mirrors OMP's own device resolver (everything after the scheme is the
+    name; ``/``, ``?`` and ``#`` are refused) and the desktop harness
+    normalizer, so both classifiers name the same tool for the same call.
+    """
+    trimmed = path.strip()
+    if len(trimmed) < 5 or trimmed[:5].lower() != "xd://":
+        return None
+    name = trimmed[5:]
+    if (
+        not name
+        or len(name) > 128
+        or any(ch in "/?#" or ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name)
+    ):
+        return None
+    return name
+
+
+def _omp_xdev_write(
+    tool_name: str, tool_input: dict[str, Any]
+) -> tuple[str, dict[str, Any]] | None:
+    """A ``write`` to a virtual device that is not a Company OS call.
+
+    Returns the device name and the exact receipt-bound arguments: the tool
+    input minus OMP's per-call intent string ``i``, matching the harness.
+    """
+    if tool_name.strip().lower() != "write":
+        return None
+    path = tool_input.get("path")
+    if not isinstance(path, str) or not isinstance(tool_input.get("content"), str):
+        return None
+    name = _omp_xdev_tool_name(path)
+    if name is None:
+        return None
+    arguments = {
+        key: value
+        for key, value in tool_input.items()
+        if not (key == "i" and isinstance(value, str))
+    }
+    return name, arguments
+
 def _omp_eval_company_os_call(
     tool_name: str, tool_input: dict[str, Any]
 ) -> tuple[str, dict[str, Any]] | None:
@@ -309,6 +355,29 @@ def _omp_eval_company_os_call(
     return canonical_tool, arguments
 
 
+def _omp_eval_acp_command(tool_input: dict[str, Any]) -> str | None:
+    cells_value = tool_input.get("cells")
+    if isinstance(cells_value, list):
+        cells = cells_value
+    elif isinstance(tool_input.get("code"), str):
+        cells = [tool_input]
+    else:
+        return None
+    lines: list[str] = []
+    for cell in cells:
+        if not isinstance(cell, dict):
+            continue
+        code = cell.get("code")
+        if not isinstance(code, str) or not code:
+            continue
+        language = cell.get("language")
+        language = language if isinstance(language, str) and language else "?"
+        title = cell.get("title")
+        heading = f"[{language}] {title}" if isinstance(title, str) and title else f"[{language}]"
+        lines.extend((heading, code))
+    return "\n".join(lines) if lines else None
+
+
 def _omp_direct_company_os_call(
     tool_name: str, tool_input: dict[str, Any]
 ) -> tuple[str, dict[str, Any]] | None:
@@ -344,7 +413,15 @@ def native_action_intent(data: dict[str, Any], context: dict[str, Any]) -> dict[
     if not isinstance(tool_name, str) or not tool_name.strip() or not isinstance(tool_input, dict):
         raise HookRefusal("tool_name and tool_input are required")
     lower = tool_name.strip().lower()
-    cwd_value = data.get("cwd") or tool_input.get("cwd") or os.getcwd()
+    # OMP is deliberately launched from a private directory so Bun cannot
+    # autoload the repository's .env into MCP children. Resolve relative tool
+    # paths from the separately verified admitted root, never that process cwd.
+    cwd_value = (
+        context.get("workspace_root")
+        or data.get("cwd")
+        or tool_input.get("cwd")
+        or os.getcwd()
+    )
     cwd = _absolute_target(cwd_value, os.getcwd()) if isinstance(cwd_value, str) else os.getcwd()
     action_id = str(
         uuid.uuid5(
@@ -358,10 +435,28 @@ def native_action_intent(data: dict[str, Any], context: dict[str, Any]) -> dict[
     egress_domain = None
     canonical_tool, mcp_arguments = _canonical_mcp_call(tool_name, tool_input)
     is_mcp = canonical_tool.startswith("company_os_") or lower.startswith("mcp__")
+    native_tool = lower
+    xdev_write = None if is_mcp else _omp_xdev_write(tool_name, tool_input)
     if is_mcp:
         kind = "mcp"
         if mcp_arguments is not None:
             command = canonical_digest(mcp_arguments)
+    elif xdev_write is not None:
+        # An OMP `write` to `xd://<name>` invokes the virtual device `<name>`;
+        # it is that (unsupported) native tool, not a file write to a path
+        # that does not exist. The harness types the same call the same way
+        # and verifies the denial receipt against this digest.
+        native_tool, xdev_arguments = xdev_write
+        command = canonical_digest(xdev_arguments)
+    elif lower == "todo":
+        todo_arguments = dict(tool_input)
+        if isinstance(todo_arguments.get("i"), str):
+            todo_arguments.pop("i")
+        command = canonical_digest(todo_arguments)
+    elif lower == "eval":
+        command = _omp_eval_acp_command(tool_input)
+        if command is not None:
+            kind = "shell"
     elif lower in {"read", "grep", "glob", "find", "ls", "lsp", "search_files"}:
         kind = "file_read"
         targets = _targets(tool_input, cwd) or [cwd]
@@ -389,7 +484,7 @@ def native_action_intent(data: dict[str, Any], context: dict[str, Any]) -> dict[
         # native-tool ceiling, whose vocabulary is lowercase; harness spellings
         # differ per CLI (Claude Code sends `Read`, codex `read_file`). MCP
         # tool identities keep their exact canonical name.
-        "tool_name": canonical_tool if is_mcp else lower,
+        "tool_name": canonical_tool if is_mcp else native_tool,
         "targets": targets,
         "command": command,
         "egress_domain": egress_domain,
@@ -678,7 +773,25 @@ def _nested_parent_alias(
     return alias_path, alias
 
 
+def _is_local_only_omp_tool(data: dict[str, Any]) -> bool:
+    """Tools that only update OMP's in-process presentation state.
+
+    These calls do not touch the workspace, network, subprocesses, or Company
+    OS records, so creating a governed native-action receipt for them invents
+    a side effect that never happened. Keep this allowlist deliberately exact.
+    """
+    tool_name = data.get("tool_name")
+    tool_input = data.get("tool_input")
+    return (
+        isinstance(tool_name, str)
+        and tool_name.strip().lower() == "todo"
+        and isinstance(tool_input, dict)
+    )
+
+
 def run_capability_pre_tool(data: dict[str, Any]) -> dict[str, Any]:
+    if _is_local_only_omp_tool(data):
+        return {"allowed": True, "local_only": True}
     context = run_capability_context()
     intent = native_action_intent(data, context)
     tool_name = data.get("tool_name") if isinstance(data.get("tool_name"), str) else ""
@@ -817,6 +930,8 @@ def run_capability_pre_tool(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_capability_post_tool(data: dict[str, Any]) -> dict[str, Any]:
+    if _is_local_only_omp_tool(data):
+        return {"settled": True, "local_only": True}
     context = run_capability_context()
     path = _state_file(context, data)
     state = _read_state(

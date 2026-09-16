@@ -18,7 +18,6 @@ const refs = {
   mcpProtocol: 'crates/hsm-agent-tools/src/mcp_protocol.rs',
   mcpTransport: 'src/company_os/mcp_transport.rs',
   browser: 'src/tools/browser_tools.rs',
-  browserTests: 'src/tools/browser_tools.rs',
 };
 
 async function source(relativePath) {
@@ -75,38 +74,44 @@ for (const tool of ['browser_navigate', 'browser_click', 'browser_type', 'browse
 }
 
 const adapters = [
-  {
-    adapter_id: 'vendor_cli:codex',
-    status: 'integration_proven',
-    evidence: ['manifest_admission', 'isolated_process', 'mcp_run_correlation', 'terminal_settlement', 'tool_reentry_idempotency'],
-  },
-  {
-    adapter_id: 'vendor_cli:claude_code',
-    status: 'integration_proven',
-    evidence: ['manifest_admission', 'isolated_process', 'mcp_run_correlation', 'terminal_settlement', 'steer_capability'],
-  },
-  {
-    adapter_id: 'vendor_cli:opencode',
-    status: 'integration_proven',
-    evidence: ['manifest_admission', 'isolated_process', 'mcp_run_correlation', 'terminal_settlement'],
-  },
+  ...providerIds.map(([manifestId, shimId, adapterName, sourceId]) => ({
+    adapter_id: manifestId,
+    status: 'source_checks_passed',
+    checked_patterns: [
+      `catalog contains quoted ${manifestId}`,
+      `vendor host contains ${sourceId}`,
+      `shim contains ${shimId}: ${adapterName}Adapter`,
+      `${sourceId} source matches translate|buildArgv|prepare`,
+      'combined vendor host/runtime contains validate_manifest, AdapterSession, session.finish(), ingest_vendor_mcp_evidence',
+      'shim contains HSM_VENDOR_MCP_EVIDENCE_FILE, HSM_VENDOR_MCP_COMPANY_ID, HSM_VENDOR_MCP_RUN_ID, HSM_VENDOR_MCP_ATTEMPT_ID',
+    ],
+  })),
   {
     adapter_id: 'mcp',
-    status: 'integration_proven',
-    evidence: ['pinned_initialize', 'tool_discovery', 'tool_call_result', 'stdio_transport', 'http_transport'],
+    status: 'source_checks_passed',
+    checked_patterns: [
+      'MCP protocol source contains initialize, tools/list, tools/call',
+      'MCP transport source contains StdioMcpConnection and HttpMcpConnection',
+      'catalog matches quoted mcp followed by &["transcript", "tool_output"]',
+      'catalog does not match quoted mcp followed by resources or prompts',
+    ],
   },
   {
     adapter_id: 'browser',
-    status: 'unit_proven',
-    evidence: ['explicit_session_identity', 'navigation', 'form_actions', 'screenshot', 'download', 'close_failure'],
-    blockers: ['durable Company OS artifact projection and run-isolated E2E still require a browserbase fixture'],
+    status: 'source_checks_passed',
+    checked_patterns: [
+      'browser source contains session_id is required and Failed to close browser session',
+      'browser source contains quoted browser_navigate, browser_click, browser_type, browser_screenshot, browser_get_text, browser_wait, browser_close',
+    ],
   },
 ];
 
 const report = {
-  schema: 'hsm.adapter_lifecycle_proof.v1',
-  proof_level: 'source_and_contract_conformance',
-  claim_boundary: 'This proves advertised lifecycle surfaces are registered, bounded, and wired to their evidence paths. It does not prove credentialed production calls or browserbase network behavior.',
+  schema: 'hsm.adapter_lifecycle_source_check.v1',
+  proof_level: 'source_only',
+  behavioral_tests_executed: 0,
+  claim_boundary: 'Only file presence and the listed source-text patterns were checked. No code was compiled and no adapter, lifecycle, isolation, settlement, network, or recovery behavior was exercised. Source matches do not establish runtime correctness or wiring.',
+  source_refs: [...new Set(Object.values(refs))],
   adapters,
 };
 
@@ -115,4 +120,4 @@ if (process.argv.includes('--check')) {
 } else {
   await writeFile(OUTPUT, `${JSON.stringify(report, null, 2)}\n`);
 }
-console.log(JSON.stringify({ adapters: adapters.length, proof_level: report.proof_level }));
+console.log(JSON.stringify({ adapters: adapters.length, proof_level: report.proof_level, behavioral_tests_executed: 0 }));

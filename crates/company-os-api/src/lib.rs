@@ -5,7 +5,9 @@
 //! worker lifecycle state machine above [`company_os_core`].
 
 pub mod control_plane;
+pub mod decision_episodes;
 pub mod http;
+pub mod improvement_episodes;
 pub mod operator;
 pub mod orchestration;
 pub mod tasks;

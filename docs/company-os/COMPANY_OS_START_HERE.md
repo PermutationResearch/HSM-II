@@ -185,6 +185,12 @@ Company OS is an active, self-hosted product under development. The repository c
 
 Some parts of the larger vision remain partial or require stronger production evidence, including the native desktop’s public packaging and login experience, full live approval and ledger projection coverage in the desktop, broad semantic and metric management, and end-to-end organizational self-improvement. Advanced evaluation and self-reflection systems should be treated as governed improvement lanes, not as proof that the production system changes itself automatically.
 
+The current release decision is tracked by the
+[nine Company OS maturity gates](COMPANY_OS_MATURITY_GATES.md). Missing evidence
+is a failed gate, not a skipped check. The report also keeps execution integrity
+separate from outcome quality: a correctly settled run is not automatically a
+correct or useful result.
+
 ## The shortest explanation
 
 > Company OS connects what a company knows, what its work means, who has authority, how people and AI execute, and what evidence proves the outcome.

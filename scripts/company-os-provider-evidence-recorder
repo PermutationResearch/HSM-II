@@ -1,41 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Compatibility path only. The typed adapter owns credential-file checks,
-# secret-free report validation, bounded HTTP, and response verification; the
-# shared command runner owns admission, idempotency, timeout, and the receipt.
+# Compatibility path only: typed adapter owns validation/HTTP; the runner owns admission and receipts.
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=scripts/company-os-command-bootstrap.sh
+source "$ROOT/scripts/company-os-command-bootstrap.sh"
 
 dispatch_through_runner() {
   cd "$ROOT"
-  exec cargo run --quiet -p company-os-command-runner -- dispatch \
-    --legacy-path scripts/company-os-provider-evidence-recorder -- "$@"
+  company_os_exec_typed_command scripts/company-os-provider-evidence-recorder "$@"
 }
 
 if [[ "$#" -eq 8 && "$1" == "--company-id" && "$3" == "--run-id" \
       && "$5" == "--provider" && "$7" == "--model" ]]; then
-  company_id="$2"
-  run_id="$4"
-  export HSM_COMPANY_ID="$company_id"
-  export HSM_RUN_ID="$run_id"
+  export HSM_COMPANY_ID="$2" HSM_RUN_ID="$4"
   export HSM_COMMAND_SURFACE="${HSM_COMMAND_SURFACE:-acp}"
-  # The readiness report arrives on stdin, so the runner's input digest — which
-  # covers only argv — cannot tell two observations of one run apart. Buffer the
-  # report, bind it into the key, and hand the same bytes on: an identical retry
-  # still replays its receipt, while readiness that changed after admission is a
-  # distinct observation that reaches the ledger instead of being masked by the
-  # earlier record.
   report="$(cat)"
-  report_digest="$(
-    node - "$report" <<'JS'
-const { createHash } = require("node:crypto");
-
-process.stdout.write(
-  createHash("sha256").update(process.argv[2], "utf8").digest("hex"),
-);
-JS
-  )"
-  export HSM_COMMAND_IDEMPOTENCY_KEY="${HSM_COMMAND_IDEMPOTENCY_KEY:-provider-evidence:$run_id:$report_digest}"
+  report_digest="$(printf '%s' "$report" | shasum -a 256 | awk '{print $1}')"
+  export HSM_COMMAND_IDEMPOTENCY_KEY="${HSM_COMMAND_IDEMPOTENCY_KEY:-provider-evidence:$4:$report_digest}"
   auth_root="${HSM_COMPANY_OS_AUTH_HOME:-${HOME:?}/.hsmii}"
   export HSM_COMMAND_RECEIPT_DIR="${HSM_COMMAND_RECEIPT_DIR:-$auth_root/company-os/command-receipts}"
   dispatch_through_runner "$@" <<<"$report"

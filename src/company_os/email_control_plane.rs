@@ -223,7 +223,7 @@ fn validate_worker(
             ("remote_daemon".to_string(), Some(cli))
         }
         value if value.starts_with("vendor_cli:") => {
-            if adapter_manifest(&value).is_none() {
+            if adapter_manifest(value).is_none() {
                 return Err(format!("unknown Company OS vendor adapter {value}"));
             }
             (value.to_string(), normalized(cli))
@@ -291,7 +291,7 @@ async fn get_management(
     Ok(Json(json!({
         "schema": EMAIL_MANAGEMENT_CONTRACT_VERSION,
         "ownership": "company_os",
-        "connected_provider_is_managed_by_company_os": rows.iter().any(|row| connected(row)),
+        "connected_provider_is_managed_by_company_os": rows.iter().any(connected),
         "connectors": rows.iter().map(public_projection).collect::<Vec<_>>(),
     })))
 }

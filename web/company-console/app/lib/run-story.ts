@@ -215,6 +215,20 @@ export type EffectiveRunContract = {
   };
 };
 
+export type RunTrustAxis = {
+  state: "pass" | "fail" | "unknown" | "needs_review" | "not_evaluated";
+  label: string;
+  reason_codes: string[];
+  evidence_refs: RunStoryEvidenceRef[];
+};
+
+export type RunTrustVerdict = {
+  schema: "hsm.company_os.trust_verdict.v1";
+  execution_integrity: RunTrustAxis & { state: "pass" | "fail" | "unknown" };
+  outcome_quality: RunTrustAxis & { state: "pass" | "fail" | "needs_review" | "not_evaluated" };
+  recommendation: string;
+};
+
 export type RunStory = {
   schema: "hsm.company_os.run_story.v1";
   scope: { company_id: string; run_id: string; snapshot: "single_statement" };
@@ -248,6 +262,7 @@ export type RunStory = {
     next_action: RunStoryLegalAction;
     evidence_refs: RunStoryEvidenceRef[];
   };
+  trust: RunTrustVerdict;
   definition: JsonObject | null;
   node_tree: RunStoryNode[];
   frames: RunStoryFrame[];

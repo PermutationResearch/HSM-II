@@ -6,6 +6,7 @@ import { isRecordValue, isStringValue, type JsonObject } from "@/app/lib/json-va
 const UPSTREAM = (process.env.HSM_CONSOLE_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
 const COMPANY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_RESPONSE_BYTES = 512 * 1024;
+const MAX_CACHED_CREDENTIALS = 256;
 
 type CachedCredential = {
   credential: string;
@@ -17,6 +18,7 @@ type CachedCredential = {
 type RegisteredIdentity = { deviceId: string; humanIdentityId: string; displayName: string };
 
 const credentials = new Map<string, CachedCredential>();
+const credentialRefreshes = new Map<string, Promise<CachedCredential>>();
 
 function upstreamHeaders(init?: HeadersInit): Headers {
   const headers = new Headers(init);
@@ -135,25 +137,41 @@ export async function companyCredential(identity: DeviceIdentity, companyIdInput
   const key = credentialKey(identity, companyId);
   const cached = credentials.get(key);
   if (cached && cached.expiresAtMs - Date.now() > 60_000) return cached;
+  const refresh = credentialRefreshes.get(key);
+  if (refresh) return refresh;
 
-  const path = `/api/company/companies/${companyId}/human-access/principal-exchange`;
-  const response = await signedFetch(identity, "POST", path);
-  const body = await readJson(response);
-  if (!response.ok) throw new Error(isStringValue(body.error) ? body.error : "This device is not authorized for that company");
-  const credential = isStringValue(body.credential) ? body.credential.trim() : "";
-  const principal = isStringValue(body.principal) ? body.principal.trim() : "";
-  const expiresAt = isStringValue(body.expires_at) ? Date.parse(body.expires_at) : Number.NaN;
-  if (!credential.startsWith("hsmp_") || !principal || !Number.isFinite(expiresAt)) {
-    throw new Error("Company OS returned an invalid internal company credential");
+  const pending = (async () => {
+    const path = `/api/company/companies/${companyId}/human-access/principal-exchange`;
+    const response = await signedFetch(identity, "POST", path);
+    const body = await readJson(response);
+    if (!response.ok) throw new Error(isStringValue(body.error) ? body.error : "This device is not authorized for that company");
+    const credential = isStringValue(body.credential) ? body.credential.trim() : "";
+    const principal = isStringValue(body.principal) ? body.principal.trim() : "";
+    const expiresAt = isStringValue(body.expires_at) ? Date.parse(body.expires_at) : Number.NaN;
+    if (!credential.startsWith("hsmp_") || !principal || !Number.isFinite(expiresAt)) {
+      throw new Error("Company OS returned an invalid internal company credential");
+    }
+    const value: CachedCredential = {
+      credential,
+      principal,
+      role: isStringValue(body.role) ? body.role : null,
+      expiresAtMs: expiresAt,
+    };
+    credentials.set(key, value);
+    while (credentials.size > MAX_CACHED_CREDENTIALS) {
+      const oldest = [...credentials.entries()]
+        .sort(([, left], [, right]) => left.expiresAtMs - right.expiresAtMs)[0]?.[0];
+      if (!oldest) break;
+      credentials.delete(oldest);
+    }
+    return value;
+  })();
+  credentialRefreshes.set(key, pending);
+  try {
+    return await pending;
+  } finally {
+    if (credentialRefreshes.get(key) === pending) credentialRefreshes.delete(key);
   }
-  const value: CachedCredential = {
-    credential,
-    principal,
-    role: isStringValue(body.role) ? body.role : null,
-    expiresAtMs: expiresAt,
-  };
-  credentials.set(key, value);
-  return value;
 }
 
 export function clearCompanyCredential(identity: DeviceIdentity, companyId?: string | null): void {
@@ -199,7 +217,7 @@ export async function recordProxyRefusal(input: {
   ]);
   const response = await signedFetch(identity, "POST", path, bodyText, undefined, { proofBodyText });
   if (!response.ok) {
-    const body = await readJson(response).catch(() => ({}) as JsonObject);
+    const body = await readJson(response).catch((): JsonObject => ({}));
     throw new Error(
       isStringValue(body.error) ? body.error : "Console proxy refusal receipt was not recorded",
     );

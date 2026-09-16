@@ -1,0 +1,158 @@
+{
+  "schema": "hsm.company_os.decision_learning_pilot.v1",
+  "pilot_id": "REQUIRED_BEFORE_APPROVAL:pilot_id",
+  "evidence_class": "predeclared_protocol_not_customer_outcome_evidence",
+  "decision_family": {
+    "id": "REQUIRED_BEFORE_APPROVAL:decision_family",
+    "owner_ref": "REQUIRED_BEFORE_APPROVAL:decision_owner",
+    "comparison_unit": "REQUIRED_BEFORE_APPROVAL:comparable_decision_unit",
+    "sealed_alternatives_ref": "REQUIRED_BEFORE_APPROVAL:versioned_alternatives",
+    "constraints_ref": "REQUIRED_BEFORE_APPROVAL:constraints"
+  },
+  "outcome": {
+    "metric_ref": "REQUIRED_BEFORE_APPROVAL:outcome_metric_definition",
+    "direction": "maximize",
+    "unit": "REQUIRED_BEFORE_APPROVAL:outcome_unit",
+    "outcome_horizon": "REQUIRED_BEFORE_APPROVAL:outcome_horizon",
+    "maturity_condition": "REQUIRED_BEFORE_APPROVAL:mature_outcome_condition",
+    "evidence_source_ref": "REQUIRED_BEFORE_APPROVAL:authoritative_outcome_source"
+  },
+  "comparison": {
+    "arms": [
+      "without_company_os_learning",
+      "with_qualified_company_os_learning"
+    ],
+    "phases": [
+      {
+        "id": "baseline_capture",
+        "learning_consumption_enabled": false
+      },
+      {
+        "id": "shadow_comparison",
+        "learning_consumption_enabled": false
+      },
+      {
+        "id": "controlled_rollout",
+        "learning_consumption_enabled": true
+      }
+    ],
+    "matched_fields": [
+      "decision_family",
+      "sealed_alternatives_version",
+      "outcome_metric",
+      "outcome_horizon",
+      "segment"
+    ],
+    "stratify_by": [
+      "segment"
+    ],
+    "counterfactual_method": "REQUIRED_BEFORE_APPROVAL:counterfactual_method",
+    "cost_method": "REQUIRED_BEFORE_APPROVAL:process_cost_method",
+    "minimum_mature_episodes_per_arm": 2,
+    "sample_size_rationale": "REQUIRED_BEFORE_APPROVAL:sample_size_rationale",
+    "integrity_controls": {
+      "identical_case_information": true,
+      "identical_tool_access": true,
+      "matched_model": true,
+      "matched_token_budget": true,
+      "matched_latency_budget": true,
+      "matched_monetary_budget": true,
+      "qualified_learning_treatment_only": true,
+      "evaluator_blinded_to_treatment": true,
+      "held_out_or_temporally_fresh_case_method": "REQUIRED_BEFORE_APPROVAL:fresh_case_method",
+      "evaluator_isolation_method": "REQUIRED_BEFORE_APPROVAL:evaluator_isolation_method",
+      "leakage_check_method": "REQUIRED_BEFORE_APPROVAL:leakage_check_method",
+      "uncertainty_interval_method": "REQUIRED_BEFORE_APPROVAL:uncertainty_interval_method",
+      "failure_thresholds_ref": "REQUIRED_BEFORE_APPROVAL:failure_thresholds"
+    }
+  },
+  "learning_admission": {
+    "evaluation_passed": true,
+    "evaluator_independent": true,
+    "promotion_verified": true,
+    "promoter_independent": true,
+    "observed_successor": true,
+    "strictly_prior_to_consuming_decision": true,
+    "learning_influence_recorded": true,
+    "has_policy_authority": false,
+    "has_execution_authority": false
+  },
+  "metric_contracts": [
+    {
+      "id": "outcome_quality",
+      "direction": "higher",
+      "definition_ref": "docs/company-os/DECISION_LEARNING_BENCHMARK.md#metrics"
+    },
+    {
+      "id": "realized_regret",
+      "direction": "lower",
+      "definition_ref": "docs/company-os/DECISION_LEARNING_BENCHMARK.md#metrics"
+    },
+    {
+      "id": "recommendation_regret",
+      "direction": "lower",
+      "definition_ref": "docs/company-os/DECISION_LEARNING_BENCHMARK.md#metrics"
+    },
+    {
+      "id": "override_rate",
+      "direction": "lower",
+      "definition_ref": "docs/company-os/DECISION_LEARNING_BENCHMARK.md#metrics"
+    },
+    {
+      "id": "process_cost",
+      "direction": "lower",
+      "definition_ref": "docs/company-os/DECISION_LEARNING_BENCHMARK.md#metrics"
+    },
+    {
+      "id": "evidence_accuracy",
+      "direction": "higher",
+      "definition_ref": "docs/company-os/DECISION_LEARNING_BENCHMARK.md#metrics"
+    }
+  ],
+  "success_criteria": [
+    {
+      "metric": "outcome_quality",
+      "direction": "higher",
+      "minimum_delta": null
+    },
+    {
+      "metric": "realized_regret",
+      "direction": "lower",
+      "minimum_delta": null
+    },
+    {
+      "metric": "recommendation_regret",
+      "direction": "lower",
+      "minimum_delta": null
+    },
+    {
+      "metric": "override_rate",
+      "direction": "lower",
+      "minimum_delta": null
+    },
+    {
+      "metric": "process_cost",
+      "direction": "lower",
+      "minimum_delta": null
+    },
+    {
+      "metric": "evidence_accuracy",
+      "direction": "higher",
+      "minimum_delta": null
+    }
+  ],
+  "governance": {
+    "pilot_owner_ref": "REQUIRED_BEFORE_APPROVAL:pilot_owner",
+    "outcome_owner_ref": "REQUIRED_BEFORE_APPROVAL:outcome_owner",
+    "independent_evaluator_ref": "REQUIRED_BEFORE_APPROVAL:independent_evaluator",
+    "independent_promoter_ref": "REQUIRED_BEFORE_APPROVAL:independent_promoter",
+    "baseline_shadow_authority_ref": "REQUIRED_BEFORE_APPROVAL:baseline_shadow_authority",
+    "controlled_rollout_requires_separate_authority": true
+  },
+  "approval": {
+    "status": "draft",
+    "approved_by": null,
+    "approved_at": null,
+    "authority_ref": null
+  }
+}

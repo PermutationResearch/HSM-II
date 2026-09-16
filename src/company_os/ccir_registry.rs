@@ -21,7 +21,7 @@
 //! / `ccir_tripped` governance events). In-process producers call
 //! [`trip_if_armed`] after recording their escalation.
 
-use axum::extract::{Path, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -29,7 +29,7 @@ use company_os_core::escalation::{EscalationEnvelope, ESCALATION_SCHEMA};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -118,10 +118,25 @@ pub async fn trip_if_armed(
     company_id: Uuid,
     envelope: &EscalationEnvelope,
 ) -> Result<Vec<CcirTrip>, sqlx::Error> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    let trips = trip_if_armed_tx(&mut tx, company_id, envelope).await?;
+    tx.commit().await?;
+    Ok(trips)
+}
+
+/// Evaluate and receipt a CCIR envelope on a caller-owned transaction.
+///
+/// HTTP ingestion uses this form after taking the canonical mutation lock and
+/// revalidating the admitted principal. In-process producers keep using
+/// [`trip_if_armed`], which supplies its own tenant transaction.
+async fn trip_if_armed_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    envelope: &EscalationEnvelope,
+) -> Result<Vec<CcirTrip>, sqlx::Error> {
     let reason = envelope.reason.slug();
     let source = envelope.source.slug();
     let streak = envelope.streak.unwrap_or(0) as i64;
-    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     let conditions: Vec<ArmedCondition> = sqlx::query_as(
         r#"SELECT condition_key, min_streak, action
              FROM company_ccir_conditions
@@ -132,7 +147,7 @@ pub async fn trip_if_armed(
     .bind(company_id)
     .bind(reason)
     .bind(source)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
 
     let mut trips = Vec::new();
@@ -145,8 +160,7 @@ pub async fn trip_if_armed(
         let changed_by = format!("ccir:{}", condition.condition_key);
         let posture_change = match action.posture_target() {
             Some(target) => {
-                raise_posture_tx(&mut tx, company_id, target, &changed_by, &envelope.evidence)
-                    .await?
+                raise_posture_tx(tx, company_id, target, &changed_by, &envelope.evidence).await?
             }
             None => None,
         };
@@ -169,7 +183,7 @@ pub async fn trip_if_armed(
                 "from": from.slug(), "to": to.slug(),
             })),
         })))
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
         trips.push(CcirTrip {
             condition_key: condition.condition_key,
@@ -178,7 +192,6 @@ pub async fn trip_if_armed(
             receipt_id,
         });
     }
-    tx.commit().await?;
     Ok(trips)
 }
 
@@ -365,22 +378,13 @@ async fn ingest_escalation(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(mut body): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    {
-        let mut tx = pool.begin().await.map_err(db_err)?;
-        super::tool_catalog::require_governed_principal_tx(
-            &mut tx,
-            company_id,
-            &headers,
-            super::work_package_governance::SCOPE_POLICY,
-        )
-        .await?;
-        // Authentication only; the trip itself runs post-drop on the pool.
-    }
+    admission.require_company(company_id)?;
     if let Some(schema) = body.get("schema").and_then(Value::as_str) {
         if schema != ESCALATION_SCHEMA {
             return Err(bad_request("unrecognized escalation schema"));
@@ -400,9 +404,26 @@ async fn ingest_escalation(
         parsed.requested_authority,
     )
     .map_err(|rejection| bad_request(&rejection.to_string()))?;
-    let trips = trip_if_armed(pool, company_id, &envelope)
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(db_err)?;
+    super::http_ops::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    super::tool_catalog::require_governed_principal_revalidation_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        super::work_package_governance::SCOPE_POLICY,
+    )
+    .await?;
+    let trips = trip_if_armed_tx(&mut tx, company_id, &envelope)
+        .await
+        .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
     Ok(Json(json!({
         "tripped": trips.iter().map(CcirTrip::to_json).collect::<Vec<_>>(),
     })))

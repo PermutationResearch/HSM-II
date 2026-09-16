@@ -1,0 +1,868 @@
+{
+  "schema": "hsm.company_os.task_template_library.v1",
+  "version": 1,
+  "generated_for": "Company OS task templates: pre-written, governed prompts an operator can run once or save as a scheduled workflow.",
+  "effect_classes": {
+    "read_only": "Reads company evidence and produces a brief or artifact. No approval needed.",
+    "network_request": "Reads external sites or services in a company-owned session. No external side effect.",
+    "external_mutation": "Proposes an action that changes something outside the company record (a message, a form, a vendor commitment). Always staged for approval.",
+    "financial": "Proposes a payment, refund, or purchase. Always staged for the payment approval class and never executed by the agent."
+  },
+  "works_with_vocabulary": {
+    "connectors": ["gmail_business", "slack", "notion", "github", "stripe", "google_ads", "openapi", "baselayer_browser"],
+    "surfaces": ["task_ledger", "obligations_ledger", "funding_radar", "document_profile", "calendar", "document_storage", "memory"]
+  },
+  "categories": [
+    {"id": "sales", "label": "Sales"},
+    {"id": "recruiting", "label": "Recruiting"},
+    {"id": "marketing", "label": "Marketing"},
+    {"id": "data", "label": "Data"},
+    {"id": "research", "label": "Research"},
+    {"id": "ops", "label": "Ops"},
+    {"id": "engineering", "label": "Engineering"},
+    {"id": "docs", "label": "Docs"},
+    {"id": "personal", "label": "Personal"},
+    {"id": "monitoring", "label": "Monitoring"}
+  ],
+  "templates": [
+    {
+      "id": "pm.resident-inbox-triage-daily",
+      "title": "Triage resident and maintenance messages every morning",
+      "tagline": "Sort overnight messages into cases, answer the routine ones from the knowledge base, and stage every reply for approval.",
+      "category": "ops",
+      "audience": ["property-manager"],
+      "pack_ids": ["property_management"],
+      "roster_default": "rin",
+      "schedule": "0 7 * * 1-5",
+      "schedule_label": "Weekdays at 7am",
+      "inputs": [
+        {"key": "mailbox", "type": "string", "label": "Shared mailbox to triage", "default": "residents@"},
+        {"key": "sla_hours", "type": "integer", "label": "Reply SLA in hours", "default": 24}
+      ],
+      "works_with": ["gmail_business", "task_ledger", "memory"],
+      "effect_class": "external_mutation",
+      "required_approvals": ["external_communication"],
+      "prompt": "Read every unread message in {{mailbox}} since the last run. For each one, bind it to a property and unit, classify it as maintenance, finance, access, complaint, or other, and open or merge a task with the requester and severity. Answer routine questions from the knowledge base. Draft a reply for every message that needs one, flag anything older than {{sla_hours}} hours, and stage all replies for approval. Never send.",
+      "output": {"artifact": "triage_brief", "receipt": true},
+      "first_task_eligible": true
+    },
+    {
+      "id": "pm.contractor-followup-sweep-weekly",
+      "title": "Chase stalled contractor jobs every Monday",
+      "tagline": "Find open maintenance cases with no contractor update, draft the follow-up, and escalate anything safety-critical.",
+      "category": "ops",
+      "audience": ["property-manager", "maintenance"],
+      "pack_ids": ["property_management"],
+      "roster_default": "jordan",
+      "schedule": "0 8 * * 1",
+      "schedule_label": "Mondays at 8am",
+      "inputs": [
+        {"key": "stale_days", "type": "integer", "label": "Days without an update before a case counts as stalled", "default": 5}
+      ],
+      "works_with": ["notion", "gmail_business", "task_ledger"],
+      "effect_class": "external_mutation",
+      "required_approvals": ["vendor_commitment", "external_communication"],
+      "prompt": "List every open maintenance case whose last contractor update is older than {{stale_days}} days. For each, summarize the job, the vendor, the last promise, and the evidence on file. Draft a follow-up message to the vendor asking for a dated completion commitment. Mark any case with a safety or habitability risk as an immediate human escalation. Stage the messages for approval and do not commit to any vendor terms yourself.",
+      "output": {"artifact": "stalled_cases_report", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "pm.vendor-invoice-batch-extraction",
+      "title": "Extract fields from a batch of vendor invoice PDFs",
+      "tagline": "Turn a folder of invoices into clean register rows and flag what does not match the maintenance log.",
+      "category": "data",
+      "audience": ["finance"],
+      "pack_ids": ["property_management"],
+      "roster_default": "nova",
+      "schedule": null,
+      "schedule_label": null,
+      "inputs": [
+        {"key": "folder", "type": "url", "label": "Folder of invoice PDFs"},
+        {"key": "period", "type": "string", "label": "Accounting period", "default": "current month"}
+      ],
+      "works_with": ["document_storage", "stripe", "task_ledger"],
+      "effect_class": "read_only",
+      "required_approvals": [],
+      "prompt": "Open every PDF in {{folder}}. Extract vendor, invoice number, date, property, amount before tax, taxes, total, and payment terms into one table for {{period}}. Match each row against the maintenance log and the invoice register. Flag duplicates, amounts that differ from the approved quote, and invoices with no matching work order. Produce the table and an exceptions list. Do not schedule or make any payment.",
+      "output": {"artifact": "invoice_register_rows", "receipt": true},
+      "first_task_eligible": true
+    },
+    {
+      "id": "pm.comparable-listings-watch-daily",
+      "title": "Watch comparable rental listings and log new entries daily",
+      "tagline": "Track the rental market around your buildings so pricing decisions rest on current evidence.",
+      "category": "monitoring",
+      "audience": ["property-manager", "owner"],
+      "pack_ids": ["property_management"],
+      "roster_default": "alex",
+      "schedule": "0 7 * * *",
+      "schedule_label": "Daily at 7am",
+      "inputs": [
+        {"key": "listing_searches", "type": "string", "label": "Saved listing search URLs, one per line"},
+        {"key": "radius_km", "type": "integer", "label": "Radius around each property in km", "default": 2}
+      ],
+      "works_with": ["baselayer_browser", "task_ledger"],
+      "effect_class": "network_request",
+      "required_approvals": [],
+      "prompt": "Open each search in {{listing_searches}} and collect listings within {{radius_km}} km of a managed property that were not present in the previous run. Record address, unit type, size, asking rent, included services, and days on market. Append them to the comparables log and summarize any shift in asking rent by unit type since last week.",
+      "output": {"artifact": "comparables_log_delta", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "pm.board-meeting-brief",
+      "title": "Brief me before the next board meeting",
+      "tagline": "One page from the ledger: open exceptions, money in and out, decisions waiting, and what to ask the board.",
+      "category": "docs",
+      "audience": ["property-manager", "board"],
+      "pack_ids": ["property_management"],
+      "roster_default": "alex",
+      "schedule": null,
+      "schedule_label": null,
+      "inputs": [
+        {"key": "property", "type": "string", "label": "Property or syndicate"},
+        {"key": "meeting_date", "type": "date", "label": "Meeting date"}
+      ],
+      "works_with": ["task_ledger", "document_profile", "obligations_ledger"],
+      "effect_class": "read_only",
+      "required_approvals": [],
+      "prompt": "Prepare a one-page brief for the {{property}} board meeting on {{meeting_date}}. Use only the task ledger, the obligations ledger, and approved documents. Cover open maintenance and finance exceptions, receipts since the last meeting, commitments due in the next 60 days, decisions that need a board vote, and three questions the manager should raise. Render it in the company document profile and cite the evidence for every number.",
+      "output": {"artifact": "board_brief", "receipt": true},
+      "first_task_eligible": true
+    },
+    {
+      "id": "pm.owner-newsletter-monthly",
+      "title": "Draft the monthly owner newsletter from last month's work",
+      "tagline": "Turn completed tasks and decisions into a short newsletter owners will actually read.",
+      "category": "marketing",
+      "audience": ["property-manager"],
+      "pack_ids": ["property_management"],
+      "roster_default": "rin",
+      "schedule": "0 10 1 * *",
+      "schedule_label": "1st of the month at 10am",
+      "inputs": [
+        {"key": "tone", "type": "enum", "label": "Tone", "values": ["warm", "formal"], "default": "warm"},
+        {"key": "language", "type": "enum", "label": "Language", "values": ["en", "fr", "bilingual"], "default": "bilingual"}
+      ],
+      "works_with": ["task_ledger", "gmail_business", "document_profile"],
+      "effect_class": "external_mutation",
+      "required_approvals": ["external_communication"],
+      "prompt": "Review the tasks closed and decisions recorded last month. Draft a {{tone}} newsletter in {{language}} with four sections: work completed, upcoming work and dates, one policy or seasonal reminder, and how to reach us. Keep it under 400 words, use the company document profile, and stage the draft for approval before any distribution.",
+      "output": {"artifact": "newsletter_draft", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "pm.vendor-scoring-for-tender",
+      "title": "Score vendor bids against my evaluation criteria",
+      "tagline": "Compare snow removal, landscaping, or cleaning bids on the same grid and recommend a shortlist.",
+      "category": "research",
+      "audience": ["property-manager", "board"],
+      "pack_ids": ["property_management"],
+      "roster_default": "jordan",
+      "schedule": null,
+      "schedule_label": null,
+      "inputs": [
+        {"key": "service", "type": "string", "label": "Service being tendered"},
+        {"key": "bids_folder", "type": "url", "label": "Folder containing the bids"},
+        {"key": "criteria", "type": "string", "label": "Evaluation criteria and weights"}
+      ],
+      "works_with": ["document_storage", "baselayer_browser", "task_ledger"],
+      "effect_class": "network_request",
+      "required_approvals": [],
+      "prompt": "Read every bid in {{bids_folder}} for {{service}}. Score each vendor on {{criteria}}, checking licence status, insurance, and public reviews where a registry or site exists. Produce a comparison grid, a ranked shortlist with the reasoning, and the questions to ask the top two before a contract. Make no commitment to any vendor.",
+      "output": {"artifact": "vendor_comparison_grid", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "pm.site-visit-day-plan",
+      "title": "Plan my site-visit day",
+      "tagline": "Route, contacts, keys, and the open items to check at each building, in one page before you leave.",
+      "category": "personal",
+      "audience": ["property-manager", "maintenance"],
+      "pack_ids": ["property_management"],
+      "roster_default": "jordan",
+      "schedule": null,
+      "schedule_label": null,
+      "inputs": [
+        {"key": "visit_date", "type": "date", "label": "Visit date"},
+        {"key": "start_point", "type": "string", "label": "Starting address"}
+      ],
+      "works_with": ["calendar", "task_ledger", "baselayer_browser"],
+      "effect_class": "network_request",
+      "required_approvals": [],
+      "prompt": "For {{visit_date}}, list every property with an open maintenance case, inspection, or resident appointment. Order the visits into an efficient route from {{start_point}} with drive times, and for each stop list the contact, access notes on file, and the exact items to verify or photograph. Add the calendar holds as a draft plan for me to confirm.",
+      "output": {"artifact": "site_visit_plan", "receipt": true},
+      "first_task_eligible": false
+    },
+
+    {
+      "id": "gv.portfolio-morning-brief",
+      "title": "Morning portfolio brief from inbox, calendar, and obligations",
+      "tagline": "What changed overnight, what is due, and the three things the chief of staff should push today.",
+      "category": "monitoring",
+      "audience": ["owner", "chief-of-staff"],
+      "pack_ids": ["gestion_velora"],
+      "roster_default": "vera",
+      "schedule": "0 7 * * 1-5",
+      "schedule_label": "Weekdays at 7am",
+      "inputs": [
+        {"key": "horizon_days", "type": "integer", "label": "Look-ahead window in days", "default": 7}
+      ],
+      "works_with": ["gmail_business", "calendar", "obligations_ledger", "task_ledger"],
+      "effect_class": "read_only",
+      "required_approvals": [],
+      "prompt": "Summarize new messages, today's meetings, and every obligation due within {{horizon_days}} days across the portfolio. Group by syndicate. Surface exceptions first: overdue commitments, stalled maintenance, unreconciled payments, expiring certificates. End with the three highest-leverage actions and who owns each. Cite the ledger entry behind every item.",
+      "output": {"artifact": "morning_brief", "receipt": true},
+      "first_task_eligible": true
+    },
+    {
+      "id": "gv.regulator-and-municipal-watch",
+      "title": "Watch the TAL, municipal notices, and condo-law deadlines weekly",
+      "tagline": "Catch regulator moves and statutory dates that affect your syndicates before they become fines.",
+      "category": "monitoring",
+      "audience": ["compliance"],
+      "pack_ids": ["gestion_velora"],
+      "roster_default": "clara",
+      "schedule": "0 8 * * 2",
+      "schedule_label": "Tuesdays at 8am",
+      "inputs": [
+        {"key": "sources", "type": "string", "label": "Regulator and municipal pages to watch, one per line"},
+        {"key": "municipalities", "type": "string", "label": "Municipalities where properties are located"}
+      ],
+      "works_with": ["baselayer_browser", "obligations_ledger", "memory"],
+      "effect_class": "network_request",
+      "required_approvals": [],
+      "prompt": "Check each page in {{sources}} and the notice boards for {{municipalities}} for anything published since last week: rulings, rate changes, permit deadlines, contingency-fund and maintenance-log requirements. For each item explain which syndicates it affects and by when. Propose new obligations for the ledger with owner and consequence; do not create them without confirmation.",
+      "output": {"artifact": "regulatory_watch_report", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "gv.agm-minutes-bilingual",
+      "title": "Turn the AGM recording into bilingual minutes",
+      "tagline": "Decisions, votes, and action items in French and English, in the Velora document profile, staged for distribution approval.",
+      "category": "docs",
+      "audience": ["compliance", "board"],
+      "pack_ids": ["gestion_velora"],
+      "roster_default": "clara",
+      "schedule": null,
+      "schedule_label": null,
+      "inputs": [
+        {"key": "syndicate", "type": "string", "label": "Syndicate"},
+        {"key": "transcript", "type": "url", "label": "Recording transcript or notes"},
+        {"key": "meeting_date", "type": "date", "label": "Meeting date"}
+      ],
+      "works_with": ["document_profile", "document_storage", "task_ledger"],
+      "effect_class": "external_mutation",
+      "required_approvals": ["board_document_distribution"],
+      "prompt": "From {{transcript}}, draft the minutes of the {{syndicate}} assembly held on {{meeting_date}}: attendance and quorum, each resolution with the vote count, decisions, and action items with owner and due date. Produce French and English versions in the Velora document profile. Open a task for every action item. Stage the document for distribution approval; do not distribute.",
+      "output": {"artifact": "agm_minutes", "receipt": true},
+      "first_task_eligible": true
+    },
+    {
+      "id": "gv.leasing-inquiries-to-pipeline",
+      "title": "Turn leasing inquiries into pipeline entries twice a day",
+      "tagline": "Every prospect gets a case, a qualification score, and a drafted reply within the same half-day.",
+      "category": "sales",
+      "audience": ["leasing"],
+      "pack_ids": ["gestion_velora"],
+      "roster_default": "sofia",
+      "schedule": "0 9,14 * * 1-5",
+      "schedule_label": "Weekdays at 9am and 2pm",
+      "inputs": [
+        {"key": "listing_sources", "type": "string", "label": "Where inquiries arrive (mailbox, listing sites)"},
+        {"key": "qualification_rules", "type": "string", "label": "Qualification rules (income ratio, move-in window, pets)"}
+      ],
+      "works_with": ["gmail_business", "task_ledger", "document_profile"],
+      "effect_class": "external_mutation",
+      "required_approvals": ["external_communication"],
+      "prompt": "Collect new inquiries from {{listing_sources}}. For each, create or update a leasing case with unit, move-in date, and contact, score it against {{qualification_rules}}, and draft a reply that proposes a visit slot or asks the missing qualifying question. Stage every reply for approval. Report the pipeline by unit with counts at each stage.",
+      "output": {"artifact": "leasing_pipeline_update", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "gv.listing-posts-plan-weekly",
+      "title": "Plan next week's listing and community posts from what performed",
+      "tagline": "Look at last week's engagement, then draft the posts for vacant units and syndicate news.",
+      "category": "marketing",
+      "audience": ["growth"],
+      "pack_ids": ["gestion_velora"],
+      "roster_default": "elise",
+      "schedule": "0 17 * * 0",
+      "schedule_label": "Sundays at 5pm",
+      "inputs": [
+        {"key": "channels", "type": "string", "label": "Channels to plan for", "default": "Facebook Marketplace, Kijiji, LinkedIn"},
+        {"key": "posts_per_week", "type": "integer", "label": "Posts per week", "default": 4}
+      ],
+      "works_with": ["baselayer_browser", "task_ledger", "document_profile"],
+      "effect_class": "external_mutation",
+      "required_approvals": ["external_communication"],
+      "prompt": "Review last week's posts on {{channels}} and note which formats and units drew replies. Draft {{posts_per_week}} posts for next week covering vacant units, one community or seasonal reminder, and one partnership highlight, each with copy, image guidance, and posting time. Stage the plan for approval; publish nothing.",
+      "output": {"artifact": "content_plan", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "gv.quebec-funding-radar-weekly",
+      "title": "Scan Québec and federal funding, tenders, and events every Monday",
+      "tagline": "Grants, tax credits, SEAO and CanadaBuys tenders, and events worth attending, ranked for the company.",
+      "category": "research",
+      "audience": ["owner", "chief-of-staff"],
+      "pack_ids": ["gestion_velora"],
+      "roster_default": "vera",
+      "schedule": "0 9 * * 1",
+      "schedule_label": "Mondays at 9am",
+      "inputs": [
+        {"key": "focus", "type": "string", "label": "Focus areas", "default": "energy retrofits, digital adoption, hiring"}
+      ],
+      "works_with": ["funding_radar", "obligations_ledger", "memory"],
+      "effect_class": "read_only",
+      "required_approvals": [],
+      "prompt": "Run the funding radar for {{focus}}. For every new opportunity give the program, eligibility fit against the company profile, amount, deadline, effort to apply, and a recommendation. Add deadlines for the ones worth pursuing as proposed obligations. Never apply, register, or submit anything.",
+      "output": {"artifact": "funding_radar_brief", "receipt": true},
+      "first_task_eligible": true
+    },
+    {
+      "id": "gv.access-review-evidence-quarterly",
+      "title": "Collect access-review evidence for the quarterly control check",
+      "tagline": "Who has access to what across GitHub, Slack, and the company record, with the evidence an auditor would ask for.",
+      "category": "ops",
+      "audience": ["control", "compliance"],
+      "pack_ids": ["gestion_velora"],
+      "roster_default": "sentinel",
+      "schedule": "0 9 1 */3 *",
+      "schedule_label": "First day of each quarter at 9am",
+      "inputs": [
+        {"key": "systems", "type": "string", "label": "Systems in scope", "default": "GitHub, Slack, Company OS principals"}
+      ],
+      "works_with": ["github", "slack", "task_ledger", "document_storage"],
+      "effect_class": "read_only",
+      "required_approvals": [],
+      "prompt": "For each system in {{systems}}, list every account, its role, last activity, and whether it maps to a current employee, contractor, or agent principal. Flag orphaned, shared, and over-privileged accounts. Assemble the evidence into a dated review pack with screenshots or exports attached and open a task per flagged account. Do not change any access.",
+      "output": {"artifact": "access_review_pack", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "gv.recurring-charges-audit-monthly",
+      "title": "Find recurring charges we should cancel or renegotiate",
+      "tagline": "Every subscription and standing charge across the syndicates, with usage evidence and a keep, cut, or renegotiate call.",
+      "category": "data",
+      "audience": ["finance"],
+      "pack_ids": ["gestion_velora"],
+      "roster_default": "nova",
+      "schedule": "0 8 1 * *",
+      "schedule_label": "1st of the month at 8am",
+      "inputs": [
+        {"key": "lookback_months", "type": "integer", "label": "Months of transactions to review", "default": 12}
+      ],
+      "works_with": ["stripe", "obligations_ledger", "task_ledger"],
+      "effect_class": "read_only",
+      "required_approvals": [],
+      "prompt": "Review {{lookback_months}} months of transactions and the obligations ledger. Identify every recurring charge, group by vendor and syndicate, and estimate annual cost. For each, find evidence of use in the last 90 days and the renewal or notice date. Recommend keep, cut, or renegotiate with the reasoning. Cancel nothing and contact no vendor.",
+      "output": {"artifact": "recurring_charges_audit", "receipt": true},
+      "first_task_eligible": false
+    },
+
+    {
+      "id": "ps.account-brief-before-call",
+      "title": "Brief me on a client before the next call",
+      "tagline": "Engagement history, open deliverables, unpaid invoices, and what changed on their side since you last spoke.",
+      "category": "sales",
+      "audience": ["partner", "account-lead"],
+      "pack_ids": ["professional_services"],
+      "roster_default": "alex",
+      "schedule": null,
+      "schedule_label": null,
+      "inputs": [
+        {"key": "client", "type": "string", "label": "Client name"},
+        {"key": "call_date", "type": "date", "label": "Call date"}
+      ],
+      "works_with": ["task_ledger", "gmail_business", "baselayer_browser", "memory"],
+      "effect_class": "network_request",
+      "required_approvals": [],
+      "prompt": "Prepare a brief on {{client}} for the call on {{call_date}}: engagement history and outcomes, open deliverables with status, unpaid or disputed invoices, the last five email threads summarized, and public news about the client since our last contact. Close with three talking points and one risk to raise. Cite the ledger or message behind every claim.",
+      "output": {"artifact": "account_brief", "receipt": true},
+      "first_task_eligible": true
+    },
+    {
+      "id": "ps.stale-engagements-next-move",
+      "title": "Flag stale proposals and engagements and draft the next move",
+      "tagline": "Every proposal without a reply and every engagement without a milestone update, with the follow-up already written.",
+      "category": "sales",
+      "audience": ["partner", "account-lead"],
+      "pack_ids": ["professional_services"],
+      "roster_default": "alex",
+      "schedule": "30 7 * * 1",
+      "schedule_label": "Mondays at 7:30am",
+      "inputs": [
+        {"key": "stale_days", "type": "integer", "label": "Days of silence before an item is stale", "default": 10}
+      ],
+      "works_with": ["task_ledger", "gmail_business"],
+      "effect_class": "external_mutation",
+      "required_approvals": ["external_communication"],
+      "prompt": "List every open proposal and active engagement with no client activity in {{stale_days}} days. For each, summarize where it stands, what was last promised by whom, and draft a short follow-up that moves it one step. Stage the drafts for approval and rank the list by revenue at stake.",
+      "output": {"artifact": "stale_pipeline_report", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "ps.rank-resumes-against-rubric",
+      "title": "Rank a folder of resumes against my rubric",
+      "tagline": "Consistent scoring for every applicant, with the evidence for each score and the questions to ask at screen.",
+      "category": "recruiting",
+      "audience": ["partner", "delivery-lead"],
+      "pack_ids": ["professional_services"],
+      "roster_default": "jordan",
+      "schedule": null,
+      "schedule_label": null,
+      "inputs": [
+        {"key": "role", "type": "string", "label": "Role"},
+        {"key": "resumes_folder", "type": "url", "label": "Folder of resumes"},
+        {"key": "rubric", "type": "string", "label": "Rubric with weights"}
+      ],
+      "works_with": ["document_storage", "task_ledger"],
+      "effect_class": "read_only",
+      "required_approvals": [],
+      "prompt": "Read every resume in {{resumes_folder}} for the {{role}} role. Score each candidate on {{rubric}}, quoting the line that supports each score. Produce a ranked table, a shortlist of the top five with two screening questions each, and a list of candidates to decline with a neutral reason. Contact nobody.",
+      "output": {"artifact": "candidate_ranking", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "ps.proposal-or-sow-from-notes",
+      "title": "Draft a proposal or statement of work from my notes",
+      "tagline": "Scope, deliverables, assumptions, timeline, and fees in the company document profile, ready for partner review.",
+      "category": "docs",
+      "audience": ["partner"],
+      "pack_ids": ["professional_services"],
+      "roster_default": "alex",
+      "schedule": null,
+      "schedule_label": null,
+      "inputs": [
+        {"key": "client", "type": "string", "label": "Client"},
+        {"key": "notes", "type": "url", "label": "Discovery notes or transcript"},
+        {"key": "pricing_model", "type": "enum", "label": "Pricing model", "values": ["fixed_fee", "time_and_materials", "retainer"], "default": "fixed_fee"}
+      ],
+      "works_with": ["document_profile", "document_storage", "task_ledger"],
+      "effect_class": "external_mutation",
+      "required_approvals": ["external_communication"],
+      "prompt": "From {{notes}}, draft a statement of work for {{client}} on a {{pricing_model}} basis: objectives, scope in and out, deliverables with acceptance criteria, assumptions, timeline, team, fees and payment schedule, and change-control terms. Use the company document profile. List every open question a partner must answer before the document can be sent. Stage for approval.",
+      "output": {"artifact": "statement_of_work", "receipt": true},
+      "first_task_eligible": true
+    },
+    {
+      "id": "ps.meeting-to-decisions-and-actions",
+      "title": "Pull decisions and action items out of a client meeting",
+      "tagline": "Formatted minutes, every decision recorded, every action opened as a task with an owner.",
+      "category": "docs",
+      "audience": ["account-lead", "delivery-lead"],
+      "pack_ids": ["professional_services"],
+      "roster_default": "rin",
+      "schedule": null,
+      "schedule_label": null,
+      "inputs": [
+        {"key": "transcript", "type": "url", "label": "Transcript or notes"},
+        {"key": "engagement", "type": "string", "label": "Engagement"}
+      ],
+      "works_with": ["task_ledger", "document_profile"],
+      "effect_class": "read_only",
+      "required_approvals": [],
+      "prompt": "Read {{transcript}} for the {{engagement}} engagement. Produce minutes with attendees, topics, decisions with who decided, and action items with owner and due date. Record each decision on the engagement task and open one task per action item. Flag any commitment made to the client that needs partner confirmation.",
+      "output": {"artifact": "meeting_minutes", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "ps.release-notes-from-merged-prs",
+      "title": "Draft client-facing release notes from this week's merged PRs",
+      "tagline": "What shipped for each client project, in plain language, every Friday afternoon.",
+      "category": "engineering",
+      "audience": ["delivery-lead"],
+      "pack_ids": ["professional_services"],
+      "roster_default": "jordan",
+      "schedule": "0 15 * * 5",
+      "schedule_label": "Fridays at 3pm",
+      "inputs": [
+        {"key": "repositories", "type": "string", "label": "Repositories, one per line"}
+      ],
+      "works_with": ["github", "document_profile", "task_ledger"],
+      "effect_class": "external_mutation",
+      "required_approvals": ["external_communication"],
+      "prompt": "List every pull request merged this week in {{repositories}}. Group by client project, translate each into a customer-facing sentence, and separate new features, fixes, and internal changes. Note anything that changes behaviour the client relies on. Draft the notes in the company document profile and stage them for approval before sending.",
+      "output": {"artifact": "release_notes", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "ps.overdue-invoice-collections-weekly",
+      "title": "Run the overdue-invoice collections sweep every Monday",
+      "tagline": "Every invoice past due, its history, and a drafted chase matched to how late it is.",
+      "category": "ops",
+      "audience": ["finance"],
+      "pack_ids": ["professional_services"],
+      "roster_default": "nova",
+      "schedule": "0 9 * * 1",
+      "schedule_label": "Mondays at 9am",
+      "inputs": [
+        {"key": "aging_threshold_days", "type": "integer", "label": "Days past due before chasing", "default": 15},
+        {"key": "tone", "type": "enum", "label": "Tone", "values": ["polite", "firm"], "default": "polite"}
+      ],
+      "works_with": ["stripe", "gmail_business", "obligations_ledger"],
+      "effect_class": "external_mutation",
+      "required_approvals": ["external_communication"],
+      "prompt": "List every invoice more than {{aging_threshold_days}} days past due with client, amount, days late, and prior reminders sent. Draft a {{tone}} reminder for each, escalating wording by aging bucket. Flag disputes and clients with more than one overdue invoice for a human call. Stage all reminders for approval and record the sweep on the obligations ledger.",
+      "output": {"artifact": "collections_sweep", "receipt": true},
+      "first_task_eligible": true
+    },
+    {
+      "id": "ps.calendar-optimize-friday",
+      "title": "Optimize next week's calendar before it hardens",
+      "tagline": "Find the conflicts, the meetings without agendas, and the focus time you are about to lose.",
+      "category": "personal",
+      "audience": ["partner", "account-lead"],
+      "pack_ids": ["professional_services"],
+      "roster_default": "rin",
+      "schedule": "0 16 * * 5",
+      "schedule_label": "Fridays at 4pm",
+      "inputs": [
+        {"key": "focus_hours_target", "type": "integer", "label": "Focus hours wanted per week", "default": 10}
+      ],
+      "works_with": ["calendar", "task_ledger"],
+      "effect_class": "read_only",
+      "required_approvals": [],
+      "prompt": "Review next week's calendar. Flag double bookings, meetings with no agenda or no linked task, back-to-back blocks over three hours, and days with less than the {{focus_hours_target}} hour weekly focus target on track. Propose specific moves, declines, and agenda requests. Change nothing and send nothing; give me a list I can approve in one pass.",
+      "output": {"artifact": "calendar_review", "receipt": true},
+      "first_task_eligible": false
+    },
+
+    {
+      "id": "re.catalog-audit-daily",
+      "title": "Audit the store catalog for sold-out and broken items every morning",
+      "tagline": "Out-of-stock products still advertised, dead images, and broken variant links, before customers find them.",
+      "category": "data",
+      "audience": ["store-owner", "operations"],
+      "pack_ids": ["retail_ecommerce"],
+      "roster_default": "alex",
+      "schedule": "30 7 * * *",
+      "schedule_label": "Daily at 7:30am",
+      "inputs": [
+        {"key": "store_url", "type": "url", "label": "Storefront URL"}
+      ],
+      "works_with": ["baselayer_browser", "task_ledger"],
+      "effect_class": "network_request",
+      "required_approvals": [],
+      "prompt": "Crawl every product and collection page on {{store_url}}. Record products marked available with zero stock, sold-out products still in paid placements, images that fail to load, and variant or checkout links that error. Append findings to the catalog audit log, open one task per broken item, and summarize the change since yesterday.",
+      "output": {"artifact": "catalog_audit", "receipt": true},
+      "first_task_eligible": true
+    },
+    {
+      "id": "re.competitor-price-watch-weekly",
+      "title": "Diff competitor pricing and promotions every Friday",
+      "tagline": "Price moves, new bundles, and promo codes across your competitor set, in one table with the deltas.",
+      "category": "monitoring",
+      "audience": ["store-owner"],
+      "pack_ids": ["retail_ecommerce"],
+      "roster_default": "alex",
+      "schedule": "0 16 * * 5",
+      "schedule_label": "Fridays at 4pm",
+      "inputs": [
+        {"key": "competitor_urls", "type": "string", "label": "Competitor product or pricing URLs, one per line"},
+        {"key": "our_skus", "type": "string", "label": "Our matching SKUs"}
+      ],
+      "works_with": ["baselayer_browser", "task_ledger", "memory"],
+      "effect_class": "network_request",
+      "required_approvals": [],
+      "prompt": "Visit every page in {{competitor_urls}} and capture price, shipping terms, bundles, and active promotions. Compare with last week's capture and with {{our_skus}}. Report increases, decreases, new promotions, and where we are now the most or least expensive. Suggest which of our prices deserve a review; change none of them.",
+      "output": {"artifact": "competitor_price_diff", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "re.order-exceptions-refund-queue",
+      "title": "Work the order-exception queue twice a day",
+      "tagline": "Late, damaged, and disputed orders classified with a refund or replacement recommendation staged for approval.",
+      "category": "ops",
+      "audience": ["operations", "support"],
+      "pack_ids": ["retail_ecommerce"],
+      "roster_default": "nova",
+      "schedule": "0 8,14 * * 1-5",
+      "schedule_label": "Weekdays at 8am and 2pm",
+      "inputs": [
+        {"key": "refund_policy", "type": "string", "label": "Refund and replacement policy summary"},
+        {"key": "auto_approve_limit", "type": "integer", "label": "Amount below which a refund can be pre-approved by policy", "default": 0}
+      ],
+      "works_with": ["stripe", "gmail_business", "task_ledger"],
+      "effect_class": "financial",
+      "required_approvals": ["payment", "external_communication"],
+      "prompt": "Collect every order exception since the last run: delivery failures, damage reports, chargebacks, and complaints. Classify each against {{refund_policy}} and recommend refund, replacement, or decline with the evidence. Note which fall under the {{auto_approve_limit}} policy threshold. Draft the customer reply. Stage every refund and reply for approval; execute no refund.",
+      "output": {"artifact": "exception_queue_report", "receipt": true},
+      "first_task_eligible": true
+    },
+    {
+      "id": "re.creator-shortlist-with-contacts",
+      "title": "Find 50 creators in my niche with contact details",
+      "tagline": "Creators who already talk to your buyers, with audience size, fit notes, and how to reach them.",
+      "category": "marketing",
+      "audience": ["marketing", "store-owner"],
+      "pack_ids": ["retail_ecommerce"],
+      "roster_default": "rin",
+      "schedule": null,
+      "schedule_label": null,
+      "inputs": [
+        {"key": "niche", "type": "string", "label": "Niche or product category"},
+        {"key": "platforms", "type": "string", "label": "Platforms", "default": "Instagram, TikTok, YouTube"},
+        {"key": "min_followers", "type": "integer", "label": "Minimum audience size", "default": 5000}
+      ],
+      "works_with": ["baselayer_browser", "task_ledger"],
+      "effect_class": "network_request",
+      "required_approvals": [],
+      "prompt": "Search {{platforms}} for creators in {{niche}} with at least {{min_followers}} followers. For each of up to 50, record handle, audience size, recent engagement, content style, brands already sponsoring them, and the public contact route. Score fit against our products and flag any that would conflict with a competitor deal. Send no messages.",
+      "output": {"artifact": "creator_shortlist", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "re.reviews-mining-themes",
+      "title": "Mine customer reviews for complaints, praise, and feature gaps",
+      "tagline": "Themes with counts and verbatim quotes from your reviews and your competitors' reviews.",
+      "category": "marketing",
+      "audience": ["marketing", "product"],
+      "pack_ids": ["retail_ecommerce"],
+      "roster_default": "alex",
+      "schedule": null,
+      "schedule_label": null,
+      "inputs": [
+        {"key": "review_sources", "type": "string", "label": "Review pages to mine, one per line"},
+        {"key": "period", "type": "string", "label": "Period", "default": "last 90 days"}
+      ],
+      "works_with": ["baselayer_browser", "memory"],
+      "effect_class": "network_request",
+      "required_approvals": [],
+      "prompt": "Read every review from {{period}} on {{review_sources}}. Cluster them into complaint, praise, and feature-request themes with counts and a representative quote each. Separate our products from competitors and list the gaps competitors are praised for that we are not. Suggest three copy angles and two product fixes backed by the quotes.",
+      "output": {"artifact": "review_themes", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "re.inbound-leads-to-deals",
+      "title": "Turn wholesale and partnership inquiries into tracked deals",
+      "tagline": "Every inbound B2B inquiry becomes a scored deal with a drafted reply, twice a day.",
+      "category": "sales",
+      "audience": ["store-owner", "sales"],
+      "pack_ids": ["retail_ecommerce"],
+      "roster_default": "rin",
+      "schedule": "0 9,14 * * 1-5",
+      "schedule_label": "Weekdays at 9am and 2pm",
+      "inputs": [
+        {"key": "inbox", "type": "string", "label": "Mailbox or form receiving inquiries"},
+        {"key": "ideal_partner", "type": "string", "label": "Ideal partner profile"}
+      ],
+      "works_with": ["gmail_business", "task_ledger"],
+      "effect_class": "external_mutation",
+      "required_approvals": ["external_communication"],
+      "prompt": "Read new inquiries in {{inbox}}. For each wholesale, retail, or partnership request, open a deal with company, contact, requested products and volumes, and a fit score against {{ideal_partner}}. Draft a reply that answers the ask or requests the missing detail, staged for approval. Report the pipeline with the three deals most worth a call.",
+      "output": {"artifact": "inbound_deals_report", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "re.checkout-smoke-test-daily",
+      "title": "Smoke-test the checkout flow before the day starts",
+      "tagline": "Browse, add to cart, apply a code, and reach payment on phone and desktop sizes, with a screenshot at each step.",
+      "category": "engineering",
+      "audience": ["store-owner", "engineering"],
+      "pack_ids": ["retail_ecommerce"],
+      "roster_default": "alex",
+      "schedule": "0 8 * * 1-5",
+      "schedule_label": "Weekdays at 8am",
+      "inputs": [
+        {"key": "store_url", "type": "url", "label": "Storefront URL"},
+        {"key": "test_promo_code", "type": "string", "label": "Test promo code"}
+      ],
+      "works_with": ["baselayer_browser", "task_ledger"],
+      "effect_class": "network_request",
+      "required_approvals": [],
+      "prompt": "On {{store_url}}, run the core flow at phone and desktop sizes: search, open a product, add to cart, apply {{test_promo_code}}, and proceed to the payment step. Stop before placing an order. Capture a screenshot and timing at each step, record any error, layout break, or slow page, and open a task for each failure with the reproduction steps.",
+      "output": {"artifact": "checkout_smoke_report", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "re.price-drop-watch-for-me",
+      "title": "Watch a product until the price drops to my target",
+      "tagline": "For the equipment or stock you buy yourself: check every few hours and tell me the moment it is worth buying.",
+      "category": "personal",
+      "audience": ["store-owner"],
+      "pack_ids": ["retail_ecommerce"],
+      "roster_default": "rin",
+      "schedule": "0 */6 * * *",
+      "schedule_label": "Every 6 hours",
+      "inputs": [
+        {"key": "product_url", "type": "url", "label": "Product page"},
+        {"key": "target_price", "type": "integer", "label": "Target price"}
+      ],
+      "works_with": ["baselayer_browser", "task_ledger"],
+      "effect_class": "network_request",
+      "required_approvals": [],
+      "prompt": "Check {{product_url}} and record the current price, stock status, and any coupon shown. Append the reading to the watch log. If the price is at or below {{target_price}} or the item is about to sell out, mark the task as needing my attention with the evidence. Never add to cart or buy.",
+      "output": {"artifact": "price_watch_log", "receipt": true},
+      "first_task_eligible": false
+    },
+
+    {
+      "id": "gb.morning-briefing",
+      "title": "Morning briefing from Slack, calendar, and inbox",
+      "tagline": "What needs you today, what is waiting on others, and what you can ignore, before the first meeting.",
+      "category": "monitoring",
+      "audience": ["founder", "operator"],
+      "pack_ids": ["general_business"],
+      "roster_default": "rin",
+      "schedule": "0 7 * * 1-5",
+      "schedule_label": "Weekdays at 7am",
+      "inputs": [
+        {"key": "channels", "type": "string", "label": "Slack channels to include", "default": "#general, #ops, #sales"}
+      ],
+      "works_with": ["slack", "gmail_business", "calendar", "task_ledger"],
+      "effect_class": "read_only",
+      "required_approvals": [],
+      "prompt": "Summarize overnight activity in {{channels}}, unread email that needs a decision, and today's meetings with their linked tasks. Split into: needs me today, waiting on someone else, and informational. Highlight any task or obligation due today that has no owner activity. Keep it under 300 words with links to the source items.",
+      "output": {"artifact": "morning_briefing", "receipt": true},
+      "first_task_eligible": true
+    },
+    {
+      "id": "gb.inbox-triage-and-label-daily",
+      "title": "Triage and label the shared inbox every morning",
+      "tagline": "Cases opened, duplicates merged, waiting states set, and replies drafted, without anything leaving the company.",
+      "category": "ops",
+      "audience": ["operator", "support"],
+      "pack_ids": ["general_business"],
+      "roster_default": "rin",
+      "schedule": "0 7 * * *",
+      "schedule_label": "Daily at 7am",
+      "inputs": [
+        {"key": "mailbox", "type": "string", "label": "Shared mailbox"},
+        {"key": "labels", "type": "string", "label": "Label scheme", "default": "action, waiting, finance, vendor, newsletter"}
+      ],
+      "works_with": ["gmail_business", "task_ledger"],
+      "effect_class": "external_mutation",
+      "required_approvals": ["external_communication"],
+      "prompt": "Process every unread message in {{mailbox}}. Apply one label from {{labels}}, open or merge a case for anything that needs work, set waiting states where we are blocked on someone, and draft replies for messages that need an answer. Summarize what was filed, what needs a human, and what was ignored. Stage all replies for approval.",
+      "output": {"artifact": "inbox_triage_summary", "receipt": true},
+      "first_task_eligible": true
+    },
+    {
+      "id": "gb.saas-renewals-watch-monthly",
+      "title": "Track SaaS renewals before they auto-renew",
+      "tagline": "Every subscription with its renewal date, notice window, seats used, and a recommendation, 30 days ahead.",
+      "category": "ops",
+      "audience": ["operator", "finance"],
+      "pack_ids": ["general_business"],
+      "roster_default": "alex",
+      "schedule": "0 9 1 * *",
+      "schedule_label": "1st of the month at 9am",
+      "inputs": [
+        {"key": "lookahead_days", "type": "integer", "label": "Days ahead to look", "default": 45}
+      ],
+      "works_with": ["obligations_ledger", "gmail_business", "task_ledger"],
+      "effect_class": "read_only",
+      "required_approvals": [],
+      "prompt": "From the obligations ledger and renewal emails in the inbox, list every subscription renewing within {{lookahead_days}} days: vendor, cost, term, notice deadline, seats or usage evidence, and owner. Recommend renew, downgrade, or cancel for each and open a task before the notice deadline. Do not contact any vendor or change any plan.",
+      "output": {"artifact": "renewals_report", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "gb.source-candidates-into-sheet",
+      "title": "Source 30 candidates for this role into a tracker",
+      "tagline": "Profiles that match the spec from public sources, scored and deduplicated against people you already contacted.",
+      "category": "recruiting",
+      "audience": ["founder", "hiring-manager"],
+      "pack_ids": ["general_business"],
+      "roster_default": "jordan",
+      "schedule": null,
+      "schedule_label": null,
+      "inputs": [
+        {"key": "job_spec", "type": "url", "label": "Job description"},
+        {"key": "sources", "type": "string", "label": "Sources to search", "default": "LinkedIn, GitHub, conference speaker lists"},
+        {"key": "location", "type": "string", "label": "Location or remote"}
+      ],
+      "works_with": ["baselayer_browser", "task_ledger", "memory"],
+      "effect_class": "network_request",
+      "required_approvals": [],
+      "prompt": "Read {{job_spec}}. Search {{sources}} for up to 30 candidates in {{location}} who match the must-have criteria. For each, record name, current role, evidence of the key skills, public contact route, and a fit score with reasoning. Remove anyone already in the candidate tracker. Send no messages.",
+      "output": {"artifact": "candidate_tracker_rows", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "gb.interview-rubric-builder",
+      "title": "Build an interview rubric for a role with edge cases",
+      "tagline": "Competencies, questions, scoring anchors, and the red flags, benchmarked against how peers hire the role.",
+      "category": "recruiting",
+      "audience": ["hiring-manager"],
+      "pack_ids": ["general_business"],
+      "roster_default": "alex",
+      "schedule": null,
+      "schedule_label": null,
+      "inputs": [
+        {"key": "role", "type": "string", "label": "Role"},
+        {"key": "seniority", "type": "enum", "label": "Seniority", "values": ["junior", "mid", "senior", "lead"], "default": "mid"}
+      ],
+      "works_with": ["baselayer_browser", "document_profile", "memory"],
+      "effect_class": "network_request",
+      "required_approvals": [],
+      "prompt": "Design an interview rubric for a {{seniority}} {{role}}. Define five competencies, two questions per competency with what a strong and weak answer looks like, a 1 to 4 scoring anchor per competency, and the edge cases interviewers should probe. Compare against public interview reports for similar roles and note where our process differs. Format it in the company document profile.",
+      "output": {"artifact": "interview_rubric", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "gb.vet-vendor-before-signing",
+      "title": "Vet a vendor's legitimacy before we sign or pay",
+      "tagline": "Registry checks, ownership, reviews, security posture, and payment red flags in one report.",
+      "category": "research",
+      "audience": ["operator", "finance"],
+      "pack_ids": ["general_business"],
+      "roster_default": "alex",
+      "schedule": null,
+      "schedule_label": null,
+      "inputs": [
+        {"key": "vendor", "type": "string", "label": "Vendor name"},
+        {"key": "website", "type": "url", "label": "Vendor website"},
+        {"key": "contract_value", "type": "integer", "label": "Contract value"}
+      ],
+      "works_with": ["baselayer_browser", "obligations_ledger", "memory"],
+      "effect_class": "network_request",
+      "required_approvals": [],
+      "prompt": "Investigate {{vendor}} at {{website}} for a {{contract_value}} contract. Verify corporate registration and age, ownership, physical address, public reviews and complaints, security or trust page, payment terms, and whether the bank details match the registered entity. Rate the risk low, medium, or high with the evidence and list the questions to ask before signing. Sign and pay nothing.",
+      "output": {"artifact": "vendor_vetting_report", "receipt": true},
+      "first_task_eligible": true
+    },
+    {
+      "id": "gb.repo-health-report-monday",
+      "title": "Send me a Monday repository health report",
+      "tagline": "Open PR age, failing checks, stale branches, and dependency alerts across your repositories.",
+      "category": "engineering",
+      "audience": ["founder", "engineering"],
+      "pack_ids": ["general_business"],
+      "roster_default": "jordan",
+      "schedule": "0 9 * * 1",
+      "schedule_label": "Mondays at 9am",
+      "inputs": [
+        {"key": "repositories", "type": "string", "label": "Repositories, one per line"}
+      ],
+      "works_with": ["github", "task_ledger"],
+      "effect_class": "read_only",
+      "required_approvals": [],
+      "prompt": "For each repository in {{repositories}}, report open pull requests older than seven days with reviewer, failing or stuck checks, branches with no commits in 30 days, open security and dependency alerts by severity, and the week's merge count. Rank the items that need a decision and open a task for each blocking one. Change nothing in the repositories.",
+      "output": {"artifact": "repo_health_report", "receipt": true},
+      "first_task_eligible": false
+    },
+    {
+      "id": "gb.slack-thread-to-decision-doc",
+      "title": "Distill a long Slack thread into a decision document",
+      "tagline": "The options discussed, who argued what, the decision, and the open questions, recorded on the ledger.",
+      "category": "docs",
+      "audience": ["founder", "operator"],
+      "pack_ids": ["general_business"],
+      "roster_default": "rin",
+      "schedule": null,
+      "schedule_label": null,
+      "inputs": [
+        {"key": "thread_url", "type": "url", "label": "Slack thread link"},
+        {"key": "decision_owner", "type": "string", "label": "Who owns the decision"}
+      ],
+      "works_with": ["slack", "task_ledger", "document_profile"],
+      "effect_class": "read_only",
+      "required_approvals": [],
+      "prompt": "Read the thread at {{thread_url}}. Write a decision document with context, the options raised and who raised them, the arguments for and against each, the decision reached or still pending, and the open questions with owners. Record the decision on the relevant task under {{decision_owner}} and format the document in the company document profile.",
+      "output": {"artifact": "decision_document", "receipt": true},
+      "first_task_eligible": false
+    }
+  ]
+}

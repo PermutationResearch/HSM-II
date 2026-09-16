@@ -2095,12 +2095,21 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/policies/evaluate", "summary": "Evaluate policy for an action" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/goals", "summary": "Goals tree" },
         { "scope": "company", "methods": ["PATCH"], "path": "/api/company/companies/{company_id}/goals/{goal_id}", "summary": "Update goal" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/decision-episodes", "summary": "Authenticated decision list and idempotent sealed-context creation" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/decision-episodes/{episode_id}", "summary": "Authenticated replay-verified Decision Story source" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/decision-episodes/{episode_id}/commands", "summary": "Authenticated idempotent event append with refusal and governance receipts" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/decision-episodes/outcome-requests", "summary": "List or materialize due requests for accountable outcome evidence" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/decision-episodes/{episode_id}/outcomes", "summary": "Append a provenance-bearing outcome observation without manufacturing settlement" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/decision-episodes/{episode_id}/executions", "summary": "Bind a resolved decision to an existing canonical command receipt or replay-verified tool execution without granting authority" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/decision-episodes/{episode_id}/settlements", "summary": "Bind settlement derived from authoritative governed tool evidence; callers cannot assert the disposition" },
+        { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/decision-episodes/{episode_id}/story", "summary": "Read the decision, intervention, execution, settlement, outcome, and learning story" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/intelligence/summary", "summary": "Per-company intelligence: goals/tasks/spend/workforce + workflow feed (governance_events)" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/projects", "summary": "Paperclip-style project containers for tasks" },
         { "scope": "company", "methods": ["PATCH"], "path": "/api/company/companies/{company_id}/projects/{project_id}", "summary": "Update project" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/issue-labels", "summary": "Company catalog for task labels (capability_refs kind=label)" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/issue-labels/seed-defaults", "summary": "Idempotent starter label set for the company" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/agent-runs", "summary": "List / create agent execution runs (optional external_run_id idempotency)" },
+        { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/traces/query", "summary": "Read-only, tenant-scoped, bounded PPL query over the disposable OpenSearch span projection" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/agent-chat", "summary": "AgentChat: operation=enqueue persists an input; operation=obtain responds to queued inputs; legacy messages remain immediate" },
         { "scope": "company", "methods": ["GET", "PATCH"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}", "summary": "Get run + feedback timeline; patch status/summary/meta" },
         { "scope": "company", "methods": ["GET"], "path": "/api/company/companies/{company_id}/agent-runs/{run_id}/verify", "summary": "Verify the run projection against its immutable lifecycle replay" },
@@ -4091,6 +4100,66 @@ async fn build_company_chat_context(pool: &PgPool, company_id: Uuid, actor: &str
     }
 
     #[derive(sqlx::FromRow)]
+    struct ChatEmailConnectorRow {
+        connector_key: String,
+        provider_key: String,
+        account_ref: String,
+        account_label: Option<String>,
+    }
+    if let Ok(email_connectors) = sqlx::query_as::<_, ChatEmailConnectorRow>(
+        r#"SELECT c.connector_key,c.provider_key,a.account_ref,a.account_label
+           FROM company_connectors c
+           JOIN connector_accounts a
+             ON a.company_id=c.company_id
+            AND lower(a.provider)=lower(c.provider_key)
+            AND (a.connector_key IS NULL OR a.connector_key=c.connector_key)
+           WHERE c.company_id=$1
+             AND lower(c.provider_key)=ANY($2)
+             AND a.status IN ('active','connected','healthy')
+           ORDER BY a.updated_at DESC
+           LIMIT 8"#,
+    )
+    .bind(company_id)
+    .bind(
+        &[
+            "gmail",
+            "imap_smtp",
+            "microsoft_graph",
+            "microsoft_365_mail",
+            "outlook",
+            "office365",
+        ][..],
+    )
+    .fetch_all(pool)
+    .await
+    {
+        out.push_str("## Company email\n\n");
+        if email_connectors.is_empty() {
+            out.push_str(
+                "No managed email account is connected. For operational mailbox requests, stop and tell the operator to connect Outlook Mail; do not open a desktop mail app or guess a mailbox.\n\n",
+            );
+        } else {
+            out.push_str(
+                "Verified connected accounts (resolve the exact account before reading):\n",
+            );
+            for connector in email_connectors {
+                let account = connector
+                    .account_label
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or(&connector.account_ref);
+                out.push_str(&format!(
+                    "- `{}` ({}) — {}\n",
+                    connector.connector_key, connector.provider_key, account
+                ));
+            }
+            out.push_str(
+                "For email work use `company_tool_discover` → `company_tool_describe` → `company_tool_call` with the explicit account. Read the current source message before drafting. Drafts are not sends; never claim delivery without a provider receipt.\n\n",
+            );
+        }
+    }
+
+    #[derive(sqlx::FromRow)]
     struct ContextMapRow {
         title: String,
         body: String,
@@ -4926,7 +4995,7 @@ async fn post_agent_chat(
             hsm_agent_transport::DurableTurnCursor::fresh(),
         )
         .system_prompt(
-            "You are the governed Company OS AgentChat runtime. Use tool_search to activate only the tools needed for the request. Every effect must go through a registered tool; never claim an effect that did not return successfully.",
+            "You are the governed Company OS AgentChat runtime. Use the registered `company_tool_discover`, `company_tool_describe`, and `company_tool_call` tools to resolve company integrations; there is no separate tool_search tool in this runtime. For email, use only the managed company account, read the live source message before drafting, never open Outlook as a desktop app, and never claim a send without a provider delivery receipt. Every effect must go through a registered tool; never claim an effect that did not return successfully.",
         )
         // Identity by construction: every provider call and tool admission
         // this executor makes carries the run, so the journal can refuse a

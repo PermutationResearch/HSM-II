@@ -1,0 +1,750 @@
+{
+  "schema": "hsm.company_os.supply_chain_gate.v1",
+  "generated_at": "2026-09-15T06:17:39.796Z",
+  "release_authority": "none",
+  "inputs": {
+    "cargo_audit_vulnerabilities": 34,
+    "cargo_audit_warnings": {
+      "unmaintained": 5,
+      "unsound": 7,
+      "yanked": 1
+    },
+    "npm_audit": {
+      "info": 0,
+      "low": 0,
+      "moderate": 1,
+      "high": 3,
+      "critical": 1,
+      "total": 5
+    }
+  },
+  "summary": {
+    "findings": 52,
+    "covered": 52,
+    "expired": 0,
+    "unexcepted": 0,
+    "unused_exceptions": 0,
+    "verdict": "pass"
+  },
+  "covered": [
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0204",
+      "package": "crossbeam-epoch",
+      "version": "0.9.18",
+      "severity": "unscored",
+      "title": "Invalid pointer dereference in `fmt::Pointer` impl for `Atomic` and `Shared` when the underlying pointer is invalid",
+      "patched": [
+        ">=0.9.20"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0258",
+      "package": "h2",
+      "version": "0.3.27",
+      "severity": "unscored",
+      "title": "h2 unbounded empty DATA frames",
+      "patched": [
+        ">=0.4.16"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0258",
+      "package": "h2",
+      "version": "0.4.13",
+      "severity": "unscored",
+      "title": "h2 unbounded empty DATA frames",
+      "patched": [
+        ">=0.4.16"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2024-0437",
+      "package": "protobuf",
+      "version": "2.28.0",
+      "severity": "unscored",
+      "title": "Crash due to uncontrolled recursion in protobuf crate",
+      "patched": [
+        ">=3.7.2"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0176",
+      "package": "pyo3",
+      "version": "0.28.3",
+      "severity": "unscored",
+      "title": "Out-of-bounds read in `nth` / `nth_back` for `PyList` and `PyTuple` iterators",
+      "patched": [
+        ">=0.29.0"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0177",
+      "package": "pyo3",
+      "version": "0.28.3",
+      "severity": "unscored",
+      "title": "Missing `Sync` bound on `PyCFunction::new_closure` closures",
+      "patched": [
+        ">=0.29.0"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0195",
+      "package": "quick-xml",
+      "version": "0.38.4",
+      "severity": "scored",
+      "title": "Unbounded namespace-declaration allocation in `NsReader` enables memory-exhaustion denial of service",
+      "patched": [
+        ">=0.41.0"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0194",
+      "package": "quick-xml",
+      "version": "0.38.4",
+      "severity": "scored",
+      "title": "Quadratic run time when checking a start tag for duplicate attribute names",
+      "patched": [
+        ">=0.41.0"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0185",
+      "package": "quinn-proto",
+      "version": "0.11.14",
+      "severity": "scored",
+      "title": " Remote memory exhaustion in quinn-proto from unbounded out-of-order stream reassembly",
+      "patched": [
+        ">=0.11.15"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0235",
+      "package": "rkyv",
+      "version": "0.7.46",
+      "severity": "unscored",
+      "title": "Insufficient archive validation can cause out-of-bounds reads in archives containing Rc/Arc",
+      "patched": [
+        ">=0.8.17"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2023-0071",
+      "package": "rsa",
+      "version": "0.9.10",
+      "severity": "scored",
+      "title": "Marvin Attack: potential key recovery through timing sidechannels",
+      "patched": [],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0285",
+      "package": "rustls",
+      "version": "0.23.36",
+      "severity": "scored",
+      "title": "TLS 1.3 handshake messages incorrectly accepted across encryption level boundaries",
+      "patched": [
+        ">=0.23.45"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0104",
+      "package": "rustls-webpki",
+      "version": "0.102.8",
+      "severity": "unscored",
+      "title": "Reachable panic in certificate revocation list parsing",
+      "patched": [
+        ">=0.103.13, <0.104.0-alpha.1",
+        ">=0.104.0-alpha.7"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0098",
+      "package": "rustls-webpki",
+      "version": "0.102.8",
+      "severity": "unscored",
+      "title": "Name constraints for URI names were incorrectly accepted",
+      "patched": [
+        ">=0.103.12, <0.104.0-alpha.1",
+        ">=0.104.0-alpha.6"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0099",
+      "package": "rustls-webpki",
+      "version": "0.102.8",
+      "severity": "unscored",
+      "title": "Name constraints were accepted for certificates asserting a wildcard name",
+      "patched": [
+        ">=0.103.12, <0.104.0-alpha.1",
+        ">=0.104.0-alpha.6"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0049",
+      "package": "rustls-webpki",
+      "version": "0.102.8",
+      "severity": "unscored",
+      "title": "CRLs not considered authoritative by Distribution Point due to faulty matching logic",
+      "patched": [
+        ">=0.103.10"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0104",
+      "package": "rustls-webpki",
+      "version": "0.103.9",
+      "severity": "unscored",
+      "title": "Reachable panic in certificate revocation list parsing",
+      "patched": [
+        ">=0.103.13, <0.104.0-alpha.1",
+        ">=0.104.0-alpha.7"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0098",
+      "package": "rustls-webpki",
+      "version": "0.103.9",
+      "severity": "unscored",
+      "title": "Name constraints for URI names were incorrectly accepted",
+      "patched": [
+        ">=0.103.12, <0.104.0-alpha.1",
+        ">=0.104.0-alpha.6"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0099",
+      "package": "rustls-webpki",
+      "version": "0.103.9",
+      "severity": "unscored",
+      "title": "Name constraints were accepted for certificates asserting a wildcard name",
+      "patched": [
+        ">=0.103.12, <0.104.0-alpha.1",
+        ">=0.104.0-alpha.6"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0049",
+      "package": "rustls-webpki",
+      "version": "0.103.9",
+      "severity": "unscored",
+      "title": "CRLs not considered authoritative by Distribution Point due to faulty matching logic",
+      "patched": [
+        ">=0.103.10"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0086",
+      "package": "wasmtime",
+      "version": "41.0.4",
+      "severity": "scored",
+      "title": "Host data leakage with 64-bit tables and Winch",
+      "patched": [
+        ">=36.0.7, <37.0.0",
+        ">=42.0.2, <43.0.0",
+        ">=43.0.1"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0096",
+      "package": "wasmtime",
+      "version": "41.0.4",
+      "severity": "scored",
+      "title": "Miscompiled guest heap access enables sandbox escape on aarch64 Cranelift",
+      "patched": [
+        ">=36.0.7, <37.0.0",
+        ">=42.0.2, <43.0.0",
+        ">=43.0.1"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0222",
+      "package": "wasmtime",
+      "version": "41.0.4",
+      "severity": "scored",
+      "title": "Stores can mix up type indices between engines",
+      "patched": [
+        ">=24.0.12, <25.0.0",
+        ">=36.0.13, <37.0.0",
+        ">=46.0.2, <47.0.0",
+        ">=47.0.3"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0092",
+      "package": "wasmtime",
+      "version": "41.0.4",
+      "severity": "scored",
+      "title": "Panic when transcoding misaligned component model UTF-16 strings",
+      "patched": [
+        ">=24.0.7, <25.0.0",
+        ">=36.0.7, <37.0.0",
+        ">=42.0.2, <43.0.0",
+        ">=43.0.1"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0114",
+      "package": "wasmtime",
+      "version": "41.0.4",
+      "severity": "scored",
+      "title": "Panic when allocating a table exceeding the size of the host's address space",
+      "patched": [
+        ">=36.0.8, <37.0.0",
+        ">=43.0.2, <44.0.0",
+        ">=44.0.1"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0093",
+      "package": "wasmtime",
+      "version": "41.0.4",
+      "severity": "scored",
+      "title": "Heap OOB read in component model UTF-16 to latin1+utf16 string transcoding",
+      "patched": [
+        ">=24.0.7, <25.0.0",
+        ">=36.0.7, <37.0.0",
+        ">=42.0.2, <43.0.0",
+        ">=43.0.1"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0087",
+      "package": "wasmtime",
+      "version": "41.0.4",
+      "severity": "scored",
+      "title": "Wasmtime segfault or unused out-of-sandbox load with `f64x2.splat` operator on Cranelift x86-64",
+      "patched": [
+        ">=24.0.7, <25.0.0",
+        ">=36.0.7, <37.0.0",
+        ">=42.0.2, <43.0.0",
+        ">=43.0.1"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0269",
+      "package": "wasmtime",
+      "version": "41.0.4",
+      "severity": "scored",
+      "title": "Filesystem sandbox escape when paths or symlinks contain trailing slashes",
+      "patched": [
+        ">=24.0.13, <25.0.0",
+        ">=36.0.14, <37.0.0",
+        ">=46.0.3, <47.0.0",
+        ">=47.0.4"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0088",
+      "package": "wasmtime",
+      "version": "41.0.4",
+      "severity": "scored",
+      "title": "Data leakage between pooling allocator instances",
+      "patched": [
+        ">=36.0.7, <37.0.0",
+        ">=42.0.2, <43.0.0",
+        ">=43.0.1"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0089",
+      "package": "wasmtime",
+      "version": "41.0.4",
+      "severity": "scored",
+      "title": "Host panic when Winch compiler executes `table.fill`",
+      "patched": [
+        ">=36.0.7, <37.0.0",
+        ">=42.0.2, <43.0.0",
+        ">=43.0.1"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0094",
+      "package": "wasmtime",
+      "version": "41.0.4",
+      "severity": "scored",
+      "title": "Improperly masked return value from `table.grow` with Winch compiler backend",
+      "patched": [
+        ">=36.0.7, <37.0.0",
+        ">=42.0.2, <43.0.0",
+        ">=43.0.1"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0085",
+      "package": "wasmtime",
+      "version": "41.0.4",
+      "severity": "scored",
+      "title": "Panic when lifting `flags` component value",
+      "patched": [
+        ">=24.0.7, <25.0.0",
+        ">=36.0.7, <37.0.0",
+        ">=42.0.2, <43.0.0",
+        ">=43.0.1"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0095",
+      "package": "wasmtime",
+      "version": "41.0.4",
+      "severity": "scored",
+      "title": "Wasmtime with Winch compiler backend may allow a sandbox-escaping memory access",
+      "patched": [
+        ">=36.0.7, <37.0.0",
+        ">=42.0.2, <43.0.0",
+        ">=43.0.1"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "cargo",
+      "id": "RUSTSEC-2026-0091",
+      "package": "wasmtime",
+      "version": "41.0.4",
+      "severity": "scored",
+      "title": "Out-of-bounds write or crash when transcoding component model strings",
+      "patched": [
+        ">=24.0.7, <25.0.0",
+        ">=36.0.7, <37.0.0",
+        ">=42.0.2, <43.0.0",
+        ">=43.0.1"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-w5vr-8v7q-w6rv",
+      "package": "baseline-browser-mapping",
+      "version": ">=2.0.0 <2.11.0",
+      "severity": "moderate",
+      "title": "baseline-browser-mapping process termination on invalid input causes denial of service",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-28wg-ghj8-5hjv",
+      "package": "nanoid",
+      "version": "<=3.3.17",
+      "severity": "high",
+      "title": "nanoid: non-secure generators can loop indefinitely with negative size",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-2v37-7h3g-55p8",
+      "package": "nanoid",
+      "version": "<=3.3.17",
+      "severity": "high",
+      "title": "nanoid: custom generators can loop indefinitely when size is zero",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-6gpp-xcg3-4w24",
+      "package": "next",
+      "version": "9.3.4-canary.0 - 16.3.2",
+      "severity": "high",
+      "title": "Next.js: Middleware / Proxy bypass in App Router applications using Turbopack and single locale",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-m99w-x7hq-7vfj",
+      "package": "next",
+      "version": "9.3.4-canary.0 - 16.3.2",
+      "severity": "high",
+      "title": "Next.js: Denial of Service in App Router using Server Actions",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-89xv-2m56-2m9x",
+      "package": "next",
+      "version": "9.3.4-canary.0 - 16.3.2",
+      "severity": "high",
+      "title": "Next.js: Server-Side Request Forgery in Server Actions on custom servers",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-68g3-v927-f742",
+      "package": "next",
+      "version": "9.3.4-canary.0 - 16.3.2",
+      "severity": "moderate",
+      "title": "Next.js: Cache confusion of response bodies for requests with bodies",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-4633-3j49-mh5q",
+      "package": "next",
+      "version": "9.3.4-canary.0 - 16.3.2",
+      "severity": "moderate",
+      "title": "Next.js: Cache confusion of response bodies for requests with bodies containing invalid UTF-8 byte sequences",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-4c39-4ccg-62r3",
+      "package": "next",
+      "version": "9.3.4-canary.0 - 16.3.2",
+      "severity": "moderate",
+      "title": "Next.js: Unbounded Server Action payload in Edge runtime",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-p9j2-gv94-2wf4",
+      "package": "next",
+      "version": "9.3.4-canary.0 - 16.3.2",
+      "severity": "high",
+      "title": "Next.js: Server-Side Request Forgery in rewrites via attacker-controlled destination hostname",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-q8wf-6r8g-63ch",
+      "package": "next",
+      "version": "9.3.4-canary.0 - 16.3.2",
+      "severity": "moderate",
+      "title": "Next.js: Denial of Service in the Image Optimization API using SVGs",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-955p-x3mx-jcvp",
+      "package": "next",
+      "version": "9.3.4-canary.0 - 16.3.2",
+      "severity": "moderate",
+      "title": "Next.js: Unauthenticated disclosure of internal Server Function endpoints",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-p293-qw3h-jr36",
+      "package": "next",
+      "version": "9.3.4-canary.0 - 16.3.2",
+      "severity": "critical",
+      "title": "Next.js: Unauthenticated Remote Code Execution on windows-hosted servers",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-2xp9-vwfh-vxw4",
+      "package": "next",
+      "version": "9.3.4-canary.0 - 16.3.2",
+      "severity": "critical",
+      "title": "Next.js: Unauthenticated Remote Code Execution in Image Optimization API when AVIF files are used",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-fxqj-rqcc-2cmp",
+      "package": "postcss",
+      "version": "<=8.5.22",
+      "severity": "moderate",
+      "title": "PostCSS: incomplete fix of GHSA-6g55-p6wh-862q — attacker-controlled sourceMappingURL reads arbitrary .map files when `from` is unset",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-r28c-9q8g-f849",
+      "package": "postcss",
+      "version": "<=8.5.22",
+      "severity": "high",
+      "title": "PostCSS: Path Traversal in Previous Source Map Auto-Loading (sourceMappingURL) leads to Arbitrary .map File Disclosure",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-f88m-g3jw-g9cj",
+      "package": "sharp",
+      "version": "<=0.35.4-rc.0",
+      "severity": "high",
+      "title": "sharp inherited vulnerabilities in libvips: CVE-2026-33327, CVE-2026-33328, CVE-2026-35590, CVE-2026-35591",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    },
+    {
+      "ecosystem": "npm",
+      "id": "GHSA-rgj7-g3m4-5g8c",
+      "package": "sharp",
+      "version": "<=0.35.4-rc.0",
+      "severity": "high",
+      "title": "sharp: Vulnerabilities in libheif: GHSA-g89c-p67h-r497 and GHSA-2jg2-4ch7-h545",
+      "patched": [
+        "fix available"
+      ],
+      "expires_at": "2026-10-15",
+      "owner": "Arnaud Bellemare <arnaudbellemare@hotmail.com>"
+    }
+  ],
+  "expired": [],
+  "unexcepted": [],
+  "unused_exceptions": [],
+  "verdict": "pass"
+}

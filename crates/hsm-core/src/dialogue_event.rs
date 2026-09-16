@@ -313,20 +313,21 @@ impl DialogueThread {
 
         // Second pass: parent links are closed and precede their children.
         for event in &events {
-            if let Some(parent) = event.parent_id {
-                let parent_event = events
-                    .iter()
-                    .find(|candidate| candidate.event_id == parent)
-                    .ok_or(DialogueTreeError::DanglingParent {
-                        event: event.event_id,
-                        parent,
-                    })?;
-                if parent_event.sequence >= event.sequence {
-                    return Err(DialogueTreeError::ParentNotBeforeChild {
-                        event: event.event_id,
-                        parent,
-                    });
-                }
+            let Some(parent) = event.parent_id else {
+                continue;
+            };
+            let parent_event = events
+                .iter()
+                .find(|candidate| candidate.event_id == parent)
+                .ok_or(DialogueTreeError::DanglingParent {
+                    event: event.event_id,
+                    parent,
+                })?;
+            if parent_event.sequence >= event.sequence {
+                return Err(DialogueTreeError::ParentNotBeforeChild {
+                    event: event.event_id,
+                    parent,
+                });
             }
         }
 

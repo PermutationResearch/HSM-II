@@ -124,16 +124,16 @@ pub(super) async fn claim_auto_dispatch(
         .await);
     }
 
-    if super::super::company_capacity::lock_company_capacity_tx(&mut tx, company_id, task_id)
-        .await?
-        .is_some_and(|capacity| !capacity.available())
-    {
+    if let Some(reason) = super::super::company_capacity::admission_refusal(
+        super::super::company_capacity::lock_company_capacity_tx(&mut tx, company_id, task_id)
+            .await?,
+    ) {
         return Ok(refuse(
             tx,
             company_id,
             task_id,
             &requested_agent,
-            "company_capacity_unavailable",
+            reason,
             serde_json::json!({}),
         )
         .await);

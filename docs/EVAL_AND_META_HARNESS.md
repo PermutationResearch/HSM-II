@@ -6,6 +6,8 @@ For **Company OS agent-chat** regression (locked **`NEXT_URL` / `HSM_URL`**, met
 
 For cross-company declarative eval packs, YAML schema, KPI scorer bindings, and the Company OS agent-chat scoring/promotion contract, see [`company-os/eval-pack-and-scoring-contract.md`](./company-os/eval-pack-and-scoring-contract.md).
 
+For the paired, successive-round comparison of decisions with no learning versus only qualified Company OS learning, including outcome quality, regret, overrides, cost, evidence accuracy, and falsification control, see [`company-os/DECISION_LEARNING_BENCHMARK.md`](./company-os/DECISION_LEARNING_BENCHMARK.md).
+
 For standardized academic model-quality benchmarks through EleutherAI
 `lm-evaluation-harness`, see
 [`company-os/lm-evaluation-harness-lane.md`](./company-os/lm-evaluation-harness-lane.md).

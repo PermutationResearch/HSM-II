@@ -512,6 +512,7 @@ pub struct EstablishedResult {
 }
 
 impl ValidatedQuery {
+    #[allow(clippy::excessive_nesting, reason = "result contract validation")]
     pub fn establish_result(
         self,
         execution_receipt_id: Uuid,

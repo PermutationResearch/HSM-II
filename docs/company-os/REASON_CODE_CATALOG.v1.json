@@ -129,6 +129,15 @@
       "retryable": false
     },
     {
+      "code": "temporal_phrase_without_filter_ranks_on_content",
+      "match": "exact",
+      "meaning": "Temporal and recency retrieval is suppressed because the query carries only a temporal phrase and no explicit bitemporal filter; without an anchor date those channels rank by ingestion order, so the route ranks on content only (policy adaptive-retrieval-v2).",
+      "emitter": "adaptive_retrieval_channel_reasons",
+      "owner": "retrieval-planner",
+      "remediation": "Supply valid_at or a document/event date range when time-bounded ranking is required; the temporal intent is still recorded for telemetry.",
+      "retryable": false
+    },
+    {
       "code": "relational_or_research_route",
       "match": "exact",
       "meaning": "Graph retrieval is enabled for a relational or research route.",

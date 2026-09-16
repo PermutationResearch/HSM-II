@@ -1,0 +1,121 @@
+{
+  "schema": "hsm.company_os.approval_projection_inventory.v1",
+  "version": 1,
+  "asOf": "2026-09-06",
+  "baselinePath": "docs/company-os/supported-capabilities.json",
+  "statusSemantics": {
+    "missing": "No customer-native path exists for the complete capability contract.",
+    "partial": "Some authoritative, projection, native, or test links exist, but at least one release requirement is still open.",
+    "complete": "Authority, bounded projection, customer-native destination, and executable evidence all exist for the same release subject."
+  },
+  "capabilities": [
+    {
+      "id": "runtime-bootstrap",
+      "status": "partial",
+      "authority": ["scripts/company-os-up.sh"],
+      "projections": ["external/company-os-desktop/apps/gpuix/src/rpc/protocol.ts"],
+      "nativeDestinations": ["external/company-os-desktop/apps/gpuix/src/main.tsx"],
+      "tests": ["external/company-os-desktop/scripts/e2e-smoke-contract.test.sh"],
+      "blockers": ["No signed packaged supervisor evidence", "No renderer-crash recovery evidence bound to a release candidate"]
+    },
+    {
+      "id": "company-create-connect",
+      "status": "missing",
+      "authority": ["src/company_os/http_companies.rs"],
+      "projections": [],
+      "nativeDestinations": [],
+      "tests": [],
+      "blockers": ["The customer-native first-run company creation and connection contract is not implemented"]
+    },
+    {
+      "id": "principal-activation",
+      "status": "missing",
+      "authority": ["src/company_os/http_onboarding.rs", "src/company_os/credential_service.rs"],
+      "projections": [],
+      "nativeDestinations": [],
+      "tests": [],
+      "blockers": ["The desktop consumes an existing principal binding but does not guide verified principal activation"]
+    },
+    {
+      "id": "model-configuration-adoption",
+      "status": "missing",
+      "authority": ["src/company_os/models_api.rs", "src/company_os/model_governance.rs"],
+      "projections": [],
+      "nativeDestinations": [],
+      "tests": [],
+      "blockers": ["No customer-native configure, test, parity-proof, and adopt flow"]
+    },
+    {
+      "id": "proof-task",
+      "status": "missing",
+      "authority": ["src/company_os/http_onboarding.rs"],
+      "projections": [],
+      "nativeDestinations": [],
+      "tests": [],
+      "blockers": ["No first-run native proof-task flow binds result, evidence, and receipt"]
+    },
+    {
+      "id": "task-workspace",
+      "status": "partial",
+      "authority": ["src/company_os/http_tasks.rs"],
+      "projections": ["external/company-os-desktop/crates/company-os-viewport/src/lib.rs"],
+      "nativeDestinations": ["external/company-os-desktop/crates/ui/src/company.rs"],
+      "tests": ["external/company-os-desktop/crates/engine/src/company_surfaces.rs"],
+      "blockers": ["The native surface does not yet evidence the full create, assign, inspect, and continue lifecycle"]
+    },
+    {
+      "id": "agent-run-stream",
+      "status": "partial",
+      "authority": ["src/company_os/run_story.rs"],
+      "projections": ["external/company-os-desktop/crates/company-os-viewport/src/workflow_story.rs", "external/company-os-desktop/crates/engine/src/company_workflow_story.rs"],
+      "nativeDestinations": ["external/company-os-desktop/crates/ui/src/workflow_story.rs"],
+      "tests": ["external/company-os-desktop/crates/engine/src/company_workflow_story.rs"],
+      "blockers": ["Cancel, disconnect, reconnect, and terminal recovery are not yet proven together through the customer-native surface"]
+    },
+    {
+      "id": "approvals",
+      "status": "partial",
+      "authority": ["src/company_os/workflow_frames.rs", "src/company_os/run_story.rs"],
+      "projections": ["external/company-os-desktop/crates/company-os-viewport/src/workflow_story.rs", "external/company-os-desktop/crates/engine/src/company_workflow_story.rs"],
+      "nativeDestinations": ["external/company-os-desktop/crates/ui/src/workflow_story.rs"],
+      "tests": ["src/company_os/workflow_frames/tests.rs", "external/company-os-desktop/crates/engine/src/company_workflow_story.rs"],
+      "blockers": ["Full duplicate, stale, expiry, disconnection, continuation, receipt, and recovery matrix is not yet release-bound", "Customer-native approval identity ceremony is not yet proven on a clean machine"]
+    },
+    {
+      "id": "evidence-receipts",
+      "status": "partial",
+      "authority": ["src/company_os/run_story.rs"],
+      "projections": ["external/company-os-desktop/crates/company-os-viewport/src/workflow_story.rs", "external/company-os-desktop/crates/engine/src/company_surfaces.rs"],
+      "nativeDestinations": ["external/company-os-desktop/crates/ui/src/company.rs", "external/company-os-desktop/crates/ui/src/workflow_story.rs"],
+      "tests": ["external/company-os-desktop/crates/engine/src/company_surfaces.rs", "external/company-os-desktop/crates/engine/src/company_workflow_story.rs"],
+      "blockers": ["Replayable receipt coverage is not yet proven for every release-supported mutation"]
+    },
+    {
+      "id": "memory",
+      "status": "missing",
+      "authority": ["src/company_os/memory_retrieval.rs", "src/company_os/memory_arbitrator.rs"],
+      "projections": [],
+      "nativeDestinations": [],
+      "tests": [],
+      "blockers": ["The native memory panel reports process memory health, not governed company-memory search with source provenance"]
+    },
+    {
+      "id": "recovery",
+      "status": "partial",
+      "authority": ["src/company_os/provider_recovery.rs", "src/company_os/run_story.rs"],
+      "projections": ["external/company-os-desktop/crates/engine/src/company_workflow_story.rs"],
+      "nativeDestinations": ["external/company-os-desktop/crates/ui/src/workflow_story.rs"],
+      "tests": ["web/company-console/scripts/recovery-control-fixture-matrix.test.mjs", "web/company-console/scripts/recovery-control-runtime-fixture.test.mjs"],
+      "blockers": ["Console fixtures do not prove every customer-native blocked state is recoverable without a terminal"]
+    },
+    {
+      "id": "update-uninstall",
+      "status": "partial",
+      "authority": ["external/company-os-desktop/crates/update/src/lib.rs"],
+      "projections": [],
+      "nativeDestinations": ["external/company-os-desktop/apps/zeron/src/update_cli.rs"],
+      "tests": ["external/company-os-desktop/edge/src/update-log.test.ts"],
+      "blockers": ["Upgrade rollback and both uninstall modes are not exposed and proven as a customer-native lifecycle"]
+    }
+  ]
+}

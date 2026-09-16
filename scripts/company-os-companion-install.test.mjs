@@ -156,12 +156,14 @@ test("image release makes the package public and proves an anonymous install", (
   assert.match(workflow, /sbom:\s*true/);
   assert.match(workflow, /provenance:\s*mode=max/);
   assert.doesNotMatch(workflow, /COMPANY_OS_IMAGE:.*github\.ref_name/);
-  assert.match(workflow, /publish-mcp:\n[\s\S]*needs: \[smoke\]/);
+  assert.match(workflow, /publish-mcp:\n[\s\S]*needs: \[smoke, secured-smoke\]/);
   assert.match(workflow, /if: startsWith\(github\.ref, 'refs\/tags\/v'\)/);
   assert.match(workflow, /expected_version="\$\{GITHUB_REF_NAME#v\}"/);
   assert.match(workflow, /npm publish --provenance/);
   assert.ok(actionRefs.length > 0);
   for (const actionRef of actionRefs) {
+    // A local reusable workflow is pinned to the caller's exact source commit.
+    if (actionRef === './.github/workflows/company-os-credential-boundary.yml') continue;
     assert.match(actionRef, /@[0-9a-f]{40}$/, `release action must be pinned: ${actionRef}`);
   }
   assert.match(workflow, /publish-mcp:[\s\S]*?permissions:[\s\S]*?id-token:\s*write/);
@@ -234,4 +236,39 @@ test("companion runtime is host-managed rather than provider-shaped", () => {
   assert.match(execution, /companion_host_managed_execution/);
   assert.match(acceptance, /companion native model execution disabled/);
   assert.match(acceptance, /companion selects no Company OS model provider/);
+});
+
+const gatewayCeilings = [
+  "HSM_GATEWAY_DEFAULT_DAILY_SPEND_CAP_USD",
+  "HSM_GATEWAY_DEFAULT_MONTHLY_SPEND_CAP_USD",
+  "HSM_GATEWAY_DEFAULT_MAX_THREAD_TURNS",
+  "HSM_GATEWAY_DEFAULT_MAX_COMPLETION_TOKENS_PER_RUN",
+];
+
+function assertFiniteCeiling(text, name, label) {
+  const match = text.match(new RegExp(`^${name}=(.*)$`, "m"));
+  assert.ok(match, `${label}: ${name} must be written; an absent gateway ceiling is unbounded`);
+  const value = Number(match[1]);
+  assert.ok(Number.isFinite(value) && value > 0, `${label}: ${name} must be a finite positive number, got ${JSON.stringify(match[1])}`);
+}
+
+test("every install profile writes finite model-gateway ceilings and Compose defaults them too", () => {
+  for (const profile of ["companion", "full"]) {
+    const { installDir, result } = runInstaller(profile);
+    assert.equal(result.status, 0, result.stderr);
+    const env = readFileSync(join(installDir, ".env"), "utf8");
+    for (const name of gatewayCeilings) assertFiniteCeiling(env, name, `${profile} .env`);
+    const price = env.match(/^HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD=(.*)$/m);
+    assert.ok(price && Number.isFinite(Number(price[1])) && Number(price[1]) >= 0, `${profile} .env must carry a finite output price; unset refuses paid work`);
+  }
+
+  // The API service uses an explicit environment map, so a ceiling that is not
+  // listed there never reaches the container no matter what .env says.
+  const compose = readFileSync(join(root, "docker-compose.company-os.yml"), "utf8");
+  assert.match(compose, /^\s+HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD: \$\{HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD:-[0-9.]+\}$/m, "Compose must pass a finite output price into the api service");
+  for (const name of gatewayCeilings) {
+    const match = compose.match(new RegExp(`^\\s+${name}: \\$\\{${name}:-([0-9.]+)\\}$`, "m"));
+    assert.ok(match, `docker-compose.company-os.yml must pass ${name} into the api service with a finite default`);
+    assert.ok(Number(match[1]) > 0, `${name} Compose default must be positive`);
+  }
 });

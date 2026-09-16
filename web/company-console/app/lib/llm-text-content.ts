@@ -1,5 +1,6 @@
 import { asObject } from "@/app/lib/runtime-contract";
 import { isStringValue } from "@/app/lib/json-value";
+import { operatorFacingAgentChatFailure } from "@/app/lib/agent-chat-stream-policy.mjs";
 
 /**
  * Normalize assistant `message.content` from OpenAI-compatible responses
@@ -76,7 +77,7 @@ export function extractReplyFromChatCompletionPayload<T>(payload: T): string {
  * Strips common planning/meta preambles and normalizes spacing/newlines.
  */
 export function formatLiveAgentTranscriptText(text: string): string {
-  let out = (text ?? "").replace(/\r\n?/g, "\n").trim();
+  let out = operatorFacingAgentChatFailure((text ?? "").replace(/\r\n?/g, "\n").trim());
   if (!out) return out;
 
   // Remove leaked "planning" lead-ins sometimes emitted before the real answer.

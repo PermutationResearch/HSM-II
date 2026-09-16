@@ -59,7 +59,7 @@ cooperate:
 1. **The executor** governs what tools can do — the same choke point every other
    Company OS tool call goes through.
 2. **The Seatbelt profile** confines reads to the workspace, clone, and executor
-   source, and writes to the clone. This is the main thing the tier buys: a
+   package, and writes to disposable scratch only. This is the main thing the tier buys: a
    vendor CLI cannot read `~/.ssh` or unrelated repositories.
 3. **The native-mutator deny list** keeps file edits on the governed path. If a
    CLI could still call its own `Write`, it would mutate the clone directly, so
@@ -146,19 +146,37 @@ reads outside the workspace are denied.
 
 ## Configuration
 
+The supported local Codex subscription path is:
+
+```bash
+HSM_EXECUTION_BACKEND=codex bash scripts/company-os-up.sh
+```
+
+The launcher selects `vendor_cli:codex`, starts the executor, and runs the live
+preflight before admitting the API. Diagnose the same path without starting the
+stack with:
+
+```bash
+bash scripts/company-os doctor --execution-path codex --offline
+```
+
+Omit `--offline` when the executor is already running. The online doctor checks
+its health endpoint as well as the static command, auth, and MCP configuration.
+
 | Variable | Purpose |
 |---|---|
-| `HSM_VENDOR_CLI_SHIM_CMD` | Path to the shim executable (the allowlisted exec). |
+| `HSM_VENDOR_CLI_SHIM_CMD` | Absolute Node.js executable used to launch the shim program. |
 | `HSM_VENDOR_CLI_EXEC_ALLOWLIST` | Colon-separated; must contain the shim. |
-| `HSM_VENDOR_CLI_ARGS` | Fixed shim args. |
+| `HSM_VENDOR_CLI_ARGS` | Exactly one absolute shim program path on the supported Codex path. |
 | `HSM_VENDOR_CLI_ENV` | Extra env names to pass through (credential-shaped names still refused). |
 | `HSM_VENDOR_CLI_TTL_MS` | Run-authority TTL, clamped to the safe band. |
 | `HSM_VENDOR_CLI_VERSION` | Version dimension for kill switches. |
 | `HSM_VENDOR_CLI_CLAUDE_CODE_BIN` | Claude Code binary. No `PATH` search. |
 | `HSM_VENDOR_CLI_GEMINI_BIN` | Gemini binary. No `PATH` search. |
-| `HSM_VENDOR_CLI_CODEX_BIN` | Codex binary (provider currently disabled). |
+| `HSM_VENDOR_CLI_CODEX_BIN` | Native Codex binary. The launcher resolves npm's JavaScript entry wrapper to this executable before sandboxing. |
+| `HSM_VENDOR_CLI_CODEX_AUTH_FILE` | Explicit private Codex subscription `auth.json`; copied into disposable run state. |
 | `HSM_EXECUTOR_MCP_COMMAND` | Runner for the executor MCP server (pinned `tsx`/`node`). |
-| `HSM_EXECUTOR_MCP_SCRIPT` | `services/executor/src/mcp-server.ts`. Its parent dir is made readable. |
+| `HSM_EXECUTOR_MCP_SCRIPT` | Executor MCP entry point. Its nearest package root is made readable for module resolution. |
 | `HSM_EXECUTOR_URL` | Executor HTTP service. |
 | `HSM_EXECUTOR_CONTROL_TOKEN` | Injected by name; credential-shaped, so the generic allowlist refuses it. |
 
@@ -180,9 +198,10 @@ Generic credential-shaped env passthrough stays refused, including on this tier.
 There is no fallback to a process-env key: a company without a connected
 credential is refused, not silently satisfied by an ambient one.
 
-The CLI also gets a disposable `HOME` inside the clone, since it writes its own
-config and cache and the real home is denied by the profile. It is thrown away
-with the clone.
+The CLI gets a disposable `HOME` in a separate scratch tree, since it writes its
+own config and cache and the real home is denied by the profile. Scratch is
+destroyed after the attempt; the read-only clone remains as the reviewable run
+artifact.
 
 ### Kill switches
 

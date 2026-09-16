@@ -4,6 +4,11 @@ This is the single truthful map for HSM-II Company OS. It consolidates the launc
 
 Machine-readable source: [`config/company-os-truth.json`](../../config/company-os-truth.json).
 
+Release claims are independently gated by the
+[`Company OS maturity gates`](./COMPANY_OS_MATURITY_GATES.md). The nine-row
+verifier fails closed on missing, stale, mismatched, incomplete, or tampered
+evidence; component availability alone is not product maturity.
+
 Native harness contract: [`native-snapshot-gepa-harness.md`](./native-snapshot-gepa-harness.md).
 
 Native spine contract: [`HSM_NATIVE_SPINE.md`](./HSM_NATIVE_SPINE.md).

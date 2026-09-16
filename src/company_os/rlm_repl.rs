@@ -1049,7 +1049,7 @@ async fn execute_rlm_step_loop(
                 completion_tokens: Some(llm_out.usage.completion_tokens as i64),
                 total_tokens: Some(llm_out.usage.total_tokens as i64),
             }),
-            cost_usd: Some(cost_usd),
+            cost_usd,
             retry: None,
             compaction: None,
             requires_action: None,

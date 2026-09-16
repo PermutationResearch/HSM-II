@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 
 import { resolveConfig, type Env } from "./client.js";
+import { COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES } from "./tool-definitions.js";
 import { parseCompanyOsMcpToolScope } from "./tool-scope.js";
 
 export const DEFAULT_COMPANY_OS_REMOTE_MCP_TOOLS = [
@@ -13,6 +14,7 @@ export const DEFAULT_COMPANY_OS_REMOTE_MCP_TOOLS = [
   "company_os_get_task",
   "company_os_list_agent_runs",
   "company_os_run_story",
+  "company_os_trace_query",
   "company_os_search_memory",
   "company_os_list_approvals",
   "company_os_show_approval",
@@ -30,52 +32,9 @@ export const DEFAULT_COMPANY_OS_REMOTE_MCP_TOOL_SCOPE = new Set<string>(
 );
 
 /** Tools that are safe to expose without enabling remote mutations. */
-export const COMPANY_OS_REMOTE_MCP_READ_ONLY_TOOLS = new Set<string>([
-  ...DEFAULT_COMPANY_OS_REMOTE_MCP_TOOLS,
-  "company_os_quality_pack",
-  "company_os_quality_context",
-  "company_os_quality_promotion_preview",
-  "company_os_private_corpus_search",
-  "company_os_operator_vocabulary",
-  "company_os_operator_utilities",
-  "company_os_operator_utility",
-  "company_os_mcp_connectors",
-  "company_os_mcp_connector",
-  "company_os_mcp_resources",
-  "company_os_mcp_prompts",
-  "company_os_list_task_events",
-  "company_os_list_approvals",
-  "company_os_show_approval",
-  "company_os_list_receipts",
-  "company_os_show_receipt",
-  "company_os_verify_receipt",
-  "company_os_list_agent_runs",
-  "company_os_ps",
-  "company_os_get_agent_run",
-  "company_os_run_story",
-  "company_os_inspect",
-  "company_os_what",
-  "company_os_why",
-  "company_os_workflow_frame_timeline",
-  "company_os_timeline",
-  "company_os_workflow_frame_diff",
-  "company_os_diff",
-  "company_os_workflow_frame_operation_preview",
-  "company_os_preview",
-  "company_os_rewind",
-  "company_os_replay",
-  "company_os_projection_health",
-  "company_os_list_beads_projection_proofs",
-  "company_os_list_beads_outbox",
-  "company_os_get_beads_outbox_operation",
-  "company_os_list_recovery_executions",
-  "company_os_discover_tools",
-  "company_os_describe_tool",
-  "company_os_hitl_should_pause",
-  "company_os_hitl_preferences",
-  "company_passport_get",
-  "company_passport_industry_packs",
-]);
+export const COMPANY_OS_REMOTE_MCP_READ_ONLY_TOOLS: ReadonlySet<string> = new Set(
+  COMPANY_OS_MCP_READ_ONLY_TOOL_NAMES,
+);
 
 export type CompanyOsRemoteMcpConfig = {
   apiBase: string;
@@ -84,13 +43,16 @@ export type CompanyOsRemoteMcpConfig = {
   principalToken: string;
   principalCompanyId: string;
   actor: string;
-  approvalMode: "strict" | "permissive";
+  approvalMode: "strict" | "permissive" | "bound";
   inboundToken: string;
   host: string;
   port: number;
   path: string;
   maxBodyBytes: number;
   maxRequestsPerMinute: number;
+  maxSessions: number;
+  sessionIdleTtlMs: number;
+  maxRateLimitKeys: number;
   toolScope: Set<string>;
   allowMutations: boolean;
   allowedHosts: string[];
@@ -198,8 +160,10 @@ export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): Company
     principalCompanyId,
     actor: base.actor,
     // The local stdio client may opt into permissive automation, but a remote
-    // provider boundary is never allowed to inherit that mutation behavior.
-    approvalMode: "strict",
+    // provider boundary is never allowed to inherit that mutation behavior. It
+    // is `bound`, not merely `strict`: a remote model's confirm=true is not a
+    // human decision, so every mutation must cite a human-decided approval.
+    approvalMode: "bound",
     inboundToken,
     host,
     port,
@@ -215,6 +179,27 @@ export function resolveCompanyOsRemoteMcpConfig(env: Env = process.env): Company
       firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_MAX_REQUESTS_PER_MINUTE"]),
       120,
       "HSM_COMPANY_OS_REMOTE_MCP_MAX_REQUESTS_PER_MINUTE",
+      1,
+      100_000,
+    ),
+    maxSessions: parseInteger(
+      firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_MAX_SESSIONS"]),
+      256,
+      "HSM_COMPANY_OS_REMOTE_MCP_MAX_SESSIONS",
+      1,
+      10_000,
+    ),
+    sessionIdleTtlMs: parseInteger(
+      firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_SESSION_IDLE_TTL_MS"]),
+      30 * 60_000,
+      "HSM_COMPANY_OS_REMOTE_MCP_SESSION_IDLE_TTL_MS",
+      60_000,
+      24 * 60 * 60_000,
+    ),
+    maxRateLimitKeys: parseInteger(
+      firstEnv(env, ["HSM_COMPANY_OS_REMOTE_MCP_MAX_RATE_LIMIT_KEYS"]),
+      4_096,
+      "HSM_COMPANY_OS_REMOTE_MCP_MAX_RATE_LIMIT_KEYS",
       1,
       100_000,
     ),

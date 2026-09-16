@@ -1,0 +1,1029 @@
+[
+ {
+  "id": "console-read-endpoints-unauthenticated",
+  "lane": "security",
+  "title": "Authenticate the seven /api/console read endpoints that disclose conversation content and agent memory",
+  "severity": "S1",
+  "class": "defect",
+  "status": "observed",
+  "confidence": 0.93,
+  "anchors": [
+   {
+    "path": "src/console/mod.rs",
+    "symbol": "console_router",
+    "note": "lines 375-384: /, /api/health, /api/architecture, /api/console/{trail,memory-files,stats,graph/trail,graph/hypergraph,search,autodream} registered before any auth layer"
+   },
+   {
+    "path": "src/console/mod.rs",
+    "symbol": "get_search",
+    "note": "line 1045: arbitrary substring query over trail rows and memory files, returns 240-char previews"
+   },
+   {
+    "path": "src/console/mod.rs",
+    "symbol": "get_trail",
+    "note": "line 511: returns raw trail rows plus the absolute home path"
+   },
+   {
+    "path": "src/personal/task_trail.rs",
+    "symbol": "TurnEvent",
+    "note": "lines 31-45: trail rows carry user_preview and assistant_preview - actual conversation content"
+   },
+   {
+    "path": "src/personal/agent_memory_pipeline.rs",
+    "symbol": "list_memory_markdown_files",
+    "note": "line 118: walks home/memory to depth 6, returns every file path plus snippet"
+   },
+   {
+    "path": "deploy/company-os/fly.toml",
+    "symbol": "processes.app",
+    "note": "line 39: hsm_console --host 0.0.0.0 --port 3847 with [http_service] internal_port 3847 and no auth layer"
+   },
+   {
+    "path": "docker-compose.company-os.yml",
+    "symbol": "api service",
+    "note": "line 57 binds 0.0.0.0 inside the container; the published port is 127.0.0.1-only, so compose is not itself exposed"
+   }
+  ],
+  "mechanism": "require_company_api_auth is layered inside company_os::router(); merging that router does not extend the check backwards over routes registered earlier on console_router. require_company_mutation_admission skips them too because is_company_mutation requires an /api/company/ prefix and a mutating method. CORS rejects wildcards but does not constrain non-browser clients. The result is seven GET routes with no credential check of any kind.",
+  "impact": "Anyone who can reach the listener can read agent conversation previews, enumerate and snippet every memory markdown file, and run arbitrary substring searches across both - a disclosure oracle over the agent's history. The absolute home path is also returned. Under the repository's own Fly recipe the listener is internet-reachable over HTTPS with no auth in front.",
+  "preconditions": [
+   "hsm_console bound to a reachable interface (deploy/company-os/fly.toml does this by default)",
+   "or any local process / co-resident container under the compose recipe"
+  ],
+  "compartment": "src/console",
+  "journey": "console read path",
+  "proposed_tests": [
+   {
+    "type": "security",
+    "name": "should_reject_unauthenticated_console_reads",
+    "assert": "every /api/console/* route returns 401 without a bearer"
+   },
+   {
+    "type": "contract",
+    "name": "should_leave_only_the_reviewed_allowlist_public",
+    "assert": "enumerate the composed router; only / and health endpoints answer unauthenticated"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "curl each route with no Authorization header against a running console",
+   "pass_criteria": "401 for all seven; 200 only for the explicit public allowlist"
+  },
+  "fix": {
+   "approach": "repair",
+   "steps": [
+    "group the seven GET routes into the same sub-router that already carries require_company_api_auth for the three POSTs (src/console/mod.rs:398)",
+    "add the route-coverage test from route-auth-coverage-positional so the next route cannot repeat this"
+   ],
+   "risk_of_fix": "the Next.js console or a local tool may call these unauthenticated today; check callers before flipping"
+  },
+  "effort": "S",
+  "blocked_by": [],
+  "related": [
+   "route-auth-coverage-positional",
+   "trail-reader-unbounded-per-request"
+  ],
+  "remediation": {
+   "state": "fixed-and-verified",
+   "change": "src/console/mod.rs: the seven GET routes moved inside the sub-router carrying require_company_api_auth; / , /api/health and /api/architecture remain public with written justification; the seam comment now states the positional-auth invariant and directs new routes into the authenticated group.",
+   "callers_checked": "getConsoleApiBase() returns \"\", so every console page issues same-origin relative URLs through web/company-console/app/api/console/[[...path]]/route.ts, which already replaces the browser Authorization header with HSM_COMPANY_API_BEARER_TOKEN for every method. Compose healthcheck uses /api/company/health, separately exempt. No caller loses access.",
+   "verified": "cargo test -p hyper-stigmergy --lib exit 0: 8 passed / 0 failed. console_routes_refuse_unauthenticated_requests proves all ten /api/console/* routes answer 401 without a bearer; public_console_routes_are_only_the_reviewed_allowlist proves /, /api/health and /api/architecture still answer.",
+   "red_check": "Done structurally rather than by reverting. a_console_route_registered_outside_the_auth_group_is_not_authenticated rebuilds the exact pre-fix arrangement in test-only code - an /api/console/* route on the OUTER router, before the merge carrying require_company_api_auth, under the same trailing layers - and asserts it answers non-401. It passes, which is what makes the coverage test's ==401 assertion sensitive to this defect. A literal revert was attempted first and blocked by the safety classifier; the classifier was right, and the structural form is better anyway: production code is never weakened and the proof is permanent.",
+   "note_after_constructor": "The seven routes now live in console_authenticated_routes() behind authenticated(); the 401 proof executed on the pre-constructor composition (8/8). See route-auth-coverage-positional for what has not re-run on the final bytes."
+  }
+ },
+ {
+  "id": "route-auth-coverage-positional",
+  "lane": "architecture",
+  "title": "Make HTTP auth coverage structural instead of dependent on router merge order",
+  "severity": "S1",
+  "class": "risk",
+  "status": "observed",
+  "confidence": 0.92,
+  "anchors": [
+   {
+    "path": "src/console/mod.rs",
+    "symbol": "console_router",
+    "note": "lines 373-428: auth is a trailing .layer(); coverage is whatever was merged before it"
+   },
+   {
+    "path": "src/company_os/http_api.rs",
+    "symbol": "router",
+    "note": "lines 23-155: 130 sub-routers merged, then one require_company_api_auth layer"
+   },
+   {
+    "path": "src/company_os/http_ops.rs",
+    "symbol": "require_company_api_auth",
+    "note": "lines 136-145: the doc comment records that this seam already shipped three unauthenticated POST routes (hsm-cjq0)"
+   },
+   {
+    "path": "src/company_os/http_ops.rs",
+    "symbol": "is_company_mutation",
+    "note": "line 520: admission layer self-limits to the /api/company/ prefix"
+   },
+   {
+    "path": "src/bin/hsm_console.rs",
+    "symbol": "app assembly",
+    "note": "line 386: observability_router is merged after console_router returns, outside every auth layer"
+   }
+  ],
+  "mechanism": "Authentication is positional. A route is protected if and only if it was registered before the layer call, on the right router. Nothing in the type system, no test, and no lint enforces that. Two independent misses already exist: the hsm-cjq0 POSTs (fixed by grouping) and the seven GETs in console-read-endpoints-unauthenticated (not fixed).",
+  "impact": "Recurrence is the default, not the exception: every new route added to console_router outside /api/company/ is unauthenticated and nothing reports it. The blast radius of one such mistake is an unauthenticated endpoint on a production listener.",
+  "preconditions": [
+   "any route added outside the merged company_os sub-router"
+  ],
+  "compartment": "src/console + src/company_os HTTP surface",
+  "journey": "every HTTP journey",
+  "proposed_tests": [
+   {
+    "type": "contract",
+    "name": "should_require_credentials_on_every_route_outside_the_public_allowlist",
+    "assert": "walk the composed Router; assert 401 without credentials for all but a short reviewed allowlist"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "authz matrix generated from the composed Router at runtime, not from source text",
+   "pass_criteria": "the matrix is complete and every entry is either 401 or explicitly allowlisted"
+  },
+  "fix": {
+   "approach": "isolate",
+   "steps": [
+    "build the exhaustive route-coverage test first - it is cheap and it is the actual proof",
+    "then move auth to a typed route constructor so an unauthenticated route cannot be expressed without naming the exemption"
+   ],
+   "risk_of_fix": "an allowlist derived from current behavior would enshrine console-read-endpoints-unauthenticated; derive it from intent"
+  },
+  "effort": "M",
+  "blocked_by": [],
+  "related": [
+   "console-read-endpoints-unauthenticated",
+   "source-text-assertions-as-proofs"
+  ],
+  "remediation": {
+   "state": "constructor-landed; manifest-proven; behavioral-tests-compiled",
+   "change": "src/console/mod.rs: PublicRoutes (each public route needs a PublicReason; manifest recorded) + Authenticated newtype (private field; only constructors are authenticated(router) which applies the layer, and Authenticated::company_os_api() which takes no router) + compose_console, the single place the outer router is built, registering no routes itself. console_router/console_app are built from these. src/bin/hsm_console.rs: the observability router enters via PublicRoutes::foreign with a reason instead of an unlisted post-hoc merge.",
+   "tests": "public_manifest_is_exactly_the_reviewed_allowlist pins [/ , /api/health, /api/architecture]; binary_supplied_public_routes_are_recorded_and_served; the earlier behavioral coverage and sensitivity tests are kept.",
+   "limit": "axum Router is not introspectable, so this is structural within the console module, not a runtime enumeration. A route can still be built raw in some other module and merged elsewhere; the console listener has exactly one composition point now, and that is what this closes.",
+   "bin_check": "cargo check -p hyper-stigmergy --bin hsm_console exit 0: the binary composes through console_app/PublicRoutes cleanly.",
+   "verified": "public_manifest_is_exactly_the_reviewed_allowlist and a_console_route_registered_outside_the_auth_group_is_not_authenticated executed green (in-monolith execution (10-of-15 run before the unwind abort, pre-rewrite reader)). cargo check --bin hsm_console exit 0 against the constructor API. The earlier 8/8 run proved 401s on every /api/console/* route under the pre-constructor composition of the same routes.",
+   "not_run_on_final_bytes": "console_routes_refuse_unauthenticated_requests, public_console_routes_answer_without_the_bearer, binary_supplied_public_routes_are_recorded_and_served - all three build the full console_app and were in flight when the process aborted; they compile (lib test target built) but have not executed on the constructor composition."
+  }
+ },
+ {
+  "id": "committed-tree-all-targets-compile",
+  "lane": "delivery",
+  "title": "Repair the committed tree so cargo check --all-targets compiles",
+  "severity": "S2",
+  "class": "defect",
+  "status": "observed",
+  "confidence": 0.99,
+  "anchors": [
+   {
+    "path": "crates/hsm-agent-context/tests/budgeting.rs",
+    "symbol": "over_window_trim_rewrites_only_tool_outputs",
+    "note": "line 80: E0027 pattern does not mention field `reasoning`"
+   },
+   {
+    "path": "crates/hsm-agent-context/src/transcript.rs",
+    "symbol": "TranscriptItem",
+    "note": "line 49: variant carries reasoning: Vec<ReasoningItem>"
+   }
+  ],
+  "mechanism": "TranscriptItem gained a `reasoning` field; an exhaustive struct pattern in the budgeting integration test was never updated. `git status --porcelain crates/hsm-agent-context/` is empty, so this is committed state, not the dirty worktree.",
+  "impact": "cargo check --workspace --all-targets exits 101, so the whole workspace test-compile gate is red and masks any other test that stops compiling. Production code is unaffected - this is proof-loss, not a runtime defect, which is why it is S2 and not S1. hsm-agent-context's budgeting and trimming invariants have been unproven since the field landed (last touching commit 6068ec45, 2026-09-02).",
+  "preconditions": [
+   "any --all-targets check or workspace test run"
+  ],
+  "compartment": "crates/hsm-agent-context",
+  "journey": "one-turn runtime (context budgeting)",
+  "proposed_tests": [
+   {
+    "type": "unit",
+    "name": "should_compile_and_pass_budgeting_suite",
+    "assert": "cargo test -p hsm-agent-context builds and passes"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "CARGO_PROFILE_DEV_DEBUG=0 cargo check --workspace --all-targets; capture $? explicitly - piping to tail masks it",
+   "pass_criteria": "exit 0"
+  },
+  "fix": {
+   "approach": "repair",
+   "steps": [
+    "update the pattern at budgeting.rs:80",
+    "run the now-compiling suite and fix whatever it reveals - it may have been red on assertions too"
+   ],
+   "risk_of_fix": "the suite has not run in weeks; expect further failures"
+  },
+  "effort": "XS",
+  "blocked_by": [],
+  "related": [
+   "ci-gate-execution-unconfirmed"
+  ],
+  "remediation": {
+   "state": "fixed-and-verified",
+   "change": "crates/hsm-agent-context/tests/budgeting.rs:80 - added `..` to the TranscriptItem::Message pattern, matching the identical pattern already at line 383.",
+   "verified": "cargo test -p hsm-agent-context --test budgeting exit 0, 14 passed / 0 failed. The suite was not merely non-compiling; it passes once it compiles, so nothing further was hidden behind it.",
+   "not_verified": "cargo check --workspace --all-targets was never completed on this host: two attempts died with zero error[E...] codes and (signal: 9, SIGKILL) from resource exhaustion. The budgeting suite itself is proven by execution (14/14). The workspace gate is unproven here, not failing."
+  }
+ },
+ {
+  "id": "trail-reader-unbounded-per-request",
+  "lane": "memory-perf",
+  "title": "Bound the per-request cost of the trail readers - they parse the whole append-only file every time",
+  "severity": "S2",
+  "class": "defect",
+  "status": "observed",
+  "confidence": 0.9,
+  "anchors": [
+   {
+    "path": "src/console/mod.rs",
+    "symbol": "read_trail_rows",
+    "note": "lines 492-509: reads the entire file to String, parses EVERY line to serde_json::Value, then truncates to the last N - the limit bounds the response, not the work"
+   },
+   {
+    "path": "src/console/mod.rs",
+    "symbol": "get_search",
+    "note": "lines 1059-1073: calls read_trail_rows(1500) then re-serializes each Value to String and lowercases it - two more full copies"
+   },
+   {
+    "path": "src/personal/task_trail.rs",
+    "symbol": "append_row",
+    "note": "lines 84-100: pure append, no rotation, no size cap anywhere in the file"
+   }
+  ],
+  "mechanism": "task_trail.jsonl grows without bound. Every read endpoint materializes the whole file as a String plus a Vec<Value> DOM regardless of the caller's limit; search adds two more full passes with per-row String allocation and lowercasing.",
+  "impact": "Request cost grows linearly with total agent history forever. Because these are the same routes as console-read-endpoints-unauthenticated, the cost is reachable without credentials - an unauthenticated caller can pin CPU and allocator on a loop.",
+  "preconditions": [
+   "a long-lived install with an accumulated trail",
+   "reachable listener"
+  ],
+  "compartment": "src/console",
+  "journey": "console read path",
+  "proposed_tests": [
+   {
+    "type": "load",
+    "name": "should_not_scale_request_cost_with_total_trail_size",
+    "assert": "p99 for limit=50 is flat as the trail grows from 1MB to 100MB"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "alloc/s and wall time per request against trail files of 1MB / 10MB / 100MB",
+   "pass_criteria": "cost tracks the requested limit, not file size"
+  },
+  "fix": {
+   "approach": "bound",
+   "steps": [
+    "read the tail: seek from the end for the last N newlines instead of reading the whole file",
+    "cap the file with rotation once the read path no longer depends on full-file parsing"
+   ],
+   "risk_of_fix": "tail-seeking must handle partial lines at the seek boundary and multi-byte UTF-8"
+  },
+  "effort": "S",
+  "blocked_by": [],
+  "related": [
+   "console-read-endpoints-unauthenticated"
+  ],
+  "remediation": {
+   "state": "core-proven-by-execution; glue-compiled",
+   "change": "src/console/mod.rs: read_trail_rows scans backwards through BackwardLines (64 KiB chunks) inside spawn_blocking and stops at `limit` valid rows, preserving the exact contract (last N VALID rows, file order). Cost is O(limit), not O(file). The trailing-newline rule of str::lines is decided once in BackwardLines::new; every later '\\n' terminates a real, possibly empty, line, so consecutive newlines and chunk boundaries need no special cases.",
+   "tests": "backward_lines_match_naive_reverse_lines (pure core vs str::lines().rev(), 14 shapes x 7 chunk sizes incl. 1-byte chunks through multi-byte characters), taking_a_few_lines_reads_a_bounded_number_of_bytes (50 lines of a 12 MB trail read <= 2 chunks via a counting reader), read_trail_rows_returns_the_last_valid_rows_in_file_order (contract incl. blank/unparseable lines and a missing file).",
+   "defects_caught_before_shipping": [
+    "v1 kept the '\\n' terminator inside the retained partial prefix, so a line completed by an earlier chunk carried an embedded newline ('a\\nb' at chunk 1 yielded 'a\\n'). The contract test passed only because serde_json tolerates trailing whitespace; the naive-match oracle failed.",
+    "v2 treated an empty `complete` after a newline as 'no line', which is right only for the file's trailing newline on the first chunk and wrong for every later empty line ('\\n\\n' at chunk 1 yielded one line, not two). Found by a byte-exact Python model of the algorithm run against str::lines semantics before spending another 12-minute link; v3 restructured around the single trailing-newline rule and the model passes 2,289 cases (the test's inputs plus 300 random a/\\n/\\r/e-acute/emoji strings at every chunk size)."
+   ],
+   "why_it_matters": "This is the thesis of source-text-assertions-as-proofs in miniature: the behavioral oracle (compare to str::lines) caught two real defects that a JSON-tolerant contract test and any substring assertion would have passed straight through.",
+   "not_done": "rotation of task_trail.jsonl; the writer still appends forever. The reader no longer cares how big the file is, but the file still grows.",
+   "verified": "BackwardLines + TRAIL_TAIL_CHUNK_BYTES sliced VERBATIM from src/console/mod.rs (substring-asserted) into a scratch crate with bare `rustc --test`: backward_lines_match_naive_reverse_lines and taking_a_few_lines_reads_a_bounded_number_of_bytes both pass (4/4 with the registry tests, 0.01s). read_trail_rows_returns_the_last_valid_rows_in_file_order executed green in the monolith on the v1 core; the glue is unchanged since and the v3 core is proven standalone, but that combined test has not run on the final bytes.",
+   "not_run_on_final_bytes": "read_trail_rows_returns_the_last_valid_rows_in_file_order (needs tokio+tempfile, i.e. the root test link)"
+  }
+ },
+ {
+  "id": "rls-program-half-migrated",
+  "lane": "data",
+  "title": "Finish or formally close the half-migrated RLS program",
+  "severity": "S2",
+  "class": "drift",
+  "status": "observed",
+  "confidence": 0.85,
+  "anchors": [
+   {
+    "path": "migrations/20260520150000__rls_scaffolding.sql",
+    "symbol": "rls scaffolding DO block",
+    "note": "lines 58-103: 15 core tables get ENABLE RLS + company_isolation policy, then NO FORCE ROW LEVEL SECURITY; comment says the follow-up flip is gated on the app always setting the GUC"
+   },
+   {
+    "path": "migrations/20260727020000__company_control_v2_offers.sql",
+    "symbol": "company_control_action_offers",
+    "note": "lines 259-268: policy created, then DISABLE ROW LEVEL SECURITY on the same table"
+   },
+   {
+    "path": "migrations/",
+    "symbol": "final RLS state",
+    "note": "across all 415 migrations: 411 tables carry company_id; only 52 tables end with RLS enabled (49 of them tenant tables), leaving 362 tenant tables with no RLS; 0 tables carry FORCE"
+   },
+   {
+    "path": "migrations/20260520150000__rls_scaffolding.sql",
+    "symbol": "app_current_company_id",
+    "note": "lines 35-48: returns NULL when the GUC is unset, so policies fail closed to zero rows rather than leaking"
+   },
+   {
+    "path": "hsm_company_os (live catalog)",
+    "symbol": "pg_class / pg_policy at migration 20260905020000",
+    "note": "GROUND TRUTH, supersedes the migration parse: 439 tables; 411 carry company_id; 155 RLS-enabled (152 tenant); 28 FORCE; 259 tenant tables without RLS; 0 enabled tables lack a policy. Owners: hsm_company_migration_owner / hsm_review_ledger_owner / hsm_vcs_ledger_owner. The five lane logins exist. The documented local dev role `hsm` is SUPERUSER, which bypasses RLS entirely in that configuration."
+   }
+  ],
+  "mechanism": "The RLS program was scaffolded in May 2026 with an explicit 'flip in a follow-up' plan. Against the live catalog the backstop is stronger than the migration files read: 152 of 411 tenant tables are RLS-enabled and 28 carry FORCE (the parse missed EXECUTE format(...) inside DO blocks). 259 tenant tables still have no RLS at all, and the single-role dev configuration connects as a superuser, which bypasses every policy.",
+  "impact": "Tenant isolation rests on application-layer predicates for 259 of 411 tenant tables; for those the database is not a backstop. Where RLS exists the failure mode is fail-closed (app_current_company_id() returns NULL -> zero rows). In the documented local dev configuration none of it applies because the role is a superuser.",
+  "preconditions": [
+   "a single-role deployment where the runtime login owns the tables (the documented local dev URL) bypasses even the 52 enabled tables",
+   "a handler that omits its company predicate on any of the ~356 unprotected tables"
+  ],
+  "compartment": "migrations + src/company_os",
+  "journey": "all company-scoped reads and writes",
+  "proposed_tests": [
+   {
+    "type": "security",
+    "name": "should_not_return_foreign_tenant_rows",
+    "assert": "a session bound to company A returns zero rows written by company B, per tenant table"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "two-tenant matrix over every company_id table, run against both the five-role and single-role configurations",
+   "pass_criteria": "zero cross-tenant rows readable or writable"
+  },
+  "fix": {
+   "approach": "observe-first",
+   "steps": [
+    "classify all 411 tables: RLS-enforced, predicate-only, intentionally global",
+    "decide explicitly whether the follow-up flip is still the plan, and record the decision either way",
+    "never enable RLS on a table whose readers do not yet set the GUC - it blanks the table"
+   ],
+   "risk_of_fix": "enabling RLS ahead of tenant-context wiring turns a working table into an empty one in production"
+  },
+  "effort": "L",
+  "blocked_by": [],
+  "related": [
+   "console-read-endpoints-unauthenticated"
+  ],
+  "remediation": {
+   "state": "posture-confirmed-against-live-catalog",
+   "change": "none; measurement only",
+   "corrected": "the report's migration-parse numbers (52 enabled / 0 FORCE / 362 without) were wrong; live numbers recorded above"
+  }
+ },
+ {
+  "id": "source-text-assertions-as-proofs",
+  "lane": "testing",
+  "title": "Replace source-text assertions on governed paths with behavioral proofs",
+  "severity": "S2",
+  "class": "missing-proof",
+  "status": "observed",
+  "confidence": 0.9,
+  "anchors": [
+   {
+    "path": "src/company_os/http_companies.rs",
+    "symbol": "canonical_agent_chat_route_uses_the_governed_provider_executor_lane",
+    "note": "lines 393-419: include_str! of its own file; span bounded by rfind of a fn signature and find of the literal comment '// - AI news digest'; asserts substring presence and relative offsets"
+   },
+   {
+    "path": "src/company_os",
+    "symbol": "pattern census",
+    "note": "17 files use include_str! on their own source; 633 assert!(...contains(\"...\")) occurrences under src/company_os"
+   }
+  ],
+  "mechanism": "These proofs assert that text appears, and that one substring's first byte offset precedes another's, inside a window delimited by a source comment. Textual order is not execution order: a call inside an else branch, a string literal, or a comment satisfies the assertion. Moving or renaming the delimiting comment silently shrinks the window, which makes the negative assertions (assert!(!route.contains(\"EnhancedPersonalAgent\"))) trivially true while staying green.",
+  "impact": "The invariants carried by this pattern are the governance-critical ones - admission before receipt before runtime, no fallback to the legacy agent. They read as locked forever and can pass vacuously after a refactor that preserves the strings.",
+  "preconditions": [
+   "refactor, rename, extraction into a helper, or an edit to the delimiting comment"
+  ],
+  "compartment": "src/company_os",
+  "journey": "agent-chat, execute-worker, governance receipts",
+  "proposed_tests": [
+   {
+    "type": "integration",
+    "name": "should_record_admission_receipt_and_runtime_in_order",
+    "assert": "observe the emitted receipt sequence from a real dispatch, not the handler source"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "for each source-text proof, delete the behavior it claims to guard and confirm the test goes red",
+   "pass_criteria": "every retained proof fails without the behavior"
+  },
+  "fix": {
+   "approach": "test",
+   "steps": [
+    "rank the 633 assertions by the severity of the invariant claimed",
+    "for the top ones, prove they fail when the fix is removed; replace those that do not",
+    "keep source-text checks only where they are explicitly lint-like, and name them as lints, not proofs"
+   ],
+   "risk_of_fix": "behavioral replacements need a database and are slower; some need a seam extracted first"
+  },
+  "effort": "L",
+  "blocked_by": [],
+  "related": [
+   "route-auth-coverage-positional",
+   "ci-gate-execution-unconfirmed"
+  ]
+ },
+ {
+  "id": "root-crate-subsystem-cycles",
+  "lane": "architecture",
+  "title": "Ratchet then break the tools <-> company_os and console <-> company_os cycles",
+  "severity": "S2",
+  "class": "smell",
+  "status": "observed",
+  "confidence": 0.95,
+  "anchors": [
+   {
+    "path": "src/",
+    "symbol": "subsystem reference census",
+    "note": "13 bidirectional cycles; tools<->company_os 104/125, company_os<->console 174/8, personal<->tools 26/4, llm<->company_os 13/29"
+   },
+   {
+    "path": "src/console/mod.rs",
+    "symbol": "ConsoleState",
+    "note": "line 106: referenced 142 times from src/company_os; carries 4 PgPools, 2 semaphores, a home path and the shutdown handle"
+   },
+   {
+    "path": "src/company_os/mod.rs",
+    "symbol": "module declarations",
+    "note": "251 modules in one crate; 426K LOC"
+   }
+  ],
+  "mechanism": "The root crate has no enforced dependency direction between top-level subsystems. Handlers depend on the composition root's shared state struct rather than on narrow ports, so the ledger and the tool layer are mutually recursive.",
+  "impact": "No subsystem compiles, tests, or extracts independently; blast radius of any change is the whole root crate. This is why a 668K-LOC crate has to be reasoned about as one unit.",
+  "preconditions": [
+   "always in effect"
+  ],
+  "compartment": "root crate (src/)",
+  "journey": null,
+  "proposed_tests": [
+   {
+    "type": "contract",
+    "name": "should_not_introduce_new_subsystem_cycles",
+    "assert": "measured cycle count and per-edge weights may only fall"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "subsystem edge census wired as a ratchet beside scripts/product-spine-contract.mjs",
+   "pass_criteria": "cycle count strictly non-increasing"
+  },
+  "fix": {
+   "approach": "isolate",
+   "steps": [
+    "ratchet the current numbers first so it cannot get worse",
+    "then cut the heaviest edge: what company_os needs from console is ConsoleState - invert it into a port that company_os owns"
+   ],
+   "risk_of_fix": "a mechanical 142-site port extraction is a large diff; do it behind the ratchet, not in one commit"
+  },
+  "effort": "XL",
+  "blocked_by": [],
+  "related": [
+   "console-state-shared-kernel"
+  ]
+ },
+ {
+  "id": "client-route-literals-unlinked",
+  "lane": "contracts",
+  "title": "Link the TypeScript clients' 123 hardcoded route literals to the Rust contract",
+  "severity": "S2",
+  "class": "risk",
+  "status": "observed",
+  "confidence": 0.85,
+  "anchors": [
+   {
+    "path": "web/company-console/app",
+    "symbol": "route literals",
+    "note": "123 distinct hardcoded /api/company/* path strings across the console and the MCP server"
+   },
+   {
+    "path": "crates/hsm-api-contract/src/http.rs",
+    "symbol": "path constants",
+    "note": "7 paths pinned with a stability self-test, against 712 registered routes"
+   },
+   {
+    "path": "services/vendor-cli-shim/src/types.ts",
+    "symbol": "header comment",
+    "note": "line 4: 'These mirror crates/hsm-api-contract/src/worker_events.rs exactly' - the link is a comment, hand-maintained"
+   }
+  ],
+  "mechanism": "Clients and server agree by convention. Nothing generates the TS paths or types from the Rust contract, and no test compares client literals against the composed router.",
+  "impact": "A route rename or shape change outside the seven pinned constants breaks the console or MCP server at runtime with no compile-time or CI signal, in a repo where three deploy units ship independently.",
+  "preconditions": [
+   "a route path or payload changed outside the pinned constants"
+  ],
+  "compartment": "crates/hsm-api-contract + web/company-console + services",
+  "journey": "console and MCP journeys",
+  "proposed_tests": [
+   {
+    "type": "contract",
+    "name": "should_resolve_every_client_path_against_the_router",
+    "assert": "each client path literal matches a registered route pattern"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "diff of client-referenced paths against the live route table",
+   "pass_criteria": "empty diff"
+  },
+  "fix": {
+   "approach": "test",
+   "steps": [
+    "start with the census test - it is cheap and catches drift immediately",
+    "generate paths/types from hsm-api-contract only if the census shows churn worth the machinery"
+   ],
+   "risk_of_fix": "the census will fail on first run; triage before gating CI on it"
+  },
+  "effort": "M",
+  "blocked_by": [],
+  "related": [
+   "ci-gate-execution-unconfirmed"
+  ]
+ },
+ {
+  "id": "env-configuration-surface",
+  "lane": "operability",
+  "title": "Bound and surface the 634-variable HSM_* configuration surface",
+  "severity": "S2",
+  "class": "risk",
+  "status": "observed",
+  "confidence": 0.88,
+  "anchors": [
+   {
+    "path": "src/",
+    "symbol": "HSM_* env identifiers",
+    "note": "634 distinct across src and crates, read at point of use"
+   },
+   {
+    "path": "crates/company-os-core/src/database.rs",
+    "symbol": "connect_optional_pools",
+    "note": "lines 68-78: HSM_COMPANY_OS_AUTO_MIGRATE defaults on, so migrations run at startup unless explicitly disabled"
+   },
+   {
+    "path": "src/company_os/http_ops.rs",
+    "symbol": "require_company_api_transport",
+    "note": "lines 88-120: two env vars can disable transport auth entirely when no token is configured"
+   }
+  ],
+  "mechanism": "Safety-relevant behavior - migration execution, database lane targeting, auth bypass, concurrency limits - is selected by environment variables read where they are used rather than from one validated configuration object.",
+  "impact": "Setting a subset of the nine database lane URLs silently leaves other lanes pointed elsewhere; reproducing an incident requires reconstructing the whole environment. The auth-bypass pair is fail-closed today (both must be set AND no token configured) but is one refactor away from not being.",
+  "preconditions": [
+   "partial or drifted environment between operator and process"
+  ],
+  "compartment": "cross-cutting",
+  "journey": "startup and every journey",
+  "proposed_tests": [
+   {
+    "type": "integration",
+    "name": "should_refuse_partial_lane_configuration",
+    "assert": "startup fails loudly when lane URLs are inconsistently set"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "startup dump of the resolved configuration for every lane (--dump-composition already exists)",
+   "pass_criteria": "resolved config observable in one place at boot"
+  },
+  "fix": {
+   "approach": "bound",
+   "steps": [
+    "extend the existing --config-check / --dump-composition surface to cover the safety-relevant subset",
+    "give that subset a single validated load"
+   ],
+   "risk_of_fix": "stricter startup validation can refuse environments that work today"
+  },
+  "effort": "M",
+  "blocked_by": [],
+  "related": []
+ },
+ {
+  "id": "ci-gate-execution-unconfirmed",
+  "lane": "delivery",
+  "title": "Confirm whether the CI gates that would have caught committed-tree-all-targets-compile actually execute",
+  "severity": "S2",
+  "class": "missing-proof",
+  "status": "needs-runtime",
+  "confidence": 0.8,
+  "anchors": [
+   {
+    "path": ".github/workflows/company-os.yml",
+    "symbol": "check step",
+    "note": "line 232: cargo-reliable.sh check --workspace --all-targets --locked"
+   },
+   {
+    "path": ".github/workflows/committed-tree-compiles.yml",
+    "symbol": "workflow header",
+    "note": "documents three historical non-compiling commits as the reason it exists; triggers on feat/**, fix/**, chore/** and PRs"
+   }
+  ],
+  "mechanism": "A workspace --all-targets gate is configured, triggers on this branch pattern, and did not prevent a non-compiling committed test target. Either it is not running or it runs without executing steps.",
+  "impact": "Until this is settled, no green check in this repo is evidence of anything, which makes every other proof claim unverifiable from CI alone.",
+  "preconditions": [
+   "push to a branch matching the workflow filters"
+  ],
+  "compartment": "CI",
+  "journey": null,
+  "proposed_tests": [
+   {
+    "type": "integration",
+    "name": "should_observe_a_run_that_actually_compiled",
+    "assert": "a named run URL whose compile step ran for more than a few seconds"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "gh run list with durations; a 3-7s run duration means steps never executed",
+   "pass_criteria": "an observed run URL that compiled the workspace"
+  },
+  "fix": {
+   "approach": "observe-first",
+   "steps": [
+    "read run history for these two workflows and record a run URL",
+    "fix the cause before treating any gate as proof"
+   ],
+   "risk_of_fix": "none"
+  },
+  "effort": "XS",
+  "blocked_by": [],
+  "related": [
+   "committed-tree-all-targets-compile",
+   "source-text-assertions-as-proofs"
+  ],
+  "remediation": {
+   "state": "partially-answered",
+   "disproved": "The hypothesis that the workflow is absent from the default branch is WRONG. git ls-tree origin/main .github/workflows/ lists all 11 workflow files including company-os.yml.",
+   "observed": "gh is authenticated as arnaudbellemare with scopes gist, read:org, repo, workflow. Yet repos/PermutationResearch/HSM-II itself returns HTTP 404, as do /actions/workflows, /actions/permissions and /actions/runs. A 404 (rather than 403) on the repository endpoint with a repo-scoped token is the signature of an org the token is not SSO-authorized for, not of Actions being disabled.",
+   "still_open": "Whether the gates have ever executed. Further probing was declined by this session's permission layer.",
+   "unblock": "Authorize the token for the PermutationResearch org (SAML SSO), or read the Actions tab in the web UI and record one run URL with its compile-step duration. A 3-7s step duration means the run never executed steps."
+  }
+ },
+ {
+  "id": "console-state-shared-kernel",
+  "lane": "architecture",
+  "title": "Narrow ConsoleState from a shared kernel to per-compartment ports",
+  "severity": "S3",
+  "class": "smell",
+  "status": "observed",
+  "confidence": 0.9,
+  "anchors": [
+   {
+    "path": "src/console/mod.rs",
+    "symbol": "ConsoleState",
+    "note": "lines 106-131: home path, 4 PgPools, worker_init_sem, llm_gateway_run_sem, runtime_shutdown, optional paperclip layer"
+   },
+   {
+    "path": "src/company_os",
+    "symbol": "usage",
+    "note": "142 references to crate::console::ConsoleState from the ledger compartment"
+   }
+  ],
+  "mechanism": "One struct carries every capability any handler might need, so every handler can reach every pool and every limiter regardless of what it should touch. The read-only lane exists as a field but nothing prevents a read handler from using company_db.",
+  "impact": "Lane discipline (five least-privilege database logins) is enforced at the credential layer but not at the type layer, so a handler can silently take the wrong lane.",
+  "preconditions": [
+   "a handler that selects the wrong pool field"
+  ],
+  "compartment": "src/console",
+  "journey": "all",
+  "proposed_tests": [
+   {
+    "type": "contract",
+    "name": "should_expose_only_the_read_only_pool_to_read_handlers",
+    "assert": "read projections cannot name company_db"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "per-handler census of which pool field is used vs which lane the route belongs to",
+   "pass_criteria": "no read route uses the runtime pool"
+  },
+  "fix": {
+   "approach": "isolate",
+   "steps": [
+    "census first - the answer may already be clean",
+    "introduce read/write state views only where the census shows drift"
+   ],
+   "risk_of_fix": "a wide type change across 142 sites for little gain if the census is clean"
+  },
+  "effort": "L",
+  "blocked_by": [
+   "root-crate-subsystem-cycles"
+  ],
+  "related": [
+   "root-crate-subsystem-cycles"
+  ]
+ },
+ {
+  "id": "runtime-shutdown-comment-drift",
+  "lane": "logic",
+  "title": "Correct the runtime_shutdown comment - it does not cover the detached worker",
+  "severity": "S3",
+  "class": "drift",
+  "status": "observed",
+  "confidence": 0.85,
+  "anchors": [
+   {
+    "path": "src/console/mod.rs",
+    "symbol": "ConsoleState.runtime_shutdown",
+    "note": "lines 127-130: 'propagated through every active HTTP handler. Dropping the handler future drops an in-flight provider/tool future.'"
+   },
+   {
+    "path": "src/company_os/http_worker.rs",
+    "symbol": "worker dispatch",
+    "note": "line 5202: the worker body runs in a detached tokio::spawn, which is not dropped when the handler future is dropped"
+   },
+   {
+    "path": "src/company_os/http_worker.rs",
+    "symbol": "NativeWorkerLeaseHeartbeat",
+    "note": "lines 5204-5212: the real cancellation mechanism for this path is the lease heartbeat and host-side settlement, deliberately held outside `work`"
+   }
+  ],
+  "mechanism": "The select!-based interrupt in interrupt_on_runtime_shutdown cancels the handler future, but the execute-worker path's actual work is in a detached task. Cancellation there is durable (lease expiry plus reclaimer), not structural.",
+  "impact": "No runtime defect - the lease mechanism is the correct design for work that must survive process exit. The risk is that the comment states a stronger guarantee than the highest-value path provides, so a future reader may rely on drop-cancellation that does not happen.",
+  "preconditions": [
+   "a reader trusting the comment for the worker path"
+  ],
+  "compartment": "src/console + src/company_os/http_worker",
+  "journey": "execute-worker",
+  "proposed_tests": [
+   {
+    "type": "integration",
+    "name": "should_settle_a_run_whose_host_exited_mid_dispatch",
+    "assert": "the reclaimer settles the run after lease expiry"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "kill the process mid-dispatch; confirm the run reaches a terminal state via the reclaimer",
+   "pass_criteria": "no run stays 'running' past lease expiry plus grace"
+  },
+  "fix": {
+   "approach": "repair",
+   "steps": [
+    "amend the comment to name the two regimes: handler-future drop for inline handlers, lease plus reclaimer for detached worker execution"
+   ],
+   "risk_of_fix": "none"
+  },
+  "effort": "XS",
+  "blocked_by": [],
+  "related": []
+ },
+ {
+  "id": "workspace-lock-registry-unpruned",
+  "lane": "memory-perf",
+  "title": "Prune WORKSPACE_COMMAND_LOCKS the way dialogue_api already does",
+  "severity": "S3",
+  "class": "risk",
+  "status": "observed",
+  "confidence": 0.8,
+  "anchors": [
+   {
+    "path": "src/company_os/colgrep_bridge.rs",
+    "symbol": "WORKSPACE_COMMAND_LOCKS",
+    "note": "line 287: static Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>, never pruned"
+   },
+   {
+    "path": "src/company_os/dialogue_api.rs",
+    "symbol": "dialogue_session_lock",
+    "note": "lines 64-76: the same problem solved correctly - Weak values plus retain(strong_count > 0) on every acquire"
+   }
+  ],
+  "mechanism": "A process-global map keyed by canonicalized workspace home accumulates one entry per distinct home for the life of the process, with no eviction.",
+  "impact": "Reachable growth bounded by distinct homes ever seen, not by live workspaces. Small per entry. This is not a leak and not a bounded-cache mislabel - it is an unpruned registry with an in-repo correct precedent 500 lines away.",
+  "preconditions": [
+   "long-lived process serving many distinct workspace homes"
+  ],
+  "compartment": "src/company_os/colgrep_bridge",
+  "journey": "workspace search",
+  "proposed_tests": [
+   {
+    "type": "unit",
+    "name": "should_release_lock_entries_for_released_workspaces",
+    "assert": "map length returns to baseline after workspaces are dropped"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "map length over a soak touching many homes",
+   "pass_criteria": "length tracks live homes"
+  },
+  "fix": {
+   "approach": "bound",
+   "steps": [
+    "mirror the Weak + retain pattern from dialogue_api.rs::dialogue_session_lock"
+   ],
+   "risk_of_fix": "pruning a held lock would break mutual exclusion; the Weak pattern is exactly what avoids that"
+  },
+  "effort": "XS",
+  "blocked_by": [],
+  "related": [],
+  "remediation": {
+   "state": "fixed-and-verified",
+   "change": "src/company_os/colgrep_bridge.rs: WORKSPACE_COMMAND_LOCKS holds Weak entries and every acquire sweeps dead ones - the dialogue_api pattern.",
+   "tests": "dropping_every_holder_releases_the_entry_on_the_next_acquire, live_holders_share_one_lock_and_survive_the_sweep (assert on own keys, not map size, because other tests share the registry).",
+   "verified": "Both tests executed green twice: standalone from verbatim slices of colgrep_bridge.rs (rustc --test), and in-monolith execution (10-of-15 run before the unwind abort, pre-rewrite reader). Code unchanged since except rustfmt whitespace."
+  }
+ },
+ {
+  "id": "review-intelligence-unwrap-outlier",
+  "lane": "logic",
+  "title": "Classify the 58 production unwraps in review_intelligence.rs",
+  "severity": "S3",
+  "class": "smell",
+  "status": "observed",
+  "confidence": 0.85,
+  "anchors": [
+   {
+    "path": "src/company_os/review_intelligence.rs",
+    "symbol": "module",
+    "note": "58 production .unwrap() calls, the highest of any non-test file in the workspace"
+   },
+   {
+    "path": "src/",
+    "symbol": "workspace baseline",
+    "note": "470 unwrap + 414 expect + 5 panic! across 520K production LOC = 1.7 per 1k"
+   }
+  ],
+  "mechanism": "Workspace panic hygiene is strong and deliberate; this module is a 30x outlier against its own codebase's norm.",
+  "impact": "An unwrap reached on a request path aborts the handler task rather than returning an error. Whether any are request-reachable is what the classification answers.",
+  "preconditions": [
+   "an unwrap reached with the None/Err case"
+  ],
+  "compartment": "src/company_os/review_intelligence",
+  "journey": "review control tower",
+  "proposed_tests": [
+   {
+    "type": "unit",
+    "name": "should_return_an_error_rather_than_panic_on_malformed_review_input",
+    "assert": "malformed input yields an error response"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "production unwrap count in this module",
+   "pass_criteria": "converges toward the 1.7/1k baseline"
+  },
+  "fix": {
+   "approach": "repair",
+   "steps": [
+    "classify: provably-infallible vs request-reachable",
+    "convert only the reachable ones"
+   ],
+   "risk_of_fix": "blanket Result conversion churns signatures for no safety gain"
+  },
+  "effort": "S",
+  "blocked_by": [],
+  "related": []
+ },
+ {
+  "id": "trail-append-reopens-file",
+  "lane": "memory-perf",
+  "title": "Stop reopening the trail file on every appended row",
+  "severity": "S4",
+  "class": "smell",
+  "status": "observed",
+  "confidence": 0.8,
+  "anchors": [
+   {
+    "path": "src/personal/task_trail.rs",
+    "symbol": "append_row",
+    "note": "lines 84-100: create_dir_all + OpenOptions::open + write + implicit close, per row"
+   }
+  ],
+  "mechanism": "Every trail row costs a directory-creation syscall and a file open/close in addition to the write.",
+  "impact": "Hygiene only. It sits on the agent turn path, so it is measurable under load, but it is not a correctness or capacity risk.",
+  "preconditions": [
+   "high trail write rate"
+  ],
+  "compartment": "src/personal",
+  "journey": "agent turn",
+  "proposed_tests": [
+   {
+    "type": "unit",
+    "name": "n/a",
+    "assert": "covered by the trail-reader-unbounded-per-request load test"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "syscall count per appended row",
+   "pass_criteria": "one write per row in steady state"
+  },
+  "fix": {
+   "approach": "observe-first",
+   "steps": [
+    "only worth doing alongside the trail-reader-unbounded-per-request rotation work - a held handle interacts with rotation"
+   ],
+   "risk_of_fix": "a cached handle must be invalidated on rotation"
+  },
+  "effort": "XS",
+  "blocked_by": [
+   "trail-reader-unbounded-per-request"
+  ],
+  "related": [
+   "trail-reader-unbounded-per-request"
+  ]
+ },
+ {
+  "id": "webhook-secret-timing-compare",
+  "lane": "security",
+  "title": "Compare the webhook trigger secret in constant time, as the transport bearer already does",
+  "severity": "S3",
+  "class": "defect",
+  "status": "observed",
+  "confidence": 0.9,
+  "anchors": [
+   {
+    "path": "src/company_os/trigger_delivery.rs",
+    "symbol": "webhook_secret_matches",
+    "note": "lines 160-163: header == Some(expected) and body_secret == Some(expected) - short-circuiting &str equality on a shared secret"
+   },
+   {
+    "path": "src/company_os/http_ops.rs",
+    "symbol": "constant_time_eq_bytes",
+    "note": "lines 57-66: the correct primitive already exists in this codebase and is used for the transport bearer at line 130"
+   }
+  ],
+  "mechanism": "The per-subscription webhook secret is compared with ordinary string equality, which short-circuits on the first differing byte. The transport bearer in the same codebase uses a constant-time comparison.",
+  "impact": "A timing side-channel on a shared secret guarding an unauthenticated-by-design POST that delivers trigger events. Network jitter dominates over the internet, so practical extraction is hard - this is an inconsistency with the codebase's own standard rather than a likely break, hence S3.",
+  "preconditions": [
+   "an attacker able to make many timed requests to /api/company/webhooks/triggers/:subscription_id with a known subscription id"
+  ],
+  "compartment": "src/company_os/trigger_delivery",
+  "journey": "webhook trigger delivery",
+  "proposed_tests": [
+   {
+    "type": "security",
+    "name": "should_compare_webhook_secrets_in_constant_time",
+    "assert": "comparison uses the constant-time primitive"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "code review plus a grep gate that secret comparisons use constant_time_eq_bytes",
+   "pass_criteria": "no == comparison on a secret value"
+  },
+  "fix": {
+   "approach": "repair",
+   "steps": [
+    "swap both comparisons to constant_time_eq_bytes",
+    "note that the function already fails closed when no secret is configured - preserve that"
+   ],
+   "risk_of_fix": "none; the primitive is in-repo and already used"
+  },
+  "effort": "XS",
+  "blocked_by": [],
+  "related": [],
+  "remediation": {
+   "state": "fixed-behavior-verified-timing-by-review",
+   "change": "src/company_os/http_ops.rs: constant_time_eq_bytes promoted to pub(crate) with a doc note. src/company_os/trigger_delivery.rs: webhook_secret_matches now compares both the header and body secret through it, preserving the header-or-body semantics and the fail-closed branch exactly.",
+   "root_cause": "The helper existed in five separate PRIVATE copies (http_ops, investor_demo, http_tasks, api::mod, api::openai_v1) and none was reachable from trigger_delivery. The `==` was not an oversight about constant time; there was nothing crate-visible to call.",
+   "added": "webhook_secret_tests: five tests covering fail-closed on unconfigured/empty/whitespace/null/non-string secret, accept from header or body, reject wrong secrets from both sources, header and body as independent paths, and near-miss secrets diverging at first byte / last byte / length. The function previously had NO tests at all.",
+   "verified": "cargo test -p hyper-stigmergy --lib exit 0: all five webhook_secret_tests pass. They lock the fail-closed branch and the accept/reject semantics, which had ZERO coverage before this change. Re-executed green in the later run as well; unchanged since except rustfmt whitespace.",
+   "red_check": "NOT APPLICABLE to the timing property, stated plainly: reverting constant_time_eq_bytes to == leaves all five tests green, because == produces identical RESULTS and only the timing differs. Timing assertions are flaky on a loaded host and prove nothing. The constant-time property is guarded by review against the now-pub(crate) helper, exactly as this finding's validation criteria state. Claiming these five prove the timing fix would be the same overclaim source-text-assertions-as-proofs is about."
+  }
+ },
+ {
+  "id": "host-cannot-link-root-test-harness-under-15gib",
+  "lane": "delivery",
+  "title": "Treat the root test link as unrunnable on this host below ~15 GiB free",
+  "severity": "S3",
+  "class": "risk",
+  "status": "observed",
+  "confidence": 0.85,
+  "anchors": [
+   {
+    "path": "scripts/cargo-reliable.sh",
+    "symbol": "min_free_kib",
+    "note": "line 56: 24 GiB floor, described as conservative"
+   },
+   {
+    "path": "(this session)",
+    "symbol": "three links",
+    "note": "start 11.0 GiB -> finished at 6.6; start 10.07 -> killed at 0.98 still linking; start ~9.2 (queued) -> killed at 1.29 while the prior link ran. Killing the linker released ~6 GB instantly each time."
+   }
+  ],
+  "mechanism": "The monolithic macOS link of the 668K-LOC root lib test binary consumes several GiB of transient space beyond the artifacts; below roughly 11-15 GiB free it runs the volume toward zero, and at zero every tool call in the session fails.",
+  "impact": "Proof-by-execution of anything in the root crate's unit tests is a coin flip on this host; a failed flip can wedge the whole session.",
+  "preconditions": [
+   "free space under ~15 GiB when the link starts"
+  ],
+  "compartment": "host / build",
+  "journey": null,
+  "proposed_tests": [
+   {
+    "type": "unit",
+    "name": "n/a",
+    "assert": "operational"
+   }
+  ],
+  "validation": {
+   "metric_or_probe": "df before and during the link; watchdog at 1.5 GiB",
+   "pass_criteria": "link completes with >2 GiB to spare"
+  },
+  "fix": {
+   "approach": "observe-first",
+   "steps": [
+    "free >=15 GiB (sccache cache 1.9 GB, cargo registry src 1.7 GB, cargo git 0.5 GB are rebuildable) or run on another host",
+    "for pure cores, the verbatim-slice standalone rustc --test proof used here is a fast, safe fallback"
+   ],
+   "risk_of_fix": "deleting user-level caches costs later build time only"
+  },
+  "effort": "XS",
+  "blocked_by": [],
+  "related": [
+   "committed-tree-all-targets-compile",
+   "ci-gate-execution-unconfirmed"
+  ]
+ }
+]

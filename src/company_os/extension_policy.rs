@@ -130,14 +130,21 @@ fn effect_name(effect: EffectClass) -> &'static str {
     }
 }
 
-/// Non-overridable host baseline. Sensitive financial, permission, and
-/// destructive effects cannot become executable without exact human evidence.
+/// Non-overridable host baseline. Sensitive financial, permission,
+/// destructive, externally mutating, and communication effects cannot become
+/// executable without exact human evidence. `ExternalMutation` and
+/// `CommunicationEffect` joined the require-human arm on 2026-09-15 (review
+/// finding AG-6): before that, an extension capability declared as an
+/// external send or an external write was allowed unless a tenant wrote an
+/// override row, which made the safe default depend on paperwork.
 #[must_use]
 pub const fn core_effect_decision(effect: EffectClass) -> AuthoritativePolicyDecision {
     match effect {
         EffectClass::FinancialEffect
         | EffectClass::IdentityOrPermissionChange
-        | EffectClass::DestructiveEffect => AuthoritativePolicyDecision::RequireHumanApproval,
+        | EffectClass::DestructiveEffect
+        | EffectClass::ExternalMutation
+        | EffectClass::CommunicationEffect => AuthoritativePolicyDecision::RequireHumanApproval,
         _ => AuthoritativePolicyDecision::Allow,
     }
 }

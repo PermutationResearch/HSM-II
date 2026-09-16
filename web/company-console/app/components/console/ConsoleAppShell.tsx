@@ -27,7 +27,6 @@ import {
   PanelRight,
   PanelRightClose,
   Search,
-  UsersRound,
   Zap,
   type LucideIcon,
 } from "lucide-react";
@@ -66,8 +65,6 @@ type PendingCompanyAccessRequest = {
 /** Short primary list — everyday surfaces only (Apple-style shallow nav). */
 const WORKSPACE_NAV_PRIMARY: NavItem[] = [
   { href: "/workspace/start", label: "Chat", icon: MessagesSquare, title: "The front door — tell the company what needs to happen" },
-  { href: "/workspace/together", label: "Together", icon: UsersRound, title: "Your shared project — invite a partner, follow the work, and review together" },
-  { href: "/workspace/radar", label: "Radar", icon: Zap, title: "Evidence-backed next moves — decide what deserves attention" },
   { href: "/workspace/issues", label: "Work", icon: FolderKanban, title: "One task ledger — every task, ready work, and approvals" },
   { href: "/workspace/quality", label: "Proof", icon: ClipboardCheck, title: "Receipts, quality, and run history for every task" },
   { href: "/workspace/operate", label: "Operate", icon: Settings, title: "Govern, connect, automate, and observe the company" },
@@ -114,6 +111,13 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
     ],
   },
   {
+    heading: "Review & proof",
+    blurb: "Inspect what happened before it becomes durable company practice.",
+    entries: [
+      { href: "/workspace/learn", label: "Lessons", title: "Repeated human overrides ready for review" },
+    ],
+  },
+  {
     heading: "Access & governance",
     blurb: "Who may act, with what authority, on whose behalf.",
     entries: [
@@ -128,6 +132,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
     heading: "Team",
     blurb: "The agents doing the work.",
     entries: [
+      { href: "/workspace/together", label: "Together", title: "Invite a partner, follow the work, and review together" },
       { href: "/workspace/agents", label: "Agents", title: "Team roster, skills, workspace files" },
       // Its only link used to be the always-on hub grid. That grid is gone, so
       // without this entry the surface would still route but nothing would point
@@ -188,8 +193,9 @@ const PROOF_FAMILY_TABS: FamilyTab[] = [
   { href: "/workspace/quality", label: "Quality" },
   { href: "/workspace/diagnostics", label: "Diagnostics" },
   { href: "/workspace/quality/decision-calibration", label: "Calibration" },
+  { href: "/workspace/learn", label: "Lessons" },
   { href: "/workspace/runs", label: "Run receipts" },
-  { href: "/workspace/trace", label: "Trust trail" },
+  { href: "/workspace/trace", label: "Trace explorer" },
   { href: "/workspace/papercuts", label: "Papercuts" },
 ];
 
@@ -299,6 +305,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/pixels")) return [root, { label: "Agent Pixels", href: null }];
   if (pathname.startsWith("/workspace/squads")) return [root, { label: "Squads", href: null }];
   if (pathname.startsWith("/workspace/approvals")) return [root, { label: "Work", href: "/workspace/issues" }, { label: "Approvals", href: null }];
+  if (pathname.startsWith("/workspace/learn")) return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Lessons", href: null }];
   if (pathname.startsWith("/workspace/quality/decision-calibration")) {
     return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Calibration", href: null }];
   }
@@ -329,7 +336,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/automations")) return [root, { label: "One-click tasks", href: null }];
   if (pathname.startsWith("/workspace/hire")) return [root, { label: "Hire", href: null }];
   if (pathname.startsWith("/workspace/runtime")) return [root, { label: "System Health", href: null }];
-  if (pathname.startsWith("/workspace/trace")) return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Trust trail", href: null }];
+  if (pathname.startsWith("/workspace/trace")) return [root, { label: "Proof", href: "/workspace/quality" }, { label: "Trace explorer", href: null }];
   if (pathname.startsWith("/workspace/dead-star")) return [root, { label: "Dead Star", href: null }];
   return [root];
 }

@@ -37,6 +37,21 @@
       "cwd": "web/company-console",
       "port": 3050,
       "autoPort": false
+    },
+    {
+      "name": "robinhoodtrenches-clone",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "server.mjs"
+      ],
+      "cwd": "website-clones/robinhoodtrenches-clone",
+      "port": 8127,
+      "autoPort": false,
+      "env": {
+        "PORT": "8127",
+        "CAPTURE_DB_PATH": "runtime/capture.sqlite",
+        "CAPTURE_RETENTION_BLOCKS": "6000"
+      }
     }
   ]
 }

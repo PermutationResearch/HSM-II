@@ -76,6 +76,8 @@ pub struct NodeExecutionPolicy {
     adapter_classes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fallback: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handbook_knowledge: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -857,10 +859,18 @@ fn validate_execution_policy(value: &NodeExecutionPolicy) -> Result<(), String> 
         ("sandbox", &value.sandbox),
         ("egress", &value.egress),
         ("fallback", &value.fallback),
+        ("handbookKnowledge", &value.handbook_knowledge),
     ] {
         if let Some(item) = item {
             validate_ir_string(item, field, MAX_STRING_LENGTH)?;
         }
+    }
+    if value
+        .handbook_knowledge
+        .as_deref()
+        .is_some_and(|value| value != "required_current")
+    {
+        return Err("handbookKnowledge must equal `required_current` when declared".to_owned());
     }
     validate_ir_list(&value.capabilities, "capabilities")?;
     validate_ir_list(&value.tools, "tools")?;

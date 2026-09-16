@@ -1,0 +1,216 @@
+{
+  "schema": "hsm.company_os.maturity_gates.v1",
+  "version": 1,
+  "program": "company-os-nine-gap-maturity",
+  "default_evidence_dir": "runs/company-os-maturity/current",
+  "release_baseline": {
+    "capability_path": "docs/company-os/supported-capabilities.json",
+    "required_ids": [
+      "runtime-bootstrap", "company-create-connect", "principal-activation",
+      "model-configuration-adoption", "proof-task", "task-workspace",
+      "agent-run-stream", "approvals", "evidence-receipts", "memory",
+      "recovery", "update-uninstall"
+    ]
+  },
+  "gates": [
+    {
+      "id": "customer_desktop_release",
+      "title": "Customer desktop release",
+      "category": "release",
+      "disposition": "eliminate_gap",
+      "owner": "desktop-release",
+      "truth": "The customer-facing native desktop remains a preview until a signed candidate passes the complete clean-machine lifecycle.",
+      "success_claim": "The release-supported Company OS desktop is ready for nontechnical customers on every supported macOS and architecture target.",
+      "freshness_hours": 168,
+      "source_paths": [
+        ".hermes/plans/2026-08-28_044358-company-os-self-serve-release.md",
+        "docs/company-os/adr/0001-canonical-self-serve-desktop.md",
+        "external/company-os-desktop"
+      ],
+      "requirements": [
+        { "id": "signed_notarized_package", "description": "The candidate app and installer are signed, notarized, stapled, dependency-closed, and bound to a release manifest." },
+        { "id": "guided_first_run", "description": "A clean user completes company, identity, model, proof-task, and receipt setup without developer tooling." },
+        { "id": "recovery_upgrade_uninstall", "description": "Reboot, previous-release upgrade, injected provider recovery, rollback, and both uninstall modes pass." },
+        { "id": "supported_matrix_repeatability", "description": "The complete lifecycle passes repeatedly on every declared OS and architecture target." }
+      ]
+    },
+    {
+      "id": "approval_projection_coverage",
+      "title": "Approval and projection coverage",
+      "category": "governance",
+      "disposition": "eliminate_gap",
+      "owner": "governance-and-desktop",
+      "truth": "Company Console has substantial approval coverage, while native coverage remains incomplete for the larger capability set.",
+      "success_claim": "Every release-supported approval has a server-authoritative projection, legal actions, recovery behavior, and durable receipt in the customer desktop.",
+      "freshness_hours": 168,
+      "source_paths": [
+        "config/company-os-approval-projection-inventory.v1.json",
+        "src/company_os/run_story.rs",
+        "src/company_os/session_projection.rs",
+        "web/company-console/app/workspace/approvals/page.tsx",
+        "external/company-os-desktop/crates/engine/src/company_workflow_story.rs"
+      ],
+      "requirements": [
+        { "id": "capability_inventory_closed", "description": "Every baseline and release-supported capability maps to an authoritative API, bounded projection, native destination, and test; no must-port row remains. Baseline removals require a reviewed product/security scope amendment and new evidence." },
+        { "id": "server_legal_actions", "description": "The client renders only server-authored legal choices and never manufactures approval authority." },
+        { "id": "replay_and_continuation_fencing", "description": "Duplicate, stale, expired, disconnected, and already-settled decisions fail safely and continuation is exactly once." },
+        { "id": "approval_receipt_and_recovery", "description": "Every accepted decision and resumed operation has attributable, tenant-scoped receipts and recoverable UI states." }
+      ]
+    },
+    {
+      "id": "connector_lifecycle",
+      "title": "Explicit connector lifecycle",
+      "category": "integrations",
+      "disposition": "productize_boundary",
+      "owner": "connector-platform",
+      "truth": "Connectors work only when intentionally installed and authenticated; that consent boundary must remain explicit.",
+      "success_claim": "Every advertised connector has guided, scoped, testable, recoverable, and revocable installation and authentication.",
+      "freshness_hours": 720,
+      "source_paths": [
+        "docs/company-os/EXTERNAL_ADAPTER_LANE.md",
+        "src/company_os/credential_service.rs",
+        "src/company_os/integration_executor.rs",
+        "web/company-console/app"
+      ],
+      "requirements": [
+        { "id": "support_classification", "description": "Every connector is classified as core, supported optional, preview, or unavailable." },
+        { "id": "consent_and_scope", "description": "Install and authentication show requested scopes and never discover or grant ambient credentials silently." },
+        { "id": "health_recovery_revocation", "description": "Users can test, diagnose expiry/degradation, recover, and revoke a connector." },
+        { "id": "connector_receipts", "description": "Supported connector ingest and action paths emit tenant-scoped, secret-free evidence receipts." },
+        { "id": "provider_canary", "description": "Every supported connector passes a credentialed provider-sandbox or live canary covering consent, granted scopes, expiry, provider-side revocation, recovery, and receipts. Offline fixtures alone leave it preview." }
+      ]
+    },
+    {
+      "id": "memory_capture_coverage",
+      "title": "Memory capture and source coverage",
+      "category": "memory",
+      "disposition": "productize_boundary",
+      "owner": "memory-platform",
+      "truth": "Memory cannot retrieve information that was never written or ingested, and shared memory must remain deliberate and attributable.",
+      "success_claim": "Operators can see what sources are captured, omitted, stale, failed, proposed, or promoted, and retrieval misses are explained honestly.",
+      "freshness_hours": 720,
+      "source_paths": [
+        "docs/company-os/memory-arbitration-contract.md",
+        "docs/company-os/knowledge-representation.md",
+        "src/company_os/memory_arbitrator.rs",
+        "src/company_os/memory_retrieval.rs"
+      ],
+      "requirements": [
+        { "id": "source_coverage_inventory", "description": "Supported documents, connector artifacts, tasks, decisions, playbooks, and explicit saves expose ingestion state." },
+        { "id": "provenance_and_scope", "description": "Runtime memory preserves source, company, actor, time, scope, policy version, and promotion provenance." },
+        { "id": "honest_miss_explanations", "description": "Ordinary callers receive an authorization-safe miss without disclosing inaccessible source existence, names, counts, or ingestion state. Detailed causes require source-metadata permission and remain tenant-scoped in audit records; absent versus forbidden cases have equivalent public responses." },
+        { "id": "deletion_propagation", "description": "Deletion or revocation propagates through chunks, embeddings, summaries, graphs, caches, and subsequent context." }
+      ]
+    },
+    {
+      "id": "memory_retrieval_quality",
+      "title": "Measured memory retrieval quality",
+      "category": "memory",
+      "disposition": "eliminate_gap",
+      "owner": "memory-evaluation",
+      "truth": "Hybrid retrieval architecture alone does not prove useful recall, grounding, freshness, or abstention on company material.",
+      "success_claim": "Versioned company-specific evaluations demonstrate retrieval and grounded-answer quality, including negative and tenant-isolation cases.",
+      "freshness_hours": 168,
+      "source_paths": [
+        "src/company_os/memory_retrieval.rs",
+        "src/company_os/company_memory_hybrid",
+        "src/eval/longmemeval_bench.rs",
+        "docs/company-os/evidence/RETRIEVAL_BENCHMARK.md"
+      ],
+      "requirements": [
+        { "id": "representative_fixed_dataset", "description": "The fixed dataset covers factual, semantic, temporal, conflicting, multi-hop, no-answer, and cross-tenant cases." },
+        { "id": "retrieval_configuration_pinned", "description": "Corpus, chunker, embedding, weights, reranker, filters, top-k, summaries, and context policy revisions are recorded." },
+        { "id": "quality_and_efficiency_metrics", "description": "Recall, grounded accuracy, citation validity, freshness, abstention, latency, and cost meet declared thresholds." },
+        { "id": "ablations_and_regressions", "description": "Lexical, vector, hybrid, reranked, and context ablations plus a known-good regression comparison are reported." }
+      ]
+    },
+    {
+      "id": "eval_runtime_activation",
+      "title": "Governed eval-to-runtime activation",
+      "category": "improvement",
+      "disposition": "productize_boundary",
+      "owner": "quality-and-runtime-policy",
+      "truth": "Evaluation results are evidence candidates and must not automatically change production behavior.",
+      "success_claim": "An eval winner changes production only through an exact, reviewed, verified, observable, and reversible runtime mapping.",
+      "freshness_hours": 168,
+      "source_paths": [
+        "docs/company-os/eval-pack-and-scoring-contract.md",
+        "src/company_os/quality_ratchet.rs",
+        "scripts/meta-harness/company_os_promote_delta.py",
+        "web/company-console/app/workspace/quality/page.tsx"
+      ],
+      "requirements": [
+        { "id": "candidate_is_inert", "description": "A generated eval candidate cannot affect live behavior before activation." },
+        { "id": "typed_runtime_mapping", "description": "The exact prompt, skill, memory, model, tool, routing, or configuration change is content-addressed and diffable." },
+        { "id": "heldout_shadow_canary", "description": "Independent verification and approved review precede digest-bound held-out evaluation and a distinct bounded canary against the exact active baseline, capped at 10%, before activation. Persisted results bind the candidate, baseline, and rollback plan." },
+        { "id": "activation_and_rollback", "description": "Activation is attributable, revision-bound, monitored, and reversibly tested. Kill criteria flag for human action and never auto-revert; automated rollback needs a separate reviewed customer-risk decision and contract change." }
+      ]
+    },
+    {
+      "id": "trace_skill_policy_promotion",
+      "title": "Governed trace-to-skill and policy promotion",
+      "category": "improvement",
+      "disposition": "productize_boundary",
+      "owner": "skill-and-policy-governance",
+      "truth": "Trace-derived skills and policies require promotion and verification because observed behavior is not automatically safe, general, or correct.",
+      "success_claim": "Trace-derived changes remain inert until rerun, held-out evaluation, independent verification, approval, activation, and rollback evidence are complete.",
+      "freshness_hours": 168,
+      "source_paths": [
+        "docs/company-os/trace-to-skill-promotion-contract.md",
+        "src/company_os/trace_skill_promotion",
+        "src/company_os/context_map_promotion",
+        "src/company_os/flywheel_selector"
+      ],
+      "requirements": [
+        { "id": "proposal_inertness", "description": "Proposals cannot directly mutate active skills, policies, or shared memory." },
+        { "id": "rerun_and_regression_binding", "description": "Required successful reruns and regression evals bind the exact body, scorer, dataset, trace, and company." },
+        { "id": "independent_verification", "description": "Proposer, verifier, approver, and activator identities satisfy the applicable separation policy." },
+        { "id": "post_activation_rollback", "description": "Post-activation monitoring and an attributable rollback are exercised." }
+      ]
+    },
+    {
+      "id": "harness_broker_conformance",
+      "title": "Cross-harness broker conformance",
+      "category": "runtime",
+      "disposition": "preserve_architecture",
+      "owner": "provider-runtime",
+      "truth": "Pi and OMP intentionally use the broker and ACP route; they are not adapters in the separate direct vendor-CLI shim.",
+      "success_claim": "Codex, Claude Code, Pi, and OMP satisfy the same Company OS admission, credential, approval, receipt, and settlement contract with explicit capability differences.",
+      "freshness_hours": 168,
+      "source_paths": [
+        "scripts/provider-broker-implementation",
+        "scripts/company-os-provider-broker.test.sh",
+        "services/vendor-cli-shim/src/index.ts",
+        "docs/company-os/OMP_CODEX_CAUSAL_VERIFICATION.md"
+      ],
+      "requirements": [
+        { "id": "all_harnesses_exercised", "description": "Codex, Claude Code, Pi, and OMP each run through the conformance suite." },
+        { "id": "admission_model_tool_binding", "description": "Company/principal authorization, exact model binding, fallback policy, and scoped tool grants are preserved." },
+        { "id": "credential_and_failure_isolation", "description": "Credentials remain host-controlled and secret-free diagnostics preserve cancellation, timeout, crash, and provider failure." },
+        { "id": "receipt_and_settlement_parity", "description": "Approval continuation, turn receipts, terminal settlement, and failure reasons have equivalent governed semantics." }
+      ]
+    },
+    {
+      "id": "integrity_quality_separation",
+      "title": "Execution integrity separated from outcome quality",
+      "category": "trust",
+      "disposition": "preserve_semantic_boundary",
+      "owner": "trust-and-quality",
+      "truth": "Correct settlement proves ledger integrity, not that an agent answer was accurate, useful, grounded, safe, or cost-effective.",
+      "success_claim": "Every supported trust surface presents execution integrity and outcome quality as separately evidenced verdicts without a misleading aggregate green state.",
+      "freshness_hours": 168,
+      "source_paths": [
+        "scripts/company-os-terminal-settlement-integrity.sh",
+        "src/company_os/run_story.rs",
+        "src/company_os/quality_ratchet.rs",
+        "web/company-console/app/workspace/quality/page.tsx"
+      ],
+      "requirements": [
+        { "id": "two_axis_contract", "description": "The shared result contract carries independent execution-integrity and outcome-quality states, reasons, evidence, and freshness." },
+        { "id": "complete_state_coverage", "description": "All 12 combinations of integrity pass/fail/unknown and quality pass/fail/needs_review/not_evaluated are tested through projections and UI aggregation. Only pass/pass is eligible for a positive recommendation; fail/not_evaluated makes no quality claim." },
+        { "id": "not_evaluated_is_explicit", "description": "Missing, stale, or revision-mismatched quality evidence is shown as not evaluated rather than success." },
+        { "id": "surface_and_release_parity", "description": "Run story, Quality, dashboard, desktop projection, and release reporting use the same distinction." }
+      ]
+    }
+  ]
+}

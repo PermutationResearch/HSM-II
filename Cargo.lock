@@ -985,6 +985,7 @@ dependencies = [
 name = "company-os-api"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "company-os-core",
  "hsm-api-contract",
  "serde",

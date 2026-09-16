@@ -1,0 +1,55 @@
+{
+  "schema": "hsm.company_os.policy_conflict_proof_pack.v1",
+  "version": 1,
+  "claimBoundary": "Synthetic structured-Markdown evidence only. Passing does not establish arbitrary natural-language understanding, customer value, publication authority, or release support.",
+  "decisionRule": {
+    "minimumPrecision": 0.9,
+    "minimumRecall": 1,
+    "minimumCriticalRecall": 1,
+    "requiredVerticals": ["healthcare", "logistics", "financial_services"]
+  },
+  "cases": [
+    {
+      "id": "healthcare-procedure-review",
+      "vertical": "healthcare",
+      "leftPath": "fixtures/company-os-policy-conflict-proof/healthcare/current.md",
+      "rightPath": "fixtures/company-os-policy-conflict-proof/healthcare/proposed.md",
+      "expectedConflicts": [
+        { "pair": "hc-notify-now::hc-notify-hold", "severity": "critical" },
+        { "pair": "hc-storage-current::hc-storage-proposed", "severity": "high" }
+      ],
+      "protectedNonConflicts": [
+        "hc-audit-current::hc-audit-proposed",
+        "hc-export-ban::hc-emergency-export"
+      ]
+    },
+    {
+      "id": "logistics-procedure-review",
+      "vertical": "logistics",
+      "leftPath": "fixtures/company-os-policy-conflict-proof/logistics/current.md",
+      "rightPath": "fixtures/company-os-policy-conflict-proof/logistics/proposed.md",
+      "expectedConflicts": [
+        { "pair": "log-temperature-current::log-temperature-proposed", "severity": "high" },
+        { "pair": "log-release-current::log-release-hold", "severity": "critical" }
+      ],
+      "protectedNonConflicts": [
+        "log-reroute-ban::log-emergency-reroute",
+        "log-inspection-current::log-inspection-proposed"
+      ]
+    },
+    {
+      "id": "financial-services-procedure-review",
+      "vertical": "financial_services",
+      "leftPath": "fixtures/company-os-policy-conflict-proof/financial-services/current.md",
+      "rightPath": "fixtures/company-os-policy-conflict-proof/financial-services/proposed.md",
+      "expectedConflicts": [
+        { "pair": "fin-refund-current::fin-refund-hold", "severity": "critical" },
+        { "pair": "fin-retention-current::fin-retention-proposed", "severity": "high" }
+      ],
+      "protectedNonConflicts": [
+        "fin-sanctions-ban::fin-sanctions-clear",
+        "fin-audit-current::fin-audit-proposed"
+      ]
+    }
+  ]
+}

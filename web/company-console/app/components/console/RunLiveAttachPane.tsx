@@ -17,6 +17,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, CircleDot, Radio, SendHorizonal, Square } from "lucide-react";
 import { getConsoleApiBase } from "@/app/lib/console-api-base";
+import { isNumberValue, isStringValue } from "@/app/lib/json-value";
+import { asObject } from "@/app/lib/runtime-contract";
 import { Button } from "@/app/components/ui/button";
 import { cn } from "@/app/lib/utils";
 
@@ -88,9 +90,9 @@ export function RunLiveAttachPane({
       let replayedChunks = 0;
       let evictedBeforeAttach = 0;
       try {
-        const meta = JSON.parse(data) as Record<string, unknown>;
-        if (typeof meta.replayed_chunks === "number") replayedChunks = meta.replayed_chunks;
-        if (typeof meta.evicted_before_attach === "number") evictedBeforeAttach = meta.evicted_before_attach;
+        const meta = asObject(JSON.parse(data));
+        if (isNumberValue(meta?.replayed_chunks)) replayedChunks = meta.replayed_chunks;
+        if (isNumberValue(meta?.evicted_before_attach)) evictedBeforeAttach = meta.evicted_before_attach;
       } catch {
         // metadata is advisory; the stream is still usable
       }
@@ -101,9 +103,9 @@ export function RunLiveAttachPane({
       let stream = "assistant";
       let text = data;
       try {
-        const parsed = JSON.parse(data) as Record<string, unknown>;
-        if (typeof parsed.s === "string") stream = parsed.s;
-        if (typeof parsed.t === "string") text = parsed.t;
+        const parsed = asObject(JSON.parse(data));
+        if (isStringValue(parsed?.s)) stream = parsed.s;
+        if (isStringValue(parsed?.t)) text = parsed.t;
       } catch {
         // fall through: render the raw payload rather than dropping it
       }
@@ -155,8 +157,8 @@ export function RunLiveAttachPane({
       } else {
         let message = `steer refused (${response.status})`;
         try {
-          const body = (await response.json()) as Record<string, unknown>;
-          if (typeof body.error === "string") message = body.error;
+          const body = asObject(await response.json());
+          if (isStringValue(body?.error)) message = body.error;
         } catch {
           // keep the status-based message
         }
@@ -185,8 +187,8 @@ export function RunLiveAttachPane({
       if (!response.ok || !response.body) {
         let message = `attach refused (${response.status})`;
         try {
-          const body = (await response.json()) as Record<string, unknown>;
-          if (typeof body.error === "string") message = body.error;
+          const error = asObject(await response.json())?.error;
+          if (isStringValue(error)) message = error;
         } catch {
           // keep the status-based message
         }

@@ -13,6 +13,8 @@ MODULE_PATH = ROOT / "scripts" / "ai_conversation_corpus.py"
 
 def load_module():
     spec = importlib.util.spec_from_file_location("ai_conversation_corpus", MODULE_PATH)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load conversation corpus module from {MODULE_PATH}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -204,6 +206,71 @@ class ConversationCorpusTests(unittest.TestCase):
         events = records[0]["events"]
         self.assertEqual([event["kind"] for event in events], ["message", "tool_call", "tool_result", "message"])
         self.assertEqual(events[1]["metadata"]["tool_name"], "shell")
+
+    def test_pi_brain_portable_sessions_stream_into_canonical_records(self):
+        sessions = [
+            {
+                "id": "anon-session-one",
+                "source": "codex",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "projectPath": "[path]",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "I prefer concise answers.",
+                        "timestamp": "2026-01-01T00:00:01Z",
+                    },
+                    {
+                        "role": "assistant",
+                        "content": '{"cmd":"pwd"}',
+                        "timestamp": "2026-01-01T00:00:02Z",
+                        "toolName": "shell",
+                        "toolCallId": "call-one",
+                    },
+                    {
+                        "role": "tool-result",
+                        "content": "done",
+                        "timestamp": "2026-01-01T00:00:03Z",
+                        "toolCallId": "call-one",
+                    },
+                ],
+            },
+            {
+                "id": "anon-session-two",
+                "source": "claude",
+                "projectPath": "[path]",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "My name is Alex.",
+                        "timestamp": "2026-01-02T00:00:01Z",
+                    }
+                ],
+            },
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sessions.jsonl"
+            path.write_text(
+                "".join(json.dumps(session) + "\n" for session in sessions),
+                encoding="utf-8",
+            )
+            expected_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            records = list(
+                self.module.normalize_source(
+                    "pi-brain", path, self.module.RedactionReport()
+                )
+            )
+
+        self.assertEqual(len(records), 2)
+        self.assertEqual(records[0]["source"], "pi-brain-codex")
+        self.assertEqual(records[1]["source"], "pi-brain-claude")
+        self.assertEqual(
+            [event["kind"] for event in records[0]["events"]],
+            ["message", "tool_call", "tool_result"],
+        )
+        self.assertEqual(records[0]["events"][1]["metadata"]["tool_name"], "shell")
+        self.assertEqual(records[0]["provenance"]["input_sha256"], expected_digest)
+        self.assertTrue(records[0]["provenance"]["source_stable_at_read"])
 
     def test_atomic_writer_uses_private_permissions_and_verifier_is_clean(self):
         record = {

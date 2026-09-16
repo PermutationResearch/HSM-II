@@ -25,14 +25,34 @@ use uuid::Uuid;
 /// Fallback env: `HSM_COMPANY_TASK_ID`, `HSM_SPEND_COMPANY_AGENT_ID`, and
 /// `HSM_SPEND_AGENT_REF`. Text-only fallback attribution is recorded as
 /// unresolved and therefore fails closed at hard per-agent admission.
-/// Pricing: `HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD` (default `0`) × (completion_tokens / 1000).
-pub fn estimate_cost_usd(completion_tokens: usize) -> f64 {
-    let price_per_1k: f64 = std::env::var("HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD")
-        .ok()
-        .and_then(|value| value.trim().parse().ok())
-        .filter(|value: &f64| value.is_finite() && *value >= 0.0)
-        .unwrap_or(0.0);
-    (completion_tokens as f64 / 1000.0) * price_per_1k
+/// Pricing: `HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD` × (completion_tokens / 1000).
+///
+/// There is no default price. Before 2026-09-15 an unset price silently
+/// priced every completion at $0.00, so no spend ceiling could ever trip
+/// (review finding AG-2). Now an unset or invalid price is `None`: the gateway
+/// refuses to admit paid work, and the spend recorder refuses to write an
+/// unpriced row. A price of exactly `0` is a declared free tier and is valid.
+pub const OUTPUT_PRICE_ENV: &str = "HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD";
+
+pub fn configured_output_price_per_1k_usd() -> Option<f64> {
+    output_price_from(|key| std::env::var(key).ok())
+}
+
+pub(crate) fn output_price_from(getter: impl Fn(&str) -> Option<String>) -> Option<f64> {
+    getter(OUTPUT_PRICE_ENV)
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.0)
+}
+
+pub fn estimate_cost_usd(completion_tokens: usize) -> Option<f64> {
+    configured_output_price_per_1k_usd()
+        .map(|price_per_1k| (completion_tokens as f64 / 1000.0) * price_per_1k)
+}
+
+pub(crate) fn unpriced_refusal() -> String {
+    format!(
+        "LLM output price is not configured; set {OUTPUT_PRICE_ENV} (0 declares a free tier) before paid work can be admitted or recorded"
+    )
 }
 
 pub async fn record_llm_spend(
@@ -259,7 +279,7 @@ async fn insert_llm_spend(
     cached: bool,
     run_identity_source: &str,
 ) -> Result<(), String> {
-    let amount_usd = estimate_cost_usd(tokens_generated);
+    let amount_usd = estimate_cost_usd(tokens_generated).ok_or_else(unpriced_refusal)?;
     let meta = json!({
         "model": model,
         "latency_ms": latency_ms,
@@ -345,6 +365,23 @@ async fn insert_llm_spend(
     reason = "database contract tests stay beside insertion while the public asynchronous recording facade follows"
 )]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unset_or_invalid_price_is_unresolved_never_zero() {
+        assert_eq!(output_price_from(|_| None), None);
+        assert_eq!(output_price_from(|_| Some("".into())), None);
+        assert_eq!(output_price_from(|_| Some("free".into())), None);
+        assert_eq!(output_price_from(|_| Some("-0.5".into())), None);
+        assert_eq!(output_price_from(|_| Some("inf".into())), None);
+    }
+
+    #[test]
+    fn a_configured_price_including_a_declared_free_tier_resolves() {
+        assert_eq!(output_price_from(|_| Some("0.002".into())), Some(0.002));
+        assert_eq!(output_price_from(|_| Some(" 0 ".into())), Some(0.0));
+    }
+
     use super::insert_llm_spend;
     use sqlx::{ConnectOptions, Connection, Executor, PgConnection, PgPool};
     use uuid::Uuid;

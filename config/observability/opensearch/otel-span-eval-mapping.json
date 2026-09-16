@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "attributes": {
+      "properties": {
+        "eval": {
+          "properties": {
+            "verdict": { "type": "keyword" },
+            "score": { "type": "double" },
+            "run": { "properties": { "id": { "type": "keyword" } } },
+            "scorer": { "properties": { "version": { "type": "keyword" } } },
+            "evaluated_at": { "type": "date_nanos" },
+            "expires_at": { "type": "date_nanos" }
+          }
+        }
+      }
+    }
+  }
+}

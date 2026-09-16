@@ -1,0 +1,57 @@
+# Separate from the analytics pilot: only these containers may be crash-tested.
+name: hsm-pgrust-proof
+x-proof: &proof
+  environment:
+    POSTGRES_USER: pilot
+    POSTGRES_PASSWORD: disposable-proof-only
+    POSTGRES_DB: proof_admin
+    POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale=C
+  cpus: 1
+  mem_limit: 1536m
+  shm_size: 256m
+  restart: "no"
+  networks: [proof]
+  healthcheck:
+    test: [CMD-SHELL, "psql -X -U pilot -d proof_admin -Atqc 'SELECT 1' | grep -qx 1"]
+    interval: 5s
+    timeout: 5s
+    retries: 24
+    start_period: 20s
+
+services:
+  postgres:
+    <<: *proof
+    # Same pinned pgvector image as the Company OS deployment.
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    volumes: [postgres-proof:/var/lib/postgresql/data]
+    command: [postgres, -c, shared_buffers=128MB, -c, max_connections=30]
+  pgrust:
+    <<: *proof
+    image: malisper/pgrust:v0.2@sha256:20dbbc705db8c9a50275aba9c3753dcf41977c1e6bafe7739f9f07e64576e33c
+    volumes: [pgrust-proof:/var/lib/postgresql/data]
+    ulimits:
+      stack: 67108864
+    command: [postgres, -c, shared_buffers=128MB, -c, max_connections=30]
+  pgrust-restore:
+    <<: *proof
+    profiles: [restore]
+    image: malisper/pgrust:v0.2@sha256:20dbbc705db8c9a50275aba9c3753dcf41977c1e6bafe7739f9f07e64576e33c
+    volumes: [pgrust-restore:/var/lib/postgresql/data]
+    ulimits:
+      stack: 67108864
+    command: [postgres, -c, shared_buffers=128MB, -c, max_connections=30]
+  postgres-restore:
+    <<: *proof
+    profiles: [restore]
+    image: pgvector/pgvector:pg16@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+    volumes: [postgres-restore:/var/lib/postgresql/data]
+    command: [postgres, -c, shared_buffers=128MB, -c, max_connections=30]
+
+networks:
+  proof:
+    internal: true
+volumes:
+  postgres-proof:
+  pgrust-proof:
+  postgres-restore:
+  pgrust-restore:

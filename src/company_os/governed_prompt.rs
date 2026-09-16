@@ -148,7 +148,7 @@ pub fn compile_prompt(
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    let bytes = rendered.as_bytes().len();
+    let bytes = rendered.len();
     if bytes > request.max_bytes {
         return Err(PromptCompileError::BudgetExceeded {
             bytes,

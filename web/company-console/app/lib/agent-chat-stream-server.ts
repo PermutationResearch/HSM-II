@@ -112,6 +112,29 @@ import {
 import { openRouterStreamDeltaToText, normalizeChatCompletionMessageContent } from "@/app/lib/llm-text-content";
 import { asObject } from "@/app/lib/runtime-contract";
 import { isBooleanValue, isJsonValue, isNumberValue, isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
+import {
+  AgentChatStreamBudgetError,
+  appendAgentChatResponseText,
+  appendAgentChatStreamBuffer,
+} from "@/app/lib/agent-chat-stream-limits";
+
+const MIN_PROVIDER_RETRY_WAIT_MS = 15_000;
+const MAX_PROVIDER_RETRY_WAIT_MS = 30_000;
+
+function providerRetryDelayMs(retryAfterHeader: string | null, attempt: number): number {
+  const retryAfterSeconds = Number.parseInt(retryAfterHeader ?? "", 10);
+  const requested = Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+    ? retryAfterSeconds * 1000
+    : MIN_PROVIDER_RETRY_WAIT_MS;
+  return Math.min(
+    Math.max(requested, MIN_PROVIDER_RETRY_WAIT_MS) * attempt,
+    MAX_PROVIDER_RETRY_WAIT_MS * 2,
+  );
+}
+
+async function cancelResponseBody(response: Response): Promise<void> {
+  await response.body?.cancel().catch(() => {});
+}
 
 async function emitExecutionLanePhase(
   write: (line: JsonObject) => Promise<void>,
@@ -152,10 +175,18 @@ import {
   TEMPORAL_PASS2_SYSTEM_SUFFIX,
   verifyTemporalGrounding,
 } from "@/app/lib/agent-chat-temporal";
+import { evaluateChatSafety, safetyDecisionEvent, safetyReplyText } from "@/app/lib/chat-safety-policy";
+import { safetyCompletionForBackend } from "@/app/lib/chat-safety-runtime";
 import { renderAgentChatCapabilityContract } from "@/app/lib/agent-chat-prompt-policy.mjs";
 import { emitReferenceAtlasContextForTurn } from "@/app/lib/agent-chat-stream-context";
 import type { NdjsonLineWriter } from "@/app/lib/agent-chat-stream-runtime";
 import type { AgentChatTurnRequest as AgentChatRequestBody } from "@/app/lib/agent-chat-turn-contract";
+import {
+  companyEmailConnectionReply,
+  looksLikeCompanyEmailOperationalIntent,
+  parseCompanyEmailManagement,
+  renderCompanyEmailWorkerPolicy,
+} from "@/app/lib/company-email-turn-policy.mjs";
 
 const fetch = companyOsServerFetch;
 
@@ -188,6 +219,55 @@ async function emitNotebookContextForTurn(
 
 type RuntimePayloadHandler = (payload: JsonObject) => void | Promise<void>;
 type ChatBackend = ReturnType<typeof readCompanyRuntimeChatBackend>;
+type CompanyEmailManagement = {
+  state: "connected" | "disconnected" | "unavailable";
+  connectors: Array<{
+    connectorKey: string;
+    providerKey: string;
+    accountLabel: string | null;
+    accountRef: string | null;
+  }>;
+};
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  const error = signal.reason instanceof Error ? signal.reason : new Error("AgentChat request aborted");
+  error.name = "AbortError";
+  throw error;
+}
+
+function abortableDelay(milliseconds: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return new Promise((resolve) => setTimeout(resolve, milliseconds));
+  throwIfAborted(signal);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, milliseconds);
+    const onAbort = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      reject(signal.reason instanceof Error ? signal.reason : new Error("AgentChat request aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function loadCompanyEmailManagement(
+  companyId: string,
+  signal?: AbortSignal,
+): Promise<CompanyEmailManagement> {
+  try {
+    const response = await fetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/email/management`,
+      { cache: "no-store", signal },
+    );
+    if (!response.ok) return parseCompanyEmailManagement(null);
+    return parseCompanyEmailManagement(await readJsonCapped(response));
+  } catch {
+    return parseCompanyEmailManagement(null);
+  }
+}
 
 function logBestEffortFailure<T>(context: string, error: T): void {
   const detail = error instanceof Error ? error.message : String(error);
@@ -881,6 +961,7 @@ async function streamAgentChatFromResponse(
   write: NdjsonLineWriter,
   contextSections?: ContextSectionUsage[],
   onUsage?: (usage: ChatUsage) => void,
+  signal?: AbortSignal,
 ): Promise<string> {
   await write(wrapSdkStreamEvent(anthropicMessageStart(backend.model)));
   await write(wrapSdkStreamEvent(anthropicContentBlockStartText()));
@@ -891,10 +972,12 @@ async function streamAgentChatFromResponse(
   let full = "";
   let usage: ChatUsage | null = null;
   let observedModel: string | null = null;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
+  try {
+    for (;;) {
+      throwIfAborted(signal);
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf = appendAgentChatStreamBuffer(buf, dec.decode(value, { stream: true }));
     const lines = buf.split("\n");
     buf = lines.pop() ?? "";
     for (const line of lines) {
@@ -928,13 +1011,17 @@ async function streamAgentChatFromResponse(
           piece = normalizeChatCompletionMessageContent(message?.content);
         }
         if (piece) {
-          full += piece;
+          full = appendAgentChatResponseText(full, piece);
           await write(wrapSdkStreamEvent(anthropicTextDelta(piece)));
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof AgentChatStreamBudgetError) throw error;
         /* skip malformed chunk */
       }
+      }
     }
+  } finally {
+    await reader.cancel().catch(() => {});
   }
   const tail = buf.trim();
   if (tail) {
@@ -958,10 +1045,12 @@ async function streamAgentChatFromResponse(
           const ch0 = asObject(choices[0]);
           const piece = openRouterStreamDeltaToText(ch0?.delta);
           if (piece) {
-            full += piece;
+            full = appendAgentChatResponseText(full, piece);
             await write(wrapSdkStreamEvent(anthropicTextDelta(piece)));
           }
-        } catch { /* ignore */ }
+        } catch (error) {
+          if (error instanceof AgentChatStreamBudgetError) throw error;
+        }
       }
     } else if (backend.provider === "ollama") {
       try {
@@ -971,10 +1060,12 @@ async function streamAgentChatFromResponse(
         const message = asObject(j.message);
         const piece = normalizeChatCompletionMessageContent(message?.content);
         if (piece) {
-          full += piece;
+          full = appendAgentChatResponseText(full, piece);
           await write(wrapSdkStreamEvent(anthropicTextDelta(piece)));
         }
-      } catch { /* ignore */ }
+      } catch (error) {
+        if (error instanceof AgentChatStreamBudgetError) throw error;
+      }
     }
   }
   if (backend.hostModelBinding) {
@@ -1030,7 +1121,9 @@ async function streamBoundRuntimeCompletion(
   write: NdjsonLineWriter,
   contextSections: ContextSectionUsage[] | undefined,
   onUsage?: (usage: ChatUsage) => void,
+  signal?: AbortSignal,
 ): Promise<string> {
+  throwIfAborted(signal);
   const payload = await readJsonCapped<JsonObject>(res).catch(() => null);
   if (!payload) throw new Error("Company Runtime returned an invalid completion payload");
   const binding = backend.hostModelBinding;
@@ -1089,8 +1182,10 @@ async function streamAgentChat(params: {
   /** Prompt-section accounting emitted with the `usage` event; omit for sidecar streams. */
   contextSections?: ContextSectionUsage[];
   onUsage?: (usage: ChatUsage) => void;
+  signal?: AbortSignal;
 }): Promise<string> {
-  const { backend, messages, maxTokens, temperature, write, contextSections, onUsage } = params;
+  const { backend, messages, maxTokens, temperature, write, contextSections, onUsage, signal } = params;
+  throwIfAborted(signal);
   // The Rust Company Runtime can prove a bound model only on a complete
   // response. Use its non-streaming contract and synthesize the same NDJSON
   // stream shape after validation; unbound compatibility providers retain SSE.
@@ -1106,16 +1201,17 @@ async function streamAgentChat(params: {
     method: "POST",
     headers: req.headers,
     body: req.body,
+    signal,
   });
 
   if (!res.ok || !res.body) {
     // Retry on 429 rate limit — free OpenRouter models have tight rate caps
     if (res.status === 429) {
-      const retryAfter = parseInt(res.headers.get("retry-after") || "0", 10);
-      const waitMs = Math.max((retryAfter || 15) * 1000, 15_000); // min 15s backoff
+      await cancelResponseBody(res);
       const maxRetries = 3;
       for (let attempt = 1; attempt <= maxRetries; attempt++) {
-        await new Promise((r) => setTimeout(r, waitMs * attempt));
+        await abortableDelay(providerRetryDelayMs(res.headers.get("retry-after"), attempt), signal);
+        throwIfAborted(signal);
         const retryReq = buildChatCompletionRequest({
           backend,
           messages,
@@ -1127,13 +1223,15 @@ async function streamAgentChat(params: {
           method: "POST",
           headers: retryReq.headers,
           body: retryReq.body,
+          signal,
         });
         if (retryRes.ok && retryRes.body) {
           // Replace res reference — continue with retry response
           return boundCompanyRuntime
-            ? streamBoundRuntimeCompletion(retryRes, backend, write, contextSections, onUsage)
-            : streamAgentChatFromResponse(retryRes, backend, write, contextSections, onUsage);
+            ? streamBoundRuntimeCompletion(retryRes, backend, write, contextSections, onUsage, signal)
+            : streamAgentChatFromResponse(retryRes, backend, write, contextSections, onUsage, signal);
         }
+        if (retryRes.status === 429) await cancelResponseBody(retryRes);
         if (retryRes.status !== 429) {
           const errText = (await readTextCapped(retryRes).catch(() => "")) || retryRes.statusText;
           throw new Error(`LLM ${retryRes.status}: ${errText}`);
@@ -1146,8 +1244,8 @@ async function streamAgentChat(params: {
   }
 
   return boundCompanyRuntime
-    ? streamBoundRuntimeCompletion(res, backend, write, contextSections, onUsage)
-    : streamAgentChatFromResponse(res, backend, write, contextSections, onUsage);
+    ? streamBoundRuntimeCompletion(res, backend, write, contextSections, onUsage, signal)
+    : streamAgentChatFromResponse(res, backend, write, contextSections, onUsage, signal);
 }
 
 type SemanticTurnRoute = {
@@ -1183,8 +1281,9 @@ async function classifySemanticTurnRoute(params: {
   backend: ChatBackend;
   notes: AgentChatRequestBody["notes"];
   lastOperatorText: string;
+  signal?: AbortSignal;
 }): Promise<SemanticTurnRoute | null> {
-  const { backend, notes, lastOperatorText } = params;
+  const { backend, notes, lastOperatorText, signal } = params;
   const recent = notes
     .slice(-8)
     .map((n) => `${n.actor}: ${n.text}`.slice(0, 380))
@@ -1222,6 +1321,7 @@ async function classifySemanticTurnRoute(params: {
       method: "POST",
       headers: req.headers,
       body: req.body,
+      signal,
     });
     if (!res.ok) return null;
     const json = await readJsonCapped<JsonObject>(res).catch(() => null);
@@ -1245,12 +1345,19 @@ async function withRuntimeMirror(
   work: () => Promise<void>,
   onRuntimePayload?: RuntimePayloadHandler,
   scope?: RuntimeSseScope,
+  signal?: AbortSignal,
 ): Promise<void> {
   const ac = new AbortController();
+  const abortMirror = () => ac.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) ac.abort(signal.reason);
+    else signal.addEventListener("abort", abortMirror, { once: true });
+  }
   const mirror = forwardRuntimeSseAsNdjson(upstream, ac.signal, write, onRuntimePayload, scope);
   try {
     await work();
   } finally {
+    signal?.removeEventListener("abort", abortMirror);
     ac.abort();
   }
   await mirror.catch((error) => {
@@ -1279,6 +1386,7 @@ type ResolvedAgentChatTurnContext = {
   agentAdapterConfig: JsonObject | null;
   detectedSkill: string | null;
   strictFlow: Awaited<ReturnType<typeof buildStrictToolFlowTrace>>;
+  signal?: AbortSignal;
 };
 
 type RoutedAgentChatTurnContext = ResolvedAgentChatTurnContext & {
@@ -1289,7 +1397,8 @@ export async function executeAgentChatTurnImplementation(
   body: AgentChatRequestBody,
   write: NdjsonLineWriter,
 ): Promise<void> {
-  const { taskId, persona, companyId, notes, forceWorkerDispatch, cookieHeader: bodyCookie } = body;
+  const { taskId, persona, companyId, notes, forceWorkerDispatch, cookieHeader: bodyCookie, signal } = body;
+  throwIfAborted(signal);
   let hostModelBinding: HostModelBinding;
   try {
     hostModelBinding = await resolveAgentChatHostModelBinding(companyId, body.hostModelBinding);
@@ -1346,10 +1455,73 @@ export async function executeAgentChatTurnImplementation(
     return;
   }
 
+  // Content-safety gate on the operator turn: deterministic floor plus the
+  // model classifier bound to this turn's backend. The decision is streamed
+  // as a `safety_decision` event (never the text) and a refused or redirected
+  // turn terminates here without reaching any model, worker, or memory write.
+  const safetyBackend = readCompanyRuntimeChatBackend(companyId, hostModelBinding);
+  const inputSafety = await evaluateChatSafety({
+    text: rawLastOperatorText,
+    direction: "input",
+    complete: safetyCompletionForBackend(safetyBackend),
+    signal,
+  });
+  await write(safetyDecisionEvent(inputSafety));
+  if (inputSafety.action !== "allow") {
+    await write({
+      type: "done",
+      ok: true,
+      outcome: "refused",
+      reply: safetyReplyText(inputSafety),
+      at: new Date().toISOString(),
+      execution_mode: "safety_policy",
+      execution_verified: true,
+      finalized: true,
+      safety: safetyDecisionEvent(inputSafety),
+      ...bindingEventFields(hostModelBinding),
+      run_receipt: bindingRunReceipt(hostModelBinding, turnUsage, turnCostUsd),
+    });
+    return;
+  }
+
+  if (looksLikeCompanyEmailOperationalIntent(rawLastOperatorText)) {
+    const emailManagement = await loadCompanyEmailManagement(companyId, signal);
+    await write({
+      type: "phase",
+      phase: "email_connector_preflight",
+      state: emailManagement.state,
+      connector_count: emailManagement.connectors.length,
+      mailboxes: emailManagement.connectors
+        .map((connector) => connector.accountLabel ?? connector.accountRef)
+        .filter(Boolean),
+    });
+    const blockedReply = companyEmailConnectionReply(emailManagement);
+    if (blockedReply) {
+      await write({
+        type: "done",
+        ok: true,
+        outcome: "needs_human",
+        reply: blockedReply,
+        at: new Date().toISOString(),
+        execution_mode: "email_connector_preflight",
+        execution_verified: true,
+        finalized: true,
+        ...modelReceiptFields,
+        run_receipt: bindingRunReceipt(hostModelBinding, turnUsage, turnCostUsd),
+      });
+      return;
+    }
+    lastOperatorText = [
+      rawLastOperatorText,
+      renderCompanyEmailWorkerPolicy(rawLastOperatorText, emailManagement),
+    ].filter(Boolean).join("\n\n");
+  }
+
   const sentinelCommand = parseSentinelReputationCommand(rawLastOperatorText);
   if (sentinelCommand) {
+    throwIfAborted(signal);
     await write({ type: "phase", phase: "sentinel_reputation", query: sentinelCommand.query });
-    const sentinel = await querySentinelReputation({ query: sentinelCommand.query });
+    const sentinel = await querySentinelReputation({ query: sentinelCommand.query, signal });
     if (!sentinel.ok) {
       await write({
         type: "error",
@@ -1378,6 +1550,7 @@ export async function executeAgentChatTurnImplementation(
   }
 
   try {
+    throwIfAborted(signal);
     const { buildAgentChatRuntimeSnapshot } = await import("@/app/lib/agent-chat-runtime");
     const upstream = (process.env.HSM_CONSOLE_URL ?? process.env.HSM_URL ?? "http://127.0.0.1:3847").replace(/\/+$/, "");
     const runtime = await buildAgentChatRuntimeSnapshot(upstream);
@@ -1423,7 +1596,8 @@ export async function executeAgentChatTurnImplementation(
     }
   }
 
-  const strictFlow = companyId ? await buildStrictToolFlowTrace(companyId, lastOperatorText) : null;
+  const strictFlow = companyId ? await buildStrictToolFlowTrace(companyId, lastOperatorText, signal) : null;
+  throwIfAborted(signal);
 
   return executeDetectedSkillTurn({
     write,
@@ -1445,6 +1619,7 @@ export async function executeAgentChatTurnImplementation(
     agentAdapterConfig,
     detectedSkill,
     strictFlow,
+    signal,
   });
 }
 
@@ -1468,7 +1643,10 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
     agentAdapterConfig,
     detectedSkill,
     strictFlow,
+    signal,
   } = context;
+
+  throwIfAborted(signal);
 
   if (detectedSkill && companyId) {
     await write({ type: "phase", phase: "skill_dispatch", skill: detectedSkill });
@@ -1512,6 +1690,7 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
         skillSlug: detectedSkill,
         prompt: lastOperatorText,
       });
+      throwIfAborted(signal);
       const dispatchPromise = dispatchSkillToWorker({
         companyId,
         taskId,
@@ -1520,6 +1699,7 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
         powerMode,
         cookieHeader,
         hostModelBinding,
+        signal,
         externalSystem: "worker-dispatch",
         persistAgentNote: true,
         waitForTelemetryMs: BUILD_HEAVY_SKILLS.has(detectedSkill)
@@ -1565,6 +1745,7 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
           temperature: 0.45,
           write: ser,
           onUsage: recordUsage,
+          signal,
         }).catch(() => "");
         const [, r] = await Promise.all([companion, dispatchPromise]);
         result = r;
@@ -1578,6 +1759,7 @@ async function executeDetectedSkillTurn(context: ResolvedAgentChatTurnContext): 
         captureOperationalStateFromRuntime(payload, operationalState);
       },
       { taskId, companyId },
+      signal,
     );
     const artifacts = serializeRunArtifacts(runArtifacts);
     await patchRunArtifactsMeta(companyId, result?.runId, artifacts);
@@ -1699,7 +1881,10 @@ async function executeDeterministicTurn(context: RoutedAgentChatTurnContext): Pr
     agentAdapterConfig,
     detectedSkill,
     strictFlow,
+    signal,
   } = context;
+
+  throwIfAborted(signal);
 
   if (!detectedSkill && companyId) {
     // ── Task Management Action Lane ──────────────────────────────────────────
@@ -2020,7 +2205,10 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
     agentAdapterConfig,
     detectedSkill,
     strictFlow,
+    signal,
   } = context;
+
+  throwIfAborted(signal);
 
   if (!detectedSkill && companyId) {
     const chatBackend = readCompanyRuntimeChatBackend(companyId, hostModelBinding);
@@ -2057,11 +2245,12 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
     const semanticRoute =
       semanticRouterEnabled &&
       workerFirstMode
-        ? await classifySemanticTurnRoute({
-            backend: chatBackend,
-            notes,
-            lastOperatorText,
-          })
+          ? await classifySemanticTurnRoute({
+              backend: chatBackend,
+              notes,
+              lastOperatorText,
+              signal,
+            })
         : null;
     // Hard file/workspace signals — these override a conversational semantic result because
     // the semantic router cannot see the workspace context and may under-classify file queries.
@@ -2180,6 +2369,7 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
           terminalOnTelemetryTimeout: forceWorkerDispatch === true,
           forceWorkerDispatch: forceWorkerDispatch === true,
           hostModelBinding,
+          signal,
           runSummary: `Operator turn via agent loop runtime: ${lastOperatorText.slice(0, 120)}`,
           extraMeta: {
             trigger: "operator_chat",
@@ -2223,6 +2413,7 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
             temperature: 0.45,
             write: ser,
             onUsage: recordUsage,
+            signal,
           }).catch(() => "");
           const [, r] = await Promise.all([companion, dispatchPromise]);
           result = r;
@@ -2236,6 +2427,7 @@ async function executeRoutedWorkerTurn(context: RoutedAgentChatTurnContext): Pro
           captureOperationalStateFromRuntime(payload, operationalState);
         },
         { taskId, companyId },
+        signal,
       );
       const artifacts = serializeRunArtifacts(runArtifacts);
       await patchRunArtifactsMeta(companyId, result?.runId, artifacts);
@@ -2355,7 +2547,10 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
     agentRegistryId,
     detectedSkill,
     pureAnswerRequest,
+    signal,
   } = context;
+
+  throwIfAborted(signal);
 
   const chatBackend = readCompanyRuntimeChatBackend(companyId, hostModelBinding);
 
@@ -2517,7 +2712,7 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
       });
       let timeline = "";
       try {
-        timeline = await extractTimelineFromCorpus(chatBackend, corpus);
+        timeline = await extractTimelineFromCorpus(chatBackend, corpus, undefined, signal);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         await write({
@@ -2542,6 +2737,7 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
           write,
           contextSections,
           onUsage: recordUsage,
+          signal,
         });
         if (temporalVerifyEnabled()) {
           const supported = await verifyTemporalGrounding({
@@ -2549,6 +2745,7 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
             question: lastOperatorText,
             reply,
             evidence: corpus,
+            signal,
           }).catch((error) => {
             logBestEffortFailure("temporal grounding verification fallback", error);
             return true;
@@ -2568,6 +2765,7 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
           write,
           contextSections,
           onUsage: recordUsage,
+          signal,
         });
       }
     } else {
@@ -2579,6 +2777,7 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
         write,
         contextSections,
         onUsage: recordUsage,
+        signal,
       });
     }
   } catch (e) {
@@ -2593,6 +2792,32 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
   }
   if (!reply) {
     await write({ type: "error", message: "Empty response from LLM", http_status: 502 });
+    return;
+  }
+
+  // Content-safety gate on the model output. A refused reply is replaced
+  // before it is persisted as a task note or returned as the terminal reply.
+  const outputSafety = await evaluateChatSafety({
+    text: reply,
+    direction: "output",
+    complete: safetyCompletionForBackend(chatBackend),
+    signal,
+  });
+  await write(safetyDecisionEvent(outputSafety));
+  if (outputSafety.action !== "allow") {
+    await write({
+      type: "done",
+      ok: true,
+      outcome: "refused",
+      reply: safetyReplyText(outputSafety),
+      at: new Date().toISOString(),
+      execution_mode: "safety_policy_output",
+      execution_verified: true,
+      finalized: true,
+      safety: safetyDecisionEvent(outputSafety),
+      ...bindingEventFields(hostModelBinding),
+      run_receipt: bindingRunReceipt(hostModelBinding, currentUsage(), currentCostUsd()),
+    });
     return;
   }
 

@@ -2,8 +2,30 @@
   "schemaVersion": 1,
   "product": "Company OS",
   "canonicalShell": "gpuix",
-  "asOf": "2026-08-28",
+  "asOf": "2026-09-05",
   "releaseGate": "blocked",
+  "releaseStrategy": {
+    "mode": "private-preview",
+    "distribution": "invite-only",
+    "audience": "allowlisted operators and design partners",
+    "surface": "authenticated loopback Company OS API plus the Company Console",
+    "claim": "The preview demonstrates one governed company, task, AgentChat, evidence, and recovery spine; it is not a general public or packaged-desktop release.",
+    "operator_model": "operator-assisted onboarding with explicit support and rollback ownership",
+    "excluded_from_claim": [
+      "GPUiX packaged desktop distribution",
+      "unattended multi-tenant hosting",
+      "advanced organization administration",
+      "repository and terminal controls",
+      "research and harness debugging surfaces"
+    ],
+    "entry_criteria": [
+      "mutation authentication inventory, lint, dependency boundaries, and live AgentChat probe pass",
+      "preview company data is isolated from development fixtures",
+      "every customer-visible block has a documented recovery path",
+      "release evidence is recorded before widening the allowlist"
+    ],
+    "gate_interpretation": "releaseGate=blocked remains truthful for the full GPUiX/public release; private preview is a narrower, explicitly allowlisted evidence program."
+  },
   "statuses": {
     "release-supported": "Visible to customers only after its evidence gates pass for the release candidate.",
     "must-port": "Required for the release claim and blocks release until implemented and evidenced in GPUiX.",
@@ -83,6 +105,15 @@
       "gpuixSurface": "evidence",
       "status": "must-port",
       "evidence": []
+    },
+    {
+      "id": "trace-observability",
+      "label": "Inspect tenant-scoped live trace tables, in-progress span sequences, and fleet failure queries",
+      "source": "company-console",
+      "gpuixSurface": "traces",
+      "status": "must-port",
+      "evidence": ["trace-stream-redaction-tests", "company-console-production-build", "rust-library-check", "gpuix-live-trace-model-tests", "gpuix-typecheck", "gpuix-compiled-smoke-mount"],
+      "remaining": ["authenticated local transport", "desktop Rust compilation", "live-stack in-progress-stream visual proof"]
     },
     {
       "id": "memory",

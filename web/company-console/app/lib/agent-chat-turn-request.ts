@@ -8,6 +8,54 @@ export const AGENT_CHAT_MAX_NOTES = 500;
 export const AGENT_CHAT_MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 export const AGENT_CHAT_MAX_NOTE_TEXT_CHARS = 20_000;
 
+export class AgentChatRequestBodyTooLargeError extends Error {
+  readonly code = "agent_chat_request_too_large";
+
+  constructor() {
+    super(`request body exceeds maximum size (${AGENT_CHAT_MAX_REQUEST_BYTES} bytes)`);
+    this.name = "AgentChatRequestBodyTooLargeError";
+  }
+}
+
+/** Read and parse an AgentChat request without trusting Content-Length. */
+export async function readAgentChatRequestBody(req: Request): Promise<JsonObject | null> {
+  const declared = Number.parseInt(req.headers.get("content-length") ?? "", 10);
+  if (Number.isFinite(declared) && declared > AGENT_CHAT_MAX_REQUEST_BYTES) {
+    throw new AgentChatRequestBodyTooLargeError();
+  }
+  if (!req.body) return null;
+
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > AGENT_CHAT_MAX_REQUEST_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new AgentChatRequestBodyTooLargeError();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return asObject(JSON.parse(new TextDecoder().decode(bytes)));
+  } catch {
+    return null;
+  }
+}
+
 export type AgentChatTurnRequestParseResult =
   | { ok: true; request: AgentChatTurnRequest }
   | { ok: false; status: 400; code: string; message: string };
@@ -84,6 +132,7 @@ export function parseAgentChatTurnRequest(body: JsonObject): AgentChatTurnReques
       notes,
       hostModelBinding: hostModelBinding ?? undefined,
       forceWorkerDispatch: serverForceWorkerDispatch(body.forceWorkerDispatch === true),
+      idempotencyKey: isStringValue(body.idempotency_key) ? body.idempotency_key : undefined,
     },
   };
 }

@@ -11,11 +11,14 @@ set -euo pipefail
 
 readonly BROKER_NAME="company-os-provider-broker"
 readonly ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-readonly DEFAULT_COMPANY_OS_MCP_TOOLS="company_os_health,company_os_list_companies,company_os_get_company,company_os_dashboard,company_os_list_tasks,company_os_list_task_events,company_os_append_task_evidence,company_os_create_task,company_os_record_task_decision,company_os_set_task_requires_human,company_os_ps,company_os_inspect,company_os_timeline,company_os_workflow_frame_operation_preview,company_os_discover_tools,company_os_describe_tool,company_os_call_tool,company_os_resume_tool_execution,company_os_hitl_should_pause,company_os_hitl_record_override,company_os_hitl_preferences,company_os_search_memory,company_os_append_memory,company_os_quality_pack,company_os_quality_context,company_os_quality_promotion_preview,company_os_private_corpus_search,company_os_dispatch_command"
+readonly DEFAULT_COMPANY_OS_MCP_TOOLS="company_os_health,company_os_list_companies,company_os_get_company,company_os_dashboard,company_os_list_tasks,company_os_list_task_events,company_os_append_task_evidence,company_os_create_task,company_os_record_task_decision,company_os_set_task_requires_human,company_os_ps,company_os_inspect,company_os_timeline,company_os_trace_query,company_os_workflow_frame_operation_preview,company_os_discover_tools,company_os_describe_tool,company_os_call_tool,company_os_resume_tool_execution,company_os_hitl_should_pause,company_os_hitl_record_override,company_os_hitl_preferences,company_os_search_memory,company_os_append_memory,company_os_quality_pack,company_os_quality_context,company_os_quality_promotion_preview,company_os_private_corpus_search,company_os_dispatch_command"
 umask 077
 
 bridge_root=""
 bridge_tmp_root=""
+omp_mcp_bridge_root=""
+omp_mcp_bridge_tmp_root=""
+omp_launch_dir=""
 bridge_child_pid=""
 native_guard_root=""
 native_guard_tmp_root=""
@@ -61,7 +64,7 @@ resolve_home() {
 }
 
 export HOME="$(resolve_home)"
-export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 # Read only named, provider-owned values from the broker env file. Do not
 # source it: sourcing would turn arbitrary .env text into executable code and
@@ -182,6 +185,7 @@ binding_fallback_policy="${COMPANY_OS_BROKER_HOST_MODEL_BINDING_FALLBACK_POLICY:
 binding_effective_model="${COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL:-}"
 run_grant="${COMPANY_OS_BROKER_RUN_GRANT:-}"
 run_grant_signature="${COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE:-}"
+grant_workspace_root=""
 
 verify_run_capability_grant() {
   local node_bin auth_root verifying_key_file verifying_key_material verifying_key_mode verified
@@ -282,12 +286,19 @@ const tools = claims.mcp_tools;
 if (!Array.isArray(scopes) || !scopes.includes("company_os:tasks")) stop();
 if (!Array.isArray(tools) || tools.length < 1 || tools.length > 40
     || tools.some((value) => typeof value !== "string")) stop();
+if (process.env.COMPANY_OS_BROKER_MCP_SURFACE === "desktop"
+    && (!tools.includes("company_os_desktop_observe")
+      || !tools.includes("company_os_desktop_computer")
+      || !claims.native_tools?.includes("desktop_control"))) stop();
 for (const key of ["workspace_roots", "command_prefixes", "egress_domains", "native_tools"]) {
   const value = claims[key];
   if (!Array.isArray(value) || value.length > 64
       || value.some((entry) => typeof entry !== "string" || !entry
         || entry.includes("\n") || entry.includes("\r"))) stop();
 }
+if (claims.workspace_roots.length !== 1
+    || !claims.workspace_roots[0].startsWith("/")
+    || claims.workspace_roots[0].length > 4096) stop();
 if (typeof claims.risk_ceiling !== "number"
     || claims.risk_ceiling < 0 || claims.risk_ceiling > 1) stop();
 if (claims.allow_subagents === true) {
@@ -305,6 +316,7 @@ const fields = [
   claims.model,
   tools.join(","),
   String(claims.expires_at_unix),
+  claims.workspace_roots[0],
 ];
 if (fields.some((field) => /[\t\r\n]/.test(field))) stop();
 process.stdout.write(fields.join("\t"));
@@ -325,7 +337,7 @@ JS
         ;;
     esac
   }
-  IFS=$'\t' read -r grant_company grant_principal grant_scopes grant_run grant_model grant_tools grant_expires <<<"$verified"
+  IFS=$'\t' read -r grant_company grant_principal grant_scopes grant_run grant_model grant_tools grant_expires grant_workspace_root <<<"$verified"
   company_id="$grant_company"
   principal="$grant_principal"
   scopes="$grant_scopes"
@@ -368,6 +380,12 @@ else
 fi
 
 if (( mcp_mode == 1 )); then
+  if [[ "${COMPANY_OS_BROKER_MCP_SURFACE:-company}" == 'desktop' \
+    && "${HSM_COMPANY_DESKTOP_API_BASE:-http://127.0.0.1:3847}" != 'http://127.0.0.1:3847' ]]; then
+    # Provider-owned child environments cannot redirect reconstructed host
+    # credentials. This first local adapter uses the managed runtime origin.
+    fail 'desktop MCP requires the managed local origin http://127.0.0.1:3847'
+  fi
   [[ ",${scopes//[[:space:]]/,}," == *",company_os:tasks,"* ]] \
     || fail 'MCP sidecar grant lacks the required company_os:tasks scope'
   binding_resolver="$ROOT/scripts/company-os-resolve-binding.sh"
@@ -390,10 +408,30 @@ if (( mcp_mode == 1 )); then
   [[ "$bound_company_id" == "$company_id" ]] \
     || fail 'MCP sidecar protected binding does not match the admitted company'
   mcp_server="${COMPANY_OS_BROKER_MCP_SERVER_EXECUTABLE:-$ROOT/scripts/company-os-mcp-server.sh}"
+  if [[ "${COMPANY_OS_BROKER_MCP_SURFACE:-company}" == 'desktop' ]]; then
+    mcp_server="$ROOT/scripts/company-os-desktop-mcp-server.sh"
+    export HSM_COMPANY_DESKTOP_RUN_ID="$run_id"
+    export HSM_COMPANY_DESKTOP_RUN_GRANT="$run_grant"
+    export HSM_COMPANY_DESKTOP_RUN_GRANT_SIGNATURE="$run_grant_signature"
+    export HSM_COMPANY_DESKTOP_API_BASE='http://127.0.0.1:3847'
+  elif [[ "${COMPANY_OS_BROKER_MCP_SURFACE:-company}" != 'company' ]]; then
+    fail 'unsupported MCP surface'
+  fi
   [[ -x "$mcp_server" ]] || fail 'Company OS MCP server executable is not installed'
   export HSM_COMPANY_OS_BINDING_FILE="$binding_file"
   export HSM_COMPANY_API_BEARER_FILE="$bearer_file"
   export HSM_COMPANY_OS_MCP_TOOLS="${COMPANY_OS_BROKER_MCP_TOOLS:-$DEFAULT_COMPANY_OS_MCP_TOOLS}"
+  if [[ "${COMPANY_OS_BROKER_MCP_SURFACE:-company}" == 'company' ]]; then
+    # The ordinary MCP process never advertises the separate desktop surface.
+    primary_tools=""
+    IFS=',' read -r -a granted_tools <<< "$HSM_COMPANY_OS_MCP_TOOLS"
+    for granted_tool in "${granted_tools[@]}"; do
+      case "$granted_tool" in company_os_desktop_observe|company_os_desktop_computer) continue ;; esac
+      primary_tools="${primary_tools:+$primary_tools,}$granted_tool"
+    done
+    export HSM_COMPANY_OS_MCP_TOOLS="$primary_tools"
+    unset primary_tools granted_tools granted_tool
+  fi
   audit_root="$HOME/.hsmii/company-os/runs"
   export HSM_COMPANY_OS_MCP_AUDIT_PATH="$audit_root/$run_id.mcp.jsonl"
   export HSM_COMPANY_OS_MCP_AUDIT_REQUIRED=1
@@ -487,13 +525,16 @@ probe_env = {
 test_marker = os.environ.get("COMPANY_OS_TEST_CODEX_NO_HOOK_BYPASS")
 if test_marker:
     probe_env["COMPANY_OS_TEST_CODEX_NO_HOOK_BYPASS"] = test_marker
+test_delay = os.environ.get("COMPANY_OS_TEST_CODEX_HELP_DELAY_SECONDS")
+if test_delay:
+    probe_env["COMPANY_OS_TEST_CODEX_HELP_DELAY_SECONDS"] = test_delay
 try:
     completed = subprocess.run(
         [sys.argv[1], "--help"],
         check=False,
         capture_output=True,
         text=True,
-        timeout=5,
+        timeout=15,
         env=probe_env,
     )
 except (OSError, subprocess.SubprocessError):
@@ -1282,6 +1323,13 @@ cleanup_omp_codex_bridge() {
         ;;
     esac
   fi
+  if [[ -n "$omp_mcp_bridge_root" && -n "$omp_mcp_bridge_tmp_root" ]]; then
+    case "$omp_mcp_bridge_root" in
+      "$omp_mcp_bridge_tmp_root"/company-os-omp-mcp.*)
+        rm -rf -- "$omp_mcp_bridge_root"
+        ;;
+    esac
+  fi
   if [[ -n "$native_guard_root" && -n "$native_guard_tmp_root" ]]; then
     case "$native_guard_root" in
       "$native_guard_tmp_root"/company-os-native-guard.*)
@@ -1330,6 +1378,7 @@ prepare_native_action_guard() {
   export HSM_COMPANY_OS_RUN_GRANT_SIGNATURE="$run_grant_signature"
   export HSM_COMPANY_OS_RUN_ID="$run_id"
   export HSM_COMPANY_ID="$company_id"
+  export HSM_COMPANY_OS_NATIVE_ACTION_WORKSPACE_ROOT="$grant_workspace_root"
   export HSM_COMPANY_OS_NATIVE_ACTION_STATE_DIR="$state_dir"
   export HSM_COMPANY_OS_NATIVE_GUARD_HOOK="$hook"
   export HSM_COMPANY_OS_NATIVE_GUARD_PYTHON="$python_bin"
@@ -2114,6 +2163,27 @@ environment = {
     "COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL": binding_effective_model,
     "HSM_COMPANY_OS_AUTH_HOME": company_auth_home,
 }
+# The child runs from inside this governed command, whose `cargo run` holds
+# the build lock; hand it the runner binary that just admitted this launch.
+cache_dir = os.environ.get("CARGO_TARGET_DIR", "")
+prebuilt_runner = os.path.join(cache_dir, "debug", "company-os-command-runner")
+if cache_dir and os.path.isfile(prebuilt_runner) and os.access(prebuilt_runner, os.X_OK) and not os.path.islink(prebuilt_runner):
+    environment["HSM_COMMAND_RUNNER_EXECUTABLE"] = prebuilt_runner
+# The sidecar records to the same command ledger as the launch that admitted
+# it. The provider loads the workspace's `.env` into every process it spawns,
+# which would otherwise switch the sidecar's runner onto the database ledger
+# the launcher never used; pin the launcher's values (empty means unset).
+for ledger_key in (
+    "HSM_COMMAND_LEDGER_DATABASE_URL",
+    "HSM_COMPANY_OS_DATABASE_URL",
+    "HSM_COMPANY_OS_EXECUTOR_DATABASE_URL",
+    "HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL",
+    "HSM_COMPANY_OS_READ_ONLY_DATABASE_URL",
+    "HSM_COMPANY_OS_MIGRATION_DATABASE_URL",
+):
+    environment[ledger_key] = os.environ.get(ledger_key, "")
+desktop_tools = ["company_os_desktop_observe", "company_os_desktop_computer"]
+primary_tools = [tool for tool in tools if tool not in desktop_tools]
 document = {
     "settings": {
         "toolPrefix": "none",
@@ -2124,11 +2194,24 @@ document = {
             "args": ["--mcp"],
             "env": environment,
             "lifecycle": "eager",
-            "directTools": tools,
+            "directTools": primary_tools,
             "exposeResources": False,
         }
     }
 }
+if all(tool in tools for tool in desktop_tools):
+    document["mcpServers"]["company-os-desktop"] = {
+        "command": broker_path,
+        "args": ["--mcp"],
+        "env": {
+            **environment,
+            "COMPANY_OS_BROKER_MCP_SURFACE": "desktop",
+            "HSM_COMPANY_DESKTOP_API_BASE": os.environ.get("HSM_COMPANY_DESKTOP_API_BASE", "http://127.0.0.1:3847"),
+        },
+        "lifecycle": "eager",
+        "directTools": desktop_tools,
+        "exposeResources": False,
+    }
 pathlib.Path(config_path).write_text(
     json.dumps(document, separators=(",", ":")), encoding="utf-8"
 )
@@ -2167,6 +2250,153 @@ PY
   unset config wrapper tool_scope extension governance_extension pi_real python_bin tmp_root \
     provider_home company_auth_home source_agent_dir source_auth workspace_dir session launch_dir isolated_home \
     isolated_auth codex_auth claude_auth security_bin
+}
+
+# Register the broker's governed MCP server with OMP. OMP loads `mcp.json` from
+# its agent directory and names every discovered tool `mcp__<server>_<tool>`,
+# stripping a `<server>_` prefix from the tool name, so the server key
+# `company-os` exposes `company_os_health` as `mcp__company_os_health` — the
+# exact identity the native-action guard already recognizes for OMP. The
+# transport is the same `--mcp` broker mode the Pi lane and the OpenRouter
+# sidecar use; nothing is served twice. The grant travels in the config because
+# this wrapper strips it from the provider environment before launch, and the
+# `--mcp` child re-verifies it against the same auth home.
+prepare_omp_mcp_bridge() {
+  [[ "$provider" == "omp" ]] || return 0
+
+  local python_bin tmp_root agent_dir config tool_scope company_auth_home
+  python_bin="$(find_path_executable python3 || true)"
+  [[ -n "$python_bin" ]] || fail 'Python 3 is required to prepare the governed OMP MCP runtime'
+  company_auth_home="${HSM_COMPANY_OS_AUTH_HOME:-$HOME/.hsmii}"
+
+  if [[ -n "$bridge_root" && "${PI_CODING_AGENT_DIR:-}" == "$bridge_root/agent" && -d "$bridge_root/agent" ]]; then
+    # A credential bridge already staged the private agent directory OMP runs
+    # from; the MCP registration belongs beside it.
+    agent_dir="$bridge_root/agent"
+  else
+    tmp_root="${TMPDIR:-/tmp}"
+    tmp_root="${tmp_root%/}"
+    [[ -n "$tmp_root" && "$tmp_root" == /* ]] || tmp_root="/tmp"
+    omp_mcp_bridge_tmp_root="$tmp_root"
+    omp_mcp_bridge_root="$(mktemp -d "$tmp_root/company-os-omp-mcp.XXXXXX")" \
+      || fail 'could not create the governed OMP MCP runtime'
+    agent_dir="$omp_mcp_bridge_root/agent"
+    mkdir -p "$agent_dir"
+    chmod 700 "$omp_mcp_bridge_root" "$agent_dir"
+    trap cleanup_omp_codex_bridge EXIT
+    # The model and extensions are passed on the command line, so a private
+    # agent directory loses nothing the governed run relies on and keeps the
+    # operator's own OMP configuration out of the run.
+    export PI_CODING_AGENT_DIR="$agent_dir"
+  fi
+  config="$agent_dir/mcp.json"
+  tool_scope="${COMPANY_OS_BROKER_MCP_TOOLS:-$DEFAULT_COMPANY_OS_MCP_TOOLS}"
+  # OMP is a Bun executable: Bun autoloads `.env` from the process working
+  # directory into the process environment, and OMP hands that environment to
+  # every MCP server it spawns, overriding the registration above. The
+  # governed run therefore starts from a private launch directory (as the Pi
+  # lane does); the workspace still arrives over ACP as the session cwd.
+  omp_launch_dir="$(dirname -- "$agent_dir")/launch"
+  mkdir -p "$omp_launch_dir"
+  chmod 700 "$omp_launch_dir"
+
+  if ! "$python_bin" - \
+    "$config" "$ROOT/scripts/$BROKER_NAME" "$tool_scope" "$metadata_provider" \
+    "$company_id" "$principal" "$scopes" "$run_id" "$model" \
+    "$binding_schema" "$binding_provider" "$binding_model" "$binding_source" \
+    "$binding_authority" "$binding_reference" "$binding_fallback_policy" \
+    "$binding_effective_model" "$company_auth_home" "$run_grant" "$run_grant_signature" \
+    "${HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE:-}" "${HSM_RUN_CAPABILITY_VERIFYING_KEY:-}" <<'PY'
+import json
+import os
+import pathlib
+import sys
+
+(
+    config_path, broker_path, tool_scope, provider, company_id, principal, scopes, run_id, model,
+    binding_schema, binding_provider, binding_model, binding_source, binding_authority,
+    binding_reference, binding_fallback_policy, binding_effective_model, company_auth_home,
+    run_grant, run_grant_signature, verifying_key_file, verifying_key_material,
+) = sys.argv[1:]
+tools = [name.strip() for name in tool_scope.split(",") if name.strip()]
+if not tools or len(tools) > 40 or len(set(tools)) != len(tools):
+    raise SystemExit("invalid governed OMP MCP tool scope")
+if not run_grant or not run_grant_signature:
+    raise SystemExit("the governed OMP MCP runtime requires the admitted run grant")
+environment = {
+    "COMPANY_OS_BROKER_PROVIDER": provider,
+    "COMPANY_OS_BROKER_COMPANY_ID": company_id,
+    "COMPANY_OS_BROKER_PRINCIPAL": principal,
+    "COMPANY_OS_BROKER_SCOPES": scopes,
+    "COMPANY_OS_BROKER_RUN_ID": run_id,
+    "COMPANY_OS_BROKER_MODEL": model,
+    "COMPANY_OS_BROKER_HOST_MODEL_BINDING_SCHEMA": binding_schema,
+    "COMPANY_OS_BROKER_HOST_MODEL_BINDING_PROVIDER": binding_provider,
+    "COMPANY_OS_BROKER_HOST_MODEL_BINDING_MODEL": binding_model,
+    "COMPANY_OS_BROKER_HOST_MODEL_BINDING_SOURCE": binding_source,
+    "COMPANY_OS_BROKER_HOST_MODEL_BINDING_AUTHORITY": binding_authority,
+    "COMPANY_OS_BROKER_HOST_MODEL_BINDING_REFERENCE": binding_reference,
+    "COMPANY_OS_BROKER_HOST_MODEL_BINDING_FALLBACK_POLICY": binding_fallback_policy,
+    "COMPANY_OS_BROKER_HOST_MODEL_BINDING_EFFECTIVE_MODEL": binding_effective_model,
+    "COMPANY_OS_BROKER_RUN_GRANT": run_grant,
+    "COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE": run_grant_signature,
+    "HSM_COMPANY_OS_AUTH_HOME": company_auth_home,
+}
+# The child runs from inside this governed command, whose `cargo run` holds
+# the build lock; hand it the runner binary that just admitted this launch.
+cache_dir = os.environ.get("CARGO_TARGET_DIR", "")
+prebuilt_runner = os.path.join(cache_dir, "debug", "company-os-command-runner")
+if cache_dir and os.path.isfile(prebuilt_runner) and os.access(prebuilt_runner, os.X_OK) and not os.path.islink(prebuilt_runner):
+    environment["HSM_COMMAND_RUNNER_EXECUTABLE"] = prebuilt_runner
+# The sidecar records to the same command ledger as the launch that admitted
+# it. The provider loads the workspace's `.env` into every process it spawns,
+# which would otherwise switch the sidecar's runner onto the database ledger
+# the launcher never used; pin the launcher's values (empty means unset).
+for ledger_key in (
+    "HSM_COMMAND_LEDGER_DATABASE_URL",
+    "HSM_COMPANY_OS_DATABASE_URL",
+    "HSM_COMPANY_OS_EXECUTOR_DATABASE_URL",
+    "HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL",
+    "HSM_COMPANY_OS_READ_ONLY_DATABASE_URL",
+    "HSM_COMPANY_OS_MIGRATION_DATABASE_URL",
+):
+    environment[ledger_key] = os.environ.get(ledger_key, "")
+if verifying_key_file:
+    environment["HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE"] = verifying_key_file
+if verifying_key_material:
+    environment["HSM_RUN_CAPABILITY_VERIFYING_KEY"] = verifying_key_material
+desktop_tools = ["company_os_desktop_observe", "company_os_desktop_computer"]
+primary_tools = [tool for tool in tools if tool not in desktop_tools]
+document = {
+    "mcpServers": {
+        "company-os": {
+            "type": "stdio",
+            "command": broker_path,
+            "args": ["--mcp"],
+            "env": {**environment, "COMPANY_OS_BROKER_MCP_TOOLS": ",".join(primary_tools)},
+        }
+    }
+}
+if all(tool in tools for tool in desktop_tools):
+    document["mcpServers"]["company-os-desktop"] = {
+        "type": "stdio",
+        "command": broker_path,
+        "args": ["--mcp"],
+        "env": {
+            **environment,
+            "COMPANY_OS_BROKER_MCP_TOOLS": ",".join(desktop_tools),
+            "COMPANY_OS_BROKER_MCP_SURFACE": "desktop",
+            "HSM_COMPANY_DESKTOP_API_BASE": os.environ.get("HSM_COMPANY_DESKTOP_API_BASE", "http://127.0.0.1:3847"),
+        },
+    }
+target = pathlib.Path(config_path)
+target.write_text(json.dumps(document, separators=(",", ":")), encoding="utf-8")
+os.chmod(target, 0o600)
+PY
+  then
+    fail 'the governed OMP MCP registration could not be written'
+  fi
+  unset python_bin tmp_root agent_dir config tool_scope company_auth_home
 }
 
 if (( readiness_batch_mode == 1 )); then
@@ -2327,6 +2557,9 @@ prepare_native_action_guard
 if [[ "$provider" == "pi" ]]; then
   prepare_pi_mcp_bridge
 fi
+if [[ "$provider" == "omp" ]]; then
+  prepare_omp_mcp_bridge
+fi
 
 # The provider only needs its own credential/configuration boundary. The grant
 # is consumed by this wrapper, not forwarded into ordinary ACP frames or the
@@ -2372,7 +2605,11 @@ else
     HSM_RUN_CAPABILITY_VERIFYING_KEY HSM_RUN_CAPABILITY_VERIFYING_KEY_FILE
 fi
 
-if [[ -n "$bridge_root" || -n "$native_guard_root" ]]; then
+if [[ "$provider" == "omp" && -n "$omp_launch_dir" && -d "$omp_launch_dir" ]]; then
+  cd -- "$omp_launch_dir" || fail 'could not enter the governed OMP launch directory'
+fi
+
+if [[ -n "$bridge_root" || -n "$omp_mcp_bridge_root" || -n "$native_guard_root" ]]; then
   # Keep the broker alive as the process parent so the temporary SQLite store
   # is removed when OMP exits. The ordinary provider paths still use exec and
   # retain their existing signal/exit behavior.

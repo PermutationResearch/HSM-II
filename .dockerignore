@@ -29,6 +29,7 @@
 !company-files
 !agent_tools
 !banner.txt
+!services/company-os-credential-gateway
 
 # Image build inputs.
 !infrastructure

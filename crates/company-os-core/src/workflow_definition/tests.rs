@@ -564,6 +564,26 @@ fn phase1_published_tree_and_declarations_round_trip() {
 }
 
 #[test]
+fn workflow_step_can_require_the_current_approved_handbook() {
+    let source =
+        source_with_tree("<Task id=\"prepare-minutes\" handbookKnowledge=\"required_current\" />");
+    let compiled = compile_workflow_markdown(&source).expect("handbook-bound workflow");
+    let WorkflowNode::Task(task) = compiled.definition().root() else {
+        panic!("expected task root")
+    };
+    let serialized = serde_json::to_value(task.execution_policy()).expect("serialize policy");
+    assert_eq!(
+        serialized["handbookKnowledge"], "required_current",
+        "the immutable workflow policy must retain the handbook requirement"
+    );
+
+    let formatted = format_workflow_markdown(compiled.definition());
+    assert!(formatted.contains("handbookKnowledge=\"required_current\""));
+    let reparsed = compile_workflow_markdown(&formatted).expect("formatted handbook policy");
+    assert_eq!(reparsed.canonical_json(), compiled.canonical_json());
+}
+
+#[test]
 fn phase1_invalid_declarations_fail_closed() {
     for source in [
         PUBLISHED_PHASE1_WORKFLOW.replace("maxTokens: 12000", "maxTokens: 0"),

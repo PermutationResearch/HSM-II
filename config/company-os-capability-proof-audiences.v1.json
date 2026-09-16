@@ -1,0 +1,400 @@
+{
+  "schema": "hsm.company_os.capability_proof_audiences.v1",
+  "version": 1,
+  "audiences": [
+    {
+      "id": "company",
+      "label": "Company",
+      "proofQuestion": "What organizational capability exists, and what business risk or cost does it reduce?"
+    },
+    {
+      "id": "user",
+      "label": "End user",
+      "proofQuestion": "What can a person accomplish safely without understanding the implementation?"
+    },
+    {
+      "id": "ai_builder",
+      "label": "AI software builder",
+      "proofQuestion": "What governed platform seam can a builder reuse instead of rebuilding it?"
+    },
+    {
+      "id": "manager",
+      "label": "Company manager",
+      "proofQuestion": "What can a manager authorize, observe, compare, or recover?"
+    }
+  ],
+  "capabilityMappings": [
+    {
+      "id": "runtime-bootstrap",
+      "audienceScenarios": {
+        "company": "Operate one bounded local Company OS runtime instead of assembling an ungoverned collection of agent processes.",
+        "user": "Start Company OS and connect to the approved local runtime through one supported entry path.",
+        "ai_builder": "Target a stable runtime bootstrap contract rather than inventing process discovery and lifecycle handling.",
+        "manager": "Confirm that the operating environment is reachable before assigning consequential work."
+      }
+    },
+    {
+      "id": "company-create-connect",
+      "audienceScenarios": {
+        "company": "Create an isolated company context so tasks, people, evidence, and policy do not blend across organizations.",
+        "user": "Create or connect the correct company before doing work.",
+        "ai_builder": "Bind every product action to an explicit company scope instead of relying on ambient tenant state.",
+        "manager": "Establish the governed company workspace that the team will operate inside."
+      }
+    },
+    {
+      "id": "principal-activation",
+      "audienceScenarios": {
+        "company": "Tie consequential activity to a verified company principal for accountability and separation of duties.",
+        "user": "Activate an identity whose permissions can be checked before an action is accepted.",
+        "ai_builder": "Reuse principal-bound authorization instead of trusting identity fields supplied by an agent prompt.",
+        "manager": "Know which authorized person approved, rejected, or initiated a governed action."
+      }
+    },
+    {
+      "id": "model-configuration-adoption",
+      "audienceScenarios": {
+        "company": "Adopt a working AI model through explicit testing and parity evidence rather than vendor promises.",
+        "user": "Configure and test a model before relying on it for company work.",
+        "ai_builder": "Change model providers behind an evidence-gated adoption seam without rewriting product governance.",
+        "manager": "Compare model readiness and approve adoption only when required evidence is present."
+      }
+    },
+    {
+      "id": "proof-task",
+      "audienceScenarios": {
+        "company": "Demonstrate the complete task-to-result-to-receipt loop before expanding deployment.",
+        "user": "Run a first proof task and inspect its result, evidence, and receipt together.",
+        "ai_builder": "Validate an integration against a canonical end-to-end proof task instead of a disconnected demo.",
+        "manager": "Demand a concrete, auditable outcome before approving broader rollout."
+      }
+    },
+    {
+      "id": "task-workspace",
+      "audienceScenarios": {
+        "company": "Keep governed work assignable, inspectable, and resumable in one company task ledger.",
+        "user": "Create, assign, inspect, and continue work without reconstructing context manually.",
+        "ai_builder": "Build task experiences on a durable lifecycle rather than ephemeral chat state.",
+        "manager": "See ownership and progress, then intervene on the same governed task record."
+      }
+    },
+    {
+      "id": "agent-run-stream",
+      "audienceScenarios": {
+        "company": "Observe active agent work and preserve an honest terminal outcome when execution is cancelled or disconnected.",
+        "user": "Watch work as it happens, cancel it safely, and see whether the result succeeded, failed, or remains uncertain.",
+        "ai_builder": "Consume a run stream with explicit lifecycle semantics instead of inferring success from a closed connection.",
+        "manager": "Monitor execution and stop risky or wasteful work without losing the audit trail."
+      }
+    },
+    {
+      "id": "approvals",
+      "audienceScenarios": {
+        "company": "Keep high-risk decisions under authenticated human authority while allowing lower-risk automation to proceed.",
+        "user": "Review the exact action and context before approving or rejecting it.",
+        "ai_builder": "Request bounded approval without embedding approval authority in the model or client application.",
+        "manager": "Operate a reliable decision queue with durable reasons and receipts."
+      }
+    },
+    {
+      "id": "evidence-receipts",
+      "audienceScenarios": {
+        "company": "Retain replayable evidence of what ran, which tools acted, and what outcome was recorded.",
+        "user": "Inspect why an action occurred and which evidence supports its reported result.",
+        "ai_builder": "Attach integrations to typed receipts and run history instead of producing unverifiable success messages.",
+        "manager": "Audit decisions, investigate exceptions, and compare outcomes using the same durable record."
+      }
+    },
+    {
+      "id": "trace-observability",
+      "audienceScenarios": {
+        "company": "Keep agent execution traces tenant-scoped and connect fleet failure patterns back to durable Company OS run evidence.",
+        "user": "Watch running spans arrive, scan completed runs, open a span sequence, and ask plain-language questions about failures, slowdowns, loops, and tool use.",
+        "ai_builder": "Query the bounded trace projection through typed authenticated authority and pivot matching run identifiers into ledger-backed diagnosis.",
+        "manager": "See reliability and quality exceptions in a legible table without granting direct OpenSearch or provider access."
+      }
+    },
+    {
+      "id": "memory",
+      "audienceScenarios": {
+        "company": "Preserve governed organizational memory with source provenance instead of depending on private employee recollection.",
+        "user": "Find relevant company knowledge and inspect where it came from.",
+        "ai_builder": "Retrieve company context through a provenance-aware memory seam without treating a vector index as authority.",
+        "manager": "See what the organization knows, what is missing, and which source supports an answer."
+      }
+    },
+    {
+      "id": "recovery",
+      "audienceScenarios": {
+        "company": "Recover blocked work without silently duplicating external effects or abandoning the governing context.",
+        "user": "Resolve product-visible failures without opening a terminal or guessing whether to retry.",
+        "ai_builder": "Use explicit reconciliation and recovery states instead of unsafe automatic retries.",
+        "manager": "Route uncertain outcomes to accountable recovery while preserving business continuity."
+      }
+    },
+    {
+      "id": "update-uninstall",
+      "audienceScenarios": {
+        "company": "Control the software lifecycle with an upgrade, failed-update rollback, and removal path.",
+        "user": "Update or remove Company OS without manual filesystem surgery.",
+        "ai_builder": "Ship runtime changes behind a lifecycle contract that includes rollback rather than assuming every update succeeds.",
+        "manager": "Approve upgrades with a defined escape path if the candidate fails."
+      }
+    },
+    {
+      "id": "organization-modeling",
+      "audienceScenarios": {
+        "company": "Model roles, metrics, semantics, and policies as governed organizational structure.",
+        "user": "Discover who owns a responsibility and which policy applies to the work.",
+        "ai_builder": "Resolve agent behavior against explicit organizational entities instead of hard-coded prompt assumptions.",
+        "manager": "Design and inspect accountability, policy, and measurement relationships across the company."
+      }
+    },
+    {
+      "id": "repository-worktrees",
+      "audienceScenarios": {
+        "company": "Isolate concurrent software changes so one AI task does not overwrite another task's work.",
+        "user": "Review a software change in its own branch or worktree before merging it.",
+        "ai_builder": "Give coding agents isolated repository state with an explicit handoff boundary.",
+        "manager": "Track parallel engineering work and require review before changes reach the shared product."
+      }
+    },
+    {
+      "id": "terminal",
+      "audienceScenarios": {
+        "company": "Retain an expert escape hatch for diagnostics while keeping it outside the ordinary customer promise.",
+        "user": "Use direct shell control only in the developer surface when product workflows are insufficient.",
+        "ai_builder": "Inspect and debug the runtime directly without confusing terminal access with product authority.",
+        "manager": "Restrict powerful shell access to qualified operators and exceptional cases."
+      }
+    },
+    {
+      "id": "harness-debugging",
+      "audienceScenarios": {
+        "company": "Investigate model and harness behavior without presenting debugging controls as a finished customer capability.",
+        "user": "Inspect advanced run diagnostics when acting as a developer or supported operator.",
+        "ai_builder": "Switch harnesses and examine execution details while validating provider behavior.",
+        "manager": "Commission technical investigation of quality, latency, or reliability anomalies without widening customer authority."
+      }
+    }
+  ],
+  "proposedCapabilities": [
+    {
+      "id": "policy-conflict-detection",
+      "label": "Automatic conflict detection between procedures",
+      "status": "proposed",
+      "audienceScenarios": {
+        "company": "Catch contradictory operating instructions before different teams or agents act on them.",
+        "user": "See a precise conflict and the affected passages while editing a procedure.",
+        "ai_builder": "Call a deterministic policy-analysis seam that returns conflicts with source locations and confidence.",
+        "manager": "Resolve incompatible rules before approving publication."
+      },
+      "verticalExamples": [
+        "Healthcare: detect one protocol requiring immediate disclosure and another prohibiting disclosure before physician review.",
+        "Logistics: detect incompatible cold-chain temperature ranges in warehouse and carrier procedures.",
+        "Financial services: detect conflicting refund and fraud-hold instructions for the same transaction state."
+      ],
+      "proofRequired": [
+        "A labeled corpus with true conflicts, compatible overlaps, exceptions, and adversarial wording.",
+        "Measured precision and recall plus human review of every high-risk false negative."
+      ],
+      "proofArtifacts": [
+        {
+          "path": "scripts/company-os-policy-conflict-proof.mjs",
+          "kind": "synthetic-proof-runner",
+          "claim": "synthetic_only"
+        },
+        {
+          "path": "fixtures/company-os-policy-conflict-proof/manifest.v1.json",
+          "kind": "cross-vertical-gold-pack",
+          "claim": "synthetic_only"
+        },
+        {
+          "path": "docs/company-os/POLICY_CONFLICT_PROOF.md",
+          "kind": "proof-contract",
+          "claim": "synthetic_only"
+        }
+      ]
+    },
+    {
+      "id": "policy-impact-analysis",
+      "label": "Automatic policy-change impact analysis",
+      "status": "proposed",
+      "audienceScenarios": {
+        "company": "Identify which workflows, controls, customers, and agents may change before publishing a policy revision.",
+        "user": "Review a concrete list of affected work instead of searching manually.",
+        "ai_builder": "Query a versioned dependency graph from policy clauses to executable workflows and product surfaces.",
+        "manager": "Estimate operational blast radius and assign owners before approving change."
+      },
+      "verticalExamples": [
+        "Manufacturing: trace a tolerance change into inspections, supplier checks, and rework instructions.",
+        "SaaS: trace a retention-policy change into deletion jobs, support scripts, contracts, and customer notices.",
+        "Retail: trace a return-window change into point-of-sale, ecommerce, warehouse, and support workflows."
+      ],
+      "proofRequired": [
+        "Known-change fixtures with independently enumerated affected and unaffected workflows.",
+        "A completeness threshold, false-positive budget, and review receipt for the generated impact set."
+      ]
+    },
+    {
+      "id": "procedure-expiration-review",
+      "label": "Procedure expiration and review reminders",
+      "status": "proposed",
+      "audienceScenarios": {
+        "company": "Prevent stale procedures from silently governing current operations.",
+        "user": "Receive a review task with the exact procedure, owner, due date, and recent evidence.",
+        "ai_builder": "Attach explicit freshness and ownership metadata to knowledge without granting a scheduler publication authority.",
+        "manager": "See overdue operational knowledge and reassign review ownership."
+      },
+      "verticalExamples": [
+        "Pharmaceuticals: expire a batch-release procedure when its governing standard changes.",
+        "Hospitality: schedule seasonal review of emergency and food-safety procedures.",
+        "Cybersecurity: require recurring review of incident contacts, access steps, and recovery dependencies."
+      ],
+      "proofRequired": [
+        "Clock-controlled tests for due, overdue, superseded, revoked, and ownerless procedures.",
+        "Evidence that reminders create review work but cannot self-approve or publish revisions."
+      ]
+    },
+    {
+      "id": "postmortem-handbook-recommendations",
+      "label": "Automatic postmortem-to-handbook recommendations",
+      "status": "proposed",
+      "audienceScenarios": {
+        "company": "Convert recurring operational lessons into reviewable knowledge improvements instead of losing them in incident documents.",
+        "user": "Receive a proposed handbook diff linked to the incident evidence that motivated it.",
+        "ai_builder": "Generate inert control proposals from evidence while keeping publication behind existing human governance.",
+        "manager": "Review whether incident findings changed training, procedures, or controls."
+      },
+      "verticalExamples": [
+        "Aviation maintenance: propose an inspection clarification after a repeated handoff omission.",
+        "SaaS operations: propose a rollback checkpoint after repeated deployment incidents.",
+        "Food distribution: propose a receiving checklist change after temperature excursions."
+      ],
+      "proofRequired": [
+        "Historical postmortems with expert-authored expected recommendations and explicit no-change cases.",
+        "A governed proposal path proving recommendations remain inert until independently reviewed and published."
+      ]
+    },
+    {
+      "id": "incident-command-orchestration",
+      "label": "Complete incident-command orchestration",
+      "status": "proposed",
+      "audienceScenarios": {
+        "company": "Coordinate detection, command roles, approved actions, communications, evidence, and recovery in one incident record.",
+        "user": "Know the current incident role, next safe action, escalation path, and source playbook.",
+        "ai_builder": "Integrate alerts and response tools through bounded commands with explicit authority and settlement states.",
+        "manager": "Assign command, prevent conflicting emergency actions, and inspect the live timeline."
+      },
+      "verticalExamples": [
+        "Healthcare: coordinate a clinical-system outage without allowing automation to make clinical decisions.",
+        "Logistics: manage a hazardous-material spill across carrier, facility, regulator, and customer communications.",
+        "Fintech: contain a payment incident while separating transaction holds, customer notices, and regulatory reporting."
+      ],
+      "proofRequired": [
+        "Scenario exercises covering duplicate alerts, conflicting commands, unavailable responders, and uncertain side effects.",
+        "A timed drill proving role authority, durable timeline reconstruction, recovery, and after-action evidence."
+      ]
+    },
+    {
+      "id": "vendor-sla-scoring",
+      "label": "Vendor SLA scoring and renewal recommendations",
+      "status": "proposed",
+      "audienceScenarios": {
+        "company": "Evaluate suppliers from verified contract outcomes rather than anecdotes or vendor-reported dashboards alone.",
+        "user": "See which service commitments were met, missed, disputed, or lacked evidence.",
+        "ai_builder": "Normalize contract terms and outcome receipts into an explainable scorecard without auto-renewal authority.",
+        "manager": "Compare renewal, remediation, and replacement options with evidence-linked recommendations."
+      },
+      "verticalExamples": [
+        "Construction: score subcontractors on arrival windows, defects, rework, safety, and documented exceptions.",
+        "Ecommerce: score fulfillment vendors on ship time, damage, inventory accuracy, and claim resolution.",
+        "IT services: score managed providers on availability, response, restoration, and change-failure commitments."
+      ],
+      "proofRequired": [
+        "Contract fixtures with exclusions, disputed events, missing data, service credits, and changed SLA versions.",
+        "Backtesting against independently adjudicated vendor periods with sensitivity analysis for score weights."
+      ]
+    },
+    {
+      "id": "customer-appeals-receipts",
+      "label": "Customer appeal portals and customer-safe receipts",
+      "status": "proposed",
+      "audienceScenarios": {
+        "company": "Offer explainable automation and a governed correction path without exposing internal secrets.",
+        "user": "Understand a decision, submit contrary evidence, and track an appeal to resolution.",
+        "ai_builder": "Project a redacted, integrity-bound receipt from internal evidence while preserving tenant and secret boundaries.",
+        "manager": "Measure appeal volume, reversals, response times, and recurring policy defects."
+      },
+      "verticalExamples": [
+        "Insurance: explain a claim-document request and accept missing evidence through an appeal workflow.",
+        "Marketplace: let a seller challenge an automated listing restriction with the relevant policy revision.",
+        "Telecommunications: let a customer dispute a fee using a redacted service and decision receipt."
+      ],
+      "proofRequired": [
+        "Red-team evidence that customer receipts disclose neither secrets nor unrelated customer data.",
+        "End-to-end appeal tests covering correction, denial, timeout, escalation, and immutable outcome history."
+      ]
+    },
+    {
+      "id": "cross-department-roi",
+      "label": "Automatic ROI recommendations across departments",
+      "status": "proposed",
+      "audienceScenarios": {
+        "company": "Allocate automation investment using cost per verified business outcome rather than model usage alone.",
+        "user": "See why a workflow improvement is recommended and which assumptions drive the estimate.",
+        "ai_builder": "Emit comparable quality, cost, latency, and outcome evidence through one benchmark contract.",
+        "manager": "Compare departments without hiding uncertainty, externalities, or different outcome definitions."
+      },
+      "verticalExamples": [
+        "Banking: compare automation of document review, support triage, and reconciliation by verified completed outcome.",
+        "Healthcare administration: compare scheduling, coding review, and prior-authorization assistance without treating clinical outcomes as equivalent.",
+        "Manufacturing: compare quality inspection, maintenance triage, and procurement assistance using separate value and risk dimensions."
+      ],
+      "proofRequired": [
+        "Department-specific outcome definitions, cost attribution, confidence intervals, and independently reviewed baselines.",
+        "Prospective trials showing recommendations improve net outcomes without shifting hidden cost or risk elsewhere."
+      ]
+    },
+    {
+      "id": "handbook-merger",
+      "label": "Handbook-merger support for acquisitions",
+      "status": "proposed",
+      "audienceScenarios": {
+        "company": "Combine operating models after an acquisition without silently erasing contradictions, local obligations, or decision history.",
+        "user": "See which legacy rule remains active during transition and where a merged procedure differs.",
+        "ai_builder": "Represent source lineage, equivalence, conflict, supersession, and transitional scope as versioned data.",
+        "manager": "Assign owners to unresolved policy differences and sequence cutover by operational risk."
+      },
+      "verticalExamples": [
+        "Healthcare acquisition: preserve facility-specific clinical and licensing constraints during protocol harmonization.",
+        "International SaaS merger: reconcile retention, support, and security procedures across jurisdictions.",
+        "Manufacturing acquisition: merge quality systems while retaining product-line certifications and supplier obligations."
+      ],
+      "proofRequired": [
+        "Synthetic and historical merger packs with known equivalents, conflicts, local exceptions, and non-mergeable rules.",
+        "A staged cutover simulation proving lineage, rollback, unresolved-conflict refusal, and operator sign-off."
+      ]
+    },
+    {
+      "id": "natural-language-policy-compiler",
+      "label": "Natural-language policies compiled into executable permissions",
+      "status": "proposed",
+      "audienceScenarios": {
+        "company": "Turn approved policy into enforceable permissions, limits, escalation rules, and evidence requirements.",
+        "user": "See the machine-checkable effect of a policy before approving it.",
+        "ai_builder": "Compile into a typed intermediate representation that is validated independently of model output before activation.",
+        "manager": "Approve an exact policy-to-control diff with simulation, rollback, and residual-risk evidence."
+      },
+      "verticalExamples": [
+        "Procurement: compile spending limits, required quotes, approver separation, and receipt requirements.",
+        "Healthcare: compile access purpose, role, consent, and escalation constraints without encoding clinical judgment.",
+        "Financial services: compile transaction thresholds, sanctions-review holds, dual approval, and evidence retention."
+      ],
+      "proofRequired": [
+        "A formal typed policy IR with deny-by-default semantics, ambiguity refusal, static validation, and equivalence tests.",
+        "Adversarial policy suites plus shadow-mode execution proving no permission is widened beyond the approved source."
+      ]
+    }
+  ]
+}

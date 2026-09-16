@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -373,6 +373,71 @@ test("a sidecar turned off by configuration is never launched by the supervisor"
     "a sidecar disabled by configuration was launched by the supervisor",
   );
 });
+
+for (const [service, start, pidVariable, pidFileVariable] of [
+  ["console", "start_hsm_console default", "HSM_PID", "HSM_CONSOLE_PID_FILE"],
+  ["projection", "start_beads_projection_sync", "BEADS_SYNC_PID", "HSM_BEADS_PROJECTION_PID_FILE"],
+  ["outbox", "start_beads_outbox_worker", "BEADS_OUTBOX_PID", "HSM_BEADS_OUTBOX_PID_FILE"],
+]) {
+  test(`${service} PID-file write failure does not stop the API or launcher`, () => {
+    const fixture = mkdtempSync(resolve(tmpdir(), "hsm-pid-write-failure-"));
+    const binDir = resolve(fixture, "bin");
+    const targetDir = resolve(fixture, "target", "debug");
+    const blockedPidFile = resolve(fixture, "pid-is-a-directory");
+    for (const dir of [binDir, targetDir, blockedPidFile]) mkdirSync(dir, { recursive: true });
+    writeFileSync(resolve(fixture, "binding.env"), "HSM_COMPANY_ID=test\n");
+    writeExecutable(resolve(binDir, "node"), 'if [[ "$*" == *"--config-check"* ]]; then exit 0; fi\nexec sleep 30\n');
+    writeExecutable(resolve(targetDir, "hsm_console"), "exec sleep 30\n");
+    try {
+      const result = spawnSync("bash", ["-c", `
+set -euo pipefail
+${consoleLaunchFunctions()}
+${projectionSupervisionFunctions()}
+HSM_PID=""
+BEADS_SYNC_PID=""
+BEADS_OUTBOX_PID=""
+cleanup() {
+  for child in "$HSM_PID" "$BEADS_SYNC_PID" "$BEADS_OUTBOX_PID"; do
+    if [[ -n "$child" ]]; then
+      kill "$child" 2>/dev/null || true
+      wait "$child" 2>/dev/null || true
+    fi
+  done
+}
+trap cleanup EXIT
+${service === "console" ? "" : "sleep 30 & HSM_PID=$!"}
+${start}
+kill -0 "$HSM_PID"
+kill -0 "$${pidVariable}"
+printf 'API and worker remain alive; launcher continued\\n'
+`], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        timeout: 5_000,
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          ROOT: repoRoot,
+          CONSOLE_ORIGIN: "http://127.0.0.1:0",
+          HSM_CONSOLE_PORT: "0",
+          HSM_COMPANY_OS_SKIP_BUILD: "1",
+          HSM_COMPANY_OS_RELEASE: "0",
+          CARGO_TARGET_DIR: resolve(fixture, "target"),
+          HSM_BR_BV_BINDING_FILE: resolve(fixture, "binding.env"),
+          HSM_COMPANY_OS_AUTH_HOME: fixture,
+          HSM_BEADS_PROJECTION_SYNC: "1",
+          HSM_BEADS_OUTBOX_WORKER: "1",
+          [pidFileVariable]: blockedPidFile,
+        },
+      });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.match(result.stdout, /API and worker remain alive; launcher continued/);
+      assert.match(result.stderr, /warning:.*PID/);
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  });
+}
 
 test("console supervision builds once and relaunches the exact verified binary without Cargo", () => {
   const fixture = mkdtempSync(resolve(tmpdir(), "hsm-company-os-build-once-"));

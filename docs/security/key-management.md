@@ -4,6 +4,10 @@
 key handling. Until a customer pays for hosted, the recommended posture is
 self-hosted with a KMS-sourced master key.
 
+See the [Company OS system threat and abuse model](company-os-threat-model.md)
+for the cross-boundary asset, attacker, abuse, residual-risk, and release-gate
+context around this runbook.
+
 ## What's protected and how
 
 | Asset | At rest | In flight | Master key source |

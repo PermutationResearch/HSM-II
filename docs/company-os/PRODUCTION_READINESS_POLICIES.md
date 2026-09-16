@@ -1,5 +1,11 @@
 # Production Readiness Policies
 
+The current release baseline and dependency-ordered closure plan are recorded
+in [`MARKET_READINESS_BASELINE_2026-09-05.md`](MARKET_READINESS_BASELINE_2026-09-05.md).
+Its failing and missing gates remain release blockers; these policies do not
+convert absent runtime, evaluation, lighthouse, sacred-loop, CI, or rollback
+evidence into a pass.
+
 This is the Company OS contract for three VertiSwarm commercialization blockers:
 
 - production database writes and rollback;

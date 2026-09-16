@@ -473,7 +473,7 @@ export default function WorkspaceApprovalsPage() {
                     disabled={!item.suggested_reply || decideEmail.isPending}
                     onClick={() => decideEmail.mutate({ itemId: item.id, decision: "approve" })}
                   >
-                    Approve + Send
+                    Approve draft
                   </Button>
                   <Button
                     size="xs"
@@ -484,6 +484,9 @@ export default function WorkspaceApprovalsPage() {
                     Reject
                   </Button>
                 </div>
+                <p className="mt-2 text-[11px] text-muted-foreground">
+                  Approval does not send this email. Provider delivery is a separate, receipt-backed action.
+                </p>
               </div>
             ))
           )}

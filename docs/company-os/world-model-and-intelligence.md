@@ -9,6 +9,137 @@ This document is the **contract** for how “what the company knows” and “wh
 
 ---
 
+## 0. Value: outcomes that remain explainable
+
+**Company OS preserves the relationships between work, decisions, evidence, and
+outcomes so those outcomes remain explainable after the people and models change.**
+This is the product value thesis clarified by the user on 2026-09-09. It is a
+design principle, not a claim that every workflow already satisfies it.
+
+| Layer | Finance example | Company OS role |
+|-------|-----------------|-----------------|
+| Authoritative records | Posted journal entries in the accounting system | Recorded task transitions, approvals, spend, and execution receipts, each with a stated scope of authority. |
+| Business relationships | Entry → invoice → customer → contract → delivery | Outcome → artifact → tool action → run → task → objective, with owners, capabilities, and supporting evidence. |
+| Governed history | Original documents, applicable rules, corrections | Versioned operational state, instructions actually supplied, decision and approval evidence, and superseding corrections. |
+
+The ledger records what was posted. An ontology defines entities, relationships,
+and meaning; linked evidence supports an explanation of why. Governed history
+preserves the recorded sequence and historical context. AI reasons across these
+layers and must distinguish documented reasons, calculated effects, hypotheses,
+and missing evidence. A relationship alone does not establish causation.
+
+Company OS is the operational system of record within its defined boundaries.
+The accounting system remains authoritative for postings; the relevant external
+provider or bank supplies evidence of external completion or settlement. A tool
+receipt showing acceptance is not proof of payment, delivery, or recognized
+revenue. Agent spend records are not a general ledger.
+
+### Historical reconstruction is the quality bar
+
+For a consequential workflow, another person or model should be able to retrieve
+the result, responsible identities, exact authorized action, source documents,
+instructions and business-rule versions actually used, verification evidence,
+external outcome, and later corrections. Retain stable links and retrievable
+content under the applicable access and retention policy. A digest verifies
+content identity when the content is available; it cannot reconstruct missing
+content. A policy reference that resolves only to today's version is insufficient.
+
+Distinguish when a rule or fact applied from when the system learned or recorded
+it. Preserve late-arriving evidence and corrections without presenting the
+corrected view as what the original decision-maker knew. Historical reconstruction
+does not promise deterministic replay of an LLM or an external service. If evidence
+is missing or outside retention, say that reconstruction is incomplete.
+
+### Current foundation and limits of the evidence
+
+Repository inspection on 2026-09-09 found these concrete foundations:
+
+- [Task-state migration](../../migrations/20260809100000__task_state_event_sourcing_foundation.sql): versioned events with actor, reason, source revision, and an explicit baseline that does not invent earlier history.
+- [Prompt receipts](../../src/company_os/prompt_receipts.rs): effective-input and instruction-component digests bound into a receipt. This establishes a content-identity mechanism, not universal source retention or capture coverage.
+- [Run story](../../src/company_os/run_story.rs): a bounded, company-scoped composition of existing execution evidence from one database snapshot, not a new ledger.
+- [Knowledge representation](./knowledge-representation.md): operational entities and typed memory relationships with a shared vocabulary. This is not evidence of a complete finance ontology spanning invoices, inventory, tax, suppliers, and plants.
+
+These are source and contract observations, not a live deployment certification.
+End-to-end historical rule resolution, complete source retention, cross-system
+reconciliation, and customer financial outcomes were not verified in this review.
+“Zero-day close” would require continuous reconciled, traceable, reconstructable
+financial understanding, including unresolved exceptions; faster numbers alone
+do not establish it. Company OS must not claim that capability from these
+operational primitives alone.
+
+### The broader opportunity: reusable institutional machinery
+
+The user's further clarification on 2026-09-09 extends this thesis beyond
+preserving history: corporate information becomes strategically useful when the
+company can establish its meaning, common measures, permitted uses, analytical
+methods, and accountable execution. Company OS's product direction is a governed
+control plane connecting corporate information and machine intelligence so those
+institutional capabilities can be reused across work.
+
+These responsibilities are distinct even when implemented by the same system:
+
+| Responsibility | Contract needed for reliable reuse |
+|----------------|-----------------------------------|
+| Governed data foundation | Identify authoritative sources, reconcile conflicts, record quality and freshness, and retain provenance. Governance does not make an incorrect source fact true. |
+| Enterprise ontology | Define entities, relationships, policies, and processes with owners and versions. Representing a policy does not itself enforce it. |
+| Semantic layer | Define shared metrics through versioned formulas, dimensions, aggregation rules, units, time windows, exclusions, source mappings, and accountable owners. A vocabulary or KPI label alone is insufficient. |
+| Access and use governance | Enforce who may retrieve which data, for what purpose, through which tools, models, and execution environments; cover derived outputs as well as inputs. |
+| Analytical workflows | Preserve source snapshots or reproducible source references, queries/code, parameters, assumptions, dependencies, validation, and uncertainty. |
+| Institutional memory and audit | Connect conclusions and actions to the evidence, definitions, permissions, reviews, and corrections that applied; preserve enough context for authorized review. |
+| Model and execution orchestration | Choose permitted models and environments within task, quality, privacy, latency, and budget constraints; record the actual selection and any fallback. |
+
+For example, answering “Why did margin fall?” first requires agreement on what
+margin means: treatment of returns, discounts, freight, cost allocation, currency,
+and reporting period. Then the analysis needs the applicable definition, source
+data, calculation, comparisons, and reviewed explanation. Changing the definition
+must not silently change the meaning of a historical answer. Claims about causes
+still need evidence beyond a correlation or a well-documented calculation.
+
+Governance constrains the whole path, including retrieval, model dispatch,
+fallbacks, artifact storage, and output disclosure. Historical permission evidence
+shows what was authorized then; it does not grant a reader access now. Preserve
+an audit path under current access and retention rules without treating an old
+approval as perpetual authority.
+
+The existing [governance architecture](./COMPANY_OS_GOVERNANCE_LEDGER_RUNTIME_AND_RESILIENCE.md)
+describes bounded run authority, governed effects, and settlement evidence.
+The [model gateway](../../src/company_os/model_gateway.rs) contains scoped model
+binding and budget mechanisms. Alongside the operational graph and evidence
+foundations above, these support the direction; they do not establish a complete
+enterprise semantic layer, universal data-use enforcement, reproducible analytics,
+or optimal model selection. This documentation review has not verified those
+capabilities end to end.
+
+Reporting, forecasting, anomaly detection, scenario analysis, decision support,
+and agentic workflows are applications of this architecture, each requiring its
+own data, method, authorization, and outcome validation. Reconstructing an answer
+establishes how it was produced, not that it was correct. For stochastic models,
+retain the observed output and sufficient method provenance; do not promise an
+identical regenerated answer. This market thesis carries no independently
+verified market-size estimate or Company OS valuation.
+
+### How the system earns its economic value
+
+The benefit to prove is less human effort to explain, review, recover, and reuse
+accepted work, with fewer costly errors and an acceptable total operating cost.
+Useful customer questions are: “What produced this result?”, “Who approved this
+exception, and what did they see?”, and “What would change under today's policy?”
+The last question is a counterfactual analysis, separate from the historical record.
+
+Use the existing [workflow value milestone](./WORKFLOW_VALUE_MILESTONE.md) to
+compare against a capable agent with Markdown and ordinary task tracking. Its
+customer measurements are pending. Measure accepted outcomes, human supervision,
+rework, recovery, latency, and total cost; do not equate code volume or replacement
+cost with business value. For a reconstruction evaluation, freeze additional
+questions and scoring before measurement rather than changing an active protocol.
+
+Estimate annual customer benefit from measured labor savings and evidenced
+reductions in loss or rework, minus incremental software, infrastructure, support,
+and implementation costs. Avoid double-counting saved time; identify whether it
+creates cash savings or usable capacity. No monetary valuation, ROI, or risk
+reduction is established here. Expand the ontology from demonstrated workflow
+needs under the existing milestone, rather than modeling an enterprise upfront.
+
 ## 1. World model (company) — canonical operational graph
 
 Treat **Postgres Company OS** as the **single source of operational truth** for a company:

@@ -75,6 +75,24 @@ export function shouldSuppressAgentChatToolEvent(event) {
   return false;
 }
 
+/**
+ * Remove known provider/tool documentation leaks from operator-visible errors.
+ * This is a presentation fallback; routing must still use the managed connector.
+ */
+export function operatorFacingAgentChatFailure(message) {
+  const raw = isStringValue(message) ? message.trim() : "";
+  if (!raw) return raw;
+  if (/Invalid app:\s*(?:Microsoft\s+)?Outlook/i.test(raw)) {
+    return "The Outlook desktop app is not the Company OS email connector. I’ll use the managed Outlook Mail account; connect Microsoft in Company OS if no mailbox is listed.";
+  }
+  const documentationStart = raw.search(/(?:^|\n)#{1,3}\s*Computer Use\s*(?:\n|$)/i);
+  if (documentationStart >= 0) {
+    const prefix = raw.slice(0, documentationStart).trim();
+    return prefix || "Internal tool documentation was hidden. Check the run timeline for the operator-safe failure summary.";
+  }
+  return raw;
+}
+
 export function isTerminalAgentChatStatus(status) {
   const s = isStringValue(status) ? status.trim().toLowerCase() : "";
   return s === "success" || s === "error" || s === "cancelled";

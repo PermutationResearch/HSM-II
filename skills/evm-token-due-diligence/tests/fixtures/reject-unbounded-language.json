@@ -1,0 +1,257 @@
+{
+  "_synthetic": "All values are synthetic test data for the validator. No live findings.",
+  "schema": "evm-token-dd/manifest/v1",
+  "mode": "broad",
+  "requested": {
+    "chain_id": 4663,
+    "address": "0x1000000000000000000000000000000000000001"
+  },
+  "observed": {
+    "chain_id": 4663,
+    "chain_id_source": "eth_chainId",
+    "address": "0x1000000000000000000000000000000000000001"
+  },
+  "metadata": {
+    "name": {
+      "value": "Synthetic Token",
+      "status": "resolved"
+    },
+    "symbol": {
+      "value": "SYN",
+      "status": "resolved"
+    },
+    "decimals": {
+      "value": 18,
+      "status": "resolved"
+    },
+    "total_supply": {
+      "value": "1000000000000000000000000",
+      "status": "resolved"
+    }
+  },
+  "pins": [
+    {
+      "chain_id": 4663,
+      "role": "primary",
+      "block_number": 12345678,
+      "block_hash": "0xabababababababababababababababababababababababababababababababab",
+      "timestamp_utc": "2026-01-02T03:04:05Z",
+      "header": {
+        "number": "0xbc614e",
+        "hash": "0xabababababababababababababababababababababababababababababababab",
+        "parentHash": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "timestamp": "0x695735a5"
+      },
+      "rpc": {
+        "url_redacted": "https://rpc.example.invalid/",
+        "method": "eth_getBlockByNumber",
+        "params": [
+          "0xbc614e",
+          false
+        ]
+      }
+    }
+  ],
+  "runtime": {
+    "status": "has-code",
+    "code_hash": "0x1111111111111111111111111111111111111111111111111111111111111111",
+    "is_proxy": false,
+    "proxy_kind": "none",
+    "implementation": null
+  },
+  "scope": [
+    {
+      "address": "0x1000000000000000000000000000000000000001",
+      "chain_id": 4663,
+      "role": "target",
+      "provenance": "user-supplied",
+      "runtime_status": "has-code",
+      "code_hash": "0x1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "address": "0x2000000000000000000000000000000000000002",
+      "chain_id": 4663,
+      "role": "pool",
+      "provenance": "factory-event",
+      "runtime_status": "has-code",
+      "code_hash": "0x2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "address": "0x3000000000000000000000000000000000000003",
+      "chain_id": 4663,
+      "role": "locker",
+      "provenance": "rpc-log",
+      "runtime_status": "has-code",
+      "code_hash": "0x3333333333333333333333333333333333333333333333333333333333333333"
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-001",
+      "proposition": "No function in the deployed runtime at the pin writes to the balances mapping other than transfer/transferFrom (selectors enumerated from bytecode).",
+      "chain_id": 4663,
+      "address": "0x1000000000000000000000000000000000000001",
+      "pin_or_tx": "pin:4663:12345678",
+      "artifact": "artifacts/target-selectors.json",
+      "decoding_basis": "4-byte selector table + verified source correspondence (bytecode match)",
+      "evidence_type": "proven",
+      "confidence": "high",
+      "alternatives": "a metamorphic redeploy could change this; not possible without CREATE2 factory which was not found",
+      "coverage": "runtime at pin only",
+      "stale_when": "any code change at the address"
+    },
+    {
+      "id": "F-002",
+      "proposition": "Canonical position #77 is owned by the locker, whose only withdrawal path is time-gated to 2027-01-01 (unlockTime slot read).",
+      "chain_id": 4663,
+      "address": "0x3000000000000000000000000000000000000003",
+      "pin_or_tx": "pin:4663:12345678",
+      "artifact": "artifacts/locker-storage.json",
+      "decoding_basis": "eth_getStorageAt slots 0..4 decoded against verified source",
+      "evidence_type": "strongly-supported",
+      "confidence": "medium",
+      "alternatives": "locker owner could upgrade if it were a proxy; EIP-1967 slots read zero",
+      "coverage": "canonical pool only; side pools not covered by this finding",
+      "stale_when": "locker code change, unlockTime passes, or position transfer event"
+    },
+    {
+      "id": "F-003",
+      "proposition": "Historical sell of 1,000 SYN executed in tx with 0.4% degradation vs spot.",
+      "chain_id": 4663,
+      "address": "0x2000000000000000000000000000000000000002",
+      "pin_or_tx": "0xefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+      "artifact": "artifacts/tx-receipt.json",
+      "decoding_basis": "Swap log decoded with pool ABI; amounts reconciled to Transfer logs",
+      "evidence_type": "proven",
+      "confidence": "high",
+      "alternatives": "none",
+      "coverage": "one historical size; current quotes separate",
+      "stale_when": "always historical; never proves current exit"
+    }
+  ],
+  "checks": [
+    {
+      "id": "A.mint",
+      "status": "pass",
+      "evidence": [
+        "F-001"
+      ],
+      "note": "no mint path in runtime"
+    },
+    {
+      "id": "B.canonical-lp-custody",
+      "status": "finding",
+      "evidence": [
+        "F-002"
+      ],
+      "note": "locked until 2027-01-01"
+    },
+    {
+      "id": "C.historical-sell",
+      "status": "pass",
+      "evidence": [
+        "F-003"
+      ]
+    },
+    {
+      "id": "D.holder-replay",
+      "status": "skipped",
+      "evidence": [],
+      "note": "not required for the question; concentration from top-holder reads only, so long-tail distribution is unknown"
+    },
+    {
+      "id": "H.oracle-dependency",
+      "status": "unknown",
+      "evidence": [],
+      "note": "oracle contract source unverified; RPC archive state unavailable before block 12300000"
+    }
+  ],
+  "summary": {
+    "passed": [
+      "A.mint",
+      "C.historical-sell"
+    ],
+    "overall": "NO-GO under a rug-resistance requirement until side-pool custody is resolved; sellable at the tested sizes under the quoted state."
+  },
+  "ratings": {
+    "token_controls": {
+      "rating": "low",
+      "coverage": "runtime selectors + owner reads at pin; no historical admin calls replayed",
+      "time_basis": "pin:4663:12345678",
+      "evidence": [
+        "F-001"
+      ]
+    },
+    "canonical_lp_principal_custody": {
+      "rating": "low",
+      "coverage": "canonical pool position only",
+      "time_basis": "pin:4663:12345678",
+      "evidence": [
+        "F-002"
+      ]
+    },
+    "side_pool_removal_risk": {
+      "rating": "high",
+      "coverage": "two side pools found via factory events, both unlocked",
+      "time_basis": "pin:4663:12345678",
+      "evidence": [
+        "F-002"
+      ]
+    },
+    "sellability_exit_depth": {
+      "rating": "unknown",
+      "coverage": "not examined in this synthetic case",
+      "time_basis": "pin:4663:12345678"
+    },
+    "current_concentration": {
+      "rating": "unknown",
+      "coverage": "not examined in this synthetic case",
+      "time_basis": "pin:4663:12345678"
+    },
+    "historical_launch_integrity": {
+      "rating": "unknown",
+      "coverage": "not examined in this synthetic case",
+      "time_basis": "pin:4663:12345678"
+    },
+    "admin_treasury_reward_custody": {
+      "rating": "unknown",
+      "coverage": "not examined in this synthetic case",
+      "time_basis": "pin:4663:12345678"
+    },
+    "reward_accounting_liveness": {
+      "rating": "unknown",
+      "coverage": "not examined in this synthetic case",
+      "time_basis": "pin:4663:12345678"
+    },
+    "utility_redemption_rights": {
+      "rating": "unknown",
+      "coverage": "not examined in this synthetic case",
+      "time_basis": "pin:4663:12345678"
+    },
+    "external_dependencies": {
+      "rating": "unknown",
+      "coverage": "not examined in this synthetic case",
+      "time_basis": "pin:4663:12345678"
+    },
+    "development_disclosure": {
+      "rating": "unknown",
+      "coverage": "not examined in this synthetic case",
+      "time_basis": "pin:4663:12345678"
+    }
+  },
+  "declarations": {
+    "no_real_signing": true,
+    "no_broadcast": true,
+    "fork": {
+      "used": false
+    }
+  },
+  "report": {
+    "path": "report-unbounded.md",
+    "target": {
+      "chain_id": 4663,
+      "address": "0x1000000000000000000000000000000000000001"
+    }
+  },
+  "_case": "unbounded language"
+}

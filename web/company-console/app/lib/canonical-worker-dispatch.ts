@@ -27,10 +27,10 @@ export type CanonicalWorkerStart = {
   errorCode?: "executor_unavailable" | "harness_failed" | "execute_failed";
 };
 
-export async function executorReachable(): Promise<boolean> {
+export async function executorReachable(signal?: AbortSignal): Promise<boolean> {
   try {
     const res = await companyOsServerFetch(`${UPSTREAM}/api/company/health`, {
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.any([AbortSignal.timeout(2500), ...(signal ? [signal] : [])]),
     });
     return res.ok;
   } catch {
@@ -55,6 +55,7 @@ export async function runCanonicalWorker(params: {
   runId?: string | null;
   workerLane?: "worker_lite" | "worker_full";
   maxWaitMs: number;
+  signal?: AbortSignal;
 }): Promise<CanonicalWorkerStart> {
   let plan = params.plan;
   const backend = plan.worker_backend ?? "rlm_repl";
@@ -63,7 +64,7 @@ export async function runCanonicalWorker(params: {
     return { plan, harnessCompleted: false, directExecuteStarted: false };
   }
 
-  const execOk = await executorReachable();
+  const execOk = await executorReachable(params.signal);
   if (!execOk && backend === "rlm_repl") {
     return {
       plan,

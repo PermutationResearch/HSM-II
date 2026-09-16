@@ -9,10 +9,12 @@ license = "MIT"
 path = "src/lib.rs"
 
 [dependencies]
+chrono = { version = "0.4", features = ["serde"] }
 company-os-core = { path = "../company-os-core" }
 hsm-api-contract = { path = "../hsm-api-contract" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+uuid = { version = "1.6", features = ["serde"] }
 
 [dev-dependencies]
-uuid = { version = "1.6", features = ["v4", "serde"] }
+uuid = { version = "1.6", features = ["v4"] }

@@ -1,0 +1,31 @@
+name: Company OS workflow pinning
+
+on:
+  push:
+    branches: [main, "feat/**", "fix/**", "chore/**"]
+    paths:
+      - ".github/workflows/**"
+      - "scripts/company-os-workflow-pinning.test.mjs"
+  pull_request:
+    paths:
+      - ".github/workflows/**"
+      - "scripts/company-os-workflow-pinning.test.mjs"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: company-os-workflow-pinning-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  immutable-actions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Reject mutable third-party action references
+        run: node --test scripts/company-os-workflow-pinning.test.mjs

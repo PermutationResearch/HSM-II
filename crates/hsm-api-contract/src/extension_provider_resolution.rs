@@ -449,14 +449,13 @@ impl ProviderResolution {
                 consideration.extension_id.as_str(),
                 consideration.extension_version.as_str(),
             ));
-            for rejection in &consideration.rejections {
-                if rejection
+            if consideration.rejections.iter().any(|rejection| {
+                rejection
                     .detail
                     .as_deref()
                     .is_some_and(|detail| detail.trim().is_empty())
-                {
-                    return invalid("considered[].rejections[].detail", "must not be empty");
-                }
+            }) {
+                return invalid("considered[].rejections[].detail", "must not be empty");
             }
             if consideration.eligible != consideration.rejections.is_empty() {
                 return invalid(
@@ -464,13 +463,15 @@ impl ProviderResolution {
                     "must equal whether the rejection set is empty",
                 );
             }
+            if consideration.selected
+                && (!consideration.eligible || selected_consideration.is_some())
+            {
+                return invalid(
+                    "considered[].selected",
+                    "must identify exactly one eligible provider",
+                );
+            }
             if consideration.selected {
-                if !consideration.eligible || selected_consideration.is_some() {
-                    return invalid(
-                        "considered[].selected",
-                        "must identify exactly one eligible provider",
-                    );
-                }
                 selected_consideration = Some(consideration);
             }
         }

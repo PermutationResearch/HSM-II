@@ -77,12 +77,46 @@ function completeResult(arm, caseId, index, withTrace = false) {
     },
   };
   const runId = `${prefix}-run`;
+  const humanMinutes = measurements.human_minutes.value;
+  const correctness = measurements.correctness_pct.value;
   const result = {
     kind: "result",
     schema: "hsm.company_os.gestion_velora_lighthouse.v1",
     lighthouse_id: definition.id,
     case_id: caseId,
     arm,
+    execution_mode: arm === "manual"
+      ? "manual"
+      : arm === "model_only"
+        ? "model_only_cli"
+        : "company_os_native_codex",
+    outcome: {
+      execution_status: "succeeded",
+      deliverable_status: "accepted",
+      review_status: "passed",
+      distribution_status: "not_applicable",
+    },
+    operator_effort: {
+      setup_seconds: humanMinutes * 60,
+      supervision_seconds: 0,
+      correction_seconds: 0,
+      recovery_seconds: 0,
+      review_seconds: 0,
+      evidence_ref: byType.time_log,
+    },
+    independent_review: {
+      status: "completed",
+      blinded_to_arm: true,
+      reviewer_id: "independent-reviewer-1",
+      rubric_digest: "sha256-frozen-review-rubric-v1",
+      evidence_ref: byType.independent_review,
+      dimension_scores: definition.review_rubric.dimensions.map((dimension) => ({
+        dimension_id: dimension.id,
+        score_pct: correctness,
+      })),
+      critical_failures: [],
+      correctness_pct: correctness,
+    },
     provider: arm === "model_only" ? "test-model" : arm,
     run_id: runId,
     input_ref: inputRef,
@@ -141,6 +175,89 @@ test("a supplied number without its allowed evidence reference is invalid", () =
   assert.ok(validation.errors.some((error) => error.includes("correctness_pct.evidence_ref.type")));
 });
 
+test("Company OS results refuse an ambiguous umbrella execution label", () => {
+  const result = completeResult("company_os", "board_minutes_01", 0);
+  result.execution_mode = "company_os";
+  result.outcome = {
+    execution_status: "succeeded",
+    deliverable_status: "accepted",
+    review_status: "passed",
+    distribution_status: "not_applicable",
+  };
+  result.operator_effort = {
+    setup_seconds: 300,
+    supervision_seconds: 180,
+    correction_seconds: 0,
+    recovery_seconds: 0,
+    review_seconds: 540,
+    evidence_ref: result.measurements.human_minutes.evidence_ref,
+  };
+  result.measurements.human_minutes.value = 17;
+
+  const validation = validateResult(result, definition);
+  assert.equal(validation.status, "invalid");
+  assert.ok(validation.errors.some((error) => error.includes("execution_mode")));
+});
+
+test("execution success cannot be mistaken for an accepted deliverable", () => {
+  const result = completeResult("model_only", "board_minutes_01", 0);
+  result.execution_mode = "model_only_local";
+  result.outcome = {
+    execution_status: "failed",
+    deliverable_status: "accepted",
+    review_status: "passed",
+    distribution_status: "not_applicable",
+  };
+  result.operator_effort = {
+    setup_seconds: 120,
+    supervision_seconds: 180,
+    correction_seconds: 120,
+    recovery_seconds: 0,
+    review_seconds: 420,
+    evidence_ref: result.measurements.human_minutes.evidence_ref,
+  };
+  result.measurements.human_minutes.value = 14;
+
+  const validation = validateResult(result, definition);
+  assert.equal(validation.status, "invalid");
+  assert.ok(validation.errors.some((error) => error.includes("outcome.deliverable_status")));
+});
+
+test("total operator effort must reconcile to the human-minutes measurement", () => {
+  const result = completeResult("manual", "board_minutes_01", 0);
+  result.execution_mode = "manual";
+  result.outcome = {
+    execution_status: "succeeded",
+    deliverable_status: "accepted",
+    review_status: "passed",
+    distribution_status: "not_applicable",
+  };
+  result.operator_effort = {
+    setup_seconds: 60,
+    supervision_seconds: 60,
+    correction_seconds: 60,
+    recovery_seconds: 60,
+    review_seconds: 60,
+    evidence_ref: result.measurements.human_minutes.evidence_ref,
+  };
+  result.measurements.human_minutes.value = 18;
+
+  const validation = validateResult(result, definition);
+  assert.equal(validation.status, "invalid");
+  assert.ok(validation.errors.some((error) => error.includes("operator_effort")));
+});
+
+test("independent review must be blinded and its weighted dimensions must reconcile", () => {
+  const result = completeResult("company_os", "board_minutes_01", 0);
+  result.independent_review.blinded_to_arm = false;
+  result.independent_review.dimension_scores[0].score_pct = 0;
+
+  const validation = validateResult(result, definition);
+  assert.equal(validation.status, "invalid");
+  assert.ok(validation.errors.some((error) => error.includes("blinded_to_arm")));
+  assert.ok(validation.errors.some((error) => error.includes("correctness_pct")));
+});
+
 test("the full three-arm matrix becomes buyer-reviewable only with a complete Company OS trace", () => {
   const results = [];
   for (const arm of ARM_IDS) {
@@ -161,6 +278,9 @@ test("the full three-arm matrix becomes buyer-reviewable only with a complete Co
   assert.match(report, /Manual versus Company OS/);
   assert.match(report, /task `company_os-board_minutes_01-task`/);
   assert.match(report, /Company OS − manual/);
+  assert.match(report, /company_os_native_codex/);
+  assert.match(report, /Setup/);
+  assert.match(report, /Supervision/);
 });
 
 test("partial evidence stays partial and never becomes a zero", () => {

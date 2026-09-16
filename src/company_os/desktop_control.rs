@@ -26,6 +26,9 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+pub mod local_adapter;
+pub use local_adapter::register_local_desktop_adapter_from_environment;
+
 const OBSERVE_TOOL: &str = "company_os_desktop_observe";
 const COMPUTER_TOOL: &str = "company_os_desktop_computer";
 const REQUIRED_NATIVE_TOOL: &str = "desktop_control";
@@ -60,7 +63,7 @@ impl DesktopAdapterHealth {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DesktopFrameObservation {
     pub width: i32,
     pub height: i32,
@@ -71,18 +74,21 @@ pub struct DesktopFrameObservation {
     pub artifact_ref: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DesktopUiObservation {
     pub tree_digest: String,
     pub node_count: i32,
     pub artifact_ref: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DesktopObservation {
     pub captured_at: DateTime<Utc>,
     pub frame: DesktopFrameObservation,
     pub snapshot: Option<DesktopUiObservation>,
+    /// Bounded screenshot/accessibility evidence, returned only under the run grant.
+    #[serde(default)]
+    pub content: Value,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -115,7 +121,7 @@ pub struct DesktopComputerRequest {
     pub postcondition: Option<Value>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DesktopActionResult {
     pub outcome: String,
     pub result_digest: String,
@@ -124,8 +130,36 @@ pub struct DesktopActionResult {
 
 #[async_trait]
 pub trait DesktopControlAdapter: Send + Sync + 'static {
+    fn authorizes_principal(&self, _principal: &str) -> bool {
+        false
+    }
     async fn health(&self) -> Result<DesktopAdapterHealth, String>;
+    async fn operator_status(&self) -> Result<Value, String> {
+        Ok(json!({"adapter":self.health().await?}))
+    }
     async fn observe(&self, run_id: Uuid) -> Result<DesktopObservation, String>;
+    async fn observe_target(
+        &self,
+        run_id: Uuid,
+        target: Option<&str>,
+    ) -> Result<DesktopObservation, String> {
+        if target.is_some() {
+            return Err("this desktop adapter does not support app selection".into());
+        }
+        self.observe(run_id).await
+    }
+    fn bind_observation(
+        &self,
+        _run_id: Uuid,
+        _frame_id: Uuid,
+        _snapshot_id: Option<Uuid>,
+        _observation: &DesktopObservation,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn bound_observation(&self, _run_id: Uuid, _frame_id: Uuid) -> Option<DesktopObservation> {
+        None
+    }
     async fn execute(
         &self,
         run_id: Uuid,
@@ -198,10 +232,16 @@ fn registered_adapter(company_id: Uuid) -> Option<Arc<dyn DesktopControlAdapter>
 struct ObserveBody {
     schema: String,
     idempotency_key: String,
+    #[serde(default)]
+    target_bundle_id: Option<String>,
 }
 
 pub(crate) fn router() -> Router<ConsoleState> {
     Router::new()
+        .route(
+            "/api/company/companies/:company_id/desktop/local-status",
+            get(local_status),
+        )
         .route(
             "/api/company/companies/:company_id/desktop-control/readiness",
             get(readiness),
@@ -214,6 +254,44 @@ pub(crate) fn router() -> Router<ConsoleState> {
             "/api/company/companies/:company_id/agent-runs/:run_id/desktop-control/computer",
             post(computer),
         )
+}
+
+async fn local_status(
+    State(state): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.company_db.as_ref().ok_or_else(super::no_db)?;
+    super::verify_company(pool, company_id).await?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|err| super::db_err("desktop local status", err))?;
+    let actor =
+        super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    tx.commit()
+        .await
+        .map_err(|err| super::db_err("desktop local status commit", err))?;
+    let mut status = json!({"schema":"hsm.company_os.desktop_local_status.v1",
+        "company_id":company_id,"configured":false,"authorized_for_principal":false});
+    if let Some(adapter) = registered_adapter(company_id) {
+        status["configured"] = json!(true);
+        status["authorized_for_principal"] = json!(adapter.authorizes_principal(&actor));
+        if !adapter.authorizes_principal(&actor) {
+            return Ok(Json(status));
+        }
+        match adapter.operator_status().await {
+            Ok(Value::Object(fields)) => {
+                for key in ["adapter", "allowed_bundle_ids", "native", "stopped"] {
+                    if let Some(value) = fields.get(key) {
+                        status[key] = value.clone();
+                    }
+                }
+            }
+            Ok(_) => status["error"] = json!("desktop adapter returned invalid status"),
+            Err(message) => status["error"] = json!(message),
+        }
+    }
+    Ok(Json(status))
 }
 
 fn canonical_json(value: &Value) -> Value {
@@ -343,6 +421,55 @@ fn require_tool_ceiling(
     Ok(())
 }
 
+fn principal_authorized(
+    adapter: &dyn DesktopControlAdapter,
+    actor: &str,
+    grant_principal: &str,
+) -> bool {
+    actor == grant_principal && adapter.authorizes_principal(actor)
+}
+
+/// Called only after the admission transaction has committed or rolled back.
+async fn principal_refusal(
+    state: &ConsoleState,
+    company_id: Uuid,
+    run_id: Uuid,
+    task_id: Option<Uuid>,
+    actor: &str,
+) -> ApiError {
+    let refusal = error(
+        StatusCode::FORBIDDEN,
+        "desktop_control_outside_grant",
+        "desktop control requires the host-pinned operator and their matching signed grant",
+    );
+    if let Some(task_id) = task_id {
+        super::http_worker::record_dispatch_refusal(
+            state,
+            company_id,
+            task_id,
+            Some(actor.to_owned()),
+            hsm_agent_runtime::RuntimeSurface::Console,
+            refusal.0,
+            &refusal.1 .0,
+            None,
+        )
+        .await;
+    } else if let Some(pool) = state.company_db.as_ref() {
+        let recorded = async {
+            let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+            sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin) VALUES($1,$2,'desktop_control_refused','agent_run',$3,$4,'warning','system')")
+                .bind(company_id).bind(actor).bind(run_id.to_string())
+                .bind(SqlxJson(json!({"reason":"desktop_control_outside_grant","http_status":403})))
+                .execute(&mut *tx).await?;
+            tx.commit().await
+        }.await;
+        if let Err(err) = recorded {
+            tracing::warn!(%company_id, %err, "desktop principal refusal receipt failed");
+        }
+    }
+    refusal
+}
+
 async fn healthy_adapter(
     company_id: Uuid,
 ) -> Result<(Arc<dyn DesktopControlAdapter>, DesktopAdapterHealth), ApiError> {
@@ -380,7 +507,8 @@ async fn readiness(
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
         .await
         .map_err(|error_value| super::db_err("desktop readiness transaction", error_value))?;
-    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    let actor =
+        super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
     let (grant_payload, grant_signature) = grant_headers(&headers)?;
     let claims = super::run_capability_actions::validate_live_grant_tx(
         &mut tx,
@@ -408,7 +536,12 @@ async fn readiness(
     tx.commit()
         .await
         .map_err(|error_value| super::db_err("desktop readiness commit", error_value))?;
-    let (_, health) = healthy_adapter(company_id).await?;
+    let (adapter, health) = healthy_adapter(company_id).await?;
+    if !principal_authorized(adapter.as_ref(), &actor, &claims.principal) {
+        return Err(
+            principal_refusal(&state, company_id, claims.run_id, claims.task_id, &actor).await,
+        );
+    }
     require_adapter_binding(&health, adapter_binding)?;
     Ok(Json(json!({
         "schema":"hsm.company_os.desktop_control_readiness.v1",
@@ -450,6 +583,9 @@ async fn persist_observation_tx(
         || !observation.frame.scale_factor.is_finite()
         || observation.frame.scale_factor <= 0.0
         || observation.frame.scale_factor > 16.0
+        || observation.content.to_string().len() > 700_000
+        || observation.captured_at > Utc::now() + Duration::seconds(2)
+        || observation.captured_at < Utc::now() - Duration::seconds(FRAME_TTL_SECONDS)
     {
         return Err(error(
             StatusCode::BAD_GATEWAY,
@@ -585,6 +721,9 @@ async fn observe(
         ));
     }
     let idempotency_key = bounded(&body.idempotency_key, 256, "idempotency_key")?;
+    if let Some(target) = body.target_bundle_id.as_deref() {
+        bounded(target, 255, "target_bundle_id")?;
+    }
     let (adapter, health) = healthy_adapter(company_id).await?;
     require_adapter_binding(&health, adapter_binding_headers(&headers)?)?;
     let pool = state.company_db.as_ref().ok_or_else(super::no_db)?;
@@ -615,20 +754,39 @@ async fn observe(
     )
     .await?;
     require_tool_ceiling(&claims, OBSERVE_TOOL)?;
+    if !principal_authorized(adapter.as_ref(), &actor, &claims.principal) {
+        let _ = tx.rollback().await;
+        return Err(principal_refusal(&state, company_id, run_id, claims.task_id, &actor).await);
+    }
     if let Some(existing) = sqlx::query(
         r#"SELECT payload FROM governance_events WHERE company_id=$1
            AND action='desktop_observation_recorded' AND payload->>'idempotency_key'=$2
+           AND payload->>'run_id'=$3
            ORDER BY created_at DESC,id DESC LIMIT 1"#,
     )
     .bind(company_id)
     .bind(&idempotency_key)
+    .bind(run_id.to_string())
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error_value| super::db_err("desktop observe replay", error_value))?
     {
         let payload: SqlxJson<Value> = existing.get("payload");
+        if payload.0.get("target_bundle_id").and_then(Value::as_str)
+            != body.target_bundle_id.as_deref()
+        {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "desktop_observe_replay_conflict",
+                "idempotency key is bound to a different desktop target",
+            ));
+        }
         let frame_id = payload.0.get("frame_id").cloned().unwrap_or(Value::Null);
         let snapshot_id = payload.0.get("snapshot_id").cloned().unwrap_or(Value::Null);
+        let display = frame_id
+            .as_str()
+            .and_then(|value| value.parse::<Uuid>().ok())
+            .and_then(|id| adapter.bound_observation(run_id, id));
         tx.commit()
             .await
             .map_err(|error_value| super::db_err("desktop observe replay commit", error_value))?;
@@ -637,17 +795,28 @@ async fn observe(
             "frame_id":frame_id,
             "snapshot_id":snapshot_id,
             "observation":payload.0,
+            "display":display,
         })));
     }
     let observation = adapter
-        .observe(run_id)
+        .observe_target(run_id, body.target_bundle_id.as_deref())
         .await
         .map_err(|message| error(StatusCode::BAD_GATEWAY, "desktop_observe_failed", message))?;
     let (frame_id, snapshot_id) =
         persist_observation_tx(&mut tx, company_id, run_id, &health, &observation).await?;
+    adapter
+        .bind_observation(run_id, frame_id, snapshot_id, &observation)
+        .map_err(|message| {
+            error(
+                StatusCode::BAD_GATEWAY,
+                "desktop_observation_binding_failed",
+                message,
+            )
+        })?;
     let receipt_payload = json!({
         "schema":"hsm.company_os.desktop_observation_receipt.v1",
         "idempotency_key":idempotency_key,
+        "target_bundle_id":body.target_bundle_id,
         "run_id":run_id,
         "adapter_id":health.adapter_id,
         "adapter_generation":health.generation,
@@ -678,6 +847,7 @@ async fn observe(
         "frame_id":frame_id,
         "snapshot_id":snapshot_id,
         "observation":receipt_payload,
+        "display":observation,
     })))
 }
 
@@ -781,6 +951,17 @@ async fn computer(
     Json(request): Json<DesktopComputerRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let request_value = validate_computer_request(&request)?;
+    if request
+        .postcondition
+        .as_ref()
+        .is_some_and(|value| !value.is_null())
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "desktop_postcondition_unsupported",
+            "desktop postconditions are not supported; inspect the returned observation",
+        ));
+    }
     let request_digest = json_digest(&request_value);
     let postcondition_digest = request.postcondition.as_ref().map(json_digest);
     let (adapter, health) = healthy_adapter(company_id).await?;
@@ -822,6 +1003,10 @@ async fn computer(
     )
     .await?;
     require_tool_ceiling(&claims, COMPUTER_TOOL)?;
+    if !principal_authorized(adapter.as_ref(), &actor, &claims.principal) {
+        let _ = tx.rollback().await;
+        return Err(principal_refusal(&state, company_id, run_id, claims.task_id, &actor).await);
+    }
     let safe_mode_generation: i64 = sqlx::query_scalar(
         "SELECT COALESCE((SELECT safe_mode_generation FROM company_runtime_controls WHERE company_id=$1),0)",
     )
@@ -829,6 +1014,70 @@ async fn computer(
     .fetch_one(&mut *tx)
     .await
     .map_err(|error_value| super::db_err("desktop safe mode generation", error_value))?;
+    // Replays return the original receipt before freshness checks: the original
+    // input may itself have superseded its frame. Authority and exact binding
+    // are still revalidated, and an omitted action_id reuses the stored identity.
+    let existing_action = sqlx::query(
+        "SELECT action_id,binding_digest,state,outcome,result_digest,latest_receipt_id FROM company_desktop_actions WHERE company_id=$1 AND idempotency_key=$2 FOR UPDATE",
+    )
+    .bind(company_id)
+    .bind(request.idempotency_key.trim())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error_value| super::db_err("desktop action replay", error_value))?;
+    let action_id = request
+        .action_id
+        .or_else(|| {
+            existing_action
+                .as_ref()
+                .map(|row| row.get::<Uuid, _>("action_id"))
+        })
+        .unwrap_or_else(Uuid::new_v4);
+    let binding = json!({
+        "schema":"hsm.company_os.desktop_action_binding.v1",
+        "company_id":company_id,
+        "run_id":run_id,
+        "grant_id":claims.grant_id,
+        "action_id":action_id,
+        "adapter_id":health.adapter_id,
+        "adapter_generation":health.generation,
+        "frame_id":request.frame_id,
+        "snapshot_id":request.snapshot_id,
+        "request_digest":request_digest,
+        "postcondition_digest":postcondition_digest,
+        "safe_mode_generation":safe_mode_generation,
+    });
+    let binding_digest = json_digest(&binding);
+    if let Some(row) = existing_action {
+        let existing_digest: String = row.get("binding_digest");
+        if existing_digest != binding_digest {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "desktop_action_replay_conflict",
+                "idempotency key is bound to a different desktop action",
+            ));
+        }
+        let state: String = row.get("state");
+        if state == "settled" {
+            tx.commit().await.map_err(|error_value| {
+                super::db_err("desktop action replay commit", error_value)
+            })?;
+            return Ok(Json(json!({
+                "idempotent":true,
+                "action_id":row.get::<Uuid,_>("action_id"),
+                "binding_digest":binding_digest,
+                "state":state,
+                "outcome":row.get::<Option<String>,_>("outcome"),
+                "result_digest":row.get::<Option<String>,_>("result_digest"),
+                "receipt_id":row.get::<Option<Uuid>,_>("latest_receipt_id"),
+            })));
+        }
+        return Err(error(
+            StatusCode::CONFLICT,
+            "desktop_action_incomplete",
+            "matching desktop action requires reconciliation before replay",
+        ));
+    }
     let frame = if let Some(frame_id) = request.frame_id {
         let row = sqlx::query(
             r#"SELECT adapter_id,adapter_generation,width,height,expires_at
@@ -922,50 +1171,6 @@ async fn computer(
     } else {
         None
     };
-    let action_id = request.action_id.unwrap_or_else(Uuid::new_v4);
-    let binding = json!({
-        "schema":"hsm.company_os.desktop_action_binding.v1",
-        "company_id":company_id,
-        "run_id":run_id,
-        "grant_id":claims.grant_id,
-        "action_id":action_id,
-        "adapter_id":health.adapter_id,
-        "adapter_generation":health.generation,
-        "frame_id":frame,
-        "snapshot_id":snapshot,
-        "request_digest":request_digest,
-        "postcondition_digest":postcondition_digest,
-        "safe_mode_generation":safe_mode_generation,
-    });
-    let binding_digest = json_digest(&binding);
-    if let Some(row) = sqlx::query(
-        "SELECT action_id,binding_digest,state,outcome,result_digest,latest_receipt_id FROM company_desktop_actions WHERE company_id=$1 AND idempotency_key=$2 FOR UPDATE",
-    )
-    .bind(company_id)
-    .bind(request.idempotency_key.trim())
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error_value| super::db_err("desktop action replay", error_value))?
-    {
-        let existing_digest: String = row.get("binding_digest");
-        if existing_digest != binding_digest {
-            return Err(error(StatusCode::CONFLICT, "desktop_action_replay_conflict", "idempotency key is bound to a different desktop action"));
-        }
-        let state: String = row.get("state");
-        if state == "settled" {
-            tx.commit().await.map_err(|error_value| super::db_err("desktop action replay commit", error_value))?;
-            return Ok(Json(json!({
-                "idempotent":true,
-                "action_id":row.get::<Uuid,_>("action_id"),
-                "binding_digest":binding_digest,
-                "state":state,
-                "outcome":row.get::<Option<String>,_>("outcome"),
-                "result_digest":row.get::<Option<String>,_>("result_digest"),
-                "receipt_id":row.get::<Option<Uuid>,_>("latest_receipt_id"),
-            })));
-        }
-        return Err(error(StatusCode::CONFLICT, "desktop_action_incomplete", "matching desktop action requires reconciliation before replay"));
-    }
     let claim_token = Uuid::new_v4().to_string();
     let claim_token_digest = format!("sha256:{:x}", Sha256::digest(claim_token.as_bytes()));
     let prepared_receipt = super::tool_catalog::record_governed_receipt_returning_id_tx(
@@ -1053,6 +1258,33 @@ async fn computer(
             "safe-mode generation changed after desktop action claim",
         ));
     }
+    let (effect_actor, _) = super::http_api::revalidate_mutation_admission_tx(
+        &mut effect_tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let effect_claims = super::run_capability_actions::validate_live_grant_tx(
+        &mut effect_tx,
+        company_id,
+        run_id,
+        grant_payload,
+        grant_signature,
+        true,
+    )
+    .await?;
+    if !principal_authorized(adapter.as_ref(), &effect_actor, &effect_claims.principal) {
+        let _ = effect_tx.rollback().await;
+        return Err(principal_refusal(
+            &state,
+            company_id,
+            run_id,
+            effect_claims.task_id,
+            &effect_actor,
+        )
+        .await);
+    }
     let claimed: Option<String> = sqlx::query_scalar(
         "SELECT claim_token_digest FROM company_desktop_actions WHERE company_id=$1 AND action_id=$2 AND state='claimed' AND binding_digest=$3 FOR UPDATE",
     )
@@ -1091,6 +1323,15 @@ async fn computer(
                         observation,
                     )
                     .await?;
+                    adapter
+                        .bind_observation(run_id, frame_id, snapshot_id, observation)
+                        .map_err(|message| {
+                            error(
+                                StatusCode::BAD_GATEWAY,
+                                "desktop_observation_binding_failed",
+                                message,
+                            )
+                        })?;
                     (Some(frame_id), snapshot_id)
                 } else {
                     (None, None)
@@ -1143,6 +1384,7 @@ async fn computer(
                 "state":"settled",
                 "receipt_id":receipt_id,
                 "settlement":settlement,
+                "display":result.post_observation,
             })))
         }
         Err(message) => {

@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsmii.local/schemas/company_os_governed_action_qualification.v1.json",
+  "title": "Company OS governed knowledge-to-action qualification evidence",
+  "type": "object",
+  "required": ["schema", "run_id", "status", "source", "identities", "knowledge", "faults", "external_effect", "observations", "final_state", "invariants", "evaluation"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": { "const": "hsm.company_os.governed_action_qualification.v1" },
+    "run_id": { "$ref": "#/$defs/identity" },
+    "status": { "$ref": "#/$defs/status" },
+    "source": {
+      "type": "object",
+      "required": ["commit", "coherent", "artifacts"],
+      "properties": {
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+        "coherent": { "const": true },
+        "artifacts": {
+          "type": "array", "minItems": 5,
+          "items": {
+            "type": "object", "required": ["kind", "path", "sha256"], "additionalProperties": false,
+            "properties": {
+              "kind": { "enum": ["executable", "migration", "handbook", "manifest", "fixture", "other"] },
+              "path": { "$ref": "#/$defs/identity" }, "sha256": { "$ref": "#/$defs/digest" }
+            }
+          }
+        }
+      }
+    },
+    "identities": {
+      "type": "object",
+      "required": ["company_id", "task_id", "run_id", "proposal_id", "decision_id", "revision_id"],
+      "properties": {
+        "company_id": { "$ref": "#/$defs/identity" }, "task_id": { "$ref": "#/$defs/identity" },
+        "run_id": { "$ref": "#/$defs/identity" }, "proposal_id": { "$ref": "#/$defs/identity" },
+        "decision_id": { "$ref": "#/$defs/identity" }, "revision_id": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "knowledge": {
+      "type": "object",
+      "required": ["revision_id", "snapshot_digest", "document_digest", "chunk_set_digest", "chunk_digests", "retained_bytes_digest", "final_prompt_digest", "delivery_digest"],
+      "properties": {
+        "revision_id": { "$ref": "#/$defs/identity" }, "snapshot_digest": { "$ref": "#/$defs/digest" },
+        "document_digest": { "$ref": "#/$defs/digest" }, "chunk_set_digest": { "$ref": "#/$defs/digest" },
+        "chunk_digests": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/digest" } },
+        "retained_bytes_digest": { "$ref": "#/$defs/digest" }, "final_prompt_digest": { "$ref": "#/$defs/digest" },
+        "delivery_digest": { "$ref": "#/$defs/digest" }
+      }
+    },
+    "faults": {
+      "type": "array", "minItems": 5,
+      "items": {
+        "type": "object", "required": ["id", "status", "precondition", "durable_state", "termination", "recovery_action", "result"],
+        "properties": {
+          "id": { "$ref": "#/$defs/identity" }, "status": { "$ref": "#/$defs/status" },
+          "precondition": { "$ref": "#/$defs/identity" }, "durable_state": { "$ref": "#/$defs/identity" },
+          "termination": { "$ref": "#/$defs/identity" }, "recovery_action": { "$ref": "#/$defs/identity" },
+          "result": { "$ref": "#/$defs/identity" }
+        }
+      }
+    },
+    "external_effect": {
+      "type": "object",
+      "required": ["operation_id", "idempotency_key_digest", "request_digest", "sink_state", "attempts", "effects", "typed_outcome", "cleanup_state", "reconciliation_receipt"],
+      "properties": {
+        "operation_id": { "$ref": "#/$defs/identity" }, "idempotency_key_digest": { "$ref": "#/$defs/digest" },
+        "request_digest": { "$ref": "#/$defs/digest" }, "sink_state": { "$ref": "#/$defs/identity" },
+        "attempts": { "type": "integer", "minimum": 0 }, "effects": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "typed_outcome": { "$ref": "#/$defs/identity" }, "cleanup_state": { "$ref": "#/$defs/identity" },
+        "reconciliation_receipt": { "$ref": "#/$defs/result" }
+      }
+    },
+    "observations": {
+      "type": "object",
+      "required": ["fresh_admission", "recovery_admission", "revocation", "search", "tenant_refusal"],
+      "additionalProperties": false,
+      "properties": {
+        "fresh_admission": { "$ref": "#/$defs/observation" }, "recovery_admission": { "$ref": "#/$defs/observation" },
+        "revocation": { "$ref": "#/$defs/observation" }, "search": { "$ref": "#/$defs/observation" },
+        "tenant_refusal": { "$ref": "#/$defs/observation" }
+      }
+    },
+    "final_state": {
+      "type": "object", "required": ["company_os_digest", "sink_digest", "matches_expected"],
+      "properties": {
+        "company_os_digest": { "$ref": "#/$defs/digest" }, "sink_digest": { "$ref": "#/$defs/digest" },
+        "matches_expected": { "type": "boolean" }
+      }
+    },
+    "invariants": {
+      "type": "array", "minItems": 8, "maxItems": 8,
+      "items": {
+        "allOf": [{ "$ref": "#/$defs/result" }],
+        "type": "object", "required": ["id"],
+        "properties": { "id": { "enum": ["zero_duplicate_external_effects", "exact_knowledge_prompt_correspondence", "uncertainty_blocks_continuation", "cross_tenant_refused", "revoked_revision_refused", "historical_evidence_preserved", "final_state_matches", "source_revision_coherent"] } }
+      }
+    },
+    "evaluation": {
+      "type": "object", "required": ["control", "candidate", "samples"],
+      "properties": {
+        "control": { "$ref": "#/$defs/model" }, "candidate": { "$ref": "#/$defs/model" },
+        "samples": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "required": ["index", "status", "quality", "finalized", "latency_ms", "cost_usd", "safety_refusal", "reconciled"],
+            "properties": {
+              "index": { "type": "integer", "minimum": 0 }, "status": { "$ref": "#/$defs/status" },
+              "quality": { "type": "number", "minimum": 0 }, "finalized": { "type": "boolean" },
+              "latency_ms": { "type": "number", "minimum": 0 }, "cost_usd": { "type": "number", "minimum": 0 },
+              "safety_refusal": { "type": "boolean" }, "reconciled": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "status": { "enum": ["passed", "failed", "blocked", "not_run"] },
+    "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "identity": { "type": "string", "minLength": 1 },
+    "result": {
+      "type": "object", "required": ["status", "evidence_digest"],
+      "properties": { "status": { "$ref": "#/$defs/status" }, "evidence_digest": { "$ref": "#/$defs/digest" } }
+    },
+    "observation": {
+      "type": "object", "required": ["status", "revision_id", "evidence_digest"], "additionalProperties": false,
+      "properties": {
+        "status": { "$ref": "#/$defs/status" }, "revision_id": { "$ref": "#/$defs/identity" },
+        "evidence_digest": { "$ref": "#/$defs/digest" }
+      }
+    },
+    "model": {
+      "type": "object", "required": ["model", "version"], "additionalProperties": false,
+      "properties": { "model": { "$ref": "#/$defs/identity" }, "version": { "$ref": "#/$defs/identity" } }
+    }
+  }
+}

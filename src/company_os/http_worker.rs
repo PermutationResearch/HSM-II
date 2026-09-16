@@ -780,10 +780,8 @@ fn select_native_worker_execution_context(
     let required_workflow_classes = workflow_definition_refs
         .iter()
         .filter(|workflow_ref| workflow_ref.required)
-        .filter_map(|workflow_ref| {
-            (workflow_ref.slug == "engineering-verification")
-                .then(|| "engineering_verification".to_string())
-        })
+        .filter(|workflow_ref| workflow_ref.slug == "engineering-verification")
+        .map(|_| "engineering_verification".to_string())
         .collect::<Vec<_>>();
     company_os_core::execution_state::select_worker_execution_context(
         runtime_policy,
@@ -1621,6 +1619,14 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
     subagent: Option<&super::subagent_delegation::SubagentExecutionDispatch>,
     execution_intent: Option<&super::execution_intent::NormalizedExecutionIntent>,
 ) -> Result<NativeWorkerDispatchAdmission, sqlx::Error> {
+    let credential_boundary =
+        company_os_core::credential_boundary::CredentialBoundaryConfig::from_env()
+            .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+    if !credential_boundary.permits_backend(backend) {
+        return Err(sqlx::Error::Protocol(
+            "credential_boundary_backend_denied".into(),
+        ));
+    }
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     if let Some(intent) = execution_intent {
         let dispatch_lineage = super::execution_intent::RequestLineage::new(
@@ -1838,6 +1844,11 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
             true,
         )
         .await?;
+        if !credential_boundary.permits_backend(&persisted_envelope.execution_backend) {
+            return Err(sqlx::Error::Protocol(
+                "credential_boundary_backend_denied".into(),
+            ));
+        }
         let proposed_intent = execution_intent
             .map(super::execution_intent::NormalizedExecutionIntent::stable_projection);
         if proposed_intent.as_ref() != persisted_envelope.execution_intent.as_ref() {
@@ -1984,14 +1995,11 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
             }
         }
     }
-    if super::company_capacity::lock_company_capacity_tx(&mut tx, company_id, task_id)
-        .await?
-        .is_some_and(|capacity| !capacity.available())
-    {
+    if let Some(reason) = super::company_capacity::admission_refusal(
+        super::company_capacity::lock_company_capacity_tx(&mut tx, company_id, task_id).await?,
+    ) {
         return Err(native_worker_admission_row_not_found(
-            "company_capacity_unavailable",
-            company_id,
-            task_id,
+            reason, company_id, task_id,
         ));
     }
     admit_handbook_revision_tx(
@@ -3018,6 +3026,16 @@ async fn persist_native_live_receipt_for_run(
     event: crate::runtime_control::CompletionEvent,
 ) -> Result<(), String> {
     let mut event = event;
+    let credential_boundary_refusal = event.event_type == "tool_complete"
+        && !event.success
+        && event
+            .structured_data
+            .as_ref()
+            .and_then(|value| value.get("reason_code"))
+            .and_then(Value::as_str)
+            == Some("credential_boundary_tool_denied");
+    let refusal_tool_name = event.tool_name.clone();
+    let refusal_call_id = event.call_id.clone();
     if let Some(binding) = host_model_binding {
         // Keep the broadcast compatibility event and the durable receipt in
         // agreement.  The binding is already admitted/fenced by the run
@@ -3067,6 +3085,36 @@ async fn persist_native_live_receipt_for_run(
         "dispatch_generation".to_string(),
         json!(identity.dispatch_generation),
     );
+    if credential_boundary_refusal {
+        let refusal = json!({
+            "reason": "credential_boundary_tool_denied",
+            "code": "credential_boundary_tool_denied",
+            "tool_name": refusal_tool_name,
+            "call_id": refusal_call_id,
+            "run_id": identity.run_id,
+            "dispatch_generation": identity.dispatch_generation,
+            "runtime_surface": "native_worker",
+        });
+        if let Err(error) = execution_log::append_for_running_dispatch(
+            pool,
+            identity.run_id,
+            task_id,
+            company_id,
+            identity.dispatch_generation,
+            "dispatch_refused",
+            actor,
+            refusal,
+        )
+        .await
+        {
+            tracing::warn!(
+                %task_id,
+                %company_id,
+                %error,
+                "credential boundary refusal receipt append failed"
+            );
+        }
+    }
     if let Some(binding) = host_model_binding {
         // CompletionEvent is retained as the compatibility broadcast shape;
         // the run receipt carries the richer immutable authority snapshot so
@@ -4832,6 +4880,28 @@ async fn execute_worker_inner_for_surface_timed(
             "routing changed the prepared-knowledge backend; no dispatch occurred",
         ));
     }
+    let credential_boundary =
+        company_os_core::credential_boundary::CredentialBoundaryConfig::from_env().map_err(
+            |error| {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "credential_boundary_invalid",
+                        "message": error.to_string(),
+                    })),
+                )
+            },
+        )?;
+    if !credential_boundary.permits_backend(execution_backend_label) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "credential_boundary_backend_denied",
+                "code": "credential_boundary_backend_denied",
+                "message": "the configured credential boundary permits only the native worker backend",
+            })),
+        ));
+    }
     // Provider for the vendor-CLI lane, carried beside the static backend label
     // (`vendor_cli:codex` → `codex`). Absent for every other backend; a bare
     // `vendor_cli` yields `None` and the lane refuses rather than defaulting.
@@ -5030,6 +5100,46 @@ async fn execute_worker_inner_for_surface_timed(
             )
         })?,
     );
+
+    if execution_backend_label == "vendor_cli" {
+        let provider = vendor_provider.as_deref().ok_or_else(|| {
+            (
+                StatusCode::FAILED_DEPENDENCY,
+                Json(json!({
+                    "error":"native_execution_preflight_failed",
+                    "code":"native_execution_preflight_failed",
+                    "message":"Vendor CLI execution requires an explicit provider",
+                })),
+            )
+        })?;
+        let binding = serde_json::from_value::<HostModelBinding>(
+            host_model_binding
+                .as_ref()
+                .expect("resolved host model binding")
+                .clone(),
+        )
+        .map_err(|error| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"host_model_authority_invalid",
+                    "message":error.to_string(),
+                })),
+            )
+        })?;
+        super::coding_worker_runtime::preflight_vendor_cli_host(provider, &binding)
+            .await
+            .map_err(|message| {
+                (
+                    StatusCode::FAILED_DEPENDENCY,
+                    Json(json!({
+                        "error":"native_execution_preflight_failed",
+                        "code":"native_execution_preflight_failed",
+                        "message":message,
+                    })),
+                )
+            })?;
+    }
 
     let execution_envelope =
         resumed_envelope

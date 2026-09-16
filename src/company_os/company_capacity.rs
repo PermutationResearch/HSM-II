@@ -20,6 +20,22 @@ impl CompanyCapacityGuard {
     }
 }
 
+/// Why a canonical writer must not proceed, or `None` when it may.
+///
+/// A missing `company_autonomy_policies` row is `capacity_policy_missing`:
+/// the absence of a policy is a refusal, never an absence of limits. Before
+/// 2026-09-15 three writers treated `None` as "no fence", which admitted
+/// unattended work for every company that had never written a policy row
+/// (review finding AG-1). The claim lane always refused; this makes every
+/// canonical writer agree.
+pub(crate) fn admission_refusal(capacity: Option<CompanyCapacityGuard>) -> Option<&'static str> {
+    match capacity {
+        None => Some("capacity_policy_missing"),
+        Some(guard) if !guard.available() => Some("company_capacity_unavailable"),
+        Some(_) => None,
+    }
+}
+
 /// Lock the company policy row and observe all other running or reserved task
 /// slots in one READ COMMITTED snapshot. Callers must lock their target task
 /// first so every canonical writer follows task -> policy ordering.
@@ -96,4 +112,41 @@ pub(crate) async fn authoritative_running_task_exists_tx(
     .bind(task_id)
     .fetch_one(&mut **tx)
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn guard(autonomy_enabled: bool, kill_switch: bool, occupied: i64) -> CompanyCapacityGuard {
+        CompanyCapacityGuard {
+            autonomy_enabled,
+            kill_switch,
+            max_concurrent_runs: 2,
+            daily_budget_cents: None,
+            occupied_other_tasks: occupied,
+        }
+    }
+
+    #[test]
+    fn a_missing_policy_row_is_a_refusal_not_an_absence_of_limits() {
+        assert_eq!(admission_refusal(None), Some("capacity_policy_missing"));
+    }
+
+    #[test]
+    fn an_available_policy_admits_and_an_exhausted_one_refuses() {
+        assert_eq!(admission_refusal(Some(guard(true, false, 1))), None);
+        assert_eq!(
+            admission_refusal(Some(guard(true, false, 2))),
+            Some("company_capacity_unavailable")
+        );
+        assert_eq!(
+            admission_refusal(Some(guard(true, true, 0))),
+            Some("company_capacity_unavailable")
+        );
+        assert_eq!(
+            admission_refusal(Some(guard(false, false, 0))),
+            Some("company_capacity_unavailable")
+        );
+    }
 }

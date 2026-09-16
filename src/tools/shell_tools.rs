@@ -17,10 +17,24 @@ use crate::tools::subprocess_env::{apply_minimal_env_tokio, warn_host_bash_unsaf
 const MAX_OUTPUT_SIZE: usize = 100 * 1024;
 /// Command timeout in seconds
 const CMD_TIMEOUT_SECS: u64 = 30;
+/// Maximum caller-configurable command timeout in seconds
+const MAX_CMD_TIMEOUT_SECS: u64 = 600;
 /// Maximum grep results
 const MAX_GREP_RESULTS: usize = 100;
 /// Maximum find results
 const MAX_FIND_RESULTS: usize = 1000;
+
+fn bash_command_timeout_seconds(raw: Option<&str>) -> u64 {
+    raw.and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|seconds| seconds.clamp(1, MAX_CMD_TIMEOUT_SECS))
+        .unwrap_or(CMD_TIMEOUT_SECS)
+}
+
+fn bash_command_timeout() -> Duration {
+    Duration::from_secs(bash_command_timeout_seconds(
+        std::env::var("HSM_BASH_TIMEOUT_SECONDS").ok().as_deref(),
+    ))
+}
 
 // ============================================================================
 // Bash Tool
@@ -252,9 +266,7 @@ impl Tool for BashTool {
                 );
             }
             debug!("Executing argv: {:?}", argv);
-            return match Self::execute_argv_owned(argv, cwd, Duration::from_secs(CMD_TIMEOUT_SECS))
-                .await
-            {
+            return match Self::execute_argv_owned(argv, cwd, bash_command_timeout()).await {
                 Ok((stdout, stderr, code)) => Self::format_bash_triple(stdout, stderr, code),
                 Err(error) => ToolOutput::error(error),
             };
@@ -277,7 +289,7 @@ impl Tool for BashTool {
 
         debug!("Executing bash: {}", command);
 
-        let timeout = Duration::from_secs(CMD_TIMEOUT_SECS);
+        let timeout = bash_command_timeout();
         let (result, rtk_metadata) = if crate::harness::docker_bash_enabled() {
             let metadata = serde_json::json!({
                 "schema": "company_os.rtk_output_projection.v1",
@@ -332,7 +344,17 @@ impl Default for BashTool {
     reason = "bash result-contract tests stay beside formatting helpers while additional tool implementations follow"
 )]
 mod bash_tool_tests {
-    use super::{BashTool, FindTool, GrepTool};
+    use super::{bash_command_timeout_seconds, BashTool, FindTool, GrepTool};
+
+    #[test]
+    fn bash_timeout_override_is_bounded_and_defaults_closed() {
+        assert_eq!(bash_command_timeout_seconds(None), 30);
+        assert_eq!(bash_command_timeout_seconds(Some("")), 30);
+        assert_eq!(bash_command_timeout_seconds(Some("not-a-number")), 30);
+        assert_eq!(bash_command_timeout_seconds(Some("120")), 120);
+        assert_eq!(bash_command_timeout_seconds(Some("0")), 1);
+        assert_eq!(bash_command_timeout_seconds(Some("601")), 600);
+    }
 
     #[test]
     fn nonzero_exit_is_failed_tool_evidence() {

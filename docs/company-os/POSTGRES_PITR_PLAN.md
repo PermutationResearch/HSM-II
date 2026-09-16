@@ -28,3 +28,14 @@ Take a `pg_basebackup --format=tar --wal-method=stream --manifest-checksums=SHA2
 ## Drill and acceptance
 
 Run a quarterly PITR drill into an isolated account. Inject a sentinel row, record its commit time, delete it, recover to just before deletion, and prove the sentinel exists while a later control row does not. The drill passes only when RPO/RTO objectives, WAL continuity, tenant isolation, role separation, ledger checks, and application reads all pass. A plan without a successful dated drill is not a production proof.
+
+## Drill log
+
+| Date | Host | Result | Evidence |
+| --- | --- | --- | --- |
+| 2026-09-15 | founder workstation, operating cluster `/opt/homebrew/var/postgresql@16` | **not run**. Measured source configuration: `wal_level=replica`, `archive_mode=off`, so no WAL archive exists and point-in-time recovery is impossible from this cluster today; only a base-backup restore could be drilled. The database is 4.7 GB and a restore into an isolated cluster needs roughly 10 GB; the host had 5.9 GiB free. | `docs/company-os/REVIEW_CLOSURE_LEDGER_2026-09-15.md` (F-003) |
+
+The first drill therefore has two prerequisites before it can be scheduled:
+enable `archive_mode=on` with an `archive_command` on the operating cluster
+(or the release-lane cluster), and provide about 10 GB of free disk or a
+second host. Until a row above reads "pass", this plan is not production proof.

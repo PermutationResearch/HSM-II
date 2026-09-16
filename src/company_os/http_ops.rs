@@ -54,7 +54,15 @@ pub(super) fn router() -> Router<ConsoleState> {
         )
 }
 
-fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+/// Length-checked constant-time byte comparison for shared secrets.
+///
+/// `pub(crate)` because secret comparison must not be re-derived per call site.
+/// The codebase currently carries four other private copies of this function
+/// (`investor_demo`, `http_tasks`, `api::mod`, `api::openai_v1`); this is the
+/// one new callers should reach for, and those should converge on it. The
+/// length check leaks length, which is the standard trade for a fixed-time
+/// body and is acceptable for the fixed-length secrets compared here.
+pub(crate) fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -91,15 +99,25 @@ fn configured_company_api_transport_token() -> Option<String> {
 }
 
 fn require_company_api_transport(headers: &HeaderMap, path: &str) -> Result<(), StatusCode> {
-    let insecure_bypass = std::env::var("HSM_COMPANY_API_ALLOW_NO_AUTH")
-        .ok()
-        .map(|v| {
-            let s = v.trim().to_ascii_lowercase();
-            s == "1" || s == "true" || s == "yes" || s == "on"
-        })
-        .unwrap_or(false);
+    let explicit_test_no_auth = [
+        "HSM_COMPANY_API_ALLOW_NO_AUTH",
+        "HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH",
+    ]
+    .into_iter()
+    .all(|name| {
+        std::env::var(name)
+            .ok()
+            .map(|value| {
+                let normalized = value.trim().to_ascii_lowercase();
+                normalized == "1"
+                    || normalized == "true"
+                    || normalized == "yes"
+                    || normalized == "on"
+            })
+            .unwrap_or(false)
+    });
     let Some(expected) = configured_company_api_transport_token() else {
-        if insecure_bypass {
+        if explicit_test_no_auth {
             return Ok(());
         }
         return Err(StatusCode::UNAUTHORIZED);
@@ -137,6 +155,13 @@ pub(crate) async fn require_company_api_auth(
     request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
+    // Browser provider callbacks carry only a single-use state-bound result.
+    // Token exchange and account writes remain on principal-authenticated POSTs.
+    if request.method() == axum::http::Method::GET
+        && super::connector_oauth::public_callback_path(request.uri().path())
+    {
+        return Ok(next.run(request).await);
+    }
     require_company_api_transport(request.headers(), request.uri().path())?;
     Ok(next.run(request).await)
 }
@@ -671,6 +696,8 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // admits catalog calls and batch dispatch admits registry operations. The
     // command ledger, not the scope, decides approval-gated operations.
     MutationScopeRule::contains("/commands/dispatch", SCOPE_TOOLS),
+    MutationScopeRule::contains("/decision-episodes", SCOPE_TASKS),
+    MutationScopeRule::contains("/improvement-episodes", SCOPE_TASKS),
     MutationScopeRule::contains("/packs", SCOPE_POLICY),
     MutationScopeRule::contains("/skills/", SCOPE_TOOLS),
     MutationScopeRule::contains("/migrations/legacy-agent-data", SCOPE_TOOLS),
@@ -749,6 +776,11 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     ),
     MutationScopeRule::contains("/intelligence/resilience/records", SCOPE_POLICY),
     MutationScopeRule::contains("/intelligence/outcome-radar/", SCOPE_TASKS),
+    // CCIR conditions and ingest receipts change halt policy, so both routes
+    // use the policy lane their handler revalidates.
+    MutationScopeRule::contains("/ccir", SCOPE_POLICY),
+    // Navigator lifecycle records and task creation are task authority.
+    MutationScopeRule::contains("/navigator/", SCOPE_TASKS),
     MutationScopeRule::contains("/intelligence/", SCOPE_VALIDATION),
     MutationScopeRule::contains("/gepa/", SCOPE_VALIDATION),
     MutationScopeRule::contains("/eval-reviews", SCOPE_VALIDATION),
@@ -770,6 +802,10 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // direct agent creation, so keep the tenant route in the policy lane
     // instead of falling through to the global SCOPE_ANY catch-all.
     MutationScopeRule::contains("/hire-pack", SCOPE_POLICY),
+    // Independent result certification is a quality-policy mutation. Keep it
+    // ahead of the broader agent-run task rule so only policy-scoped
+    // principals can append a verdict.
+    MutationScopeRule::contains("/quality-verdicts", SCOPE_POLICY),
     MutationScopeRule::contains("/agent-runs", SCOPE_TASKS),
     MutationScopeRule::contains("/dri-assignments", SCOPE_TASKS),
     MutationScopeRule::contains("/issue-labels", SCOPE_TASKS),
@@ -833,6 +869,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     // instead of letting the family fall through to the SCOPE_ANY wildcard.
     MutationScopeRule::contains("/human-access/", SCOPE_POLICY),
     MutationScopeRule::contains("/operator/canary", SCOPE_POLICY),
+    MutationScopeRule::contains("/risk-posture", SCOPE_POLICY),
     MutationScopeRule::company_root(SCOPE_ANY),
 ];
 
@@ -1338,6 +1375,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/tasks/*/blocker"),
     MutationRoutePattern::template("/api/company/tasks/*/checkout"),
     MutationRoutePattern::template("/api/company/tasks/*/context"),
+    MutationRoutePattern::template("/api/company/tasks/*/conversation"),
     MutationRoutePattern::template("/api/company/tasks/*/decision"),
     MutationRoutePattern::template("/api/company/tasks/*/channel-decision-request"),
     MutationRoutePattern::template("/api/company/tasks/*/harness-overlay"),
@@ -1373,6 +1411,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/promote/rollback/*"),
     MutationRoutePattern::template("/api/company/companies/*/promote/roodb-skills"),
     MutationRoutePattern::template("/api/company/companies/*/tools/executions/*/resume"),
+    MutationRoutePattern::template("/api/company/companies/*/tools/executions/*/reconcile"),
     MutationRoutePattern::template("/api/company/companies/*/goals"),
     MutationRoutePattern::template("/api/company/companies/*/eval-pack/preload-fixtures"),
     MutationRoutePattern::template("/api/company/companies/*/eval-pack/tasks"),
@@ -1471,7 +1510,13 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/context-repo/ensure"),
     MutationRoutePattern::template("/api/company/companies/*/context-repo/publish"),
     MutationRoutePattern::template("/api/company/companies/*/connectors/executor/sync"),
+    // Direct OAuth owns its connector-authority transaction and records a
+    // claim before provider I/O; the canonical account write rechecks it.
+    MutationRoutePattern::template("/api/company/companies/*/connectors/oauth/*/start"),
+    MutationRoutePattern::template("/api/company/companies/*/connectors/oauth/*/complete"),
+    MutationRoutePattern::template("/api/company/companies/*/connectors/oauth/*/cancel"),
     MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/execution-events"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/quality-verdicts"),
     MutationRoutePattern::template("/api/company/companies/*/trace-router/export"),
     MutationRoutePattern::template("/api/company/companies/*/intelligence/business-data/sources"),
     MutationRoutePattern::template(
@@ -1507,6 +1552,20 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // runs the command through the command ledger, then records the governed
     // receipt in a second transaction so the pool is never held across execution.
     MutationRoutePattern::template("/api/company/companies/*/commands/dispatch"),
+    // Decision roots, events, refusal receipts, and request idempotency commit
+    // with task-scope revalidation under one handler-owned authority lock.
+    MutationRoutePattern::template("/api/company/companies/*/decision-episodes"),
+    MutationRoutePattern::template("/api/company/companies/*/decision-episodes/*/commands"),
+    MutationRoutePattern::template("/api/company/companies/*/decision-episodes/outcome-requests"),
+    MutationRoutePattern::template("/api/company/companies/*/decision-episodes/*/outcomes"),
+    MutationRoutePattern::template("/api/company/companies/*/decision-episodes/*/executions"),
+    MutationRoutePattern::template("/api/company/companies/*/decision-episodes/*/settlements"),
+    // Improvement Episode roots and canonical attribution bindings commit with
+    // task-scope revalidation and their governance receipt under one lock.
+    MutationRoutePattern::template("/api/company/companies/*/improvement-episodes"),
+    MutationRoutePattern::template("/api/company/companies/*/improvement-episodes/*/evaluations"),
+    MutationRoutePattern::template("/api/company/companies/*/improvement-episodes/*/promotions"),
+    MutationRoutePattern::template("/api/company/companies/*/improvement-episodes/*/successors"),
     MutationRoutePattern::template("/api/company/companies/*/flywheel/choice-class-controls"),
     MutationRoutePattern::template("/api/company/companies/*/flywheel/choice-class-policies"),
     MutationRoutePattern::template("/api/company/companies/*/flywheel/exploration-kill"),
@@ -1644,6 +1703,69 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // The provider-neutral runtime_event.v2 append: SCOPE_TASKS lock and
     // revalidation ahead of the validated envelope insert.
     MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/execution-events/v2"),
+    // CCIR condition changes and escalation ingestion both own the policy
+    // transaction that authenticates the principal, takes the canonical lock,
+    // and records any resulting halt receipts before commit.
+    MutationRoutePattern::method_template("PUT", "/api/company/companies/*/ccir/*"),
+    MutationRoutePattern::method_template("POST", "/api/company/companies/*/ccir/ingest"),
+    // Navigator plan/preview/approval/execute/verify all share `admit_tx`,
+    // which takes SCOPE_TASKS and revalidates the admitted principal on the
+    // handler-owned transaction before each lifecycle receipt or task write.
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/navigator/actions/plan",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/navigator/actions/*/preview",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/navigator/actions/*/approve",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/navigator/actions/*/execute",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/navigator/actions/*/verify",
+    ),
+    // Email management configuration owns the connector-scope transaction
+    // from canonical lock through policy DML and its governance receipt.
+    MutationRoutePattern::method_template("PUT", "/api/company/companies/*/email/management/*"),
+    // Task context/evidence packets resolve the tenant from the task row, then
+    // keep the task mutation guard and packet receipt on one transaction.
+    MutationRoutePattern::method_template("POST", "/api/company/tasks/*/context-packets"),
+    MutationRoutePattern::method_template("POST", "/api/company/tasks/*/evidence-packets"),
+    // Registered MCP connector trust, authentication, and connection each
+    // re-take the connector authority lock around their durable state change;
+    // connect deliberately does this in both preflight and post-network phases.
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/connectors/registry/*/trust",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/connectors/registry/*/authenticate",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/connectors/registry/*/connect",
+    ),
+    // Risk posture transitions are SCOPE_POLICY mutations, locked and
+    // receipted by the handler before commit.
+    MutationRoutePattern::method_template("PUT", "/api/company/companies/*/risk-posture"),
+    // Execution-state admission owns a short SCOPE_TASKS transaction before
+    // the state-first prepare/settle transition opens its own runtime work.
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/runs/*/execution-state/prepare",
+    ),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/runs/*/execution-state/settle",
+    ),
 ];
 
 /// Deliberately a separate match kind from [`MutationScopeRule`]. Scope rules are intentionally
@@ -1774,6 +1896,11 @@ const NON_MUTATING_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/workspace/colgrep"),
     MutationRoutePattern::template("/api/company/companies/*/workspace/document-parse"),
     MutationRoutePattern::template("/api/company/companies/*/schema-catalog/query"),
+    // A bounded PPL read over the disposable OpenSearch span projection. The
+    // handler writes no Company OS row and only awaits one capped outbound
+    // request, so it carries `external_effect_no_db_mutation`; holding the
+    // company lock across that network round-trip would starve the pool.
+    MutationRoutePattern::template("/api/company/companies/*/traces/query"),
     // zwzy: web.run resolves the principal through the read-only transaction
     // variant, loads the policy, and performs only the external provider call
     // for this POST. The egress-policy POST remains handler-owned below.
@@ -2108,8 +2235,14 @@ async fn admit_company_mutation_guard(
     )
     .await
     .map_err(|error| db_err("mutation admission", error))?;
+    // Authority principals are humans, never model-backed agents. A row wired
+    // to a model adapter (`adapter_type IS NOT NULL`) carries no owner/admin
+    // authority whatever its `role` says (review finding AG-3). On the
+    // operating database every owner row has a NULL adapter and every
+    // model-backed agent has one, so this is the human/agent distinction the
+    // schema already records.
     let is_owner_or_admin: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
     .bind(&actor)
@@ -3558,6 +3691,30 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
            ) assignment
            WHERE t.state='open'
              AND assignment.actor IS NOT NULL
+             -- Unattended execution cannot inherit an ambient model. Keep
+             -- unconfigured companies out of the bounded dispatch batch;
+             -- the canonical worker still validates authority at admission.
+             AND EXISTS (
+               SELECT 1 FROM company_active_model adopted
+                WHERE adopted.company_id=t.company_id
+                  AND NULLIF(btrim(adopted.model_id),'') IS NOT NULL
+             )
+             -- A selected governed session may create a parent task solely
+             -- to anchor its subagents. Reopening that anchor does not opt
+             -- it into autonomous execution.
+             AND (
+               NOT EXISTS (
+                 SELECT 1 FROM governance_events created
+                  WHERE created.company_id=t.company_id
+                    AND created.action='task_created'
+                    AND created.subject_type='task'
+                    AND created.subject_id=t.id::text
+                    AND created.payload->>'schema'=
+                        'company_os.governed_parent_task_created.v1'
+               )
+               OR t.capability_refs @>
+                  '[{{"kind":"mode","ref":"unattended"}}]'::jsonb
+             )
              AND EXISTS (
                SELECT 1 FROM company_agents agent
                WHERE agent.company_id=t.company_id
@@ -7558,6 +7715,14 @@ mod centralized_mutation_admission_tests {
             "POST",
             "/api/company/context-policies/evaluate"
         ));
+    }
+
+    #[test]
+    fn tool_reconciliation_uses_tenant_tools_handler_owned_admission() {
+        let path = "/api/company/companies/11111111-1111-1111-1111-111111111111/tools/executions/22222222-2222-2222-2222-222222222222/reconcile";
+
+        assert_eq!(mutation_scope(path), SCOPE_TOOLS);
+        assert!(handler_owns_admission("POST", path));
     }
 
     #[test]

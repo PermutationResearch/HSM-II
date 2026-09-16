@@ -6,6 +6,8 @@ set -euo pipefail
 # target owns this process seam and invokes the implementation below; the
 # signed provider run-capability grant remains the broker's authority.
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=scripts/company-os-command-bootstrap.sh
+source "$ROOT/scripts/company-os-command-bootstrap.sh"
 
 if [[ -n "${COMPANY_OS_BROKER_COMPANY_ID:-}" ]]; then
   export HSM_COMPANY_ID="$COMPANY_OS_BROKER_COMPANY_ID"
@@ -92,5 +94,10 @@ JS
 esac
 
 cd "$ROOT"
-exec cargo run --quiet -p company-os-command-runner -- dispatch \
-  --legacy-path scripts/company-os-provider-broker -- "$@"
+# Finder-launched Company OS inherits the operator's Cargo configuration. On
+# hosts where the optional sccache daemon is unavailable, letting that wrapper
+# sit between the broker and the typed command runner makes every readiness
+# probe hang or fail before provider credentials are inspected. The broker's
+# receipt/registry boundary remains intact; only this local build helper is
+# forced to use rustc directly.
+company_os_exec_typed_command scripts/company-os-provider-broker "$@"

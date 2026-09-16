@@ -16,6 +16,11 @@ import {
   strictSecurityEnabled,
   strictUntrustedContentInstruction,
 } from "@/app/lib/strict-security";
+import {
+  RETRIEVED_CONTENT_POLICY,
+  excludeConversationArchives,
+  fenceRetrieved,
+} from "@/app/lib/prompt-data-fence";
 import { renderAudienceModeSection, renderPeekContextMapPolicy } from "@/app/lib/agent-chat-prompt-policy.mjs";
 import { powerModeExecuteBackend } from "@/app/lib/power-mode-server";
 import {
@@ -203,9 +208,9 @@ async function readResponseObject(res: Response): Promise<JsonObject> {
   return isRecordValue(value) ? value : {};
 }
 
-async function fetchOptionalJson(url: string, context: string): Promise<JsonValue | null> {
+async function fetchOptionalJson(url: string, context: string, signal?: AbortSignal): Promise<JsonValue | null> {
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { signal });
     return await readJsonCapped(res);
   } catch (error) {
     logBestEffortFailure(context, error instanceof Error ? error : String(error));
@@ -1515,6 +1520,7 @@ function sentinelReputationBaseUrl(): string {
 export async function querySentinelReputation(params: {
   query: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<{ ok: boolean; status: number; data?: JsonValue; error?: string }> {
   const timeoutMs = params.timeoutMs ?? 12000;
   const ctrl = new AbortController();
@@ -1526,10 +1532,13 @@ export async function querySentinelReputation(params: {
       const deny = assertUrlAllowed(url);
       if (deny) return { ok: false, status: 403, error: deny };
     }
+    const requestSignal = params.signal
+      ? AbortSignal.any([ctrl.signal, params.signal])
+      : ctrl.signal;
     const res = await fetch(url, {
       method: "GET",
       headers: { Accept: "application/json" },
-      signal: ctrl.signal,
+      signal: requestSignal,
     });
     const raw = await res.json().catch(() => ({}));
     const data = isJsonValue(raw) ? raw : {};
@@ -1572,6 +1581,8 @@ interface MemoryRecord {
   body?: string;
   summary_l1?: string;
   kind?: string;
+  source?: string;
+  tags?: string[];
 }
 
 type TaskContextNote = { actor?: string; text?: string };
@@ -1634,6 +1645,8 @@ function parseMemoryRecord(value: JsonValue): MemoryRecord | null {
     body: isStringValue(obj.body) ? obj.body : undefined,
     summary_l1: isStringValue(obj.summary_l1) ? obj.summary_l1 : undefined,
     kind: isStringValue(obj.kind) ? obj.kind : undefined,
+    source: isStringValue(obj.source) ? obj.source : undefined,
+    tags: Array.isArray(obj.tags) ? obj.tags.filter(isStringValue) : undefined,
   };
 }
 
@@ -1732,6 +1745,7 @@ export type StrictToolFlowTrace = {
 export async function buildStrictToolFlowTrace(
   companyId: string,
   query: string,
+  signal?: AbortSignal,
 ): Promise<StrictToolFlowTrace | null> {
   const q = query.trim();
   if (!q) return null;
@@ -1740,6 +1754,7 @@ export async function buildStrictToolFlowTrace(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query: q, limit: 5 }),
+      signal,
     });
     if (!discoverRes.ok) return null;
     const discoverJson = await readJsonCapped<{
@@ -1754,6 +1769,7 @@ export async function buildStrictToolFlowTrace(
     const describedTool = discovered[0];
     const describeRes = await fetch(
       `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tools/${encodeURIComponent(describedTool)}/describe`,
+      { signal },
     );
     if (!describeRes.ok) return { query: q, discovered_tool_keys: discovered, described_tool_key: null, dry_run_execution_id: null };
 
@@ -2010,6 +2026,7 @@ export type CreateAgentRunOptions = {
   summary?: string;
   executionMode?: ExecutionMode;
   hostModelBinding?: HostModelBinding;
+  signal?: AbortSignal;
 };
 
 type AgentRunIdentity = {
@@ -2072,6 +2089,7 @@ export async function createAgentRun(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal: opts?.signal,
     });
     if (!res.ok) return null;
     const j = await readResponseObject(res);
@@ -2292,11 +2310,17 @@ function buildUnscopedSystemPrompt(params: {
   const sink: PromptSectionSink = { parts: [identity, stance], usage: params.sections };
   params.sections?.push(contextSectionUsage("identity", "Identity", identity));
   params.sections?.push(contextSectionUsage("policy", "Harness policy", stance));
+  appendPromptSection(sink, "security", "Retrieved content policy", RETRIEVED_CONTENT_POLICY);
   if (strictSecurityEnabled()) {
     appendPromptSection(sink, "security", "Security guardrails", strictUntrustedContentInstruction());
   }
   if (params.quality) {
-    appendPromptSection(sink, "quality_evidence", "Relevant quality evidence", params.quality.rendered);
+    appendPromptSection(
+      sink,
+      "quality_evidence",
+      "Relevant quality evidence",
+      fenceRetrieved("quality_evidence", params.quality.rendered),
+    );
   }
   return sink.parts.join("\n");
 }
@@ -2366,7 +2390,7 @@ function appendCompanyIdentity(
     const snippet = material.visionContent.length > params.limits.visionMax
       ? `${material.visionContent.slice(0, params.limits.visionMax)}\n…[truncated]`
       : material.visionContent;
-    appendPromptSection(sink, "vision", "Company vision", `\n## Company Vision\n${snippet}`);
+    appendPromptSection(sink, "vision", "Company vision", `\n## Company Vision\n${fenceRetrieved("vision", snippet)}`);
   }
 }
 
@@ -2420,7 +2444,7 @@ function appendContextMaps(
     sink,
     "context_map",
     "Context map",
-    `\n${renderPeekContextMapPolicy(thin)}\n\n## Context map (orientation cache)\n${mapLines}`,
+    `\n${renderPeekContextMapPolicy(thin)}\n\n## Context map (orientation cache)\n${fenceRetrieved("context_map", mapLines)}`,
   );
 }
 
@@ -2453,14 +2477,14 @@ function appendSkillExecution(
       sink,
       "skill",
       "Skill execution",
-      `\n### Task Context\n${material.taskContext.combined_system_addon.slice(0, params.limits.contextMax)}`,
+      `\n### Task Context\n${fenceRetrieved("task_context", material.taskContext.combined_system_addon.slice(0, params.limits.contextMax))}`,
     );
   }
   if (material.taskContext?.context_notes.length) {
     const notes = material.taskContext.context_notes
       .slice(-params.limits.noteMax)
       .map((note) => `[${note.actor ?? "?"}] ${(note.text ?? "").slice(0, params.limits.noteChars)}`);
-    appendPromptSection(sink, "skill", "Skill execution", `\n### Recent context\n${notes.join("\n")}`);
+    appendPromptSection(sink, "skill", "Skill execution", `\n### Recent context\n${fenceRetrieved("task_notes", notes.join("\n"))}`);
   }
   appendPromptSection(
     sink,
@@ -2489,12 +2513,13 @@ function appendCompanyKnowledge(
       : material.mySkills.map((skill) => `- **${skill.slug}**: ${skill.description ?? ""}`).join("\n");
     appendPromptSection(sink, "skills", "Skill catalog", `${thin ? "\nYour skills: " : "\n## Your skills\n"}${lines}`);
   }
-  if (material.memories.length > 0) {
-    const lines = material.memories
+  const promptMemories = excludeConversationArchives(material.memories);
+  if (promptMemories.length > 0) {
+    const lines = promptMemories
       .slice(0, limits.memoryMax)
       .map((memory) => `- [${memory.kind ?? "note"}] ${memory.title ?? ""}: ${(memory.content ?? "").slice(0, limits.memoryChars)}`)
       .join("\n");
-    appendPromptSection(sink, "memory", "Company memory", `\n## Company memory (recent)\n${lines}`);
+    appendPromptSection(sink, "memory", "Company memory", `\n## Company memory (recent)\n${fenceRetrieved("company_memory", lines)}`);
   }
 }
 
@@ -2853,11 +2878,16 @@ async function patchRunMetaExecutionMode(
   });
 }
 
-async function checkoutTaskForWorker(taskId: string, persona: string): Promise<{ ok: boolean; error?: string; status: number }> {
+async function checkoutTaskForWorker(
+  taskId: string,
+  persona: string,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; error?: string; status: number }> {
   const checkoutRes = await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/checkout`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ agent_ref: persona, ttl_sec: 3600 }),
+    signal,
   });
   const checkoutJ = await readResponseObject(checkoutRes);
   if (!checkoutRes.ok) {
@@ -2876,6 +2906,7 @@ async function createFallbackDispatchTask(params: {
   skillSlug: string;
   sourceTaskId: string;
   runSummary?: string;
+  signal?: AbortSignal;
 }): Promise<string | null> {
   const { companyId, persona, skillSlug, sourceTaskId, runSummary } = params;
   const title = `${persona} worker turn (${skillSlug})`;
@@ -2894,6 +2925,7 @@ async function createFallbackDispatchTask(params: {
       owner_persona: persona,
       priority: 0,
     }),
+    signal: params.signal,
   });
   if (!res.ok) return null;
   const j = await readResponseObject(res);
@@ -3302,6 +3334,7 @@ type WorkerDispatchParams = {
   powerMode?: PowerModeState | null;
   cookieHeader?: string | null;
   hostModelBinding?: HostModelBinding;
+  signal?: AbortSignal;
 };
 
 type ResolvedWorkerDispatchParams = {
@@ -3322,6 +3355,7 @@ type ResolvedWorkerDispatchParams = {
   powerMode?: PowerModeState | null;
   cookieHeader?: string | null;
   hostModelBinding?: HostModelBinding;
+  signal?: AbortSignal;
 };
 
 function resolveWorkerDispatchParams(params: WorkerDispatchParams): ResolvedWorkerDispatchParams {
@@ -3347,9 +3381,10 @@ async function resolveWorkerCheckout(params: {
   skillSlug: string;
   externalSystem: string;
   runSummary?: string;
+  signal?: AbortSignal;
 }): Promise<WorkerCheckoutResolution> {
   let activeTaskId = params.taskId;
-  let checkout = await checkoutTaskForWorker(activeTaskId, params.persona);
+  let checkout = await checkoutTaskForWorker(activeTaskId, params.persona, params.signal);
   let fallbackUsed = false;
   const canFallback = params.externalSystem === "worker-dispatch-chat"
     || params.externalSystem === "worker-dispatch";
@@ -3364,10 +3399,11 @@ async function resolveWorkerCheckout(params: {
       skillSlug: params.skillSlug,
       sourceTaskId: params.taskId,
       runSummary: params.runSummary,
+      signal: params.signal,
     });
     if (fallbackTaskId) {
       activeTaskId = fallbackTaskId;
-      checkout = await checkoutTaskForWorker(activeTaskId, params.persona);
+      checkout = await checkoutTaskForWorker(activeTaskId, params.persona, params.signal);
       fallbackUsed = true;
     }
   }
@@ -3806,6 +3842,7 @@ async function startDirectWorkerExecution(params: {
   profileReceipt: RuntimeMetadata;
   powerMode?: PowerModeState | null;
   hostModelBinding?: HostModelBinding;
+  signal?: AbortSignal;
 }): Promise<DirectWorkerStart> {
   await patchRunTurnPlan(params.companyId, params.runId, params.turnPlan, {
     skill: params.skillSlug,
@@ -3832,6 +3869,7 @@ async function startDirectWorkerExecution(params: {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal: params.signal,
     },
   );
   if (!response.ok) {
@@ -3875,6 +3913,23 @@ type WorkerPollObservation = {
   observedWorker: boolean;
   observedHighValue: boolean;
 };
+
+function abortableWorkerDelay(milliseconds: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return new Promise((resolve) => setTimeout(resolve, milliseconds));
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, milliseconds);
+    const onAbort = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      reject(signal.reason instanceof Error ? signal.reason : new Error("AgentChat request aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 function runtimeActivityToolName(value: JsonValue | null): string {
   const activity = toObject(toObject(value)?.activity);
@@ -3926,11 +3981,12 @@ async function pollWorkerTelemetry(params: {
   observedRunId: string;
   runSummary?: string;
   activityContext: string;
+  signal?: AbortSignal;
 }): Promise<WorkerPollObservation | null> {
   const [runResponse, tasksResponse, activity] = await Promise.all([
-    fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.observedRunId)}`),
-    fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/tasks`),
-    fetchOptionalJson(`${UPSTREAM}/api/company/runtime/activity`, params.activityContext),
+    fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/agent-runs/${encodeURIComponent(params.observedRunId)}`, { signal: params.signal }),
+    fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/tasks`, { signal: params.signal }),
+    fetchOptionalJson(`${UPSTREAM}/api/company/runtime/activity`, params.activityContext, params.signal),
   ]);
   if (!runResponse.ok || !tasksResponse.ok) return null;
   const runPayload = await readResponseObject(runResponse);
@@ -4319,6 +4375,7 @@ type WorkerTelemetryMonitorParams = {
   runSummary?: string;
   turnPlan: TurnPlanV1;
   canonicalRunMeta: RuntimeMetadata;
+  signal?: AbortSignal;
 };
 
 type WorkerNoEvidenceWindow = { timeoutMs: number; deadline: number };
@@ -4346,6 +4403,7 @@ async function monitorDirectWorker(params: WorkerTelemetryMonitorParams): Promis
     latestRunMeta: {},
   };
   while (Date.now() < endAt) {
+    params.signal?.throwIfAborted();
     if (params.requireWorkerEvidence
       && !state.sawHighValueToolEvidence
       && Date.now() >= noEvidence.deadline) {
@@ -4362,9 +4420,10 @@ async function monitorDirectWorker(params: WorkerTelemetryMonitorParams): Promis
       observedRunId: params.observedRunId,
       runSummary: params.runSummary,
       activityContext: "runtime activity fetch",
+      signal: params.signal,
     });
     if (!observation) {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
+      await abortableWorkerDelay(2000, params.signal);
       continue;
     }
     state = mergeWorkerTelemetryState(state, observation);
@@ -4385,7 +4444,7 @@ async function monitorDirectWorker(params: WorkerTelemetryMonitorParams): Promis
     }
     const evidenceMissing = params.requireWorkerEvidence
       && (!state.sawWorkerEvidence || !state.sawHighValueToolEvidence);
-    await new Promise((resolve) => setTimeout(resolve, evidenceMissing ? 400 : 2500));
+    await abortableWorkerDelay(evidenceMissing ? 400 : 2500, params.signal);
   }
   if (params.terminalOnTelemetryTimeout) {
     return finishTerminalTelemetryTimeout({
@@ -4430,7 +4489,9 @@ export async function dispatchSkillToWorker(params: WorkerDispatchParams): Promi
     powerMode,
     cookieHeader,
     hostModelBinding,
+    signal,
   } = resolveWorkerDispatchParams(params);
+  signal?.throwIfAborted();
   const effectiveForceWorkerDispatch =
     forceWorkerDispatch || externalSystem.startsWith("worker-dispatch");
 
@@ -4446,6 +4507,7 @@ export async function dispatchSkillToWorker(params: WorkerDispatchParams): Promi
     skillSlug,
     externalSystem,
     runSummary,
+    signal,
   });
   if (!checkout.ok) return { ok: false, error: checkout.error, httpStatus: checkout.status };
   const activeTaskId = checkout.activeTaskId;
@@ -4457,6 +4519,7 @@ export async function dispatchSkillToWorker(params: WorkerDispatchParams): Promi
     summary: runSummary ?? `Skill dispatched to worker (${externalSystem}): ${skillSlug}`,
     executionMode: "pending",
     hostModelBinding,
+    signal,
   });
   if (!runId) {
     return { ok: false, error: "Failed to create agent run", httpStatus: 502 };
@@ -4557,6 +4620,7 @@ export async function dispatchSkillToWorker(params: WorkerDispatchParams): Promi
     runId,
     workerLane: turnPlanWorkerLane(turnPlan),
     maxWaitMs: waitForTelemetryMs,
+    signal,
   });
   turnPlan = canonical.plan;
   await patchRunTurnPlan(companyId, runId, turnPlan, {
@@ -4605,6 +4669,7 @@ export async function dispatchSkillToWorker(params: WorkerDispatchParams): Promi
     profileReceipt,
     powerMode,
     hostModelBinding,
+    signal,
   });
   if (!directStart.ok) return directStart.result;
   const observedRunId = directStart.observedRunId;
@@ -4625,6 +4690,7 @@ export async function dispatchSkillToWorker(params: WorkerDispatchParams): Promi
     runSummary,
     turnPlan,
     canonicalRunMeta,
+    signal,
   });
 }
 
@@ -4873,27 +4939,3 @@ export async function saveCompactionToMemory(
   });
 }
 
-export async function persistConversationMessage(params: {
-  companyId: string;
-  persona: string;
-  taskId: string;
-  role: "operator" | "assistant";
-  content: string;
-  metadata?: RuntimeMetadata;
-}): Promise<void> {
-  const content = params.content.trim();
-  if (!content) return;
-  await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(params.companyId)}/memory`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      title: `Conversation ${params.role} · ${params.persona} · task ${params.taskId.slice(0, 8)}`,
-      body: content.slice(0, 8_000),
-      scope: "shared",
-      source: "agent_chat_conversation",
-      kind: "general",
-      tags: ["conversation", `role:${params.role}`, `task:${params.taskId}`, `persona:${params.persona}`],
-      metadata: params.metadata,
-    }),
-  });
-}

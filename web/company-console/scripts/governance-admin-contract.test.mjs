@@ -127,14 +127,16 @@ test("company creation surfaces and preserves the one-time bootstrap token", () 
   // the retired root dashboard.
   const main = read("app/workspace/marketplace/page.tsx");
   const creation = read("app/lib/create-from-catalog.ts");
-  const onboarding = read("app/components/OnboardingWizard.tsx");
+  const onboarding = read("app/components/workspace/CompanyPassportOnboarding.tsx");
 
   assert.match(adapter, /principal_token/);
   assert.match(adapter, /bootstrap/);
   assert.match(creation, /bootstrap[^\n]*governance[^\n]*principal_token|principal_token[^\n]*bootstrap/s);
   assert.match(main, /bootstrapSecret/);
   assert.match(main, /one-time owner token/i);
-  assert.match(onboarding, /principal_token/);
+  assert.match(onboarding, /bootstrap[^\n]*governance[^\n]*principal_token|principal_token[^\n]*bootstrap/s);
+  assert.match(onboarding, /oneTimeToken/);
+  assert.match(onboarding, /\/api\/governance-session/);
 });
 
 test("governance UI protects policy loading and installs a shared principal session", () => {

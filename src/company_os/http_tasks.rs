@@ -3,7 +3,7 @@
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use chrono::Utc;
@@ -401,6 +401,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/tasks/:task_id/stigmergic-note",
             post(post_task_stigmergic_note),
+        )
+        .route(
+            "/api/company/tasks/:task_id/conversation",
+            delete(delete_task_conversation),
         )
         .route(
             "/api/company/tasks/:task_id/harness-overlay",
@@ -847,6 +851,109 @@ async fn post_task_stigmergic_note(
     Ok(Json(json!({
         "ok": true,
         "context_notes": new_notes,
+        "receipt_id": receipt_id,
+    })))
+}
+
+/// Delete one AgentChat conversation at task grain: every stigmergic note on
+/// the task (`context_notes`) and every company-memory entry the chat wrote
+/// for it (compaction summaries and any raw-turn archive tagged `task:<id>`).
+/// One transaction, one task receipt, and the memory ledger records each
+/// entry's `memory_entry_deleted.v1` event through its own triggers. The task
+/// itself, its events, and its runs are not touched: those are the
+/// governance record, not the conversation.
+async fn delete_task_conversation(
+    State(st): State<ConsoleState>,
+    Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    let mut tx = pool.begin().await.map_err(task_db_err)?;
+    let company_id = task_company_id_tx(&mut tx, task_id).await?;
+    let (actor, governance) =
+        task_mutation_guard_tx(&mut tx, company_id, &headers, "", "operator").await?;
+    // The purge also mutates company memory, so hold that scope's authority
+    // lock too, after the task lock, before touching memory rows.
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_MEMORY,
+    )
+    .await?;
+
+    let row =
+        sqlx::query_as::<_, (SqlxJson<Value>,)>("SELECT context_notes FROM tasks WHERE id = $1")
+            .bind(task_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(task_db_err)?;
+    let Some((SqlxJson(notes_val_raw),)) = row else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "task not found" })),
+        ));
+    };
+    let notes_removed = match notes_val_raw {
+        Value::Array(notes) => notes.len(),
+        _ => 0,
+    };
+    sqlx::query("UPDATE tasks SET context_notes = '[]'::jsonb, updated_at = NOW() WHERE id = $1")
+        .bind(task_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(task_db_err)?;
+
+    let task_tag = format!("task:{task_id}");
+    let memory_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"DELETE FROM company_memory_entries
+           WHERE company_id = $1
+             AND source IN ('agent_chat_compaction', 'agent_chat_conversation')
+             AND $2 = ANY(tags)
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(&task_tag)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(task_db_err)?;
+
+    let receipt_id = task_mutation_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "task_conversation_deleted",
+        "task",
+        &task_id.to_string(),
+        json!({
+            "schema": "hsm.company_os.task_conversation_deleted.v1",
+            "context_notes_removed": notes_removed,
+            "memory_entries_removed": memory_ids.len(),
+            "memory_entry_ids": memory_ids,
+        }),
+        &governance,
+    )
+    .await?;
+    tx.commit().await.map_err(task_db_err)?;
+    emit_task_event(
+        pool,
+        task_id,
+        company_id,
+        "conversation_deleted",
+        &actor,
+        json!({
+            "context_notes_removed": notes_removed,
+            "memory_entries_removed": memory_ids.len(),
+        }),
+    )
+    .await;
+
+    Ok(Json(json!({
+        "ok": true,
+        "task_id": task_id,
+        "context_notes_removed": notes_removed,
+        "memory_entries_removed": memory_ids.len(),
         "receipt_id": receipt_id,
     })))
 }

@@ -179,7 +179,11 @@ async fn main() -> anyhow::Result<()> {
     println!(
         "duplicate dream snapshots: {total} rows across {} companies{}",
         inventory.len(),
-        if dry_run { " (dry run, nothing deleted)" } else { "" }
+        if dry_run {
+            " (dry run, nothing deleted)"
+        } else {
+            ""
+        }
     );
     for c in &inventory {
         println!(
@@ -201,7 +205,10 @@ async fn main() -> anyhow::Result<()> {
             }
             retired_total += retired;
             remaining -= retired;
-            println!("  {}  retired {retired} (total {retired_total})", c.company_id);
+            println!(
+                "  {}  retired {retired} (total {retired_total})",
+                c.company_id
+            );
         }
         if remaining == 0 {
             println!("--limit reached");

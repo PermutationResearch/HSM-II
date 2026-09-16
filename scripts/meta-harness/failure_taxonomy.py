@@ -539,7 +539,11 @@ def classify_eval_run(
         reverse=True,
     )
 
-    dominant = max(type_counts, key=type_counts.get) if type_counts else "PASS"
+    dominant = (
+        max(type_counts, key=lambda failure_type: type_counts[failure_type])
+        if type_counts
+        else "PASS"
+    )
 
     return {
         "classifications": classifications,

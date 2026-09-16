@@ -8,6 +8,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 
 import { CompanyOsDesktopClient, CompanyOsDesktopApiError } from "./client.js";
 import { resolveDesktopMcpConfig } from "./config.js";
+import { discoverDesktopMcpConfig } from "./host-bootstrap.js";
+import { recordDesktopCall } from "./call-audit.js";
 import {
   ComputerAdvertisedInputSchema,
   ComputerInputSchema,
@@ -15,10 +17,18 @@ import {
 } from "./contracts.js";
 import { COMPANY_OS_DESKTOP_MCP_OPERATING_CONTRACT } from "./operating-contract.js";
 
-function result(value: unknown) {
-  return {
-    content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
-  };
+export function desktopResult(value: unknown) {
+  const copy = structuredClone(value) as any;
+  const screenshot = copy?.display?.content?.screenshot;
+  const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [];
+  if (screenshot && ["image/jpeg", "image/png"].includes(screenshot.mime_type)
+      && typeof screenshot.base64 === "string" && screenshot.base64.length <= 560_000
+      && /^[A-Za-z0-9+/]*={0,2}$/.test(screenshot.base64)) {
+    content.push({ type: "image", data: screenshot.base64, mimeType: screenshot.mime_type });
+    copy.display.content.screenshot = { mime_type: screenshot.mime_type, delivered_as: "image" };
+  }
+  content.unshift({ type: "text", text: JSON.stringify(copy, null, 2) });
+  return { content };
 }
 
 function errorResult(error: unknown) {
@@ -41,13 +51,14 @@ export function createDesktopMcpServer(client: CompanyOsDesktopClient): McpServe
     "company_os_desktop_observe",
     {
       title: "Observe governed desktop state",
-      description: "Capture a fresh server-owned desktop frame and optional accessibility snapshot. Returns immutable frame_id/snapshot_id evidence; performs no OS input.",
+      description: "Observe an allowed Mac app using its target_bundle_id. Returns a screenshot, accessibility nodes, and immutable frame_id/snapshot_id evidence; performs no OS input.",
       inputSchema: ObserveInputSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     async (input) => {
       try {
-        return result(await client.observe(ObserveInputSchema.parse(input)));
+        recordDesktopCall("company_os_desktop_observe");
+        return desktopResult(await client.observe(ObserveInputSchema.parse(input)));
       } catch (error) {
         return errorResult(error);
       }
@@ -66,7 +77,8 @@ export function createDesktopMcpServer(client: CompanyOsDesktopClient): McpServe
     },
     async (input) => {
       try {
-        return result(await client.computer(ComputerInputSchema.parse(input)));
+        recordDesktopCall("company_os_desktop_computer");
+        return desktopResult(await client.computer(ComputerInputSchema.parse(input)));
       } catch (error) {
         return errorResult(error);
       }
@@ -77,7 +89,9 @@ export function createDesktopMcpServer(client: CompanyOsDesktopClient): McpServe
 }
 
 export async function runDesktopMcpServer(): Promise<void> {
-  const config = resolveDesktopMcpConfig();
+  const config = process.env.HSM_COMPANY_DESKTOP_DISCOVER_ADAPTER === "1"
+    ? await discoverDesktopMcpConfig()
+    : resolveDesktopMcpConfig();
   const server = createDesktopMcpServer(new CompanyOsDesktopClient(config));
   await server.connect(new StdioServerTransport());
 }

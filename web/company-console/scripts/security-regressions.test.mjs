@@ -52,11 +52,12 @@ test("production operator authentication has a same-origin HttpOnly session flow
 test("local-device sign-in never derives authority from request host headers", () => {
   const session = read("app/api/operator-session/route.ts");
 
-  assert.equal(localDeviceLoginAvailable({ NODE_ENV: "development" }), true);
-  assert.equal(localDeviceLoginAvailable({ NODE_ENV: "development", OPERATOR_SECRET: "configured" }), false);
-  assert.equal(localDeviceLoginAvailable({ NODE_ENV: "development", OPERATOR_SECRET: "  configured  " }), false);
-  assert.equal(localDeviceLoginAvailable({ NODE_ENV: "production" }), false);
-  assert.equal(localDeviceLoginAvailable({ NODE_ENV: "development", HSM_OPERATOR_LOCAL_LOGIN: "0" }), false);
+  assert.equal(localDeviceLoginAvailable({ NODE_ENV: "development" }), false, "no secret and no opt-in: closed, like the routes");
+  assert.equal(localDeviceLoginAvailable({ NODE_ENV: "development", HSM_OPERATOR_AUTH_OPEN: "1" }), true);
+  assert.equal(localDeviceLoginAvailable({ NODE_ENV: "development", HSM_OPERATOR_AUTH_OPEN: "1", OPERATOR_SECRET: "configured" }), false);
+  assert.equal(localDeviceLoginAvailable({ NODE_ENV: "development", HSM_OPERATOR_AUTH_OPEN: "1", OPERATOR_SECRET: "  configured  " }), false);
+  assert.equal(localDeviceLoginAvailable({ NODE_ENV: "production", HSM_OPERATOR_AUTH_OPEN: "1" }), false);
+  assert.equal(localDeviceLoginAvailable({ NODE_ENV: "development", HSM_OPERATOR_AUTH_OPEN: "1", HSM_OPERATOR_LOCAL_LOGIN: "0" }), false);
   assert.doesNotMatch(session, /isLoopbackRequest/);
   assert.doesNotMatch(session, /host === ["']localhost["']|host === ["']127\.0\.0\.1["']/);
   assert.match(session, /localDeviceLoginAvailable/);

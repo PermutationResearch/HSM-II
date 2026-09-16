@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use super::env_flags;
@@ -284,7 +284,16 @@ pub struct ColgrepRequest {
 const MAX_WORKSPACE_SEARCH_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ZVEC_RESULTS: u32 = 50;
 
-static WORKSPACE_COMMAND_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+/// Per-workspace-home mutual exclusion for explicit index initialization.
+///
+/// Values are `Weak`: an entry lives exactly as long as some caller holds the
+/// `Arc` returned by [`workspace_command_lock`], and every acquire sweeps the
+/// dead ones. Before this the map held strong `Arc`s and never shrank, so it
+/// grew by one entry per distinct home the process ever saw - bounded by
+/// history, not by live workspaces. Same shape as
+/// `dialogue_api::dialogue_session_lock`.
+static WORKSPACE_COMMAND_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> =
+    OnceLock::new();
 
 fn default_action() -> String {
     "search".to_string()
@@ -350,10 +359,23 @@ fn workspace_command_lock(home: &Path) -> Result<Arc<Mutex<()>>, String> {
     let mut locks = locks
         .lock()
         .map_err(|_| "workspace search lock registry is poisoned".to_string())?;
-    Ok(locks
-        .entry(home.to_path_buf())
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone())
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(home).and_then(Weak::upgrade) {
+        return Ok(lock);
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(home.to_path_buf(), Arc::downgrade(&lock));
+    Ok(lock)
+}
+
+/// Whether the registry currently carries an entry for `home`, live or dead.
+/// Test-only: production code must not reason about registry contents.
+#[cfg(test)]
+fn workspace_command_lock_registered(home: &Path) -> bool {
+    WORKSPACE_COMMAND_LOCKS
+        .get()
+        .and_then(|locks| locks.lock().ok().map(|locks| locks.contains_key(home)))
+        .unwrap_or(false)
 }
 
 fn workspace_backend_enabled(backend: WorkspaceSearchBackend) -> bool {
@@ -396,9 +418,7 @@ fn workspace_backend_missing_message(backend: WorkspaceSearchBackend) -> String 
             "zvec-grep binary not found (tried `{}`). Install Node.js 22+ and run: npm install --global @zvec/zvec-grep@0.2.1",
             zvec_grep_bin()
         ),
-        WorkspaceSearchBackend::Auto => {
-            "workspace search backend is unavailable".to_string()
-        }
+        WorkspaceSearchBackend::Auto => "workspace search backend is unavailable".to_string(),
     }
 }
 
@@ -1104,7 +1124,10 @@ mod tests {
         assert_eq!(results[0]["matched_by"], "hybrid");
         assert_eq!(results[0]["unit"]["file"], "src/lib.rs");
         assert_eq!(results[0]["unit"]["range"], "12-36");
-        assert_eq!(results[0]["raw"], "#1 matchedBy=hybrid score=0.91 src/lib.rs:12-36\nmetadata: kind=code\nsource:\n  12 fn retry() {}");
+        assert_eq!(
+            results[0]["raw"],
+            "#1 matchedBy=hybrid score=0.91 src/lib.rs:12-36\nmetadata: kind=code\nsource:\n  12 fn retry() {}"
+        );
         assert_eq!(results[1]["unit"]["file"], "README.md");
         assert_eq!(results[1]["unit"]["range"], "4");
         assert_eq!(results[1]["range"]["start"], 4);
@@ -1115,5 +1138,51 @@ mod tests {
         let (results, warning) = parse_zvec_results("future format\n");
         assert!(results.is_null());
         assert!(warning.is_some());
+    }
+}
+
+#[cfg(test)]
+mod workspace_command_lock_tests {
+    use super::*;
+
+    // The registry keys on the path; the directory need not exist.
+    fn unique_home(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("hsm-lock-registry-{tag}-{}", uuid::Uuid::new_v4()))
+    }
+
+    /// Other tests in this binary use the registry concurrently, so these
+    /// assert on the presence of THEIR OWN keys rather than on the map's size.
+    #[test]
+    fn dropping_every_holder_releases_the_entry_on_the_next_acquire() {
+        let released = unique_home("released");
+        let other = unique_home("other");
+        let held = workspace_command_lock(&released).expect("lock");
+        assert!(workspace_command_lock_registered(&released));
+        drop(held);
+        // Dead entries are swept by the next acquire of ANY home, not on drop.
+        let _other = workspace_command_lock(&other).expect("lock other");
+        assert!(
+            !workspace_command_lock_registered(&released),
+            "a home with no live holder was not pruned"
+        );
+        assert!(workspace_command_lock_registered(&other));
+    }
+
+    #[test]
+    fn live_holders_share_one_lock_and_survive_the_sweep() {
+        let shared = unique_home("shared");
+        let first = workspace_command_lock(&shared).expect("first");
+        let second = workspace_command_lock(&shared).expect("second");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "one home must map to one lock"
+        );
+        drop(first);
+        let _sweep = workspace_command_lock(&unique_home("sweep")).expect("sweep");
+        assert!(
+            workspace_command_lock_registered(&shared),
+            "a home with a live holder was pruned"
+        );
+        drop(second);
     }
 }

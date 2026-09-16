@@ -19,7 +19,7 @@ use clap::Parser;
 use hsm_api_contract::canonical_input_digest;
 use tracing_subscriber::EnvFilter;
 
-use hyper_stigmergy::console::{console_router, ConsoleState};
+use hyper_stigmergy::console::{console_app, ConsoleState, PublicReason, PublicRoutes};
 use hyper_stigmergy::personal::resolve_hsmii_home;
 
 #[path = "hsm_console/hsm_console_cli.rs"]
@@ -118,6 +118,12 @@ async fn run() -> anyhow::Result<()> {
     // Optional: `.env` in the current working directory (only fills vars still unset).
     let _ = dotenvy::dotenv();
 
+    // Validate the credential boundary before policy, worker, router, or
+    // provider setup can acquire any authority. The pure core config also
+    // ensures an enabled boundary cannot silently degrade to the legacy lane.
+    company_os_core::credential_boundary::CredentialBoundaryConfig::from_env()
+        .map_err(anyhow::Error::msg)?;
+
     hyper_stigmergy::policy_config::ensure_loaded();
     hyper_stigmergy::telemetry::init_from_env();
     let _telemetry_session = hyper_stigmergy::telemetry::start_session_guard();
@@ -136,6 +142,30 @@ async fn run() -> anyhow::Result<()> {
         let unsatisfied = reports.iter().filter(|r| r.is_unsatisfied()).count();
         // Non-zero exit so a launcher or CI step can gate on this.
         std::process::exit(if unsatisfied == 0 { 0 } else { 1 });
+    }
+
+    if !args.migrate_only {
+        let has_transport_bearer = std::env::var("HSM_COMPANY_API_BEARER_TOKEN")
+            .ok()
+            .or_else(|| std::env::var("HSM_COMPANY_API_TOKEN").ok())
+            .is_some_and(|value| !value.trim().is_empty());
+        let explicit_test_no_auth = [
+            "HSM_COMPANY_API_ALLOW_NO_AUTH",
+            "HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH",
+        ]
+        .into_iter()
+        .all(|name| {
+            std::env::var(name).ok().is_some_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+        });
+        anyhow::ensure!(
+            has_transport_bearer || explicit_test_no_auth,
+            "Company OS refuses to start without HSM_COMPANY_API_BEARER_TOKEN (use HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH=1 only for explicit test mode)"
+        );
     }
 
     if args.dump_composition {
@@ -249,6 +279,10 @@ async fn run() -> anyhow::Result<()> {
     // binary serves. The in-process Paperclip experiment is a plugin behind the
     // `paperclip-experiments` Cargo feature and is never composed here.
     let state = ConsoleState::with_database_pools(home.clone(), company_pools);
+    // The managed desktop runtime owns this registration for its full lifetime.
+    // The helper is opt-in and receives input only through governed desktop routes.
+    let _desktop_control_registration = hyper_stigmergy::company_os::desktop_control::local_adapter::register_local_desktop_adapter_from_environment()
+        .map_err(anyhow::Error::msg)?;
     let runtime_shutdown = state.runtime_shutdown.clone();
     hyper_stigmergy::company_os::start_execution_controller_supervisor(state.clone());
     let mut unattended_workers =
@@ -376,9 +410,21 @@ async fn run() -> anyhow::Result<()> {
     tokio::spawn(hyper_stigmergy::observability::start_metrics_reporter(
         metrics.clone(),
     ));
-    let app = console_router(state).merge(hyper_stigmergy::observability::observability_router(
-        metrics, health,
-    ));
+    // The observability endpoints are public by design: a liveness/readiness
+    // probe and a Prometheus scraper cannot present the Company API bearer.
+    // They enter through `PublicRoutes` so the console's reviewed manifest is
+    // the one place an unauthenticated route can come from; before this they
+    // were merged onto the finished app, outside every layer, unlisted.
+    let app = console_app(
+        state,
+        PublicRoutes::new().foreign(
+            hyper_stigmergy::observability::observability_router(metrics, health),
+            &["/health", "/metrics", "/ready", "/live"],
+            PublicReason(
+                "liveness/readiness probes and Prometheus scrape cannot carry the API bearer",
+            ),
+        ),
+    );
 
     let addr: SocketAddr = format!("{}:{}", args.bind_host, args.listen_port).parse()?;
     tracing::info!(%addr, home = %home.display(), "HSM company console API");

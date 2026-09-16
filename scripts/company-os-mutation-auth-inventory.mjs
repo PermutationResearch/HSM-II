@@ -145,7 +145,13 @@ function functions(source) {
 
 const directGuardPatterns = [
   /resolve_(?:admin_)?principal(?:_read_only)?_tx\s*\(/,
-  /require_governed_principal(?:_tx)?\s*\(/,
+  // `require_governed_principal_revalidation_tx` is the mutating-path sibling of
+  // `require_governed_principal_tx`: same `_inner_tx`, but it keeps the delegation
+  // row lock and skips the second authority stamp. It is what
+  // `revalidate_mutation_admission_tx` reaches for a governed principal, so a
+  // global control-plane handler revalidating through the canonical helper is
+  // principal-guarded by it. Verified by body in REVALIDATION_EQUIVALENTS below.
+  /require_governed_principal(?:_revalidation)?(?:_tx)?\s*\(/,
   /require_company_agent_principal_tx\s*\(/,
   /task_mutation_guard_tx\s*\(/,
   /scenario_governance_tx\s*\(/,
@@ -658,6 +664,9 @@ const REVALIDATION_EQUIVALENTS = [
   // revalidate_mutation_admission_tx itself delegates to; like every entry
   // here it is verified below against its body, not trusted by name.
   'require_governed_principal_tx',
+  // The mutating-path sibling the canonical helper actually calls for a
+  // governed principal (delegation row lock kept, no second authority stamp).
+  'require_governed_principal_revalidation_tx',
   // The memory mutation family's guard: canonical lock first, then
   // resolve_principal_tx + governance_context_tx directly and
   // delegation_enforced_tx one level down via enforce_memory_delegation_tx.
@@ -1005,9 +1014,28 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   ['admit_call_tool', ['src/company_os/tool_catalog.rs']],
   ['admit_manual_trigger_delivery', ['src/company_os/trigger_delivery.rs']],
   ['admit_review_annotation_mutation', ['src/company_os/review_artifacts.rs']],
-  ['admitted_task_company_context', ['src/company_os/http_worker.rs']],
+  // The worker admission moved its transaction, lock and revalidation into
+  // `_inner`; the public `admitted_task_company_context` is now a pure wrapper
+  // (see REVIEWED_DELEGATING_ADMISSION_WRAPPERS) and reaches no lock itself.
+  ['admitted_task_company_context_inner', ['src/company_os/http_worker.rs']],
+  // The navigator action family's shared gate on the caller's transaction:
+  // canonical SCOPE_TASKS lock, admission revalidation, then a per-company
+  // navigator advisory lock. Its routes still have to be registered
+  // handler-owned; pinning the helper here only makes the inventory SEE that
+  // they take the lock instead of counting them as guard-held by accident.
+  ['admit_tx', ['src/company_os/company_navigator/lifecycle.rs']],
   ['apply_proposal_core', ['src/company_os/self_improvement.rs']],
+  // The execution-state prepare/settle admission: opens its own tenant
+  // transaction, takes the SCOPE_TASKS lock, revalidates, commits. Same
+  // registration caveat as `admit_tx`.
+  ['authorize', ['src/company_os/state_first_runtime/http.rs']],
   ['authorize_agent_lifecycle_tx', ['src/company_os/agents.rs']],
+  // Starts a tenant transaction, locks connector authority and revalidates
+  // the caller before returning that same transaction to the OAuth handler.
+  ['authorize_oauth_mutation', ['src/company_os/connector_oauth.rs']],
+  // Public account edits and verified OAuth callbacks share the same locked
+  // connector-authority transaction; bundled tool installation commits in it.
+  ['put_connector_account_inner', ['src/company_os/connectors.rs']],
   // The papercut family's shared guard: opens the tenant transaction, takes the
   // SCOPE_TASKS lock and revalidates the admission on it, then HANDS THAT
   // TRANSACTION BACK to the route, which runs its DML and commit on it. All
@@ -1072,6 +1100,16 @@ for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
 // provenance was never the invariant, the three calls are, and each is still verified
 // against the helper's body.
 const POOL_OWNED_REVALIDATION_HELPERS = new Map([
+  ['authorize_oauth_mutation', {
+    site: 'src/company_os/connector_oauth.rs',
+    params: [/&'a\s+sqlx::PgPool/],
+    body: [
+      /pool\s*\.\s*begin\s*\(/,
+      /lock_mutation_authority_tx\s*\(/,
+      /revalidate_mutation_admission_tx\s*\(/,
+      /principal_identity_ref_tx\s*\(/,
+    ],
+  }],
   ['prepare_operation', {
     site: 'src/company_os/dialogue_continuation.rs',
     params: [/&PgPool/],
@@ -1084,11 +1122,23 @@ const POOL_OWNED_REVALIDATION_HELPERS = new Map([
   // The canonical worker admission. Opens its own tenant transaction, locks
   // SCOPE_TASKS, revalidates the admitted principal, re-reads the task
   // `FOR UPDATE`, rebinds the company from the row, and commits the request
-  // receipt — before any route-level DML runs. The governed subagent spawn and
-  // execute routes reach it through their `_inner` delegate.
-  ['admitted_task_company_context', {
+  // receipt — before any route-level DML runs. The keyed execute-worker path
+  // and the governed subagent routes call it directly; everything else goes
+  // through the `admitted_task_company_context` wrapper reviewed below.
+  ['admitted_task_company_context_inner', {
     site: 'src/company_os/http_worker.rs',
     params: [/&\s*ConsoleState/],
+    body: [
+      /begin_tenant_transaction\s*\(/,
+      /lock_mutation_authority_tx\s*\(/,
+      /revalidate_mutation_admission_tx\s*\(/,
+    ],
+  }],
+  // The execution-state admission for prepare/settle turns. Same sequence on
+  // a pool-owned tenant transaction, committed before the turn transition.
+  ['authorize', {
+    site: 'src/company_os/state_first_runtime/http.rs',
+    params: [/&\s*PgPool/],
     body: [
       /begin_tenant_transaction\s*\(/,
       /lock_mutation_authority_tx\s*\(/,
@@ -1129,6 +1179,44 @@ for (const [name, expected] of POOL_OWNED_REVALIDATION_HELPERS) {
     revalidationClassOf.set(name, 'pool-owned-generic')
   }
 }
+// A wrapper whose whole job is to call one reviewed pool-owned helper and
+// reshape its result. It is credited for the lock and the revalidation ONLY
+// because the delegate already was, and only while its body still makes that
+// exact call: the wrapper must call the delegate, must not open a transaction
+// or lock anything itself (that would be a second, unreviewed sequence hiding
+// behind a reviewed name), and the delegate must have passed its own check
+// above in this same run.
+const REVIEWED_DELEGATING_ADMISSION_WRAPPERS = new Map([
+  ['admitted_task_company_context', {
+    site: 'src/company_os/http_worker.rs',
+    delegate: 'admitted_task_company_context_inner',
+  }],
+])
+for (const [name, expected] of REVIEWED_DELEGATING_ADMISSION_WRAPPERS) {
+  const entry = [...functionEntries.values()].find((candidate) =>
+    candidate.name === name && relative(root, candidate.file) === expected.site)
+  const callsDelegate = Boolean(entry)
+    && new RegExp(`\\b${expected.delegate}\\s*\\(`).test(entry.fn.body)
+  const ownsNothing = Boolean(entry)
+    && !/(begin_tenant_transaction|\.begin\s*\(|lock_mutation_authority|revalidate_mutation_admission)/.test(entry.fn.body)
+  const delegateReviewed = revalidationHelpers.has(expected.delegate)
+    && lockingHelpers.has(expected.delegate)
+  if (!entry || !callsDelegate || !ownsNothing || !delegateReviewed) {
+    classificationErrors.push(
+      `delegating admission wrapper no longer delegates wholesale to its reviewed helper: ${name} `
+      + `(${[
+        ...(entry ? [] : ['definition at the reviewed site']),
+        ...(callsDelegate ? [] : [`call to ${expected.delegate}`]),
+        ...(ownsNothing ? [] : ['no transaction, lock or revalidation of its own']),
+        ...(delegateReviewed ? [] : [`${expected.delegate} reviewed for lock and revalidation`]),
+      ].join(', ')})`,
+    )
+  } else {
+    revalidationHelpers.add(name)
+    revalidationClassOf.set(name, `delegates-to:${expected.delegate}`)
+    lockingHelpers.add(name)
+  }
+}
 // Route handlers are excluded: a handler-owned route takes the lock itself by
 // design, and the registry already binds it. What matters here is a SHARED
 // GUARD — a non-handler function several routes reach — because that is the
@@ -1166,6 +1254,51 @@ if (JSON.stringify(uncheckedAuthorityCallers) !== JSON.stringify(expectedUncheck
   )
 }
 
+// The canonical revalidation is one implementation with two entry points: the
+// envelope form is the implementation, and the tuple form the 200+ existing
+// call sites use is a wrapper over it. Both count as canonical, but the tuple
+// form is not trusted by name: it must still delegate to the envelope form, or
+// a route calling it would be credited for a check that no longer runs.
+const CANONICAL_REVALIDATION_HELPERS = [
+  'revalidate_mutation_admission_envelope_tx',
+  'revalidate_mutation_admission_tx',
+]
+// A handler-owned route that performs the revalidation INLINE rather than
+// through a helper. The canonical helper demands a delegation for the scope;
+// this route is admin-OR-delegated by design (hsm-5w6j), so it resolves the
+// principal, refuses an unauthenticated one, builds the governance context
+// and then applies its own owner/admin-or-delegated rule, all on the same
+// transaction that took the lock. Each entry pins the statements that make
+// that argument true; drop one and the route fails the gate again.
+const REVIEWED_INLINE_REVALIDATION_HANDLERS = new Map([
+  ['promote_memory_to_canonical', {
+    site: 'src/company_os/canonical_promotion.rs',
+    body: [
+      /resolve_principal_tx\s*\(/,
+      /auth\.is_none\(\)/,
+      /governance_context_tx\s*\(/,
+      /lower\(role\) IN \('owner','admin'\)/,
+    ],
+  }],
+])
+const inlineRevalidationReviewed = (row) => {
+  const expected = REVIEWED_INLINE_REVALIDATION_HANDLERS.get(row.handler)
+  if (!expected || (row.handler_file ?? row.file) !== expected.site) return false
+  const defs = functions(productionSource(readFileSync(join(root, expected.site), 'utf8')))
+  const fn = defs.get(row.handler)
+  return Boolean(fn) && expected.body.every((pattern) => pattern.test(fn.body))
+}
+{
+  const tupleForm = [...functionEntries.values()].find((entry) =>
+    entry.name === 'revalidate_mutation_admission_tx'
+      && relative(root, entry.file) === 'src/company_os/http_ops.rs')
+  if (!tupleForm || !/\brevalidate_mutation_admission_envelope_tx\s*\(/.test(tupleForm.fn.body)) {
+    classificationErrors.push(
+      'revalidate_mutation_admission_tx no longer delegates to revalidate_mutation_admission_envelope_tx; '
+      + 'the two canonical revalidation entry points have diverged',
+    )
+  }
+}
 for (const row of handlerOwnedRoutes) {
   const evidenceFile = row.handler_file ?? row.file
   const defs = functions(productionSource(readFileSync(join(root, evidenceFile), 'utf8')))
@@ -1201,8 +1334,9 @@ for (const row of handlerOwnedRoutes) {
       + `${row.method} ${row.path} ${row.handler}`,
     )
   }
-  const revalidatesInTransaction = provides('revalidate_mutation_admission_tx')
+  const revalidatesInTransaction = CANONICAL_REVALIDATION_HELPERS.some((helper) => provides(`${helper}(`))
     || [...revalidationHelpers].some((helper) => provides(`${helper}(`))
+    || inlineRevalidationReviewed(row)
   if (!revalidatesInTransaction) {
     classificationErrors.push(
       'handler-owned admission route does not revalidate in its own transaction: '

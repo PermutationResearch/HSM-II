@@ -371,8 +371,8 @@ async fn reconcile_company(pool: &PgPool, company_id: Uuid) -> Result<u64, sqlx:
         tx.commit().await?;
         return Ok(0);
     };
-    let definition = parse_measurable_attractor_definition(&definition_json.0)
-        .map_err(|error| sqlx::Error::Protocol(error.into()))?;
+    let definition =
+        parse_measurable_attractor_definition(&definition_json.0).map_err(sqlx::Error::Protocol)?;
     let Some(definition) = definition else {
         tx.commit().await?;
         return Ok(0);

@@ -35,7 +35,7 @@ test("the default remote scope is explicitly read-only and bounded to one compan
   const config = resolveCompanyOsRemoteMcpConfig(env);
   assert.deepEqual([...config.toolScope], DEFAULT_COMPANY_OS_REMOTE_MCP_TOOLS);
   assert.equal(config.allowMutations, false);
-  assert.equal(config.approvalMode, "strict");
+  assert.equal(config.approvalMode, "bound");
   assert.equal(config.companyId, "company-1");
   assert.equal(config.principalCompanyId, "company-1");
   assert.equal(config.port, 3850);

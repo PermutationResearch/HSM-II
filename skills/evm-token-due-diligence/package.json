@@ -1,0 +1,13 @@
+{
+  "name": "evm-token-due-diligence-skill",
+  "private": true,
+  "type": "module",
+  "description": "Validation helpers for the evm-token-due-diligence agent skill. No dependencies.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "validate": "node scripts/validate-manifest.mjs"
+  }
+}

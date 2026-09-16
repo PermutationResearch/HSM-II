@@ -831,7 +831,7 @@ async fn register_overshoot_detector_policy(
         && decided_by.is_some()
         && requested_by != decided_by
         && decided_at.is_some()
-        && approval_expires_at.map_or(true, |expires_at| expires_at > Utc::now());
+        && approval_expires_at.is_none_or(|expires_at| expires_at > Utc::now());
     let expected_approval = json!({
         "schema":"company_overshoot_detector_policy_approval.v1",
         "policyId":body.policy_id,
@@ -1043,7 +1043,7 @@ async fn register_response_policy(
         && decided_by.is_some()
         && requested_by != decided_by
         && decided_at.is_some()
-        && approval_expires_at.map_or(true, |expires_at| expires_at > Utc::now());
+        && approval_expires_at.is_none_or(|expires_at| expires_at > Utc::now());
     let exact_approval = approval_payload.0.get("schema").and_then(Value::as_str)
         == Some("company_resilience_response_policy_approval.v1")
         && approval_payload

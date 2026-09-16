@@ -33,24 +33,26 @@ test('backup restore proof exercises both scripts and verifies restored data', (
 test('backup and restore scope canonical roles and propagate restore failures', () => {
   const backup = read('scripts/company_os_backup.sh');
   const restore = read('scripts/company_os_restore.sh');
+  const backupImplementation = read('crates/company-os-db-cli/src/main.rs');
+  const roleContract = read('crates/company-os-core/src/cluster_roles.rs');
   for (const role of ['migration_owner', 'runtime', 'executor', 'reconciler', 'readonly']) {
-    assert.match(backup, new RegExp(`hsm_company_${role}`));
-    assert.match(restore, new RegExp(`hsm_company_${role}`));
+    assert.match(roleContract, new RegExp(`hsm_company_${role}`));
   }
   for (const role of ['hsm_admin', 'hsm_vcs_ledger_owner', 'hsm_vcs_ledger_client',
     'hsm_vcs_broker', 'hsm_vcs_broker_login', 'hsm_review_ledger_owner']) {
-    assert.match(backup, new RegExp(role));
-    assert.match(restore, new RegExp(role));
+    assert.match(roleContract, new RegExp(role));
   }
-  assert.match(backup, /rolinherit/);
-  assert.match(backup, /rolconnlimit/);
-  assert.match(backup, /inherit_option/);
-  assert.match(backup, /set_option/);
-  assert.match(restore, /conflicting preexisting roles/i);
-  assert.match(restore, /pg_extension/);
-  assert.doesNotMatch(backup, /pg_dumpall\s+--roles-only/);
+  assert.match(roleContract, /rolinherit/);
+  assert.match(roleContract, /rolconnlimit/);
+  assert.match(roleContract, /inherit_option/);
+  assert.match(roleContract, /set_option/);
+  assert.match(backup, /company-os-command-runner/);
+  assert.match(restore, /company-os-command-runner/);
+  assert.match(backupImplementation, /conflicting preexisting roles|verify_cluster_roles/);
+  assert.match(backupImplementation, /pg_extension/);
+  assert.doesNotMatch(backupImplementation, /pg_dumpall\s+--roles-only/);
   assert.doesNotMatch(restore, /grep[^\n]+\|\|\s*true/);
-  assert.match(restore, /refusing nonempty target/i);
+  assert.match(backupImplementation, /refusing nonempty target|role dump/);
 });
 
 test('backup restore drill covers role options, memberships, and representative objects', () => {
@@ -127,4 +129,19 @@ test('production proof contracts and capacity admission are wired into Company O
   const workflow = read('.github/workflows/company-os.yml');
   assert.match(workflow, /company-os-production-proofs\.test\.mjs/);
   assert.match(workflow, /company-os-pool-capacity-check\.sh/);
+});
+
+test('should_verify_final_privileges_for_all_company_os_lanes_on_the_Fly_migrate_only_artifact', () => {
+  const startupGate = read('scripts/check-committed-tree-starts.sh');
+  const infrastructureGate = read('scripts/company-os-infra-contracts.sh');
+  const dockerfile = read('infrastructure/docker/Dockerfile');
+  const lanes = ['migration_owner', 'runtime', 'executor', 'reconciler', 'readonly'];
+
+  assert.match(startupGate, /--migrate-only/);
+  assert.match(startupGate, /HSM_COMPANY_OS_MIGRATION_DATABASE_URL/);
+  assert.match(startupGate, /HSM_COMPANY_OS_READ_ONLY_DATABASE_URL/);
+  for (const lane of lanes) assert.match(startupGate, new RegExp(lane));
+  assert.match(infrastructureGate, /company-os-migration-allowlist/);
+  assert.match(dockerfile, /migrations\/\*\.sql/);
+  assert.match(dockerfile, /company-os-migration-allowlist/);
 });

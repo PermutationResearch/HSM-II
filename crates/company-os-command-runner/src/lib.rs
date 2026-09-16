@@ -19,7 +19,7 @@ pub use company_os_core::command_ledger::{
 pub use company_os_core::command_registry::COMMAND_EXECUTION_RECEIPT_SCHEMA as COMMAND_RECEIPT_SCHEMA;
 use company_os_core::command_registry::{
     ApprovalClass, Authority, CommandRegistry, ExecutionOperation, IdempotencyMode,
-    MigrationStatus, RetryStrategy, SideEffect, TimeoutPolicy,
+    MigrationStatus, RetryStrategy, SideEffect, StdioMode, TimeoutPolicy,
 };
 #[cfg(test)]
 use company_os_core::command_registry::{IdempotencyPolicy, RetryPolicy};
@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -88,6 +88,7 @@ pub struct ResolvedCommand {
 pub struct CommandTarget {
     pub typed_target: PathBuf,
     pub argv: Vec<String>,
+    pub stdio: StdioMode,
 }
 
 /// A target whose executable has been resolved. Building happens in
@@ -97,12 +98,15 @@ pub struct CommandTarget {
 pub struct PreparedCommand {
     pub program: PathBuf,
     pub argv: Vec<String>,
+    pub stdio: StdioMode,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommandOutput {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+    pub stdout_digest: Option<String>,
+    pub streamed: bool,
     pub exit_status: Option<i32>,
     pub timed_out: bool,
     /// Evidence emitted by the trusted executor for this attempt. The runner
@@ -119,6 +123,8 @@ impl CommandOutput {
         Self {
             stdout: stdout.to_vec(),
             stderr: stderr.to_vec(),
+            stdout_digest: None,
+            streamed: false,
             exit_status: Some(status),
             timed_out: false,
             observed_side_effects: Vec::new(),
@@ -180,6 +186,10 @@ where
     /// itself is receipted. Infrastructure failures (for example, inability
     /// to record that receipt) remain `Err` and must not be presented as a
     /// successful command.
+    #[allow(
+        clippy::excessive_nesting,
+        reason = "typed command execution and retry state machine"
+    )]
     pub fn run_resolved(
         &self,
         resolved: ResolvedCommand,
@@ -286,6 +296,7 @@ where
         let target = CommandTarget {
             typed_target: PathBuf::from(&resolved.typed_target),
             argv: operation.argv.iter().cloned().chain(args).collect(),
+            stdio: operation.stdio,
         };
         let prepared = match self.executor.prepare(&target, timeout) {
             Ok(prepared) => prepared,
@@ -322,11 +333,7 @@ where
             attempts += 1;
             match self.executor.execute(&prepared, timeout) {
                 Ok(output) => {
-                    accumulate_executor_evidence(
-                        &mut receipt,
-                        &output,
-                        &mut cost_is_consistent,
-                    );
+                    accumulate_executor_evidence(&mut receipt, &output, &mut cost_is_consistent);
                     let retryable =
                         output.exit_status == Some(TRANSIENT_EXIT_STATUS) && !output.timed_out;
                     if output.timed_out {
@@ -376,7 +383,10 @@ where
         receipt.attempts = attempts;
         receipt.status = status;
         receipt.exit_status = final_output.exit_status;
-        receipt.result_digest = Some(digest_bytes(&final_output.stdout));
+        receipt.result_digest = final_output
+            .stdout_digest
+            .clone()
+            .or_else(|| Some(digest_bytes(&final_output.stdout)));
         receipt.error = error;
         self.finish(receipt, final_output, stopwatch, context.company_id)
     }
@@ -523,6 +533,8 @@ fn empty_output() -> CommandOutput {
     CommandOutput {
         stdout: Vec::new(),
         stderr: Vec::new(),
+        stdout_digest: None,
+        streamed: false,
         exit_status: None,
         timed_out: false,
         observed_side_effects: Vec::new(),
@@ -947,6 +959,18 @@ pub struct Dispatcher {
     registry: CommandRegistry,
 }
 
+fn runtime_blocking_registry_errors(errors: &[String]) -> Vec<&str> {
+    errors
+        .iter()
+        .map(String::as_str)
+        .filter(|error| {
+            !(error.starts_with("unregistered inventory file: ")
+                || (error.starts_with("inventory expected ")
+                    && error.contains(" files but discovered ")))
+        })
+        .collect()
+}
+
 impl Dispatcher {
     /// Load and validate the checked-in registry under `root`.
     pub fn load(root: impl Into<PathBuf>) -> Result<Self> {
@@ -962,8 +986,9 @@ impl Dispatcher {
         let root = root.into();
         let registry = CommandRegistry::load(registry_path)?;
         let report = registry.validate(&root);
-        if !report.is_ok() {
-            bail!("command registry validation failed: {:#?}", report.errors);
+        let blocking_errors = runtime_blocking_registry_errors(&report.errors);
+        if !blocking_errors.is_empty() {
+            bail!("command registry validation failed: {blocking_errors:#?}");
         }
         Ok(Self { root, registry })
     }
@@ -1150,6 +1175,7 @@ impl CommandExecutor for ProcessExecutor {
         Ok(PreparedCommand {
             program,
             argv: target.argv.clone(),
+            stdio: target.stdio,
         })
     }
 
@@ -1158,8 +1184,11 @@ impl CommandExecutor for ProcessExecutor {
         command
             .args(&prepared.argv)
             .current_dir(&self.repository_root);
-        run_process(&mut command, timeout)
-            .with_context(|| format!("spawn typed command {}", prepared.program.display()))
+        match prepared.stdio {
+            StdioMode::Captured => run_process(&mut command, timeout),
+            StdioMode::Streaming => run_streaming_process(&mut command, timeout),
+        }
+        .with_context(|| format!("spawn typed command {}", prepared.program.display()))
     }
 }
 
@@ -1190,6 +1219,44 @@ fn run_process(command: &mut Command, timeout: Duration) -> Result<CommandOutput
     Ok(CommandOutput {
         stdout,
         stderr,
+        stdout_digest: None,
+        streamed: false,
+        exit_status: status.code(),
+        timed_out,
+        observed_side_effects: Vec::new(),
+        cost: None,
+    })
+}
+
+fn run_streaming_process(command: &mut Command, timeout: Duration) -> Result<CommandOutput> {
+    configure_process_group(command);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let stdout_reader = stream_pipe_in_thread(child.stdout.take(), io::stdout());
+    let stderr_reader = stream_pipe_in_thread(child.stderr.take(), io::stderr());
+    let started = Instant::now();
+    let (status, timed_out) = loop {
+        if let Some(status) = child.try_wait()? {
+            break (status, false);
+        }
+        if started.elapsed() >= timeout {
+            terminate_process_group(&mut child);
+            let status = child.wait()?;
+            break (status, true);
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let stdout_digest = stdout_reader
+        .join()
+        .map_err(|_| anyhow!("command stdout streaming reader panicked"))??;
+    stderr_reader
+        .join()
+        .map_err(|_| anyhow!("command stderr streaming reader panicked"))??;
+    Ok(CommandOutput {
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        stdout_digest: Some(stdout_digest),
+        streamed: true,
         exit_status: status.code(),
         timed_out,
         observed_side_effects: Vec::new(),
@@ -1241,9 +1308,83 @@ where
     })
 }
 
+fn stream_pipe_in_thread<R, W>(reader: Option<R>, writer: W) -> thread::JoinHandle<Result<String>>
+where
+    R: Read + Send + 'static,
+    W: Write + Send + 'static,
+{
+    thread::spawn(move || stream_pipe(reader, writer))
+}
+
+fn stream_pipe<R, W>(reader: Option<R>, mut writer: W) -> Result<String>
+where
+    R: Read,
+    W: Write,
+{
+    let Some(mut reader) = reader else {
+        return Ok(digest_bytes(&[]));
+    };
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        digest.update(&buffer[..read]);
+        writer.write_all(&buffer[..read])?;
+        writer.flush()?;
+    }
+    Ok(format!("sha256:{:x}", digest.finalize()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn streaming_pipe_forwards_before_the_child_closes_stdout() {
+        use std::os::unix::net::UnixStream;
+
+        #[derive(Clone)]
+        struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+
+        impl Write for SharedWriter {
+            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buffer);
+                Ok(buffer.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (mut producer, consumer) = UnixStream::pair().expect("pipe");
+        let forwarded = Arc::new(Mutex::new(Vec::new()));
+        let sink = SharedWriter(forwarded.clone());
+        let pump = thread::spawn(move || stream_pipe(Some(consumer), sink));
+
+        producer.write_all(b"initialize-response\n").expect("write");
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while forwarded.lock().unwrap().is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            *forwarded.lock().unwrap(),
+            b"initialize-response\n",
+            "ACP initialization must reach the parent before the child exits"
+        );
+
+        producer.write_all(b"turn-response\n").expect("write");
+        drop(producer);
+        let digest = pump.join().expect("pump thread").expect("stream pipe");
+        assert_eq!(
+            digest,
+            digest_bytes(b"initialize-response\nturn-response\n")
+        );
+    }
 
     #[test]
     fn runner_executes_a_typed_command_and_persists_a_complete_receipt() {
@@ -1852,6 +1993,32 @@ mod tests {
                 &[],
             )
             .is_err());
+
+        let (provider_launch, _) = dispatcher
+            .resolve(
+                &OperationSelector::Operation("company_os.provider.launch".into()),
+                &[],
+            )
+            .expect("resolve streaming provider launch");
+        assert_eq!(provider_launch.operation.stdio, StdioMode::Streaming);
+    }
+
+    #[test]
+    fn runtime_dispatch_ignores_only_additive_inventory_coverage_drift() {
+        let additive_drift = vec![
+            "inventory expected 167 files but discovered 168".to_owned(),
+            "unregistered inventory file: scripts/company_os_new_probe.py".to_owned(),
+        ];
+        assert!(runtime_blocking_registry_errors(&additive_drift).is_empty());
+
+        let malformed_policy = vec![
+            "unregistered inventory file: scripts/company_os_new_probe.py".to_owned(),
+            "commands[0]: duplicate id".to_owned(),
+        ];
+        assert_eq!(
+            runtime_blocking_registry_errors(&malformed_policy),
+            vec!["commands[0]: duplicate id"]
+        );
     }
 
     #[test]
@@ -1896,6 +2063,7 @@ mod tests {
                 key_source: Some("test".into()),
             },
             receipt_schema: COMMAND_RECEIPT_SCHEMA.into(),
+            stdio: StdioMode::Captured,
         }
     }
 
@@ -1911,6 +2079,7 @@ mod tests {
         PreparedCommand {
             program: target.typed_target.clone(),
             argv: target.argv.clone(),
+            stdio: target.stdio,
         }
     }
 

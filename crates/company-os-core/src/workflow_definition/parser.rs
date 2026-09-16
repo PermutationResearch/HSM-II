@@ -218,6 +218,7 @@ impl<'a> Parser<'a> {
                 "tokenBudget",
                 "adapterClasses",
                 "fallback",
+                "handbookKnowledge",
             ],
             "Parallel" => &["id", "label", "maxConcurrency"],
             "Loop" => &["id", "label", "maxIterations", "until"],
@@ -237,6 +238,7 @@ impl<'a> Parser<'a> {
                 "tokenBudget",
                 "adapterClasses",
                 "fallback",
+                "handbookKnowledge",
             ],
             "Wait" => &["id", "label", "predicate"],
             _ => unreachable!(),
@@ -394,6 +396,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[allow(clippy::excessive_nesting, reason = "workflow tag lexer")]
     fn parse_opening_tag(&mut self) -> CompileResult<ParsedTag> {
         let offset = self.cursor;
         if !self.consume("<") || self.remaining().starts_with('/') {
@@ -523,6 +526,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[allow(clippy::excessive_nesting, reason = "recursive workflow child parser")]
     fn parse_children(
         &mut self,
         parent: &str,
@@ -647,6 +651,7 @@ impl<'a> Parser<'a> {
             .transpose()
     }
 
+    #[allow(clippy::excessive_nesting, reason = "typed execution-policy parser")]
     fn execution_policy(&self, tag: &ParsedTag) -> CompileResult<NodeExecutionPolicy> {
         let list = |name| -> CompileResult<Vec<String>> {
             self.optional_string(tag, name)?
@@ -679,6 +684,7 @@ impl<'a> Parser<'a> {
             token_budget: self.optional_u64(tag, "tokenBudget")?,
             adapter_classes: list("adapterClasses")?,
             fallback: self.optional_string(tag, "fallback")?,
+            handbook_knowledge: self.optional_string(tag, "handbookKnowledge")?,
         })
     }
 

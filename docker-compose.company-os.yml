@@ -90,6 +90,15 @@ services:
       HSM_RTK_BIN: /usr/local/bin/rtk
       HSM_RTK_RECALL_DB: /app/data/rtk/recall.db
       RTK_TELEMETRY_DISABLED: "1"
+      # Finite worst-user ceilings for the model gateway for every company that
+      # has no company_llm_gateway_policy row. Images built before 2026-09-15 treat
+      # an unset value as unbounded; current source falls back to these same values.
+      HSM_GATEWAY_DEFAULT_DAILY_SPEND_CAP_USD: ${HSM_GATEWAY_DEFAULT_DAILY_SPEND_CAP_USD:-25}
+      HSM_GATEWAY_DEFAULT_MONTHLY_SPEND_CAP_USD: ${HSM_GATEWAY_DEFAULT_MONTHLY_SPEND_CAP_USD:-250}
+      HSM_GATEWAY_DEFAULT_MAX_THREAD_TURNS: ${HSM_GATEWAY_DEFAULT_MAX_THREAD_TURNS:-200}
+      HSM_GATEWAY_DEFAULT_MAX_COMPLETION_TOKENS_PER_RUN: ${HSM_GATEWAY_DEFAULT_MAX_COMPLETION_TOKENS_PER_RUN:-200000}
+      # USD per 1k completion tokens used to meter spend; unset refuses paid work.
+      HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD: ${HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD:-0.002}
       # Ledger -> OpenTelemetry span projection. Off unless the observability
       # overlay (docker-compose.observability.yml) is up AND the image was built
       # with the `otlp-telemetry` feature; otherwise the server logs a warning
@@ -97,6 +106,10 @@ services:
       HSM_OTEL_LEDGER_PROJECTION: ${HSM_OTEL_LEDGER_PROJECTION:-0}
       HSM_OTEL_EXPORTER_OTLP_ENDPOINT: ${HSM_OTEL_EXPORTER_OTLP_ENDPOINT:-http://data-prepper:21890}
       HSM_OTEL_SERVICE_NAME: ${HSM_OTEL_SERVICE_NAME:-company-os}
+      HSM_OPENSEARCH_QUERY_URL: ${HSM_OPENSEARCH_QUERY_URL:-http://opensearch:9200}
+      HSM_OPENSEARCH_QUERY_USERNAME: ${HSM_OPENSEARCH_QUERY_USERNAME:-}
+      HSM_OPENSEARCH_QUERY_PASSWORD: ${HSM_OPENSEARCH_QUERY_PASSWORD:-}
+      HSM_OPENSEARCH_QUERY_BEARER_TOKEN: ${HSM_OPENSEARCH_QUERY_BEARER_TOKEN:-}
     volumes:
       - company-os-data:/app/data
       - company-os-logs:/app/logs
@@ -108,7 +121,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 60
-      # First boot applies 221 migrations before the port opens.
+      # First boot applies the embedded migrations before the port opens.
       start_period: 90s
     restart: unless-stopped
 

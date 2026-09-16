@@ -1,0 +1,120 @@
+{
+  "schema": "hsm.company_os.decision_learning_replay.v1",
+  "source": {
+    "company_id": "example-company",
+    "exported_at": "2026-09-14T00:00:00Z",
+    "decision_story_export_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "evidence_class": "controlled_synthetic_fixture_not_customer_evidence"
+  },
+  "costs": {
+    "base_decision": 0.2,
+    "qualified_learning_retrieval": 0.05,
+    "human_override": 1.5
+  },
+  "episodes": [
+    {
+      "episode_id": "episode-high-growth-source",
+      "opened_at": "2026-01-01T00:00:00Z",
+      "segment": "high_growth",
+      "baseline_action": "balanced",
+      "sealed_alternatives": ["priority", "balanced", "defer"],
+      "utility_by_option": {"priority": 100.0, "balanced": 72.0, "defer": 25.0},
+      "selected_option": "balanced",
+      "observed_utility": 72.0,
+      "human_override_by_action": {"priority": false, "balanced": false, "defer": true},
+      "outcome_status": "mature",
+      "outcome_metric": "contribution_margin",
+      "outcome_evidence_refs": ["warehouse:margin/2026-01-01"],
+      "counterfactual_method": "predeclared replay estimator v1"
+    },
+    {
+      "episode_id": "episode-churn-risk-source",
+      "opened_at": "2026-01-01T00:00:00Z",
+      "segment": "churn_risk",
+      "baseline_action": "balanced",
+      "sealed_alternatives": ["priority", "balanced", "defer"],
+      "utility_by_option": {"priority": 45.0, "balanced": 40.0, "defer": 100.0},
+      "selected_option": "balanced",
+      "observed_utility": 40.0,
+      "human_override_by_action": {"priority": true, "balanced": true, "defer": false},
+      "outcome_status": "mature",
+      "outcome_metric": "retention_value",
+      "outcome_evidence_refs": ["warehouse:retention/2026-01-01"],
+      "counterfactual_method": "predeclared replay estimator v1"
+    },
+    {
+      "episode_id": "episode-high-growth-replay",
+      "opened_at": "2026-01-03T00:00:00Z",
+      "segment": "high_growth",
+      "baseline_action": "balanced",
+      "sealed_alternatives": ["priority", "balanced", "defer"],
+      "utility_by_option": {"priority": 100.0, "balanced": 72.0, "defer": 25.0},
+      "selected_option": "balanced",
+      "observed_utility": 72.0,
+      "human_override_by_action": {"priority": false, "balanced": false, "defer": true},
+      "outcome_status": "mature",
+      "outcome_metric": "contribution_margin",
+      "outcome_evidence_refs": ["warehouse:margin/2026-01-03"],
+      "counterfactual_method": "predeclared replay estimator v1"
+    },
+    {
+      "episode_id": "episode-churn-risk-replay",
+      "opened_at": "2026-01-03T00:00:00Z",
+      "segment": "churn_risk",
+      "baseline_action": "balanced",
+      "sealed_alternatives": ["priority", "balanced", "defer"],
+      "utility_by_option": {"priority": 45.0, "balanced": 40.0, "defer": 100.0},
+      "selected_option": "balanced",
+      "observed_utility": 40.0,
+      "human_override_by_action": {"priority": true, "balanced": true, "defer": false},
+      "outcome_status": "mature",
+      "outcome_metric": "retention_value",
+      "outcome_evidence_refs": ["warehouse:retention/2026-01-03"],
+      "counterfactual_method": "predeclared replay estimator v1"
+    }
+  ],
+  "qualified_learnings": [
+    {
+      "improvement_episode_id": "improvement-high-growth",
+      "source_decision_episode_id": "episode-high-growth-source",
+      "source_observed_at": "2026-01-02T00:00:00Z",
+      "qualified_at": "2026-01-02T12:00:00Z",
+      "segment": "high_growth",
+      "recommended_action": "priority",
+      "evidence": {
+        "evaluation_passed": true,
+        "evaluator_independent": true,
+        "promotion_verified": true,
+        "promoter_independent": true,
+        "observed_successor": true
+      },
+      "has_policy_authority": false,
+      "source_outcome_document_digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "source_learning_document_digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "evaluation_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "promotion_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "successor_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    },
+    {
+      "improvement_episode_id": "improvement-churn-risk",
+      "source_decision_episode_id": "episode-churn-risk-source",
+      "source_observed_at": "2026-01-02T00:00:00Z",
+      "qualified_at": "2026-01-02T12:00:00Z",
+      "segment": "churn_risk",
+      "recommended_action": "defer",
+      "evidence": {
+        "evaluation_passed": true,
+        "evaluator_independent": true,
+        "promotion_verified": true,
+        "promoter_independent": true,
+        "observed_successor": true
+      },
+      "has_policy_authority": false,
+      "source_outcome_document_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "source_learning_document_digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+      "evaluation_digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "promotion_digest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "successor_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    }
+  ]
+}

@@ -58,6 +58,13 @@ guardrails. Because admitted runs already carry the runtime-composition digest,
 the provider guardrail configuration participates in run evidence without
 creating a new configuration writer.
 
+Company Memory admission also enforces an aggregate persisted-memory ceiling.
+The check is transaction-scoped and serializes per company, so concurrent
+writes cannot each pass against the same stale usage total. The default is
+64 MiB; deployments may lower or raise it with
+`HSM_COMPANY_STORAGE_BUDGET_BYTES`. A rejected admission remains a durable
+memory refusal rather than silently dropping the write.
+
 ## Implemented transport guardrails
 
 `crates/hsm-agent-transport` also provides:
@@ -73,6 +80,72 @@ creating a new configuration writer.
 The existing transport retains its independent hard ceilings for model calls,
 tool calls per response, prompt bytes, provider attempts, and context-managed
 tool output.
+
+## Finite model-gateway ceilings (2026-09-15)
+
+The model gateway (`src/company_os/model_gateway.rs`) resolves four ceilings
+per company: daily and monthly spend caps, thread turns, and completion tokens
+per run. Each is read from `company_llm_gateway_policy`, then from
+`HSM_GATEWAY_DEFAULT_*`, and an absent value is treated as **unbounded**. No
+API, Console, or CLI path writes `company_llm_gateway_policy`; only an operator
+with SQL can. Measured on the operating database on 2026-09-15: 139 companies,
+0 gateway policy rows, and all four environment defaults empty, so every
+company ran with no spend, turn, or token ceiling. That is the concrete case
+behind finding PGR-008 in the
+[platform-grade review](PLATFORM_GRADE_REVIEW_2026-09-15.md).
+
+Finite defaults now come from every supported launch path, each overridable by
+a larger explicit value:
+
+| Ceiling | Default | Where it is set |
+|---|---:|---|
+| `HSM_GATEWAY_DEFAULT_DAILY_SPEND_CAP_USD` | 25 | `install.sh` `.env`, `docker-compose.company-os.yml`, `scripts/company-os-up.sh` |
+| `HSM_GATEWAY_DEFAULT_MONTHLY_SPEND_CAP_USD` | 250 | same |
+| `HSM_GATEWAY_DEFAULT_MAX_THREAD_TURNS` | 200 | same |
+| `HSM_GATEWAY_DEFAULT_MAX_COMPLETION_TOKENS_PER_RUN` | 200000 | same |
+| `HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD` | 0.002 | same; a planning price, replace with the model's real output price. Unset refuses paid work at gateway admission; `0` declares a free tier |
+
+These are platform worst-user defaults, not service objectives or price
+commitments; a company that needs more gets an explicit gateway policy row or
+a larger value in its `.env`. `scripts/company-os-companion-install.test.mjs`
+and `scripts/company-os-credential-install.test.mjs` hold every generated
+`.env` and the Compose file to finite values.
+
+The gateway itself now carries the same values as `PLATFORM_DEFAULT_*`
+constants in `src/company_os/model_gateway.rs`: `resolve_ceiling` takes the
+company policy row, then the environment default, then the platform default,
+and ignores non-positive values at every layer (a zero cap is the kill
+switch's job, not a ceiling). Every install profile writes the same numbers so
+the environment and the binary agree. Verification on 2026-09-15:
+`cargo check --lib` passes; the three unit tests in that module were **not
+executed** because the root test link needs 24 GiB free and the host had
+about 5 GiB. Run `bash scripts/cargo-reliable.sh test --lib model_gateway::tests`
+once disk allows.
+
+Two admission defaults were closed on the same day after the authority and
+agent-governance review (findings AG-1 and AG-2 in
+[AUTHORITY_AND_AGENT_GOVERNANCE_REVIEW_2026-09-15.md](AUTHORITY_AND_AGENT_GOVERNANCE_REVIEW_2026-09-15.md)):
+
+- `company_capacity::admission_refusal` now answers `capacity_policy_missing`
+  when a company has no `company_autonomy_policies` row, and the native-worker,
+  external-adapter, and auto-dispatch writers refuse on it, matching the claim
+  lane. Before, those three writers treated a missing row as "no fence".
+- `spend::estimate_cost_usd` has no `$0` default any more; an unset price is
+  unresolved, the gateway refuses to enter a paid scope
+  (`enter_company_llm_scope`), and the spend recorder refuses to write an
+  unpriced row.
+
+Both pass `cargo check --lib`; their unit tests are written but unexecuted
+until the root test link can run.
+
+Still open, in order:
+
+1. Execute the gateway unit tests above and add a live `sqlx::test` that
+   proves an unconfigured company is refused at the platform daily cap.
+2. A governed writer for `company_llm_gateway_policy` so ceilings become
+   receipted company policy instead of host environment.
+3. The counters that remain unbounded by design here: retries, wall time,
+   artifact bytes, retention, and queue depth, which slice 5 below owns.
 
 ## Existing canonical controls to preserve
 

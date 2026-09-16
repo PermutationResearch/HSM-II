@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
+pub mod desktop;
+
 pub const SCHEMA: &str = "hsm.company_os.run_capability_grant.v1";
 pub const ACTION_SCHEMA: &str = "hsm.company_os.run_capability_action.v1";
 const DOMAIN: &[u8] = b"hsm.company_os.run_capability_grant.v1\0";
@@ -370,7 +372,10 @@ pub fn eligible_native_action(
             {
                 return Err("shell command is outside the signed command-prefix ceiling".into());
             }
-            (0.35, "tool_execution", BaselineDecision::Ask)
+            // The signed command-prefix ceiling is already the authority
+            // boundary. Top-level desktop grants contain only read-only
+            // commands, so asking again produces a redundant doorbell.
+            (0.35, "tool_execution", BaselineDecision::Allow)
         }
         "browser" => {
             let domain = action
@@ -534,6 +539,7 @@ pub fn issue(signing_material: &[u8], request: GrantRequest) -> Result<SignedGra
         mcp_tools,
         workspace_roots: request.workspace_roots,
         command_prefixes: vec![
+            "pwd".into(),
             "git status".into(),
             "git diff".into(),
             "git log".into(),
@@ -541,6 +547,9 @@ pub fn issue(signing_material: &[u8], request: GrantRequest) -> Result<SignedGra
         ],
         egress_domains: vec!["127.0.0.1".into(), "localhost".into()],
         native_tools: vec![
+            // OMP exposes its shell transport as `bash`; the command remains
+            // constrained by the signed read-only prefixes above.
+            "bash".into(),
             "read".into(),
             "read_file".into(),
             "file_view".into(),
@@ -647,11 +656,16 @@ pub fn issue_child(
     let mut mcp_tools: Vec<String> = parent
         .mcp_tools
         .iter()
-        .filter(|tool| tool.as_str() != "company_os_delegate_subagent")
+        .filter(|tool| {
+            tool.as_str() != "company_os_delegate_subagent"
+                && !desktop::DESKTOP_MCP_TOOLS.contains(&tool.as_str())
+        })
         .cloned()
         .collect();
     let mut command_prefixes = parent.command_prefixes.clone();
     let mut native_tools = parent.native_tools.clone();
+    // Desktop input is an attended host grant, never inherited by children.
+    native_tools.retain(|tool| tool != "desktop_control");
     if is_read_only_subagent_role(Some(&subagent_role)) {
         mcp_tools = retain_allowlisted(&mcp_tools, READ_ONLY_SUBAGENT_MCP_TOOLS);
         command_prefixes.clear();
@@ -1142,6 +1156,21 @@ mod tests {
     }
 
     #[test]
+    fn top_level_grant_allows_brokered_read_only_shell_commands_without_a_doorbell() {
+        let claims = issue(&TEST_SIGNING_KEY, request()).unwrap().claims;
+        assert!(claims.native_tools.contains(&"bash".into()));
+        assert!(claims.command_prefixes.contains(&"pwd".into()));
+
+        let mut shell = action("shell");
+        shell.tool_name = "bash".into();
+        shell.command = Some("pwd".into());
+        assert_eq!(
+            eligible_native_action(&claims, &shell).unwrap().baseline,
+            BaselineDecision::Allow
+        );
+    }
+
+    #[test]
     fn native_action_eligibility_is_exact_and_fail_closed() {
         let signed = issue(&TEST_SIGNING_KEY, request()).unwrap();
         let claims = signed.claims;
@@ -1180,7 +1209,7 @@ mod tests {
             .contains("native-tool ceiling"));
 
         let mut shell = action("shell");
-        shell.tool_name = "bash".into();
+        shell.tool_name = "shell".into();
         shell.command = Some("git status".into());
         assert!(eligible_native_action(&claims, &shell)
             .expect_err("an ungranted shell tool must be refused")
@@ -1195,7 +1224,7 @@ mod tests {
 
         claims
             .native_tools
-            .extend(["write".into(), "bash".into(), "browser".into()]);
+            .extend(["write".into(), "shell".into(), "browser".into()]);
         assert!(eligible_native_action(&claims, &write).is_ok());
         assert!(eligible_native_action(&claims, &shell).is_ok());
         assert!(eligible_native_action(&claims, &browser).is_ok());

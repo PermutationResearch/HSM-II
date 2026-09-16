@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use super::memory_retrieval::RetrievalSurface;
 
-pub const ADAPTIVE_RETRIEVAL_POLICY_VERSION: &str = "adaptive-retrieval-v1";
+/// v2 (2026-09-06): the temporal and recency channels vote only behind an
+/// explicit bitemporal filter. A temporal phrase alone keeps the `Temporal`
+/// intent for telemetry but ranks on content only. See `channel_decisions`.
+pub const ADAPTIVE_RETRIEVAL_POLICY_VERSION: &str = "adaptive-retrieval-v2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -140,16 +143,27 @@ pub fn build_adaptive_retrieval_plan(
         ),
         None => classify_intent(request.query, request.has_temporal_filters),
     };
-    let query_has_temporal_signal = request.has_temporal_filters
-        || signals.iter().any(|signal| signal.starts_with("temporal:"));
+    // Policy v2: without an anchor date the recency channel is `updated_at
+    // DESC` and the temporal channel anchors at now(), so both rank by
+    // ingestion order and carry no information about the question. Letting
+    // them vote on phrase-only temporal queries measured recall@10 0.6009 for
+    // the auto route versus 0.7517 for the content-only semantic route on the
+    // pooled LongMemEval gate (2026-08-04 artifact). The temporal literature
+    // ranks atemporal profiles on content alone and blends time only with a
+    // real anchor (Jones & Diaz 2007; LongMemEval's time-aware expansion helps
+    // only with a strong range extractor), so the phrase keeps the intent for
+    // telemetry and the channels stay off until a caller supplies a filter.
+    let explicit_temporal_filter = request.has_temporal_filters;
+    let temporal_phrase_only =
+        !explicit_temporal_filter && signals.iter().any(|signal| signal.starts_with("temporal:"));
     let lexical_mode = lexical_mode_for(request.query, intent);
     let retrieval_surface = match intent {
         RetrievalIntent::GlobalSynthesis => RetrievalSurface::L0L1,
         _ => RetrievalSurface::Full,
     };
     let output_limit = request.output_limit.clamp(1, 100);
-    let budgets = budgets_for(intent, output_limit, query_has_temporal_signal);
-    let channels = channel_decisions(intent, query_has_temporal_signal);
+    let budgets = budgets_for(intent, output_limit, explicit_temporal_filter);
+    let channels = channel_decisions(intent, explicit_temporal_filter, temporal_phrase_only);
 
     AdaptiveRetrievalPlan {
         policy_version: ADAPTIVE_RETRIEVAL_POLICY_VERSION.to_string(),
@@ -432,7 +446,11 @@ fn budgets_for(
     }
 }
 
-fn channel_decisions(intent: RetrievalIntent, temporal_signal: bool) -> Vec<ChannelDecision> {
+fn channel_decisions(
+    intent: RetrievalIntent,
+    explicit_temporal_filter: bool,
+    temporal_phrase_only: bool,
+) -> Vec<ChannelDecision> {
     let enabled = |channel, reason: &str| ChannelDecision {
         channel,
         enabled: true,
@@ -460,7 +478,7 @@ fn channel_decisions(intent: RetrievalIntent, temporal_signal: bool) -> Vec<Chan
     // Community summaries aggregate member text without bitemporal predicates,
     // so admitting them under a validity/date filter would fuse results the
     // filter is supposed to exclude. Suppress the channel and say why.
-    let communities = community_intent && !temporal_signal;
+    let communities = community_intent && !explicit_temporal_filter;
     let research = intent == RetrievalIntent::Research;
 
     vec![
@@ -475,13 +493,23 @@ fn channel_decisions(intent: RetrievalIntent, temporal_signal: bool) -> Vec<Chan
         } else {
             skipped(RetrievalChannel::Rerank, "route_does_not_need_reranking")
         },
-        if temporal_signal {
+        if explicit_temporal_filter {
             enabled(RetrievalChannel::Temporal, "temporal_intent_or_filter")
+        } else if temporal_phrase_only {
+            skipped(
+                RetrievalChannel::Temporal,
+                "temporal_phrase_without_filter_ranks_on_content",
+            )
         } else {
             skipped(RetrievalChannel::Temporal, "no_temporal_intent_or_filter")
         },
-        if temporal_signal {
+        if explicit_temporal_filter {
             enabled(RetrievalChannel::Recency, "temporal_intent_or_filter")
+        } else if temporal_phrase_only {
+            skipped(
+                RetrievalChannel::Recency,
+                "temporal_phrase_without_filter_ranks_on_content",
+            )
         } else {
             skipped(RetrievalChannel::Recency, "no_temporal_intent_or_filter")
         },
@@ -535,6 +563,13 @@ mod tests {
         })
     }
 
+    fn skipped_reason(plan: &AdaptiveRetrievalPlan, channel: RetrievalChannel) -> Option<&str> {
+        plan.channels
+            .iter()
+            .find(|decision| decision.channel == channel && !decision.enabled)
+            .map(|decision| decision.reason_code.as_str())
+    }
+
     #[test]
     fn exact_identifier_is_lexical_only_and_uses_full_surface() {
         let plan = plan("incident INC-1042");
@@ -579,8 +614,19 @@ mod tests {
         assert_eq!(plan.primary_intent, RetrievalIntent::Temporal);
         assert_eq!(plan.lexical_mode, LexicalMode::WebsearchOr);
         assert!(plan.channel_enabled(RetrievalChannel::Dense));
-        assert!(plan.channel_enabled(RetrievalChannel::Temporal));
-        assert!(plan.channel_enabled(RetrievalChannel::Recency));
+        // Policy v2: a temporal phrase without an explicit filter ranks on
+        // content only; the time channels would rank by ingestion order.
+        assert!(!plan.channel_enabled(RetrievalChannel::Temporal));
+        assert!(!plan.channel_enabled(RetrievalChannel::Recency));
+        assert_eq!(plan.budgets.temporal_candidates, 0);
+        assert_eq!(
+            skipped_reason(&plan, RetrievalChannel::Temporal),
+            Some("temporal_phrase_without_filter_ranks_on_content")
+        );
+        assert_eq!(
+            skipped_reason(&plan, RetrievalChannel::Recency),
+            Some("temporal_phrase_without_filter_ranks_on_content")
+        );
     }
 
     #[test]
@@ -589,8 +635,19 @@ mod tests {
         assert_eq!(plan.primary_intent, RetrievalIntent::Temporal);
         assert_eq!(plan.lexical_mode, LexicalMode::WebsearchOr);
         assert!(plan.channel_enabled(RetrievalChannel::Dense));
-        assert!(plan.channel_enabled(RetrievalChannel::Temporal));
-        assert!(plan.channel_enabled(RetrievalChannel::Recency));
+        // Policy v2: a temporal phrase without an explicit filter ranks on
+        // content only; the time channels would rank by ingestion order.
+        assert!(!plan.channel_enabled(RetrievalChannel::Temporal));
+        assert!(!plan.channel_enabled(RetrievalChannel::Recency));
+        assert_eq!(plan.budgets.temporal_candidates, 0);
+        assert_eq!(
+            skipped_reason(&plan, RetrievalChannel::Temporal),
+            Some("temporal_phrase_without_filter_ranks_on_content")
+        );
+        assert_eq!(
+            skipped_reason(&plan, RetrievalChannel::Recency),
+            Some("temporal_phrase_without_filter_ranks_on_content")
+        );
     }
 
     #[test]

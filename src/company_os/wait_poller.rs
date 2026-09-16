@@ -27,15 +27,15 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use company_os_core::wait_condition::{
-    DEFERRED_RUN_STATUS, OperatorReleaseArgs, PredicateArgs, PredicateVerdict, WaitCondition,
-    WaitDecision, WaitPredicateKind, WaitSchedule, decide, evaluation_failed,
+    decide, evaluation_failed, OperatorReleaseArgs, PredicateArgs, PredicateVerdict, WaitCondition,
+    WaitDecision, WaitPredicateKind, WaitSchedule, DEFERRED_RUN_STATUS,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::run_execution_events::{
-    AppendRunEventBody, WorkflowEventIdentity, append_guarded_tx, append_workflow_tx,
+    append_guarded_tx, append_workflow_tx, AppendRunEventBody, WorkflowEventIdentity,
 };
 
 /// `event_type` for every sensor lifecycle row.

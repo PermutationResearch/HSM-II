@@ -64,6 +64,72 @@ done
 [[ -s "$TEST_TMP/port" ]] || { echo 'mock evidence server did not start' >&2; exit 1; }
 port="$(<"$TEST_TMP/port")"
 report='{"schema":"hsm.company_os.provider_readiness.v1","harness":"omp","model":"openrouter/stealth/ox-alpha","status":"ready","message":"OpenRouter is ready through Company OS","retryAt":null}'
+
+# Finder-launched desktop apps inherit a minimal PATH. The compatibility
+# wrapper must still resolve the operator's Cargo installation from CARGO_HOME
+# before it can cross the typed command-runner boundary.
+finder_cargo_home="$TEST_TMP/finder-cargo-home"
+mkdir -p "$finder_cargo_home/bin"
+cat >"$finder_cargo_home/bin/cargo" <<'SH'
+#!/bin/sh
+printf '%s\n' "$@" >"$HSM_TEST_CARGO_ARGS"
+printf '%s\n' "${RUSTC_WRAPPER-unset}" "${RUSTC_WORKSPACE_WRAPPER-unset}" \
+  >"$HSM_TEST_RUST_WRAPPERS"
+cat >"$HSM_TEST_CARGO_STDIN"
+SH
+chmod 755 "$finder_cargo_home/bin/cargo"
+printf '%s\n' "$report" | env \
+  'PATH=/usr/bin:/bin' \
+  "CARGO_HOME=$finder_cargo_home" \
+  "HSM_TEST_CARGO_ARGS=$TEST_TMP/finder-cargo-args" \
+  "HSM_TEST_CARGO_STDIN=$TEST_TMP/finder-cargo-stdin" \
+  "HSM_TEST_RUST_WRAPPERS=$TEST_TMP/finder-rust-wrappers" \
+  "$RECORDER" --company-id "$company_id" --run-id "$run_id" \
+  --provider omp --model "$model"
+grep -Fx -- 'run' "$TEST_TMP/finder-cargo-args" >/dev/null
+grep -Fx -- 'company-os-command-runner' "$TEST_TMP/finder-cargo-args" >/dev/null
+grep -Fx -- 'scripts/company-os-provider-evidence-recorder' \
+  "$TEST_TMP/finder-cargo-args" >/dev/null
+grep -Fx -- "$report" "$TEST_TMP/finder-cargo-stdin" >/dev/null
+[[ "$(sed -n '1p' "$TEST_TMP/finder-rust-wrappers")" == "" ]]
+[[ "$(sed -n '2p' "$TEST_TMP/finder-rust-wrappers")" == "" ]]
+
+# A recorder called from inside an already-running typed provider command must
+# reuse the handed-down runner. Re-entering `cargo run` here waits on the
+# ancestor's build lock until the readiness command times out.
+nested_root="$TEST_TMP/nested-root"
+mkdir -p "$nested_root/scripts" "$nested_root/bin" \
+  "$nested_root/target/company-os-commands/debug" "$TEST_TMP/nested-home"
+cp "$RECORDER" "$nested_root/scripts/company-os-provider-evidence-recorder"
+cp "$ROOT/scripts/company-os-command-bootstrap.sh" \
+  "$nested_root/scripts/company-os-command-bootstrap.sh"
+prebuilt_runner="$nested_root/target/company-os-commands/debug/company-os-command-runner"
+cat >"$prebuilt_runner" <<'SH'
+#!/bin/sh
+printf '%s\n' "$@" >"$HSM_TEST_PREBUILT_ARGS"
+cat >"$HSM_TEST_PREBUILT_STDIN"
+SH
+chmod 755 "$prebuilt_runner"
+cat >"$nested_root/bin/cargo" <<'SH'
+#!/bin/sh
+echo 'nested provider evidence must not re-enter cargo' >&2
+exit 93
+SH
+chmod 755 "$nested_root/bin/cargo"
+printf '%s\n' "$report" | env \
+  "HOME=$TEST_TMP/nested-home" \
+  "PATH=$nested_root/bin:/usr/bin:/bin" \
+  "HSM_COMMAND_RUNNER_EXECUTABLE=$prebuilt_runner" \
+  "HSM_TEST_PREBUILT_ARGS=$TEST_TMP/prebuilt-args" \
+  "HSM_TEST_PREBUILT_STDIN=$TEST_TMP/prebuilt-stdin" \
+  "$nested_root/scripts/company-os-provider-evidence-recorder" \
+  --company-id "$company_id" --run-id "$run_id" \
+  --provider omp --model "$model"
+grep -Fx -- 'dispatch' "$TEST_TMP/prebuilt-args" >/dev/null
+grep -Fx -- 'scripts/company-os-provider-evidence-recorder' \
+  "$TEST_TMP/prebuilt-args" >/dev/null
+grep -Fx -- "$report" "$TEST_TMP/prebuilt-stdin" >/dev/null
+
 printf '%s\n' "$report" | env \
   "HSM_COMPANY_OS_BINDING_FILE=$binding_file" \
   "HSM_COMPANY_API_BEARER_FILE=$bearer_file" \

@@ -1821,14 +1821,14 @@ async fn dispatch_external_wake_with_admission(
         body.actor = Some(resolved_agent_name.clone());
         request_identity = external_wake_request_identity(&adapter_config, &wake_plan, &body);
 
-        if super::company_capacity::lock_company_capacity_tx(&mut tx, company_id, task_id)
-            .await
-            .map_err(|error| dispatch_database_error(error, "admit external wake capacity"))?
-            .is_some_and(|capacity| !capacity.available())
-        {
-            return Err(ExternalDispatchError::Conflict(
-                "external task admission refused: company_capacity_unavailable".to_string(),
-            ));
+        if let Some(reason) = super::company_capacity::admission_refusal(
+            super::company_capacity::lock_company_capacity_tx(&mut tx, company_id, task_id)
+                .await
+                .map_err(|error| dispatch_database_error(error, "admit external wake capacity"))?,
+        ) {
+            return Err(ExternalDispatchError::Conflict(format!(
+                "external task admission refused: {reason}"
+            )));
         }
         if super::company_capacity::authoritative_running_task_exists_tx(
             &mut tx, company_id, task_id,
@@ -2713,6 +2713,27 @@ async fn apply_runner_event_tx(
         return Err(ExternalMutationError::Conflict(
             "external adapter run is no longer running",
         ));
+    }
+    let claimed_by = run
+        .meta
+        .0
+        .pointer("/external_adapter/claim_runner_id")
+        .and_then(Value::as_str);
+    if kind == "claim" && claimed_by.is_some() {
+        return Err(ExternalMutationError::Conflict(
+            "external adapter run is already claimed",
+        ));
+    }
+    if kind != "claim" && claimed_by.is_some_and(|owner| owner != runner_id) {
+        return Err(ExternalMutationError::Conflict(
+            "external adapter runner does not own this claim",
+        ));
+    }
+    if kind == "claim" {
+        meta_patch
+            .as_object_mut()
+            .expect("external runner metadata patch is an object")
+            .insert("claim_runner_id".to_string(), json!(&runner_id));
     }
 
     let has_linked_bead: bool = if finished && status == "success" {
@@ -4088,6 +4109,117 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn simultaneous_runner_claims_choose_one_owner_and_fence_duplicate_completion(
+        pool: PgPool,
+    ) {
+        let (company_id, task_id) = seed_wake_task(&pool, "external-exclusive-claim").await;
+        let dispatched = dispatch_external_wake(&pool, company_id, noop_wake(task_id))
+            .await
+            .expect("dispatch wake");
+        let run_id = Uuid::parse_str(dispatched["run"]["id"].as_str().expect("run id"))
+            .expect("valid run id");
+
+        let claim_a = apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "claim",
+            RunnerEventBody {
+                runner_id: Some("runner-a".to_string()),
+                ..RunnerEventBody::default()
+            },
+        );
+        let claim_b = apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "claim",
+            RunnerEventBody {
+                runner_id: Some("runner-b".to_string()),
+                ..RunnerEventBody::default()
+            },
+        );
+        let (result_a, result_b) = tokio::join!(claim_a, claim_b);
+        assert_ne!(
+            result_a.is_ok(),
+            result_b.is_ok(),
+            "exactly one claim must win"
+        );
+        let winner = if result_a.is_ok() {
+            "runner-a"
+        } else {
+            "runner-b"
+        };
+        let loser = if winner == "runner-a" {
+            "runner-b"
+        } else {
+            "runner-a"
+        };
+
+        let claim_state: (Option<String>, i64) = sqlx::query_as(
+            r#"SELECT meta #>> '{external_adapter,claim_runner_id}',
+                      (SELECT count(*) FROM run_execution_events
+                       WHERE run_id=$1 AND event_type='external_adapter_runner_claimed')
+               FROM agent_runs WHERE id=$1"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load exclusive claim");
+        assert_eq!(claim_state, (Some(winner.to_string()), 1));
+
+        let losing_completion = apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "complete",
+            RunnerEventBody {
+                runner_id: Some(loser.to_string()),
+                status: Some("success".to_string()),
+                ..RunnerEventBody::default()
+            },
+        )
+        .await;
+        assert!(losing_completion.is_err(), "losing runner must be fenced");
+
+        apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "complete",
+            RunnerEventBody {
+                runner_id: Some(winner.to_string()),
+                status: Some("success".to_string()),
+                ..RunnerEventBody::default()
+            },
+        )
+        .await
+        .expect("claim owner completes");
+        let duplicate = apply_runner_event(
+            &pool,
+            company_id,
+            run_id,
+            "complete",
+            RunnerEventBody {
+                runner_id: Some(winner.to_string()),
+                status: Some("success".to_string()),
+                ..RunnerEventBody::default()
+            },
+        )
+        .await;
+        assert!(duplicate.is_err(), "completion is single shot");
+
+        let completion_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM run_execution_events WHERE run_id=$1 AND event_type='external_adapter_runner_completed'",
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count completion receipts");
+        assert_eq!(completion_count, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn completion_receipt_failure_rolls_back_terminal_state(pool: PgPool) {
         let (company_id, task_id) =
             seed_wake_task(&pool, "external-complete-receipt-rollback").await;
@@ -4692,7 +4824,11 @@ mod tests {
             company_id,
             run_id,
             "complete",
-            runner_complete("success"),
+            RunnerEventBody {
+                runner_id: Some("delayed-callback".to_string()),
+                status: Some("success".to_string()),
+                ..RunnerEventBody::default()
+            },
         )
         .await
         .expect("confirmed runner completes");

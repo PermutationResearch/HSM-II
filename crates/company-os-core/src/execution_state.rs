@@ -326,6 +326,10 @@ impl ExecutionStateEngine {
         Self { limits }
     }
 
+    #[allow(
+        clippy::excessive_nesting,
+        reason = "JSON patch transition state machine"
+    )]
     pub fn prepare_transition(
         &self,
         current_version: u64,

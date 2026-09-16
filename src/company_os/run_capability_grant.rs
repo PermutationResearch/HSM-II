@@ -45,6 +45,20 @@ pub(crate) fn issue_run_capability_grant_from_environment(
     issue(&signing_key, request)
 }
 
+pub(crate) fn issue_desktop_capability_grant_from_environment(
+    request: RunCapabilityGrantRequest,
+    desktop_control_enabled: bool,
+) -> Result<SignedRunCapabilityGrant, String> {
+    if !desktop_control_enabled {
+        return issue_run_capability_grant_from_environment(request);
+    }
+    company_os_run_capability::desktop::issue_with_desktop_control(
+        &signing_key_from_environment()?,
+        request,
+        desktop_control_enabled,
+    )
+}
+
 pub(crate) fn issue_child_run_capability_grant_from_environment(
     parent: &RunCapabilityClaims,
     request: ChildRunCapabilityGrantRequest,

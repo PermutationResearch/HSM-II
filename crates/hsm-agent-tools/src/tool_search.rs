@@ -241,22 +241,7 @@ impl DeferredCatalog {
         result: Result<Vec<DeferredToolEntry>, String>,
     ) {
         match result {
-            Ok(entries) => {
-                for entry in entries {
-                    if self.entries.contains_key(&entry.canonical_name) {
-                        self.failures.insert(
-                            server_name.to_owned(),
-                            format!(
-                                "MCP tool name collision after normalization: `{}`",
-                                entry.canonical_name
-                            ),
-                        );
-                        continue;
-                    }
-                    self.entries
-                        .insert(entry.canonical_name.clone(), Arc::new(entry));
-                }
-            }
+            Ok(entries) => self.insert_entries(server_name, entries, "MCP tool name"),
             Err(error) => {
                 self.failures.insert(server_name.to_owned(), error);
             }
@@ -268,12 +253,22 @@ impl DeferredCatalog {
     /// Adds metadata from an in-process/static source without changing the
     /// count of outstanding remote discovery handshakes.
     pub fn insert_static_source(&mut self, source_name: &str, entries: Vec<DeferredToolEntry>) {
+        self.insert_entries(source_name, entries, "tool name");
+        self.index = None;
+    }
+
+    fn insert_entries(
+        &mut self,
+        source_name: &str,
+        entries: Vec<DeferredToolEntry>,
+        collision_subject: &str,
+    ) {
         for entry in entries {
             if self.entries.contains_key(&entry.canonical_name) {
                 self.failures.insert(
                     source_name.to_owned(),
                     format!(
-                        "tool name collision after normalization: `{}`",
+                        "{collision_subject} collision after normalization: `{}`",
                         entry.canonical_name
                     ),
                 );
@@ -282,7 +277,6 @@ impl DeferredCatalog {
             self.entries
                 .insert(entry.canonical_name.clone(), Arc::new(entry));
         }
-        self.index = None;
     }
 
     /// BM25 search over deferred tools; matches become ACTIVE (callable).
@@ -308,6 +302,7 @@ impl DeferredCatalog {
         // for natural-language discovery, but shared name tokens must not
         // displace the exact tool when the caller asks for only one result.
         let exact = self.entries.get(query).cloned();
+        let exact_name = exact.as_ref().map(|entry| entry.canonical_name.as_str());
         let mut selected = exact.iter().cloned().collect::<Vec<_>>();
         let remaining = limit.saturating_sub(selected.len());
         if remaining > 0 {
@@ -315,11 +310,7 @@ impl DeferredCatalog {
                 index
                     .search(query, limit)
                     .into_iter()
-                    .filter(|entry| {
-                        exact
-                            .as_ref()
-                            .is_none_or(|exact| exact.canonical_name != entry.canonical_name)
-                    })
+                    .filter(|entry| exact_name != Some(entry.canonical_name.as_str()))
                     .take(remaining)
                     .collect()
             }));

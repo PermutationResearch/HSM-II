@@ -9,6 +9,7 @@ import {
   shouldSkipAgentChatNotePoll,
   shouldSuppressAgentChatToolEvent,
   shouldExposeRuntimePayload,
+  operatorFacingAgentChatFailure,
 } from "../app/lib/agent-chat-stream-policy.mjs";
 
 test("runtime stream hides orchestration/internal events", () => {
@@ -103,6 +104,28 @@ test("client stream policy suppresses only noisy dispatch/tool scaffolding", () 
   assert.equal(shouldSuppressAgentChatToolEvent({ event_type: "tool_start", tool_name: "bash", message: "tool started" }), true);
   assert.equal(shouldSuppressAgentChatToolEvent({ event_type: "tool_error", tool_name: "bash", success: false, message: "failed" }), false);
   assert.equal(shouldSuppressAgentChatToolEvent({ event_type: "tool_complete", tool_name: "read", message: "read Cargo.toml" }), false);
+});
+
+test("Outlook app-routing failures never expose Computer Use documentation", () => {
+  const leaked = [
+    "Invalid app: Microsoft Outlook",
+    "",
+    "## Computer Use",
+    "Control native apps and browsers on the user's computer.",
+    "### API",
+    "```typescript",
+    "interface Target {}",
+    "```",
+  ].join("\n");
+
+  const rendered = operatorFacingAgentChatFailure(leaked);
+
+  assert.equal(
+    rendered,
+    "The Outlook desktop app is not the Company OS email connector. I’ll use the managed Outlook Mail account; connect Microsoft in Company OS if no mailbox is listed.",
+  );
+  assert.doesNotMatch(rendered, /Computer Use|interface Target|Invalid app/i);
+  assert.equal(operatorFacingAgentChatFailure("Stripe key not configured"), "Stripe key not configured");
 });
 
 test("client stream policy does not wait for a second note after terminal done", () => {

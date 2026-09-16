@@ -108,7 +108,8 @@
         "contextBudgetTokens": { "$ref": "#/$defs/positiveInteger" },
         "tokenBudget": { "$ref": "#/$defs/positiveInteger" },
         "adapterClasses": { "$ref": "#/$defs/stringList" },
-        "fallback": { "$ref": "#/$defs/literalString" }
+        "fallback": { "$ref": "#/$defs/literalString" },
+        "handbookKnowledge": { "enum": ["required_current"] }
       }
     },
     "node": {

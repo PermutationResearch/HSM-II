@@ -55,28 +55,138 @@ pub(crate) struct DomainCoverage {
 const BY_REFERENCE: &str = "no canonical Company OS store; the navigator binds this domain by reference and lowers work into governed tasks that carry the reference";
 
 pub(crate) const DOMAINS: &[DomainCoverage] = &[
-    DomainCoverage { domain: "client", store: "company_customers", status: StoreStatus::Available, reason: "canonical customer profiles; aliases: uuid, email, external ref, and every per-source external id in company_customer_source_records" },
-    DomainCoverage { domain: "request", store: "customer_requests", status: StoreStatus::Available, reason: "customer requests promoted into tasks; aliases: uuid, source_ref" },
-    DomainCoverage { domain: "task", store: "tasks", status: StoreStatus::Available, reason: "canonical task ledger; aliases: uuid, #display_number" },
-    DomainCoverage { domain: "message", store: "company_email_operator_queue", status: StoreStatus::Available, reason: "mail items keyed by external message id; client join is by sender address" },
-    DomainCoverage { domain: "thread", store: "company_email_operator_queue", status: StoreStatus::Available, reason: "mail items grouped by external thread id" },
-    DomainCoverage { domain: "order", store: "company_orders", status: StoreStatus::Available, reason: "soft join to client via customer_external_id" },
-    DomainCoverage { domain: "ticket", store: "company_tickets", status: StoreStatus::Available, reason: "soft join to client via customer_external_id" },
-    DomainCoverage { domain: "invoice", store: "company_invoices", status: StoreStatus::Available, reason: "soft join to client via customer_external_id" },
-    DomainCoverage { domain: "action", store: "governance_events", status: StoreStatus::Available, reason: "navigator action receipts keyed by the action digest" },
-    DomainCoverage { domain: "opportunity", store: "outcome_radar", status: StoreStatus::Computed, reason: "computed on read from signals, analytics, quality checks, goals, navigator actions, connectors, sources, mail, and gaps; decisions live in governance_events" },
-    DomainCoverage { domain: "property", store: "none", status: StoreStatus::Unavailable, reason: BY_REFERENCE },
-    DomainCoverage { domain: "unit", store: "none", status: StoreStatus::Unavailable, reason: BY_REFERENCE },
-    DomainCoverage { domain: "lease", store: "none", status: StoreStatus::Unavailable, reason: BY_REFERENCE },
-    DomainCoverage { domain: "resident", store: "none", status: StoreStatus::Unavailable, reason: BY_REFERENCE },
-    DomainCoverage { domain: "vendor", store: "none", status: StoreStatus::Unavailable, reason: BY_REFERENCE },
-    DomainCoverage { domain: "inspection", store: "none", status: StoreStatus::Unavailable, reason: BY_REFERENCE },
-    DomainCoverage { domain: "incident", store: "none", status: StoreStatus::Unavailable, reason: BY_REFERENCE },
-    DomainCoverage { domain: "compliance", store: "none", status: StoreStatus::Unavailable, reason: BY_REFERENCE },
-    DomainCoverage { domain: "deal", store: "none", status: StoreStatus::Unavailable, reason: BY_REFERENCE },
-    DomainCoverage { domain: "visit", store: "none", status: StoreStatus::Unavailable, reason: BY_REFERENCE },
-    DomainCoverage { domain: "document", store: "none", status: StoreStatus::Unavailable, reason: BY_REFERENCE },
-    DomainCoverage { domain: "case", store: "none", status: StoreStatus::Unavailable, reason: BY_REFERENCE },
+    DomainCoverage {
+        domain: "client",
+        store: "company_customers",
+        status: StoreStatus::Available,
+        reason: "canonical customer profiles; aliases: uuid, email, external ref, and every per-source external id in company_customer_source_records",
+    },
+    DomainCoverage {
+        domain: "request",
+        store: "customer_requests",
+        status: StoreStatus::Available,
+        reason: "customer requests promoted into tasks; aliases: uuid, source_ref",
+    },
+    DomainCoverage {
+        domain: "task",
+        store: "tasks",
+        status: StoreStatus::Available,
+        reason: "canonical task ledger; aliases: uuid, #display_number",
+    },
+    DomainCoverage {
+        domain: "message",
+        store: "company_email_operator_queue",
+        status: StoreStatus::Available,
+        reason: "mail items keyed by external message id; client join is by sender address",
+    },
+    DomainCoverage {
+        domain: "thread",
+        store: "company_email_operator_queue",
+        status: StoreStatus::Available,
+        reason: "mail items grouped by external thread id",
+    },
+    DomainCoverage {
+        domain: "order",
+        store: "company_orders",
+        status: StoreStatus::Available,
+        reason: "soft join to client via customer_external_id",
+    },
+    DomainCoverage {
+        domain: "ticket",
+        store: "company_tickets",
+        status: StoreStatus::Available,
+        reason: "soft join to client via customer_external_id",
+    },
+    DomainCoverage {
+        domain: "invoice",
+        store: "company_invoices",
+        status: StoreStatus::Available,
+        reason: "soft join to client via customer_external_id",
+    },
+    DomainCoverage {
+        domain: "action",
+        store: "governance_events",
+        status: StoreStatus::Available,
+        reason: "navigator action receipts keyed by the action digest",
+    },
+    DomainCoverage {
+        domain: "opportunity",
+        store: "outcome_radar",
+        status: StoreStatus::Computed,
+        reason: "computed on read from signals, analytics, quality checks, goals, navigator actions, connectors, sources, mail, and gaps; decisions live in governance_events",
+    },
+    DomainCoverage {
+        domain: "property",
+        store: "none",
+        status: StoreStatus::Unavailable,
+        reason: BY_REFERENCE,
+    },
+    DomainCoverage {
+        domain: "unit",
+        store: "none",
+        status: StoreStatus::Unavailable,
+        reason: BY_REFERENCE,
+    },
+    DomainCoverage {
+        domain: "lease",
+        store: "none",
+        status: StoreStatus::Unavailable,
+        reason: BY_REFERENCE,
+    },
+    DomainCoverage {
+        domain: "resident",
+        store: "none",
+        status: StoreStatus::Unavailable,
+        reason: BY_REFERENCE,
+    },
+    DomainCoverage {
+        domain: "vendor",
+        store: "none",
+        status: StoreStatus::Unavailable,
+        reason: BY_REFERENCE,
+    },
+    DomainCoverage {
+        domain: "inspection",
+        store: "none",
+        status: StoreStatus::Unavailable,
+        reason: BY_REFERENCE,
+    },
+    DomainCoverage {
+        domain: "incident",
+        store: "none",
+        status: StoreStatus::Unavailable,
+        reason: BY_REFERENCE,
+    },
+    DomainCoverage {
+        domain: "compliance",
+        store: "none",
+        status: StoreStatus::Unavailable,
+        reason: BY_REFERENCE,
+    },
+    DomainCoverage {
+        domain: "deal",
+        store: "none",
+        status: StoreStatus::Unavailable,
+        reason: BY_REFERENCE,
+    },
+    DomainCoverage {
+        domain: "visit",
+        store: "none",
+        status: StoreStatus::Unavailable,
+        reason: BY_REFERENCE,
+    },
+    DomainCoverage {
+        domain: "document",
+        store: "none",
+        status: StoreStatus::Unavailable,
+        reason: BY_REFERENCE,
+    },
+    DomainCoverage {
+        domain: "case",
+        store: "none",
+        status: StoreStatus::Unavailable,
+        reason: BY_REFERENCE,
+    },
 ];
 
 pub(crate) fn domain(kind: &str) -> Option<&'static DomainCoverage> {
@@ -335,12 +445,9 @@ const CLIENT_COLUMNS: &str = "id, name, email, organization, status, external_re
      (SELECT COALESCE(jsonb_agg(DISTINCT s.external_id), '[]'::jsonb) \
         FROM company_customer_source_records s \
        WHERE s.customer_id = company_customers.id) AS source_external_ids";
-const REQUEST_COLUMNS: &str =
-    "id, customer_id, task_id, source, source_ref, title, request_type, status, priority, updated_at::text AS updated_at";
-const TASK_COLUMNS: &str =
-    "id, title, state, owner_persona, priority, display_number, requires_human, capability_refs, created_at::text AS created_at";
-const MESSAGE_COLUMNS: &str =
-    "id, thread_id, message_id, mailbox, from_address, subject, status, created_at::text AS created_at";
+const REQUEST_COLUMNS: &str = "id, customer_id, task_id, source, source_ref, title, request_type, status, priority, updated_at::text AS updated_at";
+const TASK_COLUMNS: &str = "id, title, state, owner_persona, priority, display_number, requires_human, capability_refs, created_at::text AS created_at";
+const MESSAGE_COLUMNS: &str = "id, thread_id, message_id, mailbox, from_address, subject, status, created_at::text AS created_at";
 
 fn business_table(kind: &str) -> Option<(&'static str, &'static str)> {
     match kind {
@@ -1100,7 +1207,9 @@ pub(crate) async fn resolve_context(
                 "task" => related_for_task(pool, company_id, &root).await?,
                 "request" => related_for_request(pool, company_id, &root).await?,
                 "message" | "thread" => related_for_mail(pool, company_id, &root).await?,
-                "order" | "ticket" | "invoice" => related_for_business(pool, company_id, &root).await?,
+                "order" | "ticket" | "invoice" => {
+                    related_for_business(pool, company_id, &root).await?
+                }
                 "action" => related_for_action(pool, company_id, &root).await?,
                 _ => json!({}),
             };

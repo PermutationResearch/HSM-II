@@ -801,7 +801,8 @@ pub(crate) fn resolve_document_brand_profile_for_company(
     }
 }
 
-pub(crate) fn resolve_document_brand_profile(metadata: Option<&Value>) -> (Value, &'static str) {
+#[cfg(test)]
+fn resolve_document_brand_profile(metadata: Option<&Value>) -> (Value, &'static str) {
     resolve_document_brand_profile_for_company(metadata, None, None)
 }
 
@@ -1850,6 +1851,10 @@ struct SharedThreadSessionRow {
 #[derive(Debug, Deserialize)]
 struct PutThreadSessionBody {
     session_key: String,
+    /// Optional compare-and-swap fence for clients that version `state`.
+    /// A new session starts at revision one with expected revision zero.
+    #[serde(default)]
+    expected_state_revision: Option<u64>,
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
@@ -3970,6 +3975,18 @@ async fn list_connector_templates(
         json!({"key":"openapi","label":"Generic OpenAPI","category":"generic","provider_key":"openapi","auth_mode":"api_key","native_runtime":"tool_source", "recommendation": recommend("generic","openapi")}),
     ];
 
+    // Account sign-in and its reviewed tool coverage share one identity list.
+    for mut app in super::account_connectors::catalog_templates() {
+        let key = app["key"].as_str().unwrap_or_default();
+        let category = app["category"].as_str().unwrap_or("generic");
+        app["recommendation"] = json!(recommend(category, key));
+        if let Some(existing) = rows.iter_mut().find(|row| row["key"] == app["key"]) {
+            *existing = app;
+        } else {
+            rows.push(app);
+        }
+    }
+
     // Append Google Discovery templates from executor_bridge (deduplication by key)
     {
         let existing_keys: std::collections::HashSet<String> = rows
@@ -4325,7 +4342,7 @@ async fn decide_email_reply(
             )
         })?;
     let next_status = match decision {
-        "approve" => "sent",
+        "approve" => "approved",
         "reject" => "rejected",
         _ => unreachable!("email decision was normalized"),
     };
@@ -4380,7 +4397,7 @@ async fn decide_email_reply(
             Json(json!({"error":"email queue item not found"})),
         ));
     };
-    if matches!(next_status, "sent") {
+    if matches!(next_status, "approved") {
         if existing
             .suggested_reply
             .as_deref()
@@ -4422,9 +4439,11 @@ async fn decide_email_reply(
            SET owner_decision = $2,
                decided_by = $3,
                decided_at = NOW(),
-               sent_at = CASE WHEN $4 = 'sent' THEN NOW() ELSE sent_at END,
                status = $4,
-               metadata = metadata || jsonb_build_object('decision_reason', COALESCE($5, '')),
+               metadata = metadata || jsonb_build_object(
+                   'decision_reason', COALESCE($5, ''),
+                   'delivery_executed', FALSE
+               ),
                updated_at = NOW()
            WHERE id = $1 AND company_id = $6
            RETURNING id, company_id, connector_key, mailbox, thread_id, message_id, from_address, subject, body_text,
@@ -4456,6 +4475,7 @@ async fn decide_email_reply(
         json!({
             "decision":decision,
             "status":next_status,
+            "delivery_executed":false,
             "reason":reason,
             "approval_payload":approval_payload,
             "webauthn":webauthn_assertion
@@ -4708,6 +4728,58 @@ async fn put_thread_session(
         super::work_package_governance::SCOPE_WORKSPACE_FILES,
     )
     .await?;
+    if let Some(expected) = body.expected_state_revision {
+        if expected
+            .checked_add(1)
+            .is_none_or(|next| state.get("revision").and_then(Value::as_u64) != Some(next))
+        {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(
+                    json!({ "error": "state.revision must advance expected_state_revision by one" }),
+                ),
+            ));
+        }
+        let current: Option<(Uuid, SqlxJson<Value>)> = sqlx::query_as(
+            "SELECT id,state FROM shared_thread_sessions WHERE company_id=$1 AND session_key=$2 FOR UPDATE",
+        )
+        .bind(company_id)
+        .bind(&session_key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| db_err("thread session revision", &error))?;
+        let matches = match current.as_ref() {
+            None => expected == 0,
+            Some((_, current_state)) => {
+                current_state.0.get("revision").and_then(Value::as_u64) == Some(expected)
+            }
+        };
+        if !matches {
+            let current_revision = current.as_ref().and_then(|(_, current_state)| {
+                current_state.0.get("revision").and_then(Value::as_u64)
+            });
+            if let Err(error) = tx.rollback().await {
+                tracing::warn!(%company_id, %error, "thread session revision refusal rollback failed");
+            }
+            record_thread_session_revision_refusal(
+                pool,
+                company_id,
+                &session_key,
+                &actor,
+                &governance,
+            )
+            .await;
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "conversation changed in another window; reload it before continuing",
+                    "code": "stale_thread_session_revision",
+                    "reason_code": "stale_thread_session_revision",
+                    "current_state_revision": current_revision,
+                })),
+            ));
+        }
+    }
     let row = sqlx::query_as::<_, SharedThreadSessionRow>(
         r#"INSERT INTO shared_thread_sessions
               (company_id, session_key, title, participants, state, is_active, created_by)
@@ -4750,6 +4822,123 @@ async fn put_thread_session(
         .await
         .map_err(|e| db_err("put_thread_session_commit", &e))?;
     Ok(Json(json!({ "session": row })))
+}
+
+async fn record_thread_session_revision_refusal(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    session_key: &str,
+    actor: &str,
+    governance: &Value,
+) {
+    let result = async {
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|error| db_err("thread session refusal", &error))?;
+        sqlx::query("SELECT company_set_tenant_context($1)")
+            .bind(company_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| db_err("thread session refusal tenant context", &error))?;
+        super::tool_catalog::record_governed_receipt_tx(
+            &mut tx,
+            company_id,
+            actor,
+            "thread_session_update_refused",
+            "shared_thread_session",
+            session_key,
+            json!({"reason_code": "stale_thread_session_revision"}),
+            governance,
+        )
+        .await?;
+        tx.commit()
+            .await
+            .map_err(|error| db_err("thread session refusal commit", &error))
+    }
+    .await;
+    if let Err((status, _)) = result {
+        tracing::warn!(%company_id, %status, "thread session revision refusal receipt failed");
+    }
+}
+
+#[cfg(test)]
+mod builder_session_revision_tests {
+    use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn builder_session_fence_preserves_newer_conversation_and_receipts_conflict(
+        pool: sqlx::PgPool,
+    ) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(format!("builder-session-{}", Uuid::new_v4()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let bootstrap =
+            super::super::work_package_api::bootstrap_owner_principal(&pool, company_id, true)
+                .await
+                .unwrap();
+        let token = bootstrap["principal_token"].as_str().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        headers.insert(
+            super::super::http_api::PRINCIPAL_COMPANY_HEADER,
+            company_id.to_string().parse().unwrap(),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/builder-session-test"),
+            Some(pool.clone()),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "owner".into(),
+            platform_authority: false,
+        };
+        let make_body = |expected: u64, request: &str| {
+            serde_json::from_value::<PutThreadSessionBody>(json!({
+                "session_key": "agent-builder:test",
+                "expected_state_revision": expected,
+                "state": {"revision": expected + 1, "session": {"request": request}},
+            }))
+            .unwrap()
+        };
+        for (revision, request) in [(0, "initial request"), (1, "clarified request")] {
+            let Json(saved) = put_thread_session(
+                State(state.clone()),
+                headers.clone(),
+                Path(company_id),
+                Extension(admission.clone()),
+                Json(make_body(revision, request)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(saved["session"]["state"]["revision"], revision + 1);
+        }
+        let refused = put_thread_session(
+            State(state),
+            headers,
+            Path(company_id),
+            Extension(admission),
+            Json(make_body(1, "stale overwrite")),
+        )
+        .await
+        .expect_err("a stale window must not overwrite the clarified conversation");
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert_eq!(refused.1 .0["reason_code"], "stale_thread_session_revision");
+        let stored: SqlxJson<Value> = sqlx::query_scalar("SELECT state FROM shared_thread_sessions WHERE company_id=$1 AND session_key='agent-builder:test'")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(stored.0["session"]["request"], "clarified request");
+        assert_eq!(stored.0["revision"], 2);
+        let receipt: String = sqlx::query_scalar("SELECT payload->>'reason_code' FROM governance_events WHERE company_id=$1 AND action='thread_session_update_refused' AND subject_id='agent-builder:test'")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(receipt, "stale_thread_session_revision");
+    }
 }
 
 async fn post_join_thread_session(

@@ -1,17 +1,131 @@
 # Multi-Tenancy via Row-Level Security
 
-**Status:** scaffolding shipped (migration `20260520150000__rls_scaffolding.sql`),
-enforcement pending application wiring.
+**Status:** historical 2026-05 scaffolding plan; current shared-hosting posture
+unproven. Migration `20260520150000__rls_scaffolding.sql` shipped, and later
+tenant-bound migrations and tests exist, but this file has not been reconciled
+against the full current schema and every live read/write/cache/prompt path.
+Until that inventory and exact-candidate proof exist, TM-03 in the
+[Company OS system threat and abuse model](company-os-threat-model.md) is the
+release posture: shared multi-tenant serving remains closed.
 
-## The current state
+## Current inventory (2026-09-15, migration head `20260914040000`)
 
-Per-company isolation in Company OS is **structural, not enforced**:
+The statements below come from a generated inventory, not from this plan.
+`scripts/company-os-tenant-isolation-inventory.mjs` reads the live catalog
+(read-only) and writes
+[`config/company-os-tenant-isolation-inventory.v1.json`](../../config/company-os-tenant-isolation-inventory.v1.json):
+every public table with a `company_id` column or a row-level-security policy,
+its RLS state, its policies with their predicates, its owner, and the grants
+held by the five database authority lanes. The generator refuses to run when
+the database migration head differs from the repository head, and
+`scripts/company-os-tenant-isolation-inventory.test.mjs` fails whenever a new
+migration lands without a regenerated inventory, so this section cannot
+silently go stale the way the 2026-05 table below did.
+
+| Coverage class | Tables | Meaning today |
+|---|---:|---|
+| `enforced` | 172 | RLS enabled with a policy; 43 of them are also `FORCE` |
+| `structural_only` | 259 | `company_id` exists, PostgreSQL enforces nothing |
+| `derived_scope` | 3 | no `company_id`; scoped through a join to a company-scoped parent (bead outbox children) |
+| `rls_without_policy` | 0 | would be an accidental deny-all |
+| `policy_without_rls` | 0 | would be an inert policy |
+
+Total: 434 scoped tables of 459 public tables.
+
+What `enforced` means now, and how it differs from the plan below:
+
+- **The tenant context is signed, not a bare GUC.** `app_current_company_id()`
+  is `SECURITY DEFINER` and returns `NULL` unless three transaction-local
+  settings are present and agree: the company id, the current transaction id,
+  and a SHA-256 signature over the guard secret, company id, `session_user`,
+  transaction id, and backend pid. A session with no context, a stale context
+  from another transaction, or a forged company id without the guard secret
+  sees zero rows on every enforced table. The inventory records the SHA-256 of
+  this function's definition so a change to the fail-closed path shows up as
+  drift.
+- **`NO FORCE` is not a gap for the lanes.** `FORCE ROW LEVEL SECURITY` only
+  affects the table owner, which is `hsm_company_migration_owner` for every
+  scoped table. The runtime, executor, reconciler, and read-only lanes are not
+  owners, and none of the five lanes has `BYPASSRLS` or superuser. The only
+  bypass roles are the bootstrap superuser `hsm` and `hsm_admin`.
+- **One declared cross-tenant read.** `spend_events` carries a permissive
+  `spend_events_global_read` policy (`USING (true)`) so analytics and
+  reconciliation can read across companies; table grants decide which lanes
+  may `SELECT`, and inserts stay tenant-bound
+  (`migrations/20260911020000__spend_events_tenant_write_rls.sql`). The
+  contract test pins this as the only policy without a tenant predicate;
+  adding another means extending that allowlist in review.
+- **The historical exceptions list is wrong now.** `agent_bindings` has a
+  `NOT NULL company_id` and is `structural_only`, not operator-scoped.
+
+The gap this inventory makes explicit: the 259 `structural_only` tables are
+exactly the 2026-05 baseline, isolated only by each handler's `WHERE` clause.
+215 of them accept `INSERT`, `UPDATE`, or `DELETE` from at least one runtime
+lane, and 7 have a nullable `company_id`
+(`company_command_execution_claims`, `company_command_execution_receipts`,
+`company_extension_kill_switches`, `company_mcp_connectors`,
+`company_passport_sessions`, `company_reputation_events`,
+`human_access_events`). That, plus everything the inventory does not see, is
+what TM-03 calls unproven.
+
+### Adversarial database-layer probe (2026-09-15)
+
+`scripts/company-os-tenant-isolation-probe.mjs` reads every scoped table as
+each of the four serving lanes under three contexts, inside rolled-back
+transactions: no context, a forged signature over a real company id, and the
+exact signed context the runtime installs. Result at migration head
+`20260914040000` (evidence under `docs/company-os/evidence/tenant-isolation/`,
+contract-tested by `scripts/company-os-tenant-isolation-probe.test.mjs`):
+
+- **0 rows** leaked on any of the 172 enforced tables under absent or forged
+  context, for `hsm_company_runtime`, `hsm_company_executor`,
+  `hsm_company_reconciler`, and `hsm_company_readonly`;
+- the signed context returned exactly the superuser baseline for the probed
+  company on every enforced table the lane may read (the runtime lane saw rows
+  on 19 of them, so the positive case is not vacuous);
+- `spend_events` is readable without context by the runtime and read-only
+  lanes, which is the declared analytical exception;
+- the migration owner bypasses the policy on 53 `NO FORCE` tables, which is
+  why FORCE still matters for that role and for nothing else;
+- the gap: the runtime lane can read **110** structural-only tables without any
+  tenant context (read-only lane 37, reconciler 13, executor 8).
+
+This proves the PostgreSQL layer for the exact schema. It does not exercise
+HTTP handlers, so it does not close TM-03 for the structural-only tables.
+
+What this inventory does **not** establish, and what a shared-hosted release
+still needs from the exact candidate:
+
+- handler predicates on the 259 `structural_only` tables, and the adversarial
+  forged-tenant, absent-context, wrong-role tests against every enforced table
+  through the HTTP layer rather than through `psql`;
+- read paths that open a transaction without installing signed context: on an
+  enforced table they return empty rather than raising, which a handler can
+  misreport as "no data";
+- caches, logs, traces, prompts, embeddings, artifacts, exports, and provider
+  copies, which are tracked separately in
+  [`company-os-data-lifecycle.md`](company-os-data-lifecycle.md).
+
+Regenerate after a migration, or check a database against the committed file:
+
+```bash
+node scripts/company-os-tenant-isolation-inventory.mjs --database-url "$HSM_COMPANY_OS_DATABASE_URL" --write config/company-os-tenant-isolation-inventory.v1.json
+node scripts/company-os-tenant-isolation-inventory.mjs --database-url "$HSM_COMPANY_OS_DATABASE_URL" --check
+node --test scripts/company-os-tenant-isolation-inventory.test.mjs
+```
+
+## Original 2026-05 baseline
+
+When this plan was written, per-company isolation in Company OS was
+**structural, not enforced**:
 
 - Every per-tenant table has a `company_id UUID NOT NULL REFERENCES companies(id)` column
 - Every handler in `src/company_os/mod.rs` accepts `company_id` from the URL path and uses it in `WHERE` clauses
 - **Nothing in Postgres prevents** a buggy handler from omitting the `WHERE company_id = ...` filter
 
-That's adequate for design partners on dedicated infra, **not** adequate for shared multi-tenant production.
+That baseline was adequate for design partners on dedicated infrastructure,
+**not** for shared multi-tenant production. Do not infer the current schema's
+coverage from this historical table.
 
 ## The plan
 

@@ -1,0 +1,36 @@
+{
+  "schema": "hsm.company_os.authority_review_probes.v1",
+  "generated_at": "2026-09-15T06:40:00Z",
+  "release_authority": "none",
+  "subject": { "repository": "fix/company-os-fixture-isolation at 40f85447 plus uncommitted tree", "migration_head": "20260914040000", "deployment_shape": "developer stack on the operating database, started with HSM_COMPANY_OS_SKIP_BUILD=1 and the private-migration allowlist", "credential_boundary_reported_by_api_health": "off" },
+  "http_probes_unauthenticated": [
+    { "request": "GET /api/company/companies", "status": 401 },
+    { "request": "GET /api/company/companies/{id}/tasks", "status": 401 },
+    { "request": "POST /api/company/companies/{id}/tasks (no bearer)", "status": 401 },
+    { "request": "POST /api/company/companies/{id}/tasks (garbage bearer)", "status": 401 },
+    { "request": "POST /api/company/companies/{id}/tasks (empty bearer)", "status": 401 },
+    { "request": "GET /api/company/companies/{id}/tasks?token=nope", "status": 401 },
+    { "request": "GET /api/company/companies/{id}/ops/overview (basic auth)", "status": 401 },
+    { "request": "GET /api/console/{stats,trail,memory-files,search,graph/trail,autodream}", "status": 401 },
+    { "request": "GET /api/company/health", "status": 200, "keys": ["agent_runtime","control_liveness","model_gateway","postgres_configured","postgres_ok","service","worker_supervision"], "secret_shaped_content": false }
+  ],
+  "database_probes_read_only": {
+    "company_autonomy_policies_rows": 0, "companies": 139,
+    "company_llm_gateway_policy_rows": 0,
+    "company_delegations": { "active": 306, "active_without_expiry": 0, "expired_status": 330 },
+    "company_principal_tokens": { "active": 50, "active_without_expiry": 1, "active_status_but_past_expiry": 30, "revoked": 3, "note": "lookups on the request path filter expires_at>now(), so status is stale, not authority" },
+    "company_approval_requests": { "pending": 29, "approved": 2, "self_decided": 0 },
+    "governance_events_stored": { "total": 408648, "last_7d": 27125, "idempotency_key_null": 408646, "top_actors_7d": { "dream_routing_tick": 14293, "control-liveness-daemon": 9406, "owner:beads_projection_*": 2675 } },
+    "governance_events_protection": { "triggers": ["governance_events_append_only", "governance_events_provenance_before_insert"], "lane_grants": { "hsm_company_runtime": "SELECT,INSERT", "hsm_company_executor": "SELECT", "hsm_company_reconciler": "SELECT", "hsm_company_readonly": "SELECT" } },
+    "company_command_execution_receipts_rows": 0,
+    "company_tool_executions_last_7d": 0,
+    "company_terminal_receipts": { "total": 70, "last_7d": 3 },
+    "company_extension_kill_switches_active": 0,
+    "HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD_in_operating_env": false
+  },
+  "prior_artifacts_cited": [
+    "docs/company-os/evidence/tenant-isolation/2026-09-15T06-17-03Z-database-layer-probe.json",
+    "scripts/company-os-mutation-auth-inventory.mjs --summary --check: 460 routes, 0 review_required, 0 classification_errors (run 2026-09-15)"
+  ],
+  "not_run": ["five injection payloads through live ingestion", "single-principal dual-control HTTP attempts (would mutate the operating database)", "kill-switch and safe-mode timing on a disposable lane (release lane database is unmigrated)", "Rust unit or sqlx tests (no test link on this host)"]
+}

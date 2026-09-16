@@ -131,11 +131,10 @@ impl HermesBridge {
                 Err(e) => {
                     warn!("Attempt {} failed: {}", attempt + 1, e);
                     last_error = Some(e);
-
-                    if attempt < self.config.max_retries - 1 {
-                        tokio::time::sleep(self.config.retry_delay).await;
-                    }
                 }
+            }
+            if attempt + 1 < self.config.max_retries {
+                tokio::time::sleep(self.config.retry_delay).await;
             }
         }
 

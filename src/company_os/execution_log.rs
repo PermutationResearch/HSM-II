@@ -338,8 +338,8 @@ async fn fork_task_tx(
     .await
     .map_err(ForkError::Db)?;
 
-    let copied: Vec<(String, String, SqlxJson<Value>)> = sqlx::query_as(
-        r#"SELECT event_type, actor, payload
+    let copied: Vec<(Uuid, i64, String, String, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT id, seq, event_type, actor, payload
            FROM task_events
            WHERE task_id = $1 AND seq <= $2
            ORDER BY seq ASC"#,
@@ -350,7 +350,16 @@ async fn fork_task_tx(
     .await
     .map_err(ForkError::Db)?;
 
-    for (event_type, ev_actor, payload) in &copied {
+    for (source_event_id, source_seq, event_type, ev_actor, payload) in &copied {
+        // A fork inherits history, not proof that its own worker received input.
+        let inherited = company_os_api::worker_events::is_host_only_execution_event(event_type);
+        let inherited_payload = inherited.then(|| {
+            SqlxJson(json!({
+                "source_task_id":src_task_id, "source_event_id":source_event_id,
+                "source_seq":source_seq, "source_event_type":event_type,
+                "source_actor":ev_actor, "source_payload":payload.0,
+            }))
+        });
         let seq = next_seq_for_company_tx(tx, new_id, src.company_id)
             .await
             .map_err(ForkError::Db)?;
@@ -360,9 +369,13 @@ async fn fork_task_tx(
         )
         .bind(new_id)
         .bind(src.company_id)
-        .bind(event_type)
-        .bind(ev_actor)
-        .bind(payload)
+        .bind(if inherited {
+            "inherited_execution_event"
+        } else {
+            event_type.as_str()
+        })
+        .bind(if inherited { actor } else { ev_actor.as_str() })
+        .bind(inherited_payload.as_ref().unwrap_or(payload))
         .bind(seq)
         .execute(&mut **tx)
         .await
@@ -495,6 +508,16 @@ async fn post_append_execution_event(
     };
     admission.require_company(company_id)?;
     let event_type = body.event_type.trim();
+    if company_os_api::worker_events::is_host_only_execution_event(event_type) {
+        return Err(host_only_event_refusal(
+            &st,
+            company_id,
+            Some(task_id),
+            None,
+            body.actor.clone(),
+        )
+        .await);
+    }
     if event_type.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -666,6 +689,46 @@ fn db_err(e: sqlx::Error) -> (StatusCode, Json<Value>) {
     )
 }
 
+pub(crate) async fn host_only_event_refusal(
+    st: &ConsoleState,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    run_id: Option<Uuid>,
+    actor: Option<String>,
+) -> (StatusCode, Json<Value>) {
+    let status = StatusCode::FORBIDDEN;
+    let refusal = json!({
+        "error":"host_only_execution_event",
+        "message":"worker delivery evidence can only be recorded by the host transport",
+    });
+    if let Some(task_id) = task_id {
+        super::http_worker::record_dispatch_refusal(
+            st,
+            company_id,
+            task_id,
+            actor,
+            hsm_agent_runtime::RuntimeSurface::Console,
+            status,
+            &refusal,
+            None,
+        )
+        .await;
+    } else {
+        super::http_worker::record_governance_refusal(
+            st,
+            company_id,
+            "company-os-admission",
+            "run_event_append_refused",
+            "agent_run",
+            run_id.map(|id| id.to_string()).unwrap_or_default(),
+            status,
+            &refusal,
+        )
+        .await;
+    }
+    (status, Json(refusal))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -690,6 +753,79 @@ mod tests {
         .await
         .expect("seed task");
         (company_id, task_id)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn fork_inherits_delivery_history_without_claiming_new_delivery(pool: PgPool) {
+        let (company_id, task_id) = seed_task(&pool, "forked-delivery").await;
+        let source = append(
+            &pool,
+            task_id,
+            company_id,
+            "coding_worker_prompt_supplied",
+            "host",
+            json!({"delivery":{"identity":{"task_id":task_id}}}),
+        )
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let (forked, _) = fork_task_tx(&mut tx, task_id, source.seq, None, "forker")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let events: Vec<(String, SqlxJson<Value>)> = sqlx::query_as(
+            "SELECT event_type,payload FROM task_events WHERE task_id=$1 ORDER BY seq",
+        )
+        .bind(forked)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(!events
+            .iter()
+            .any(|(kind, _)| kind == "coding_worker_prompt_supplied"));
+        let inherited = events
+            .iter()
+            .find(|(kind, _)| kind == "inherited_execution_event")
+            .unwrap();
+        assert_eq!(inherited.1 .0["source_task_id"], task_id.to_string());
+        assert_eq!(inherited.1 .0["source_event_id"], source.id.to_string());
+        assert_eq!(inherited.1 .0["source_payload"], source.payload.0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn generic_event_append_cannot_forge_worker_prompt_delivery(pool: PgPool) {
+        let (company_id, task_id) = seed_task(&pool, "forged-worker-delivery").await;
+        let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "test-caller".into(),
+            platform_authority: false,
+        };
+        let (status, Json(refusal)) = post_append_execution_event(
+            Path(task_id),
+            State(state),
+            HeaderMap::new(),
+            Extension(admission),
+            Json(AppendExecutionEventBody {
+                event_type: "coding_worker_prompt_supplied".into(),
+                actor: Some("host".into()),
+                payload: json!({"delivery":{"stage":"manifest_written_handshake_verified"}}),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(refusal["error"], "host_only_execution_event");
+        let events: Vec<(String, SqlxJson<Value>)> = sqlx::query_as(
+            "SELECT event_type,payload FROM task_events WHERE company_id=$1 AND task_id=$2 ORDER BY seq",
+        ).bind(company_id).bind(task_id).fetch_all(&pool).await.unwrap();
+        assert!(!events
+            .iter()
+            .any(|(kind, _)| kind == "coding_worker_prompt_supplied"));
+        assert!(events
+            .iter()
+            .any(|(kind, payload)| kind == "dispatch_refused"
+                && payload.0["reason"] == "host_only_execution_event"));
     }
 
     #[sqlx::test(migrations = "./migrations")]

@@ -559,13 +559,18 @@ def normalize_claude_code_file(path, report):
                         )
                     )
                 elif block_type == "image":
+                    source = block.get("source")
                     events.append(
                         event_record(
                             "attachment",
                             row_type,
                             "[image omitted]",
                             report,
-                            media_type=(block.get("source") or {}).get("media_type"),
+                            media_type=(
+                                source.get("media_type")
+                                if isinstance(source, dict)
+                                else None
+                            ),
                             **common
                         )
                     )
@@ -731,11 +736,141 @@ def normalize_codex(path, report):
             yield record
 
 
+def normalize_pi_brain_file(path, report):
+    """Stream @0xsero/pi-brain portable sessions into the canonical envelope."""
+    flags = os.O_RDONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(str(path), flags)
+    with os.fdopen(descriptor, "rb") as handle:
+        before = os.fstat(handle.fileno())
+        digest = hashlib.sha256()
+        bytes_hashed = 0
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+            bytes_hashed += len(chunk)
+        hashed = os.fstat(handle.fileno())
+        if not (
+            before.st_dev == hashed.st_dev
+            and before.st_ino == hashed.st_ino
+            and before.st_size == hashed.st_size == bytes_hashed
+            and before.st_mtime_ns == hashed.st_mtime_ns
+        ):
+            raise ValueError("pi-brain source changed while hashing {}".format(path))
+
+        snapshot = {
+            "sha256": digest.hexdigest(),
+            "bytes_read": bytes_hashed,
+            "stable": True,
+        }
+        handle.seek(0)
+        bytes_read = 0
+        for line_number, raw_line in enumerate(handle, 1):
+            bytes_read += len(raw_line)
+            try:
+                session = json.loads(raw_line.decode("utf-8"))
+            except (UnicodeError, json.JSONDecodeError) as error:
+                raise ValueError(
+                    "invalid pi-brain JSONL at {}:{}".format(path, line_number)
+                ) from error
+            identifier = session.get("id")
+            messages = session.get("messages")
+            if not identifier or not isinstance(messages, list):
+                raise ValueError(
+                    "invalid pi-brain session at {}:{}".format(path, line_number)
+                )
+            events = []
+            for message_index, message in enumerate(messages, 1):
+                if not isinstance(message, dict):
+                    raise ValueError(
+                        "invalid pi-brain message at {}:{}:{}".format(
+                            path, line_number, message_index
+                        )
+                    )
+                role = message.get("role") or "unknown"
+                common = {
+                    "timestamp": message.get("timestamp"),
+                    "source_event_id": "{}:{}".format(identifier, message_index),
+                    "model": message.get("model"),
+                }
+                if role == "tool-result":
+                    events.append(
+                        event_record(
+                            "tool_result",
+                            "tool",
+                            message.get("content") or "",
+                            report,
+                            call_id=hash_ref("call", message.get("toolCallId")),
+                            **common,
+                        )
+                    )
+                elif message.get("toolName") or message.get("toolCallId"):
+                    events.append(
+                        event_record(
+                            "tool_call",
+                            role,
+                            message.get("content") or "",
+                            report,
+                            tool_name=message.get("toolName") or "unknown",
+                            call_id=hash_ref("call", message.get("toolCallId")),
+                            **common,
+                        )
+                    )
+                else:
+                    events.append(
+                        event_record(
+                            "message",
+                            "user" if role in ("human", "user") else role,
+                            message.get("content") or "",
+                            report,
+                            **common,
+                        )
+                    )
+            timestamps = [
+                message.get("timestamp")
+                for message in messages
+                if isinstance(message, dict) and message.get("timestamp") is not None
+            ]
+            source = re.sub(
+                r"[^a-z0-9_-]+", "-", str(session.get("source") or "unknown").lower()
+            )
+            yield conversation_record(
+                "pi-brain-{}".format(source),
+                identifier,
+                None,
+                session.get("createdAt") or (timestamps[0] if timestamps else None),
+                timestamps[-1] if timestamps else None,
+                events,
+                path,
+                report,
+                omitted={"project_path": 1} if session.get("projectPath") else None,
+                snapshot=snapshot,
+            )
+
+        after = os.fstat(handle.fileno())
+        if not (
+            before.st_dev == after.st_dev
+            and before.st_ino == after.st_ino
+            and before.st_size == after.st_size == bytes_read
+            and before.st_mtime_ns == after.st_mtime_ns
+        ):
+            raise ValueError("pi-brain source changed while parsing {}".format(path))
+
+
+def normalize_pi_brain(path, report):
+    for candidate in source_files(path, "sessions.jsonl"):
+        yield from normalize_pi_brain_file(candidate, report)
+
+
 NORMALIZERS = {
     "chatgpt": normalize_chatgpt,
     "claude-export": normalize_claude_export,
     "claude-code": normalize_claude_code,
     "codex": normalize_codex,
+    "pi-brain": normalize_pi_brain,
 }
 
 

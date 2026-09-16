@@ -203,7 +203,7 @@
       "reason": "Connector discovery reads tenant-local connector accounts, sessions, and tool catalog rows, then ranks static templates in memory. It performs no INSERT/UPDATE/DELETE or external effect, so no durable mutation receipt is owed; transport and principal admission still apply.",
       "evidence": [
         "FROM company_connector_sessions",
-        "connector_templates()"
+        "discovery_templates()"
       ]
     },
     {
@@ -374,7 +374,18 @@
       "reason": "The catalog SQL endpoint accepts only one bounded SELECT/WITH/EXPLAIN statement, executes it with a row limit and timeout, and persists no Company OS state. It still performs the normal transport and principal admission preflight; any direct DML or process/filesystem effect fails this classification gate.",
       "evidence": [
         "validate_readonly_sql",
-        "ensure_limit"
+        "bounded_query_sql"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/traces/query",
+      "handler": "post_trace_query",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "Tenant-scoped, bounded PPL read over the disposable OpenSearch span projection. The handler resolves the read principal on the read-only pool, compiles the caller statement into a single company-scoped query with a hard row cap, and forwards it to the configured OpenSearch endpoint with a capped response. No Company OS row is written (no INSERT/UPDATE/DELETE, no .execute), so there is no database mutation for the company authority lock to serialize; holding the central guard across the outbound OpenSearch request would only starve the pool. Transport and principal admission still apply through the central guard.",
+      "evidence": [
+        "compile_trace_query(company_id",
+        "client.post(url)"
       ]
     },
     {
@@ -807,6 +818,83 @@
         "\"x-hsm-extension-session-id\"",
         "ExtensionLifecycleDispatcher::with_sessions(",
         "dispatcher.handle(TransportKind::Http, request)"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/human-access/access-requests",
+      "handler": "request_access",
+      "classification": "specialized_auth",
+      "reason": "A human-access request is authenticated by the registered device's Ed25519 request signature over device id, timestamp, nonce, method, path and body digest, verified by verify_device_request_tx inside the handler's own transaction, and is idempotent on the client-supplied key. The requester holds no company principal yet by definition, so central company mutation admission cannot apply: the route only records an access ask that an owner later decides through governed routes.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "idempotency_key"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/human-access/devices/register",
+      "handler": "register_device",
+      "classification": "transport_bootstrap",
+      "reason": "Device registration is the unauthenticated bootstrap of a human identity, the same shape as company bootstrap: nothing exists yet to authenticate against. It validates the client-supplied Ed25519 public key, inserts the identity, the device and a device_registered receipt in one transaction, and grants no company membership or principal; a registered device can only sign later access requests that an owner must approve.",
+      "evidence": [
+        "VerifyingKey::from_bytes(",
+        "INSERT INTO human_devices("
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/human-access/invitations/accept",
+      "handler": "accept_invitation",
+      "classification": "specialized_auth",
+      "reason": "Accepting an invitation authenticates the device's signed request with verify_device_request_tx inside the handler transaction, then resolves the invitation by invite-code hash and pending status in that same transaction. The device holds no company principal until adoption commits, so company mutation admission cannot run before the handler; the invitation itself is the authority being redeemed.",
+      "evidence": [
+        "verify_device_request_tx(",
+        "invitation.status='pending'"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/investor-demo/trials",
+      "handler": "create_trial",
+      "classification": "specialized_auth",
+      "reason": "Investor-demo trial provisioning is authenticated by the demo administrator header, compared constant-time against a server-held secret of at least 32 bytes by demo_admin_authorized; with no secret configured the route refuses 503. It provisions a disposable synthetic sandbox company outside /api/company mutation admission by design, and the browser never receives a transport bearer, a company principal token or a production company id.",
+      "evidence": [
+        "demo_admin_authorized(&headers)?",
+        "fresh_secret(\"cos_demo_\")"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/investor-demo/trials/:trial_id/revoke",
+      "handler": "revoke_trial",
+      "classification": "specialized_auth",
+      "reason": "Trial revocation is authenticated by the same constant-time demo administrator header check (demo_admin_authorized) and delegates the state change to the company_os_demo_revoke_trial database routine, which revokes the trial and its sessions together. The sandbox has no company principal, so central admission has nothing to revalidate.",
+      "evidence": [
+        "demo_admin_authorized(&headers)?",
+        "company_os_demo_revoke_trial"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/investor-demo/redeem",
+      "handler": "redeem",
+      "classification": "transport_bootstrap",
+      "reason": "Redeem exchanges a one-time invite code, looked up only by its hash, for a short-lived opaque demo session token. It is the sandbox's bootstrap step: like company bootstrap, nothing exists to authenticate against before it, an unknown or spent code is refused 401, and the response carries no Company OS credential.",
+      "evidence": [
+        "hash_secret(&code)",
+        "fresh_secret(\"cos_session_\")"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/investor-demo/session/action",
+      "handler": "run_action",
+      "classification": "specialized_auth",
+      "reason": "Sandbox actions authenticate the opaque demo session token header through demo_session_token and resolve the session by its hash inside the handler before running a bounded synthetic fixture. There is no company principal behind a demo session, so central company mutation admission cannot apply; the session row is the authority.",
+      "evidence": [
+        "demo_session_token(&headers)?",
+        "hash_secret(&token)"
       ]
     }
   ]

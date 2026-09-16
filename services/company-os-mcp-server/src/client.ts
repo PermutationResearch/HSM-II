@@ -12,7 +12,15 @@ export type JsonObject = { [key: string]: JsonValue };
 
 export type Env = Record<string, string | undefined>;
 
-export type ApprovalMode = "strict" | "permissive";
+/**
+ * `permissive`: automation, no confirmation.
+ * `strict`: a human at a keyboard confirms each mutation (`confirm=true`); the
+ *   CLI runs here.
+ * `bound`: a model-driven session (Remote MCP) whose `confirm` flag is not human
+ *   intent; every mutation must cite an approved, unconsumed workflow approval
+ *   decided by a human (review finding AG-5).
+ */
+export type ApprovalMode = "strict" | "permissive" | "bound";
 
 export type CompanyOsMcpConfig = {
   apiBase: string;
@@ -72,9 +80,35 @@ export class CompanyOsMcpApiError extends Error {
 
 export class ApprovalRequiredError extends Error {
   constructor(action: string) {
-    super(`Approval confirmation required before ${action}. Set confirm=true after operator approval.`);
+    super(
+      `Approval confirmation required before ${action}. In strict mode a human operator passes confirm=true; in bound mode pass approval_id referencing an approved, unconsumed workflow approval decided by a human, because confirm=true from a model-driven session is not an approval.`,
+    );
     this.name = "ApprovalRequiredError";
   }
+}
+
+/**
+ * Why a workflow approval row cannot authorize a strict-mode mutation, or null
+ * when it can. The row must be approved, decided by someone other than the
+ * requester, unconsumed, and unexpired. `confirm=true` is deliberately not an
+ * input: a model-settable boolean is not human intent (review finding AG-5).
+ */
+export function approvalBindingProblem(
+  approval: Record<string, unknown> | undefined,
+  now: number = Date.now(),
+): string | null {
+  if (!approval) return "approval not found";
+  if (approval.status !== "approved") return `approval status is ${String(approval.status)}, not approved`;
+  const decidedBy = typeof approval.decided_by === "string" ? approval.decided_by.trim() : "";
+  if (!decidedBy) return "approval has no deciding principal";
+  const requestedBy = typeof approval.requested_by === "string" ? approval.requested_by.trim() : "";
+  if (requestedBy && requestedBy === decidedBy) return "approval was decided by its own requester";
+  if (approval.consumed_at !== null && approval.consumed_at !== undefined) return "approval was already consumed";
+  if (typeof approval.expires_at === "string") {
+    const expires = Date.parse(approval.expires_at);
+    if (Number.isFinite(expires) && expires <= now) return "approval has expired";
+  }
+  return null;
 }
 
 export type PlannedMutation = {
@@ -156,7 +190,7 @@ export function resolveConfig(env: Env = process.env): CompanyOsMcpConfig {
       firstEnv(env, ["HSM_COMPANY_PRINCIPAL_COMPANY_ID", "COMPANY_OS_PRINCIPAL_COMPANY_ID"]) ?? defaultCompanyId,
     defaultCompanyId,
     actor: firstEnv(env, ["OUROBOROS_ACTOR_ID", "HSM_COMPANY_TASK_ACTOR", "COMPANY_OS_ACTOR"]) ?? "mcp",
-    approvalMode: approvalMode === "permissive" ? "permissive" : "strict",
+    approvalMode: approvalMode === "permissive" ? "permissive" : approvalMode === "bound" ? "bound" : "strict",
   };
 }
 
@@ -170,6 +204,8 @@ export class CompanyOsMcpClient {
   readonly approvalMode: ApprovalMode;
   /** When true, every non-GET request throws PlannedMutationError instead of reaching the server. */
   planMutations = false;
+  /** Bound-mode approval named by the current tool call; consumed by the next mutating request. */
+  private boundApproval?: { approvalId: string; companyId?: string };
 
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
@@ -265,6 +301,54 @@ export class CompanyOsMcpClient {
     );
   }
 
+  /** Bound mode: remember which human-decided approval the current tool call cites. */
+  bindApproval(approvalId: string, companyId?: string): void {
+    this.boundApproval = { approvalId, companyId };
+  }
+
+  /**
+   * Bound mode: the next mutating request must cite an approval that is
+   * approved, decided by someone other than its requester, unconsumed, and
+   * unexpired, as read from the authoritative inbox. The binding is consumed
+   * whether or not it verifies, so one approval id cannot ride along on a
+   * second request.
+   */
+  private async verifyBoundApproval(action: string): Promise<void> {
+    const bound = this.boundApproval;
+    this.boundApproval = undefined;
+    if (!bound) throw new ApprovalRequiredError(action);
+    const companyId = this.requireCompanyId(bound.companyId);
+    const approval = await this.findApprovalRow(companyId, bound.approvalId);
+    const problem = approvalBindingProblem(approval);
+    if (problem) throw new Error(`approval ${bound.approvalId} cannot authorize ${action}: ${problem}`);
+  }
+
+  /** Read one workflow approval from the authoritative inbox, paging as the server directs. */
+  async findApprovalRow(companyId: string, approvalId: string): Promise<Record<string, unknown> | undefined> {
+    let approval: Record<string, unknown> | undefined;
+    let offset: number | undefined;
+    for (let pageNumber = 0; pageNumber < 51 && !approval; pageNumber += 1) {
+      const inbox = await this.get<{ approvals?: unknown; page?: unknown }>(
+        `/api/company/companies/${encodeURIComponent(companyId)}/workflow-approvals`,
+        { query: { limit: 200, offset }, principalCompanyId: companyId },
+      );
+      approval = Array.isArray(inbox.approvals)
+        ? inbox.approvals.find((candidate) => {
+            return candidate !== null && typeof candidate === "object" &&
+              (candidate as { id?: unknown }).id === approvalId;
+          }) as Record<string, unknown> | undefined
+        : undefined;
+      const page = inbox.page !== null && typeof inbox.page === "object"
+        ? inbox.page as Record<string, unknown>
+        : undefined;
+      const nextOffset = page?.next_offset;
+      if (approval || typeof nextOffset !== "number" || !Number.isSafeInteger(nextOffset)) break;
+      if (nextOffset < 0 || nextOffset > 10_000 || nextOffset <= (offset ?? -1)) break;
+      offset = nextOffset;
+    }
+    return approval;
+  }
+
   async get<T = unknown>(path: string, options: RequestOptions = {}): Promise<T> {
     return this.request<T>("GET", path, options);
   }
@@ -291,6 +375,9 @@ export class CompanyOsMcpClient {
         body: options.body,
         headers: options.headers,
       });
+    }
+    if (this.approvalMode === "bound" && method !== "GET") {
+      await this.verifyBoundApproval(`${method} ${path}`);
     }
     const url = this.url(path, options.query);
     const headers = new Headers({ Accept: "application/json", ...(options.headers ?? {}) });
@@ -376,17 +463,30 @@ export class CompanyOsMcpClient {
 }
 
 type WithCompany = { company_id?: string };
-type WithConfirm = { confirm?: boolean };
+type WithConfirm = { confirm?: boolean; approval_id?: string };
+
+/**
+ * Synchronous confirmation gate. `permissive` passes; `strict` needs a human
+ * operator's `confirm=true`; `bound` needs an `approval_id`, which the client
+ * verifies against the authoritative inbox inside the mutating request itself
+ * (`CompanyOsMcpClient.request`) before anything leaves the process, so a
+ * model-driven session cannot self-approve (review finding AG-5).
+ */
+function requireConfirmation(client: CompanyOsMcpClient, action: string, params: WithConfirm & WithCompany): void {
+  if (client.approvalMode === "permissive") return;
+  if (client.approvalMode === "strict") {
+    if (params.confirm !== true) throw new ApprovalRequiredError(action);
+    return;
+  }
+  const approvalId = typeof params.approval_id === "string" ? params.approval_id.trim() : "";
+  if (!approvalId) throw new ApprovalRequiredError(action);
+  client.bindApproval(approvalId, params.company_id);
+}
 
 function encode(value: string): string {
   return encodeURIComponent(value);
 }
 
-function requireConfirmation(client: CompanyOsMcpClient, action: string, params: WithConfirm): void {
-  if (client.approvalMode === "strict" && params.confirm !== true) {
-    throw new ApprovalRequiredError(action);
-  }
-}
 
 function assertPhoneHandoffMetadataSafe(value: JsonObject | undefined, field: string): void {
   const visit = (candidate: JsonValue, path: string): void => {
@@ -429,6 +529,11 @@ type ListAgentRunsParams = WithCompany & {
 };
 
 type RunStoryParams = WithCompany & { run_id: string };
+
+type TraceQueryParams = WithCompany & {
+  statement: string;
+  limit?: number;
+};
 
 type FrameTimelineParams = WithCompany & { run_id: string };
 
@@ -569,6 +674,15 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     );
   };
 
+  const queryTraces = (params: TraceQueryParams) => {
+    const companyId = client.requireCompanyId(params.company_id);
+    return client.post(
+      `/api/company/companies/${encode(companyId)}/traces/query`,
+      { statement: params.statement, limit: params.limit },
+      { principalCompanyId: companyId },
+    );
+  };
+
   const readFrameTimeline = (params: FrameTimelineParams) => {
     const companyId = client.requireCompanyId(params.company_id);
     return client.get(
@@ -604,30 +718,11 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
 
   const findApproval = async (params: WithCompany & { approval_id: string }) => {
     const companyId = client.requireCompanyId(params.company_id);
-    let approval: Record<string, unknown> | undefined;
-    let offset: number | undefined;
-    for (let pageNumber = 0; pageNumber < 51 && !approval; pageNumber += 1) {
-      const inbox = await client.get<{ approvals?: unknown; page?: unknown }>(
-        `/api/company/companies/${encode(companyId)}/workflow-approvals`,
-        { query: { limit: 200, offset }, principalCompanyId: companyId },
-      );
-      approval = Array.isArray(inbox.approvals)
-        ? inbox.approvals.find((candidate) => {
-            return candidate !== null && typeof candidate === "object" &&
-              (candidate as { id?: unknown }).id === params.approval_id;
-          }) as Record<string, unknown> | undefined
-        : undefined;
-      const page = inbox.page !== null && typeof inbox.page === "object"
-        ? inbox.page as Record<string, unknown>
-        : undefined;
-      const nextOffset = page?.next_offset;
-      if (approval || typeof nextOffset !== "number" || !Number.isSafeInteger(nextOffset)) break;
-      if (nextOffset < 0 || nextOffset > 10_000 || nextOffset <= (offset ?? -1)) break;
-      offset = nextOffset;
-    }
+    const approval = await client.findApprovalRow(companyId, params.approval_id);
     if (!approval) throw new Error(`approval ${params.approval_id} was not present in the authoritative inbox`);
     return { approval, companyId };
   };
+
 
   return {
     company_os_health: () => client.get("/api/company/health"),
@@ -871,6 +966,11 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     company_os_decide_approval: async (
       params: WithConfirm & WithCompany & { approval_id: string; decision: "approved" | "rejected"; reason?: string },
     ) => {
+      if (client.approvalMode === "bound") {
+        throw new Error(
+          `workflow approval ${params.approval_id} must be decided by a human in the Console or CLI; a model-driven MCP session cannot decide approvals in bound mode`,
+        );
+      }
       requireConfirmation(client, `deciding workflow approval ${params.approval_id}`, params);
       const { approval, companyId } = await findApproval(params);
       const decisionContract = approval.decision_contract;
@@ -1160,6 +1260,7 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     },
 
     company_os_run_story: readRunStory,
+    company_os_trace_query: queryTraces,
     company_os_inspect: readRunStory,
     company_os_what: readRunStory,
     company_os_why: readRunStory,

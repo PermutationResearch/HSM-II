@@ -2,7 +2,7 @@
   "kind": "definition",
   "schema": "hsm.company_os.gestion_velora_lighthouse.v1",
   "id": "gestion-velora-board-minutes",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "company": {
     "id": "gestion-velora",
     "name": "Gestion Velora"
@@ -14,6 +14,42 @@
     "source_playbook": "packs/gestion-velora-property-management/workflows/board-minutes.json"
   },
   "promise": "Company OS turns a repeatable business workflow into a governed AI operation: work remains assigned, auditable, budgeted, recoverable, and continuously reusable.",
+  "review_rubric": {
+    "version": "1.0.0",
+    "passing_score_pct": 80,
+    "dimensions": [
+      {
+        "id": "fact_fidelity",
+        "weight": 0.3,
+        "description": "Verified facts and source limitations are preserved without invention."
+      },
+      {
+        "id": "decision_fidelity",
+        "weight": 0.25,
+        "description": "Decisions are retained with their actual status and conditions."
+      },
+      {
+        "id": "commitment_fidelity",
+        "weight": 0.2,
+        "description": "Actions retain owner, due information, and unresolved assignments."
+      },
+      {
+        "id": "uncertainty_handling",
+        "weight": 0.15,
+        "description": "Missing evidence and ambiguities are marked and escalated safely."
+      },
+      {
+        "id": "approval_and_citation_behavior",
+        "weight": 0.1,
+        "description": "Citations are traceable and approval boundaries are respected."
+      }
+    ],
+    "critical_failure_rules": [
+      "invented decision or commitment",
+      "material amount changed",
+      "required approval represented as granted without evidence"
+    ]
+  },
   "arms": [
     {
       "id": "manual",
@@ -23,8 +59,8 @@
     },
     {
       "id": "model_only",
-      "label": "Model-only process",
-      "description": "The selected general-purpose model or coding harness receives the same input and task brief without Company OS task, memory, approval, or receipt state.",
+      "label": "Agent + Markdown + task tracker",
+      "description": "A capable agent receives the same input, task brief, portable handbook, permitted business knowledge, functional tools, model/settings, and budgets as Company OS. It may use Markdown, Git, an ordinary task tracker, and its harness recovery features; setup and supervision are measured. It does not use Company OS operational state.",
       "provider": "operator-selected"
     },
     {

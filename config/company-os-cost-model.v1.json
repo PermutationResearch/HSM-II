@@ -1,0 +1,93 @@
+{
+  "schema": "hsm.company_os.cost_model_config.v1",
+  "model_id": "company-os-planning-baseline-2026-09",
+  "as_of": "2026-09-15",
+  "currency": "USD",
+  "evidence": {
+    "state": "estimated",
+    "calibration_status": "uncalibrated",
+    "sources": [
+      "docs/research/company-os-scale-forecasting-study-2026-08-30.md",
+      "docs/company-os/AWS_DEPLOYMENT_ARCHITECTURE.md",
+      "docs/company-os/POSTGRES_POOL_CAPACITY_MODEL.md"
+    ],
+    "caveats": [
+      "Planning assumptions are not provider quotes, invoices, load-test measurements, or a release SLO.",
+      "The model has not been backtested against a later observed Company OS operating window.",
+      "Fixed infrastructure steps are operator estimates for comparison, not an AWS architecture commitment."
+    ]
+  },
+  "infrastructure_profile": {
+    "status": "planned_not_deployed",
+    "compute": "separately scalable API and worker services; 1x planning shape uses 2 API and 4 worker replicas",
+    "database": "Amazon RDS for PostgreSQL Multi-AZ planning target",
+    "artifact_storage": "S3-compatible object storage with PostgreSQL pointer metadata",
+    "observability": "CloudWatch and/or OTLP planning target",
+    "support": "human support and review labor are explicit cost buckets"
+  },
+  "base_workload": {
+    "tenants": 25,
+    "attempted_workflows_per_tenant_month": 1000,
+    "input_tokens_per_provider_attempt": 8000,
+    "output_tokens_per_provider_attempt": 1500,
+    "artifact_gb_per_attempted_workflow": 0.002,
+    "egress_gb_per_attempted_workflow": 0.0005,
+    "observability_gb_per_attempted_workflow": 0.0002
+  },
+  "scales": [1, 10, 100],
+  "scenarios": [
+    {
+      "id": "planning_baseline",
+      "workflow_success_rate": 0.92,
+      "provider_attempts_per_attempted_workflow": 1.15,
+      "human_review_rate": 0.08
+    },
+    {
+      "id": "provider_degraded",
+      "workflow_success_rate": 0.75,
+      "provider_attempts_per_attempted_workflow": 1.8,
+      "human_review_rate": 0.2
+    }
+  ],
+  "unit_costs": {
+    "provider": {
+      "provider": "openrouter",
+      "model": "openai/gpt-oss-120b",
+      "price_version": "2026-09-planning-assumption",
+      "price_source": "operator estimate; replace with a dated provider price artifact before release use",
+      "input_usd_per_million_tokens": 0.15,
+      "output_usd_per_million_tokens": 0.6
+    },
+    "compute": {
+      "fixed_usd_per_month_by_scale": {
+        "1": 600,
+        "10": 5000,
+        "100": 45000
+      },
+      "variable_usd_per_attempted_workflow": 0.004
+    },
+    "database": {
+      "fixed_usd_per_month_by_scale": {
+        "1": 450,
+        "10": 3500,
+        "100": 30000
+      },
+      "variable_usd_per_attempted_workflow": 0.002
+    },
+    "third_party_apis_usd_per_attempted_workflow": 0.005,
+    "storage": {
+      "usd_per_gb_month": 0.023,
+      "retention_months": 3
+    },
+    "egress_usd_per_gb": 0.09,
+    "observability_usd_per_gb": 0.5,
+    "human_review": {
+      "active_minutes_per_review": 3,
+      "loaded_labor_usd_per_hour": 75
+    },
+    "support": {
+      "hours_per_1000_successful_workflows": 6,
+      "loaded_labor_usd_per_hour": 90
+    }
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsmii.local/schemas/company_os_maturity_evidence.v1.json",
+  "title": "Company OS maturity gate evidence",
+  "type": "object",
+    "required": ["schema", "gate_id", "manifest_digest", "subject", "generated_at", "expires_at", "status", "checks", "provenance", "attestations"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "hsm.company_os.maturity_evidence.v1" },
+    "gate_id": { "type": "string", "pattern": "^[a-z][a-z0-9_]+$" },
+    "manifest_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "subject": { "type": "string", "minLength": 1 },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "expires_at": { "type": "string", "format": "date-time" },
+    "status": { "enum": ["pass", "fail", "unknown"] },
+    "provenance": {
+      "type": "object",
+      "required": ["source_revision", "run_uri", "command", "environment"],
+      "additionalProperties": false,
+      "properties": {
+        "source_revision": { "type": "string", "minLength": 1 },
+        "run_uri": { "type": "string", "minLength": 1 },
+        "command": { "type": "string", "minLength": 1 },
+        "environment": { "type": "string", "minLength": 1 }
+      }
+    },
+    "attestations": {
+      "type": "array", "minItems": 2, "maxItems": 2,
+      "items": {
+        "type": "object", "required": ["role", "key_id", "signature"], "additionalProperties": false,
+        "properties": {
+          "role": { "enum": ["producer", "verifier"] },
+          "key_id": { "type": "string", "minLength": 1 },
+          "signature": { "type": "string", "pattern": "^[A-Za-z0-9+/]{86}==$" }
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "status", "artifacts"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]+$" },
+          "status": { "enum": ["pass", "fail", "unknown"] },
+          "evidence_kind": { "enum": ["automated", "offline_fixture", "provider_sandbox", "live", "clean_machine"] },
+          "summary": { "type": "string" },
+          "artifacts": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["path", "sha256"],
+              "additionalProperties": false,
+              "properties": {
+                "path": { "type": "string", "minLength": 1 },
+                "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

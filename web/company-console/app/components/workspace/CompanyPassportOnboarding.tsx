@@ -68,7 +68,7 @@ import {
   type StagedEvidence,
 } from "@/app/lib/company-passport";
 import type { HsmCompanyRow } from "@/app/lib/hsm-api-types";
-import { isRecordValue } from "@/app/lib/json-value";
+import { isRecordValue, isStringValue } from "@/app/lib/json-value";
 import type { JsonObject } from "@/app/lib/json-value";
 import { cn } from "@/app/lib/utils";
 
@@ -173,19 +173,35 @@ function mergeStoredSession(value: JsonObject | null | undefined): PassportSessi
   if (!isRecordValue(value)) return EMPTY_PASSPORT_SESSION;
   // SAFETY: the persisted object is merged over the complete empty session below, while nested identity, decisions, and evidence are explicitly defaulted.
   const stored = value as Partial<PassportSession>;
+  const documentBranding: DocumentBrandingRequest = {
+    ...EMPTY_DOCUMENT_BRANDING_REQUEST,
+  };
+  const storedBranding = isRecordValue(stored.documentBranding) ? stored.documentBranding : null;
+  if (storedBranding) {
+    if (
+      storedBranding.mode === "baseline_adapted"
+      || storedBranding.mode === "reference_invoice"
+      || storedBranding.mode === "describe_preferred_format"
+    ) {
+      documentBranding.mode = storedBranding.mode;
+    }
+    if (storedBranding.status === "ready" || storedBranding.status === "pending_review") {
+      documentBranding.status = storedBranding.status;
+    }
+    if (isStringValue(storedBranding.notes)) documentBranding.notes = storedBranding.notes;
+    if (Array.isArray(storedBranding.reference_evidence_names)) {
+      documentBranding.reference_evidence_names = storedBranding.reference_evidence_names.filter(
+        isStringValue,
+      );
+    }
+  }
   return {
     ...EMPTY_PASSPORT_SESSION,
     ...stored,
     identity: { ...EMPTY_PASSPORT_SESSION.identity, ...stored.identity },
     decisions: { ...EMPTY_PASSPORT_SESSION.decisions, ...stored.decisions },
     evidence: Array.isArray(stored.evidence) ? stored.evidence : [],
-    documentBranding: {
-      ...EMPTY_DOCUMENT_BRANDING_REQUEST,
-      ...(isRecordValue(stored.documentBranding) ? stored.documentBranding : {}),
-      reference_evidence_names: isRecordValue(stored.documentBranding) && Array.isArray(stored.documentBranding.reference_evidence_names)
-        ? stored.documentBranding.reference_evidence_names.filter((name): name is string => typeof name === "string")
-        : EMPTY_DOCUMENT_BRANDING_REQUEST.reference_evidence_names,
-    },
+    documentBranding,
   };
 }
 

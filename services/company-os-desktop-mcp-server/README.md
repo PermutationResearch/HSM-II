@@ -27,6 +27,16 @@ HSM_COMPANY_DESKTOP_ADAPTER_HEALTHY=1
 
 The company and principal-company values must match, and the adapter ID must be a UUID. Every tool call also re-reads the server-owned adapter readiness projection and refuses a stale company, run, adapter, or generation binding.
 
+The Zeron provider broker can set `HSM_COMPANY_DESKTOP_DISCOVER_ADAPTER=1` to
+discover the adapter ID/generation from the authenticated local-status route.
+It still supplies the signed run grant and principal binding; discovery grants
+no input authority. The broker pins this bootstrap to the managed local origin
+`http://127.0.0.1:3847`. See [local setup](../../docs/company-os/DESKTOP_COMPUTER_CONTROL.md).
+
+`observe` accepts an optional `target_bundle_id`. The local adapter requires it
+when several apps are allowed. Results include the bounded accessibility tree
+and, for image-capable clients, the app-window screenshot as an MCP image block.
+
 ## Safety contract
 
 - Coordinate actions require the immutable `frame_id` returned by `observe`.

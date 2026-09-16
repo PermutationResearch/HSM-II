@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsmii.local/schemas/company_os_outcome_quality_verdict.v1.json",
+  "title": "Company OS independently evaluated run quality verdict",
+  "type": "object",
+  "required": ["schema", "run_id", "state", "evaluator", "evaluated_at", "expires_at", "instrument", "evidence_refs"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "hsm.company_os.outcome_quality_verdict.v1" },
+    "run_id": { "type": "string", "format": "uuid" },
+    "state": { "enum": ["pass", "fail", "needs_review"] },
+    "evaluator": { "type": "string", "minLength": 1 },
+    "evaluated_at": { "type": "string", "format": "date-time" },
+    "expires_at": { "type": "string", "format": "date-time" },
+    "instrument": {
+      "type": "object",
+      "required": ["eval_run_id", "scorer_version", "dataset_content_hash"],
+      "additionalProperties": false,
+      "properties": {
+        "eval_run_id": { "type": "string", "format": "uuid" },
+        "scorer_version": { "type": "string", "minLength": 1 },
+        "dataset_content_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "pack_version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "evidence_refs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 50,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "required": ["kind", "id"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "id": { "type": "string", "minLength": 1, "maxLength": 1024 },
+          "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+        }
+      }
+    }
+  }
+}

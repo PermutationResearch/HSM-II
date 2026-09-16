@@ -436,7 +436,7 @@ where
         .arm_cleanup(
             &invocation,
             &request,
-            &dataset_receipt,
+            dataset_receipt,
             &resolved.policy_digest,
         )
         .await

@@ -26,13 +26,16 @@ import {
   repeatedSuccessPromotionGate,
   resolveWorkMode,
 } from "@/app/lib/work-mode-policy.mjs";
+import { looksLikeCompanyEmailOperationalIntent } from "@/app/lib/company-email-turn-policy.mjs";
 
 export function buildTurnSignals(text: string): TurnSignals {
   const receiptOnlyNoTool = isReceiptOnlyNoToolReport(text);
   const pureAnswer = receiptOnlyNoTool || looksLikePureAnswerRequest(text);
   const quickTool = !receiptOnlyNoTool && looksLikeQuickToolIntent(text);
   const execution = !pureAnswer && (looksLikeExecutionIntent(text) || looksLikeCodingToolIntent(text));
-  const actionable = !pureAnswer && looksLikeActionableWorkTurn(text);
+  const actionable =
+    !pureAnswer &&
+    (looksLikeActionableWorkTurn(text) || looksLikeCompanyEmailOperationalIntent(text));
   const repoOrTech =
     !pureAnswer &&
     (looksLikeRepoInfoQuestion(text) ||

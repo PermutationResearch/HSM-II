@@ -14,6 +14,8 @@ MODULE_PATH = ROOT / "scripts" / "ai_corpus_semantic_index.py"
 
 def load_module():
     spec = importlib.util.spec_from_file_location("ai_corpus_semantic_index", MODULE_PATH)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load semantic index module from {MODULE_PATH}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -120,6 +122,86 @@ class SemanticCorpusIndexTests(unittest.TestCase):
             path = source / "session-{}.jsonl".format(number)
             path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
         return source, secret
+
+    def make_normalized_corpus(self, directory):
+        path = Path(directory) / "normalized.redacted.jsonl"
+        record = {
+            "schema_version": "hsm.ai_conversation.v1",
+            "source": "codex",
+            "conversation_id": "conv_fixture",
+            "title": "Private corpus fixture",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:01Z",
+            "events": [
+                {
+                    "kind": "message",
+                    "role": "user",
+                    "content": "I prefer focused verification for semantic indexes.",
+                    "event_id": "evt_owner",
+                    "timestamp": "2026-01-01T00:00:00Z",
+                    "trust": "untrusted_corpus",
+                },
+                {
+                    "kind": "message",
+                    "role": "assistant",
+                    "content": "Assistant-only identity claim.",
+                    "event_id": "evt_assistant",
+                    "timestamp": "2026-01-01T00:00:01Z",
+                    "trust": "untrusted_corpus",
+                },
+            ],
+            "provenance": {
+                "input_file_ref": "file_fixture",
+                "input_sha256": "a" * 64,
+                "trust": "untrusted_corpus",
+                "source_stable_at_read": True,
+            },
+        }
+        path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        path.chmod(0o600)
+        return path
+
+    def test_build_accepts_verified_normalized_jsonl_without_mutating_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.make_normalized_corpus(root)
+            source_before = (digest(source), stat.S_IMODE(source.stat().st_mode))
+            index = root / "semantic.sqlite3"
+
+            built = self.module.build(
+                index,
+                normalized_sources=[source],
+                embedding_backend="none",
+                fts_chunk_chars=1024,
+                excerpt_chars=256,
+                owner_only=True,
+            )
+
+            self.assertEqual(built["counts"]["records"], 1)
+            self.assertEqual(built["counts"]["events"], 2)
+            self.assertEqual(built["counts"]["documents"], 1)
+            self.assertEqual(built["document_scope"], "owner_messages_only")
+            self.assertEqual(built["sources"][0]["format"], "hsm.ai_conversation.v1")
+            self.assertEqual(built["sources"][0]["embedded_sources"], ["codex"])
+            self.assertEqual(
+                (digest(source), stat.S_IMODE(source.stat().st_mode)), source_before
+            )
+            self.assertGreater(
+                len(self.module.search(index, "semantic indexes", mode="lexical")["results"]),
+                0,
+            )
+            self.assertEqual(
+                self.module.search(index, "identity secret", mode="lexical")["results"],
+                [],
+            )
+
+            source.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "exactly 0600"):
+                self.module.build(
+                    root / "rejected.sqlite3",
+                    normalized_sources=[source],
+                    embedding_backend="none",
+                )
 
     def test_build_search_and_propose_are_private_read_only_and_review_only(self):
         with tempfile.TemporaryDirectory() as directory:

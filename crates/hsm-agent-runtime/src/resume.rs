@@ -563,10 +563,6 @@ fn nonempty_bounded(value: &str, maximum: usize) -> bool {
 }
 
 impl SessionCheckpoint {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "constructor mirrors the durable resume envelope"
-    )]
     pub fn new(
         session_id: impl Into<String>,
         transcript: Vec<serde_json::Value>,
@@ -679,20 +675,7 @@ impl SessionCheckpoint {
             {
                 return Err(CheckpointError::InvalidField { field: "effect" });
             }
-            if let EffectState::Completed { result_id } = &effect.state {
-                if !nonempty_bounded(result_id, 512) {
-                    return Err(CheckpointError::InvalidField {
-                        field: "effect_result",
-                    });
-                }
-            }
-            if let EffectState::RequiresReconciliation { reason } = &effect.state {
-                if !nonempty_bounded(reason, 1024) {
-                    return Err(CheckpointError::InvalidField {
-                        field: "effect_reconciliation",
-                    });
-                }
-            }
+            validate_effect_state(&effect.state)?;
             if !calls.insert(effect.call_id.clone()) {
                 return Err(CheckpointError::DuplicateIdentity {
                     kind: "effect",
@@ -788,6 +771,22 @@ impl SessionCheckpoint {
                 .any(|effect| effect.disposition == EffectDisposition::RequiresReconciliation),
             effects,
         })
+    }
+}
+
+fn validate_effect_state(state: &EffectState) -> Result<(), CheckpointError> {
+    match state {
+        EffectState::Completed { result_id } if !nonempty_bounded(result_id, 512) => {
+            Err(CheckpointError::InvalidField {
+                field: "effect_result",
+            })
+        }
+        EffectState::RequiresReconciliation { reason } if !nonempty_bounded(reason, 1024) => {
+            Err(CheckpointError::InvalidField {
+                field: "effect_reconciliation",
+            })
+        }
+        _ => Ok(()),
     }
 }
 

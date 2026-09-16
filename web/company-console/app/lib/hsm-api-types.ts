@@ -110,6 +110,65 @@ export type HsmTaskRow = {
   capability_refs?: unknown;
 };
 
+/** Read-only decision-episode index used by the recurring-overrides review surface. */
+export type HsmDecisionEpisodeListItem = {
+  episode_id: string;
+  decision_key: string;
+  dri_ref: string;
+  opened_at: string;
+  outcome_horizon_at: string;
+};
+
+export type HsmDecisionOption = {
+  key: string;
+  label: string;
+};
+
+export type HsmDecisionRecommendation = {
+  option_key: string;
+  rationale: string;
+};
+
+export type HsmDecisionMissingContext = {
+  key: string;
+  detail: string;
+};
+
+export type HsmDecisionIntervention = {
+  kind: string;
+  selected_option_key: string | null;
+  actor_ref: string;
+  rationale: string;
+  reason_codes: string[];
+  missing_context: HsmDecisionMissingContext[];
+};
+
+export type HsmDecisionResolution = {
+  option_key: string;
+  mode: string;
+};
+
+export type HsmDecisionOutcome = {
+  status: string;
+  summary: string;
+};
+
+/** The safe, displayable portion of a Decision Story response. */
+export type HsmDecisionStory = {
+  schema: string;
+  decision_key: string;
+  open: {
+    episode_id: string;
+    question: string;
+    alternatives: HsmDecisionOption[];
+    opened_at: string;
+  };
+  recommendations: HsmDecisionRecommendation[];
+  interventions: HsmDecisionIntervention[];
+  resolution: HsmDecisionResolution | null;
+  outcomes: HsmDecisionOutcome[];
+};
+
 export type HsmPapercutCategory =
   | "dead-end"
   | "broken-tool"

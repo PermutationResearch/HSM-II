@@ -1,8 +1,24 @@
+import { createHash } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { isNumberValue, isRecordValue, isStringValue } from "@/app/lib/json-value";
 
 type RateRecord = { count: number; resetAt: number };
 type RateLimitResult = { ok: boolean; retryAfterMs?: number };
+type RateLimitPolicy = { limit: number; windowMs: number };
+/**
+ * Structural view of the resolved company principal session
+ * (`CompanyPrincipalSession` in `human-session.ts`). Only the company id and
+ * the server-resolved credential are needed to derive a bucket identity.
+ */
+export type RateLimitPrincipal = { companyId: string; token: string };
+export type ChatPrincipalBinding =
+  | { ok: true; session: RateLimitPrincipal }
+  | { ok: false; status: 403; code: "chat_principal_unbound"; message: string };
+
+export const CHAT_RATE_LIMITED_CODE = "chat_rate_limited";
+export const CHAT_PRINCIPAL_UNBOUND_CODE = "chat_principal_unbound";
+export const CHAT_PRINCIPAL_UNBOUND_MESSAGE =
+  "Select a company and sign in on this device before chatting.";
 type UpstashCommandArgument = string | number;
 type UpstashCommandResult = string | number | null;
 
@@ -182,21 +198,119 @@ function rateLimitKeyFromRequest(req: NextRequest, scope: string): string {
   return `${scope}:${ip}`;
 }
 
+function positiveIntegerEnv(name: string): number | null {
+  const raw = (process.env[name] ?? "").trim();
+  if (!raw) return null;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function strictRateLimitPolicy(): RateLimitPolicy {
+  return {
+    limit: positiveIntegerEnv("HSM_STRICT_RATE_LIMIT_COUNT") ?? 30,
+    windowMs: positiveIntegerEnv("HSM_STRICT_RATE_LIMIT_WINDOW_MS") ?? 60000,
+  };
+}
+
+/**
+ * Chat scopes take `HSM_CHAT_RATE_LIMIT_COUNT` / `HSM_CHAT_RATE_LIMIT_WINDOW_MS`
+ * first so operators can tune chat independently of the strict-mode limiter,
+ * then fall back to the strict values and finally to 30 per 60s.
+ */
+export function chatRateLimitPolicy(): RateLimitPolicy {
+  const strict = strictRateLimitPolicy();
+  return {
+    limit: positiveIntegerEnv("HSM_CHAT_RATE_LIMIT_COUNT") ?? strict.limit,
+    windowMs: positiveIntegerEnv("HSM_CHAT_RATE_LIMIT_WINDOW_MS") ?? strict.windowMs,
+  };
+}
+
+/** Local-dev-only escape hatch. The chat limiter is otherwise always on. */
+export function chatRateLimitDisabled(): boolean {
+  return (process.env.HSM_CHAT_RATE_LIMIT_DISABLED ?? "").trim() === "1";
+}
+
+async function enforceRateLimit(key: string, policy: RateLimitPolicy): Promise<RateLimitResult> {
+  if (strictExternalRateLimitStoreConfigured()) {
+    try {
+      return await checkSharedRateLimit(key, policy.limit, policy.windowMs);
+    } catch {
+      return { ok: false, retryAfterMs: policy.windowMs };
+    }
+  }
+  return checkRateLimit(key, policy.limit, policy.windowMs);
+}
+
 /**
  * Async variant for production routes. Uses Upstash Redis REST when configured;
  * otherwise falls back to in-process memory for local/single-process use.
  * If a shared store is configured but unavailable, fail closed.
  */
 export async function rateLimitFromRequest(req: NextRequest, scope: string): Promise<RateLimitResult> {
-  const key = rateLimitKeyFromRequest(req, scope);
-  const limit = Number.parseInt(process.env.HSM_STRICT_RATE_LIMIT_COUNT ?? "30", 10) || 30;
-  const windowMs = Number.parseInt(process.env.HSM_STRICT_RATE_LIMIT_WINDOW_MS ?? "60000", 10) || 60000;
-  if (strictExternalRateLimitStoreConfigured()) {
-    try {
-      return await checkSharedRateLimit(key, limit, windowMs);
-    } catch {
-      return { ok: false, retryAfterMs: windowMs };
-    }
+  return enforceRateLimit(rateLimitKeyFromRequest(req, scope), strictRateLimitPolicy());
+}
+
+/**
+ * Bucket identity for a resolved company principal session: the company id
+ * plus a truncated SHA-256 of the server-resolved credential. The raw token
+ * never enters the key (keys are logged and, with Upstash, stored remotely).
+ * The credential is minted server-side from the device identity, so a client
+ * cannot choose its own bucket; it rotates only when the broker refreshes the
+ * cached credential, which is far rarer than one limiter window.
+ */
+export function rateLimitPrincipalId(principal: RateLimitPrincipal | null | undefined): string | null {
+  const companyId = principal?.companyId.trim().toLowerCase() ?? "";
+  const token = principal?.token.trim() ?? "";
+  if (!companyId || !token) return null;
+  const digest = createHash("sha256").update(token).digest("hex").slice(0, 24);
+  return `${companyId}:${digest}`;
+}
+
+function chatRateLimitKey(req: NextRequest, scope: string, principal: RateLimitPrincipal | null | undefined): string {
+  const principalId = rateLimitPrincipalId(principal);
+  return principalId ? `${scope}:principal:${principalId}` : rateLimitKeyFromRequest(req, scope);
+}
+
+/**
+ * Always-on limiter for the AgentChat routes. It is keyed per principal when a
+ * company principal session resolved, and otherwise per caller IP (which is
+ * `unknown` without `HSM_TRUST_PROXY=1` or `x-real-ip`, so unauthenticated
+ * callers share one bucket until the principal-binding check refuses them).
+ */
+export async function chatRateLimitFromRequest(
+  req: NextRequest,
+  scope: string,
+  principal: RateLimitPrincipal | null | undefined,
+): Promise<RateLimitResult> {
+  if (chatRateLimitDisabled()) return { ok: true };
+  return enforceRateLimit(chatRateLimitKey(req, scope, principal), chatRateLimitPolicy());
+}
+
+/** Plain-language 429 body text; the chat client renders it verbatim. */
+export function chatRateLimitedMessage(retryAfterMs: number | undefined): string {
+  const seconds = Math.max(1, Math.ceil((retryAfterMs ?? 0) / 1000));
+  return `Too many messages. Try again in ${seconds} seconds.`;
+}
+
+/**
+ * A chat turn may only run under a company principal session that is bound
+ * to the company named in the request body. Without this, the turn proceeds
+ * with the server's host bearer and no principal token, which silently
+ * downgrades tenant authority to host authority.
+ */
+export function bindChatPrincipal(
+  session: RateLimitPrincipal | null | undefined,
+  requestCompanyId: string,
+): ChatPrincipalBinding {
+  const bound = session?.companyId.trim().toLowerCase() ?? "";
+  const requested = requestCompanyId.trim().toLowerCase();
+  if (session && bound && requested && bound === requested && session.token.trim()) {
+    return { ok: true, session };
   }
-  return checkRateLimit(key, limit, windowMs);
+  return {
+    ok: false,
+    status: 403,
+    code: CHAT_PRINCIPAL_UNBOUND_CODE,
+    message: CHAT_PRINCIPAL_UNBOUND_MESSAGE,
+  };
 }

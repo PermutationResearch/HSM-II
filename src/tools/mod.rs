@@ -187,11 +187,12 @@ pub use finalize_tool::FinalizeResponseTool;
 /// Goal-graph tools: plans become ledger state (ATG decomposition lane).
 pub mod company_goal_tools;
 pub use company_goal_tools::CompanyPlanMaterializeTool;
+mod company_os_command_tool;
 pub mod company_os_tools;
 /// Company OS human inbox + memory pool HTTP tools.
 pub mod company_papercut;
-mod company_os_command_tool;
 pub(crate) mod company_tool_http;
+pub use company_os_command_tool::CompanyOsCommandTool;
 pub use company_os_tools::{
     BaseLayerBrowserSessionTool, CompanyAgentMailAckTool, CompanyAgentMailInboxTool,
     CompanyAgentMailOverdueTool, CompanyAgentMailReadTool, CompanyAgentMailSendTool,
@@ -208,7 +209,6 @@ pub use company_os_tools::{
     CompanyWorkspaceSessionRunTool, WorkspaceColgrepTool,
 };
 pub use company_papercut::CompanyPapercutTool;
-pub use company_os_command_tool::CompanyOsCommandTool;
 
 /// On-disk SKILL.md: `skills_list`, `skill_md_read` (shared catalog from personal agent).
 pub mod skill_md_tools;
@@ -765,12 +765,14 @@ impl ToolOutput {
     /// Bash may set `success: true` on the ToolOutput while embedding a non-zero `exit_code` in metadata.
     pub fn completion_telemetry(&self) -> (bool, String) {
         if !self.success {
-            return (
-                false,
-                self.error
-                    .clone()
-                    .unwrap_or_else(|| "tool failed".to_string()),
-            );
+            let message = self
+                .error
+                .as_deref()
+                .unwrap_or("tool failed")
+                .chars()
+                .take(800)
+                .collect();
+            return (false, message);
         }
         if let Some(code) = self
             .metadata
@@ -881,6 +883,15 @@ mod descriptor_tests {
     use serde_json::json;
 
     struct LegacyTool;
+
+    #[test]
+    fn failed_tool_telemetry_is_bounded() {
+        let output = ToolOutput::error("x".repeat(1_200));
+        let (success, message) = output.completion_telemetry();
+
+        assert!(!success);
+        assert_eq!(message.chars().count(), 800);
+    }
 
     #[test]
     fn harness_constitution_model_visible_tool_cap_is_a_hard_ceiling() {

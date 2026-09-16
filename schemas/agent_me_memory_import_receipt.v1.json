@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsmii.local/schemas/agent_me_memory_import_receipt.v1.json",
+  "title": "Agent-Me memory import receipt",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "mode",
+    "candidate_pack_sha256",
+    "candidate_digest",
+    "selected",
+    "would_submit",
+    "duplicates",
+    "conflicts",
+    "conflicting_pending_allowed",
+    "submitted",
+    "entry_receipts",
+    "agent_me_confirmation_performed",
+    "provenance_retained_in_sidecar_receipt",
+    "completed"
+  ],
+  "properties": {
+    "schema_version": { "const": "hsm.agent_me_memory_import_receipt.v1" },
+    "mode": { "enum": ["dry_run", "apply"] },
+    "candidate_pack_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "candidate_digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "selected": { "$ref": "#/$defs/candidateIds" },
+    "would_submit": { "$ref": "#/$defs/candidateIds" },
+    "duplicates": { "$ref": "#/$defs/candidateIds" },
+    "conflicts": { "$ref": "#/$defs/candidateIds" },
+    "conflicting_pending_allowed": { "type": "boolean" },
+    "submitted": { "$ref": "#/$defs/candidateIds" },
+    "entry_receipts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "candidate_id",
+          "candidate_evidence_digest",
+          "agent_me_entry_id",
+          "agent_me_status"
+        ],
+        "properties": {
+          "candidate_id": { "type": "string", "pattern": "^amem_[a-f0-9]{24}$" },
+          "candidate_evidence_digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "agent_me_entry_id": { "type": ["string", "null"] },
+          "agent_me_status": { "const": "pending" }
+        }
+      }
+    },
+    "agent_me_confirmation_performed": { "const": false },
+    "provenance_retained_in_sidecar_receipt": { "const": true },
+    "completed": { "type": "boolean" },
+    "started_at": { "type": "string", "format": "date-time" },
+    "completed_at": { "type": "string", "format": "date-time" },
+    "failed_at": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "candidateIds": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^amem_[a-f0-9]{24}$" },
+      "uniqueItems": true
+    }
+  }
+}

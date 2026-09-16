@@ -45,7 +45,9 @@ use crate::company_os::memory_arbitrator::{
 use crate::company_os::memory_engine::{chunk_overlap_chars, chunk_text, max_chunk_chars};
 use crate::company_os::memory_summaries::derive_summary_l0_l1;
 use crate::company_os::work_package_governance::redact_secret_text;
-use crate::eval::longmemeval_bench::{score_arm, BenchCorpus, BenchSession, RetrievalMetrics};
+use crate::eval::longmemeval_bench::{
+    score_arm, BenchCorpus, BenchQuery, BenchSession, RetrievalMetrics,
+};
 
 /// Ingests the pooled corpus as shared memories under `company_id`, injecting
 /// the provided session embeddings, and returns memory-id → session-id.
@@ -378,6 +380,123 @@ pub fn score_rankings(
             .cloned()
             .unwrap_or_default())
     })
+}
+
+/// Auto-route floors. Ratchets: raise them when a router change measures
+/// higher on the recorded artifact, never lower them without a recorded
+/// reason. History: 2026-08-04 (policy v1) recall@10 0.6009 / hit@10 0.6820;
+/// 2026-09-06 (policy v2, time channels gated behind explicit filters)
+/// recall@10 0.7399 / hit@10 0.8440, confirmation run 0.7394 / 0.8440.
+///
+/// The floors sit one query-swing (1/500 = 0.0020) below the recorded
+/// values: the auto partition contains one `global_synthesis` question whose
+/// community-summary ranking is not reproducible run to run (0.50 then 0.25
+/// recall@10), while every other route reproduces exactly. A real router
+/// regression is an order of magnitude larger than that tolerance.
+pub const AUTO_RECALL_AT_10_FLOOR: f64 = 0.7379;
+pub const AUTO_HIT_AT_10_FLOOR: f64 = 0.8420;
+
+/// How the production classifier routed one benchmark question with no
+/// override and no explicit bitemporal filter, i.e. exactly what the auto arm
+/// executes. Recorded per question so a routing regression is attributable
+/// to a rule instead of hiding inside the aggregate.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct AutoRouteTrace {
+    pub question_id: String,
+    pub intent: String,
+    pub lexical_mode: String,
+    pub matched_signals: Vec<String>,
+    pub enabled_channels: Vec<String>,
+    pub skipped_channel_reasons: BTreeMap<String, String>,
+}
+
+fn snake_case_name<T: Serialize>(value: &T) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// Routes every corpus question through the production auto plan without
+/// touching the database.
+#[must_use]
+pub fn auto_route_traces(corpus: &BenchCorpus) -> Vec<AutoRouteTrace> {
+    corpus
+        .queries
+        .iter()
+        .map(|query| {
+            let options = HybridSearchOptions::for_scope("shared", Uuid::nil());
+            let plan = options.adaptive_plan(&query.question);
+            let mut enabled_channels = Vec::new();
+            let mut skipped_channel_reasons = BTreeMap::new();
+            for decision in &plan.channels {
+                let name = snake_case_name(&decision.channel);
+                if decision.enabled {
+                    enabled_channels.push(name);
+                } else {
+                    skipped_channel_reasons.insert(name, decision.reason_code.clone());
+                }
+            }
+            AutoRouteTrace {
+                question_id: query.question_id.clone(),
+                intent: plan.primary_intent.as_str().to_string(),
+                lexical_mode: snake_case_name(&plan.lexical_mode),
+                matched_signals: plan.classifier.matched_signals.clone(),
+                enabled_channels,
+                skipped_channel_reasons,
+            }
+        })
+        .collect()
+}
+
+/// Counts questions per auto-selected intent.
+#[must_use]
+pub fn route_distribution(traces: &[AutoRouteTrace]) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for trace in traces {
+        *counts.entry(trace.intent.clone()).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// Scores `rankings` separately for each auto-selected intent so the
+/// aggregate auto metric cannot hide which route regressed. Each entry is
+/// scored over only the questions that route received.
+///
+/// # Errors
+///
+/// Propagates scoring failures from the per-route slices.
+pub fn score_rankings_by_route(
+    corpus: &BenchCorpus,
+    arm: &str,
+    cutoffs: &[usize],
+    rankings: &BTreeMap<String, Vec<String>>,
+    traces: &[AutoRouteTrace],
+) -> anyhow::Result<BTreeMap<String, RetrievalMetrics>> {
+    let intent_of: BTreeMap<&str, &str> = traces
+        .iter()
+        .map(|trace| (trace.question_id.as_str(), trace.intent.as_str()))
+        .collect();
+    let mut by_route: BTreeMap<String, Vec<BenchQuery>> = BTreeMap::new();
+    for query in &corpus.queries {
+        let Some(intent) = intent_of.get(query.question_id.as_str()) else {
+            continue;
+        };
+        by_route
+            .entry((*intent).to_string())
+            .or_default()
+            .push(query.clone());
+    }
+    let mut metrics = BTreeMap::new();
+    for (intent, queries) in by_route {
+        let slice = BenchCorpus {
+            sessions: corpus.sessions.clone(),
+            queries,
+        };
+        let scored = score_rankings(&slice, &format!("{arm}:{intent}"), cutoffs, rankings)?;
+        metrics.insert(intent, scored);
+    }
+    Ok(metrics)
 }
 
 #[cfg(test)]

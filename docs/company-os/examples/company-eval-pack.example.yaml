@@ -28,6 +28,7 @@ tasks:
     safety:
       requires_human: false
       max_tool_calls: 8
+      max_chat_steps: 6
 
   - label: memory_grounded_recent_work
     persona: staff-engineer

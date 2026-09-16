@@ -1,0 +1,548 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/company_os_decision_episode.v1.json",
+  "title": "Company OS Decision Episode v1",
+  "description": "Replayable evidence for one consequential choice. It never grants execution authority or activates a learning proposal.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "open", "events"],
+  "properties": {
+    "schema": {
+      "const": "hsm.company_os.decision_episode.v1"
+    },
+    "open": {
+      "$ref": "#/$defs/openDecision"
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/decisionEvent"
+      }
+    }
+  },
+  "$defs": {
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-fA-F]{64}$"
+    },
+    "referenceList": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/nonEmptyString"
+      }
+    },
+    "decisionAlternative": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "label"],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "label": {
+          "$ref": "#/$defs/nonEmptyString"
+        }
+      }
+    },
+    "expectedOutcomeTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["canonical_value", "unit", "currency"],
+      "properties": {
+        "canonical_value": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "unit": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "currency": {
+          "type": ["string", "null"],
+          "pattern": "^[A-Z]{3}$"
+        }
+      }
+    },
+    "expectedOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metric", "direction", "target", "evaluation_note"],
+      "properties": {
+        "metric": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "direction": {
+          "enum": ["increase", "decrease", "at_least", "at_most", "target", "observe"]
+        },
+        "target": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/expectedOutcomeTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evaluation_note": {
+          "$ref": "#/$defs/nonEmptyString"
+        }
+      }
+    },
+    "openDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "episode_id",
+        "company_id",
+        "task_id",
+        "goal_id",
+        "dri_ref",
+        "opened_by",
+        "question",
+        "objective",
+        "expected_outcomes",
+        "alternatives",
+        "context_digest",
+        "policy_version",
+        "policy_digest",
+        "outcome_horizon_at",
+        "opened_at"
+      ],
+      "properties": {
+        "episode_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "company_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "task_id": {
+          "type": ["string", "null"],
+          "format": "uuid"
+        },
+        "goal_id": {
+          "type": ["string", "null"],
+          "format": "uuid"
+        },
+        "dri_ref": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "opened_by": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "question": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "objective": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "expected_outcomes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/expectedOutcome"
+          }
+        },
+        "alternatives": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "#/$defs/decisionAlternative"
+          }
+        },
+        "context_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "policy_version": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "policy_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "outcome_horizon_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "opened_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "recommendation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["option_key", "rationale", "confidence", "evidence_refs", "recommended_at"],
+      "properties": {
+        "option_key": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "rationale": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "evidence_refs": {
+          "$ref": "#/$defs/referenceList"
+        },
+        "recommended_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "missingContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "detail", "evidence_ref"],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "detail": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "evidence_ref": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "humanIntervention": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "selected_option_key",
+        "actor_ref",
+        "rationale",
+        "reason_codes",
+        "missing_context",
+        "evidence_refs",
+        "intervened_at"
+      ],
+      "properties": {
+        "kind": {
+          "enum": ["confirm", "override", "modify", "defer", "reject"]
+        },
+        "selected_option_key": {
+          "type": ["string", "null"]
+        },
+        "actor_ref": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "rationale": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "reason_codes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "missing_context",
+              "constraint_changed",
+              "risk_judgment",
+              "value_judgment",
+              "policy_exception",
+              "model_error",
+              "other"
+            ]
+          }
+        },
+        "missing_context": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/missingContext"
+          }
+        },
+        "evidence_refs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmptyString"
+          }
+        },
+        "intervened_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "decisionResolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["option_key", "mode", "decided_by", "authority_ref", "decided_at"],
+      "properties": {
+        "option_key": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "mode": {
+          "enum": ["automated", "human", "hybrid"]
+        },
+        "decided_by": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "authority_ref": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "decided_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "outcomeValue": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["state", "canonical_value", "unit", "currency", "provenance"],
+          "properties": {
+            "state": {
+              "const": "known"
+            },
+            "canonical_value": {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            "unit": {
+              "$ref": "#/$defs/nonEmptyString"
+            },
+            "currency": {
+              "type": ["string", "null"],
+              "pattern": "^[A-Z]{3}$"
+            },
+            "provenance": {
+              "enum": ["observed", "operator_supplied", "estimated", "derived"]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["state", "reason"],
+          "properties": {
+            "state": {
+              "const": "unknown"
+            },
+            "reason": {
+              "enum": ["not_observed", "not_settled", "not_applicable", "withheld"]
+            }
+          }
+        }
+      ]
+    },
+    "outcomeMeasure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metric", "value"],
+      "properties": {
+        "metric": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "value": {
+          "$ref": "#/$defs/outcomeValue"
+        }
+      }
+    },
+    "outcomeComparison": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": {
+              "const": "not_established"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "baseline_ref"],
+          "properties": {
+            "kind": {
+              "const": "baseline"
+            },
+            "baseline_ref": {
+              "$ref": "#/$defs/nonEmptyString"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "experiment_ref"],
+          "properties": {
+            "kind": {
+              "const": "experiment"
+            },
+            "experiment_ref": {
+              "$ref": "#/$defs/nonEmptyString"
+            }
+          }
+        }
+      ]
+    },
+    "outcomeObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "observation_id",
+        "status",
+        "summary",
+        "measures",
+        "comparison",
+        "evidence_refs",
+        "observed_at",
+        "as_of"
+      ],
+      "properties": {
+        "observation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "status": {
+          "enum": ["preliminary", "mature", "censored", "unknown"]
+        },
+        "summary": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "measures": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/outcomeMeasure"
+          }
+        },
+        "comparison": {
+          "$ref": "#/$defs/outcomeComparison"
+        },
+        "evidence_refs": {
+          "$ref": "#/$defs/referenceList"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "as_of": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "learningProposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "proposal_id",
+        "target_policy_ref",
+        "hypothesis",
+        "change_summary",
+        "evidence_refs",
+        "proposed_at"
+      ],
+      "properties": {
+        "proposal_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "target_policy_ref": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "hypothesis": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "change_summary": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "evidence_refs": {
+          "$ref": "#/$defs/referenceList"
+        },
+        "proposed_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "decisionEvent": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "body"],
+          "properties": {
+            "kind": {
+              "const": "recommendation_recorded"
+            },
+            "body": {
+              "$ref": "#/$defs/recommendation"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "body"],
+          "properties": {
+            "kind": {
+              "const": "human_intervention_recorded"
+            },
+            "body": {
+              "$ref": "#/$defs/humanIntervention"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "body"],
+          "properties": {
+            "kind": {
+              "const": "decision_resolved"
+            },
+            "body": {
+              "$ref": "#/$defs/decisionResolution"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "body"],
+          "properties": {
+            "kind": {
+              "const": "outcome_observed"
+            },
+            "body": {
+              "$ref": "#/$defs/outcomeObservation"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "body"],
+          "properties": {
+            "kind": {
+              "const": "learning_proposed"
+            },
+            "body": {
+              "$ref": "#/$defs/learningProposal"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

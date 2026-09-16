@@ -41,6 +41,17 @@ export COMPANY_OS_READONLY_PASSWORD="readonly-fixture-password"
 export COMPANY_OS_VCS_BROKER_PASSWORD="vcs-fixture-password"
 bash "$ROOT/infrastructure/docker/postgres-init/10-company-os-roles.sh" >/dev/null
 
+# The migration lane owns the Company OS database in production. Keep the
+# disposable schema proof aligned with that contract so migrations that install
+# trusted extensions can run through the same role-separated path.
+"$PG_BIN/psql" "$COMPANY_OS_SUPERUSER_URL" -X -q -v ON_ERROR_STOP=1 \
+  -c "ALTER DATABASE hsm_gateway_e2e OWNER TO hsm_company_migration_owner"
+"$PG_BIN/psql" "$COMPANY_OS_SUPERUSER_URL" -X -q -v ON_ERROR_STOP=1 <<'SQL'
+GRANT USAGE, CREATE ON SCHEMA public TO hsm_company_migration_owner;
+GRANT USAGE, CREATE ON SCHEMA public TO hsm_vcs_ledger_owner;
+GRANT USAGE, CREATE ON SCHEMA public TO hsm_review_ledger_owner;
+SQL
+
 MIGRATION_URL="postgres://company_migration_login:${COMPANY_OS_MIGRATION_PASSWORD}@127.0.0.1:$PORT/hsm_gateway_e2e"
 for migration in "$ROOT"/migrations/*.sql; do
   "$PG_BIN/psql" "$MIGRATION_URL" -v ON_ERROR_STOP=1 -X -q \

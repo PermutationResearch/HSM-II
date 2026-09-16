@@ -76,6 +76,7 @@ struct AnthropicCodec {
 }
 
 impl HttpCodec for AnthropicCodec {
+    #[allow(clippy::excessive_nesting, reason = "provider wire-format encoder")]
     fn encode(&self, attempt: &ProviderAttempt) -> Result<Vec<u8>, String> {
         let system = attempt
             .messages
@@ -152,6 +153,7 @@ impl HttpCodec for AnthropicCodec {
         .map_err(|error| error.to_string())
     }
 
+    #[allow(clippy::excessive_nesting, reason = "provider wire-format decoder")]
     fn decode(&self, response: &[u8]) -> Result<ChatResponse, String> {
         let parsed: Value = serde_json::from_slice(response).map_err(|error| error.to_string())?;
         let content = parsed["content"]
@@ -216,6 +218,7 @@ impl HttpCodec for AnthropicCodec {
         HttpResponseMode::ServerSentEvents
     }
 
+    #[allow(clippy::excessive_nesting, reason = "provider streaming decoder")]
     fn decode_sse(
         &self,
         event: Option<&str>,

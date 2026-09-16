@@ -43,6 +43,7 @@ import {
   recommendCompanyWedge,
   type CompanyWedge,
 } from "@/app/lib/company-wedge-recommendation";
+import { resolveFirstRunExecution } from "@/app/lib/first-run-execution";
 
 type RuntimeSnapshot = JsonObject & {
   label?: string;
@@ -264,7 +265,7 @@ type CompanyWedgeFinderProps = {
   recommendation: CompanyWedge;
   ready: boolean;
   promptPrepared: boolean;
-  modelChoice: ModelChoice;
+  canRun: boolean;
   busy: "company" | "runtime" | "demo" | null;
   onCompanyTypeChange: (value: string) => void;
   onCustomCompanyTypeChange: (value: string) => void;
@@ -282,7 +283,7 @@ function CompanyWedgeFinder({
   recommendation,
   ready,
   promptPrepared,
-  modelChoice,
+  canRun,
   busy,
   onCompanyTypeChange,
   onCustomCompanyTypeChange,
@@ -432,12 +433,12 @@ function CompanyWedgeFinder({
                   {promptPrepared ? "Ready in composer" : "Use this workflow"}
                   <ArrowRight className="ml-1.5 size-3.5" strokeWidth={1.6} />
                 </Button>
-                <Button type="button" size="sm" onClick={onRun} disabled={busy !== null || modelChoice === "ui-only"} data-testid="company-wedge-run">
+                <Button type="button" size="sm" onClick={onRun} disabled={busy !== null || !canRun} data-testid="company-wedge-run">
                   {busy === "demo" ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : null}
                   Run first step
                 </Button>
               </div>
-              {modelChoice === "ui-only" ? <p className="mt-2 text-[10px] text-[color:var(--apple-tertiary-label)]">Choose Cloud or Local in the chat controls to run it; Use this workflow only prepares the request.</p> : <p className="mt-2 text-[10px] text-[color:var(--apple-tertiary-label)]">Nothing runs until you choose Use this workflow or Run first step.</p>}
+              {!canRun ? <p className="mt-2 text-[10px] text-[color:var(--apple-tertiary-label)]">Use this workflow to prepare the request, then run it in Codex or Claude—or verify Cloud or Local in chat controls.</p> : <p className="mt-2 text-[10px] text-[color:var(--apple-tertiary-label)]">Nothing runs until you choose Use this workflow or Run first step.</p>}
             </div>
           ) : (
             <div className="flex min-h-[390px] flex-col justify-between" data-testid="company-wedge-recommendation-empty">
@@ -461,6 +462,10 @@ function CompanyWedgeFinder({
           )}
         </div>
       </div>
+      <section className="border-t border-[color:var(--apple-separator)] px-6 py-4 sm:px-8" data-testid="trust-summary">
+        <p className="text-[10.5px] font-semibold text-[color:var(--apple-label)]">Why this answer is trustworthy</p>
+        <p className="mt-1 text-[10px] leading-4.5 text-[color:var(--apple-tertiary-label)]">Execution stays disabled until the active worker proves the selected provider; completed work keeps its evidence and verifier outcome attached.</p>
+      </section>
     </div>
   );
 }
@@ -475,7 +480,7 @@ export function FirstRunOnboarding() {
     refreshWorkspace,
   } = useWorkspace();
   const [companyName, setCompanyName] = useState(companies[0]?.display_name ?? "Acme Launch Works");
-  const [modelChoice, setModelChoice] = useState<"openrouter" | "ollama" | "ui-only">("openrouter");
+  const [modelChoice, setModelChoice] = useState<ModelChoice>("ui-only");
   const [samplePrompt, setSamplePrompt] = useState(SAMPLE_PROMPT);
   const [submittedPrompt, setSubmittedPrompt] = useState("");
   const [runtime, setRuntime] = useState<RuntimeSnapshot | null>(null);
@@ -523,6 +528,7 @@ export function FirstRunOnboarding() {
   const done = doneEvent(events);
   const reply = isStringValue(done?.reply) ? userFacingReply(done.reply, submittedPrompt) : "";
   const demoHasActivity = busy === "demo" || events.length > 0;
+  const execution = resolveFirstRunExecution(modelChoice, runtime);
   // Authentication is a preflight condition, not a failed work run. Keep all
   // auth variants out of the live trace, then choose the right recovery copy
   // below (owner/admin principal vs. console operator token).
@@ -656,8 +662,8 @@ export function FirstRunOnboarding() {
   async function checkRuntime(choice = modelChoice) {
     setBusy("runtime");
     setError("");
-    setModelChoice(choice);
     if (choice === "ui-only") {
+      setModelChoice("ui-only");
       setRuntime({ label: "UI-only workspace mode" });
       setBusy(null);
       return;
@@ -669,8 +675,16 @@ export function FirstRunOnboarding() {
       const parsed = isRecordValue(json) ? json : null;
       if (!parsed) throw new Error("Runtime check returned a non-object response.");
       setRuntime(parsed);
+      const decision = resolveFirstRunExecution(choice, parsed);
+      if (!decision.canRun) {
+        setModelChoice("ui-only");
+        setError(decision.nextAction ?? "The selected provider is not active.");
+        return;
+      }
+      setModelChoice(decision.mode);
     } catch (err) {
       setRuntime(null);
+      setModelChoice("ui-only");
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(null);
@@ -688,6 +702,20 @@ export function FirstRunOnboarding() {
     setEvents([]);
     let readinessCompanyId = companyOverride ?? companyId;
     try {
+      if (modelChoice === "ui-only") {
+        throw new Error("This workspace is UI-only. Run the prepared request in Codex or Claude, or verify Cloud or Local first.");
+      }
+      const runtimeRes = await fetch("/api/agent-chat-runtime", { cache: "no-store" });
+      const runtimeJson = await runtimeRes.json();
+      if (!runtimeRes.ok) throw new Error(runtimeJson.error ?? `Runtime check failed (${runtimeRes.status})`);
+      const runtimeSnapshot = isRecordValue(runtimeJson) ? runtimeJson : null;
+      if (!runtimeSnapshot) throw new Error("Runtime check returned a non-object response.");
+      setRuntime(runtimeSnapshot);
+      const decision = resolveFirstRunExecution(modelChoice, runtimeSnapshot);
+      if (!decision.canRun) {
+        setModelChoice("ui-only");
+        throw new Error(decision.nextAction ?? "The selected provider is not active.");
+      }
       const id = companyOverride ?? await ensureCompany(true);
       readinessCompanyId = id;
       const principalSessionRes = await fetch("/api/governance-session", { cache: "no-store" });
@@ -852,7 +880,7 @@ export function FirstRunOnboarding() {
                       <button key={id} type="button" onClick={() => void checkRuntime(parseModelChoice(id))} data-testid={`model-choice-${id}`} className={cn("rounded-md border px-2 py-1.5 text-[10.5px] font-medium", modelChoice === id ? "border-primary/35 bg-primary/[0.06] text-primary" : "border-[color:var(--apple-separator)] text-[color:var(--apple-secondary-label)]")}>{label}</button>
                     ))}
                   </div>
-                  <p className="mt-2 text-[10px] text-[color:var(--apple-tertiary-label)]">{runtime?.label ?? "Auto uses the active workspace model."}</p>
+                  <p className="mt-2 text-[10px] text-[color:var(--apple-tertiary-label)]">{runtime?.label ?? "UI only until Cloud or Local is verified against the active worker."}</p>
                   {runtimeDependencySummary(runtime) ? <p className="mt-1 text-[10px] text-[color:var(--apple-tertiary-label)]">{runtimeDependencySummary(runtime)}</p> : null}
                 </div>
                 <div className="p-3" data-testid="start-subagents" aria-label="Subagents">
@@ -1015,7 +1043,7 @@ export function FirstRunOnboarding() {
                 <button
                   type="button"
                   onClick={() => void runProofDemo()}
-                  disabled={busy === "demo" || modelChoice === "ui-only" || !samplePrompt.trim()}
+                  disabled={busy !== null || !execution.canRun || !samplePrompt.trim()}
                   className="flex size-8 items-center justify-center rounded-lg bg-primary text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-35"
                   title="Send to Company OS"
                   data-testid="run-proof-demo-action"
@@ -1079,7 +1107,7 @@ export function FirstRunOnboarding() {
                   recommendation={wedgeRecommendation}
                   ready={wedgeReady}
                   promptPrepared={wedgePromptPrepared}
-                  modelChoice={modelChoice}
+                  canRun={execution.canRun}
                   busy={busy}
                   onCompanyTypeChange={updateWedgeCompanyType}
                   onCustomCompanyTypeChange={updateWedgeCustomCompanyType}

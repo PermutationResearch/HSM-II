@@ -1,6 +1,6 @@
 {
   "source": "plans/UNIFIED-MASTER-REVIEW.md A8",
-  "binary_count": 51,
+  "binary_count": 53,
   "target_count": 9,
   "targets": [
     "canonical",
@@ -175,6 +175,11 @@
       "notes": "Inbox drafting protocol adapter; model execution enters RuntimeSession::HeadlessCli and cannot author Company task settlement."
     },
     {
+      "file": "hsm_inbox_ingest.rs",
+      "target": "ops",
+      "notes": "Optional IMAP inbox ingestion adapter; keep as an explicitly feature-gated operator integration until mailbox control-plane consolidation."
+    },
+    {
       "file": "hsm_longmemeval.rs",
       "target": "eval",
       "notes": "LongMemEval runner."
@@ -228,6 +233,11 @@
       "file": "hsm_vcs_broker_supervisor.rs",
       "target": "daemon",
       "notes": "VCS broker lifecycle supervisor adapter; retain with the broker until daemon consolidation."
+    },
+    {
+      "file": "hsm_workspace_clone_bench.rs",
+      "target": "eval",
+      "notes": "Workspace clone benchmark; retain in the evaluation family and never expose as a product entrypoint."
     },
     {
       "file": "hypergraphd.rs",

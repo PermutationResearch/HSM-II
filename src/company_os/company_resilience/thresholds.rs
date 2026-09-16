@@ -461,7 +461,7 @@ fn comparison_operator(boundary_semantics: &Value) -> Result<ComparisonOperator,
         .get("operator")
         .and_then(Value::as_str)
         .ok_or_else(|| sqlx::Error::Protocol("projected threshold operator is missing".into()))?;
-    ComparisonOperator::parse(operator).map_err(|error| sqlx::Error::Protocol(error.into()))
+    ComparisonOperator::parse(operator).map_err(sqlx::Error::Protocol)
 }
 
 fn threshold_side(

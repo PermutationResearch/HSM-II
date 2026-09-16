@@ -19,6 +19,24 @@ The repository already contains useful scale-analysis components, but it does **
 
 The right next step is therefore not a database rewrite. It is a measured capacity program that turns existing receipts, traces, queue state, spend, and human-review evidence into calibrated workload coefficients. Workflow Economics should consume those coefficients as the financial layer.
 
+## Update — 2026-09-15
+
+The repository now includes a versioned deterministic whole-product cost model
+at `config/company-os-cost-model.v1.json`, an executable calculator and backtest
+seam at `scripts/company-os-cost-model.mjs`, and the operating contract in
+`docs/company-os/COST_MODEL.md`. It evaluates baseline and degraded-provider
+scenarios at 1×, 10×, and 100× across provider usage, compute, database,
+third-party APIs, retained storage, egress, observability, human review, and
+support.
+
+This closes the missing-model artifact identified by the original study, but it
+does **not** make Company OS cost forecasting calibrated. The checked-in inputs
+remain planning estimates. Promotion evidence still requires dated workload and
+retention measurements, exact provider and infrastructure prices, observed
+invoices and labor, and a later-actuals backtest bound to the same model ID,
+configuration digest, scale, scenario, and workload counts. Until that evidence
+exists, the model MUST NOT be used as release authority.
+
 ## Confidence of this study
 
 This study distinguishes four evidence states:
@@ -408,4 +426,3 @@ Initially, forecast outputs should remain advisory. They may propose pool, repli
 [^cargo-features]: [`Cargo.toml`](../../Cargo.toml), lines 79–112 and 180–191.
 [^role-bootstrap]: [`infrastructure/docker/postgres-init/10-company-os-roles.sh`](../../infrastructure/docker/postgres-init/10-company-os-roles.sh), lines 1–183.
 [^pgcrypto]: [`migrations/20260829030000__pgcrypto_for_extension_effect_digests.sql`](../../migrations/20260829030000__pgcrypto_for_extension_effect_digests.sql), lines 1–25.
-

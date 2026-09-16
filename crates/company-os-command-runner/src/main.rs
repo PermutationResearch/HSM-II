@@ -89,14 +89,16 @@ fn dispatch(args: DispatchArgs) -> Result<()> {
         }
     };
 
-    let mut stdout = io::stdout().lock();
-    stdout.write_all(&result.output.stdout)?;
-    stdout.flush()?;
-    drop(stdout);
-    let mut stderr = io::stderr().lock();
-    stderr.write_all(&result.output.stderr)?;
-    stderr.flush()?;
-    drop(stderr);
+    if !result.output.streamed {
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(&result.output.stdout)?;
+        stdout.flush()?;
+        drop(stdout);
+        let mut stderr = io::stderr().lock();
+        stderr.write_all(&result.output.stderr)?;
+        stderr.flush()?;
+        drop(stderr);
+    }
 
     match result.receipt.status {
         CommandStatus::Succeeded | CommandStatus::Replayed => Ok(()),
@@ -116,7 +118,11 @@ fn dispatch(args: DispatchArgs) -> Result<()> {
             eprintln!(
                 "command requires reconciliation; receipt={} reason={}",
                 result.receipt.execution_id,
-                result.receipt.error.as_deref().unwrap_or("ambiguous outcome")
+                result
+                    .receipt
+                    .error
+                    .as_deref()
+                    .unwrap_or("ambiguous outcome")
             );
             std::process::exit(result.output.exit_status.unwrap_or(1));
         }

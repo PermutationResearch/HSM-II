@@ -537,24 +537,63 @@ fn env_i32(name: &str) -> Option<i32> {
         .and_then(|s| s.trim().parse::<i32>().ok())
 }
 
-fn effective_daily_cap(p: &PolicyRow) -> Option<f64> {
-    p.daily_spend_cap_usd
-        .or_else(|| env_f64("HSM_GATEWAY_DEFAULT_DAILY_SPEND_CAP_USD"))
+/// Platform worst-user ceilings. They apply when neither the company's
+/// `company_llm_gateway_policy` row nor the `HSM_GATEWAY_DEFAULT_*`
+/// environment supplies a value, so no company ever runs the gateway
+/// unbounded. They match the defaults written by `install.sh`,
+/// `docker-compose.company-os.yml`, and `scripts/company-os-up.sh`
+/// (see docs/company-os/RUNTIME_GUARDRAILS.md, "Finite model-gateway
+/// ceilings"). A company that needs more gets an explicit policy row.
+pub const PLATFORM_DEFAULT_DAILY_SPEND_CAP_USD: f64 = 25.0;
+pub const PLATFORM_DEFAULT_MONTHLY_SPEND_CAP_USD: f64 = 250.0;
+pub const PLATFORM_DEFAULT_MAX_THREAD_TURNS: i32 = 200;
+pub const PLATFORM_DEFAULT_MAX_COMPLETION_TOKENS_PER_RUN: i32 = 200_000;
+
+/// Resolve one ceiling: company policy row, then environment default, then
+/// the platform default. Non-positive values are not ceilings (a zero or
+/// negative cap would mean "refuse all work", which is the kill switch's
+/// job) and are ignored at each layer.
+fn resolve_ceiling<T: PartialOrd + Default + Copy>(
+    policy_value: Option<T>,
+    env_value: Option<T>,
+    platform_default: T,
+) -> T {
+    let positive = |value: Option<T>| value.filter(|v| *v > T::default());
+    positive(policy_value)
+        .or_else(|| positive(env_value))
+        .unwrap_or(platform_default)
 }
 
-fn effective_monthly_cap(p: &PolicyRow) -> Option<f64> {
-    p.monthly_spend_cap_usd
-        .or_else(|| env_f64("HSM_GATEWAY_DEFAULT_MONTHLY_SPEND_CAP_USD"))
+fn effective_daily_cap(p: &PolicyRow) -> f64 {
+    resolve_ceiling(
+        p.daily_spend_cap_usd,
+        env_f64("HSM_GATEWAY_DEFAULT_DAILY_SPEND_CAP_USD"),
+        PLATFORM_DEFAULT_DAILY_SPEND_CAP_USD,
+    )
 }
 
-fn effective_max_turns(p: &PolicyRow) -> Option<i32> {
-    p.max_thread_turns
-        .or_else(|| env_i32("HSM_GATEWAY_DEFAULT_MAX_THREAD_TURNS"))
+fn effective_monthly_cap(p: &PolicyRow) -> f64 {
+    resolve_ceiling(
+        p.monthly_spend_cap_usd,
+        env_f64("HSM_GATEWAY_DEFAULT_MONTHLY_SPEND_CAP_USD"),
+        PLATFORM_DEFAULT_MONTHLY_SPEND_CAP_USD,
+    )
 }
 
-fn effective_max_tokens_per_run(p: &PolicyRow) -> Option<i32> {
-    p.max_completion_tokens_per_run
-        .or_else(|| env_i32("HSM_GATEWAY_DEFAULT_MAX_COMPLETION_TOKENS_PER_RUN"))
+fn effective_max_turns(p: &PolicyRow) -> i32 {
+    resolve_ceiling(
+        p.max_thread_turns,
+        env_i32("HSM_GATEWAY_DEFAULT_MAX_THREAD_TURNS"),
+        PLATFORM_DEFAULT_MAX_THREAD_TURNS,
+    )
+}
+
+fn effective_max_tokens_per_run(p: &PolicyRow) -> i32 {
+    resolve_ceiling(
+        p.max_completion_tokens_per_run,
+        env_i32("HSM_GATEWAY_DEFAULT_MAX_COMPLETION_TOKENS_PER_RUN"),
+        PLATFORM_DEFAULT_MAX_COMPLETION_TOKENS_PER_RUN,
+    )
 }
 
 async fn load_byo_openrouter_key(
@@ -647,55 +686,71 @@ pub async fn enter_company_llm_scope(
     spend_company_agent_id: Option<Uuid>,
     spend_agent_ref: Option<&str>,
 ) -> Result<ActiveLlmGateway, String> {
+    // Snapshot and validate the process credential boundary before policy
+    // selection or any BYO secret can be loaded from the tenant vault.
+    let credential_boundary =
+        company_os_core::credential_boundary::CredentialBoundaryConfig::from_env()
+            .map_err(|error| error.to_string())?;
     let evidence_pool =
         evidence_pool.ok_or_else(|| "trusted LLM gateway evidence lane unavailable".to_string())?;
     let policy = load_policy(pool, company_id)
         .await
         .map_err(|e| e.to_string())?;
 
+    let policy_key_mode = policy.openrouter_key_mode.trim().to_ascii_lowercase();
+    if credential_boundary.is_enforced() && policy_key_mode == "byo" {
+        return Err("credential boundary refuses BYO OpenRouter credentials".to_string());
+    }
+
     if policy.llm_kill_switch {
         return Err("LLM gateway kill switch is enabled for this company".to_string());
     }
 
-    if let Some(cap) = effective_daily_cap(&policy) {
-        let spent = sum_gateway_cost_day(pool, company_id)
-            .await
-            .map_err(|e| e.to_string())?;
-        if spent >= cap {
-            return Err(format!(
-                "daily LLM spend cap reached ({spent:.4} >= {cap:.4} USD); raise cap or wait for UTC midnight"
-            ));
-        }
+    // Paid work needs a resolvable price before it is admitted. Provider-reported
+    // cost is credited when a response carries one, but admission cannot depend
+    // on a response that has not happened yet (review finding AG-2).
+    if super::spend::configured_output_price_per_1k_usd().is_none() {
+        return Err(super::spend::unpriced_refusal());
     }
 
-    if let Some(cap) = effective_monthly_cap(&policy) {
-        let spent = sum_gateway_cost_month(pool, company_id)
-            .await
-            .map_err(|e| e.to_string())?;
-        if spent >= cap {
-            return Err(format!(
-                "monthly LLM spend cap reached ({spent:.4} >= {cap:.4} USD)"
-            ));
-        }
+    let daily_cap = effective_daily_cap(&policy);
+    let spent = sum_gateway_cost_day(pool, company_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if spent >= daily_cap {
+        return Err(format!(
+            "daily LLM spend cap reached ({spent:.4} >= {daily_cap:.4} USD); raise cap or wait for UTC midnight"
+        ));
+    }
+
+    let monthly_cap = effective_monthly_cap(&policy);
+    let spent = sum_gateway_cost_month(pool, company_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if spent >= monthly_cap {
+        return Err(format!(
+            "monthly LLM spend cap reached ({spent:.4} >= {monthly_cap:.4} USD)"
+        ));
     }
 
     if let Some(tid) = thread_id {
-        if let Some(max_t) = effective_max_turns(&policy) {
-            let n = count_thread_turns(pool, tid)
-                .await
-                .map_err(|e| e.to_string())?;
-            if n >= max_t as i64 {
-                return Err(format!(
-                    "thread turn limit reached ({n} >= {max_t} user/assistant messages)"
-                ));
-            }
+        let max_t = effective_max_turns(&policy);
+        let n = count_thread_turns(pool, tid)
+            .await
+            .map_err(|e| e.to_string())?;
+        if n >= max_t as i64 {
+            return Err(format!(
+                "thread turn limit reached ({n} >= {max_t} user/assistant messages)"
+            ));
         }
     }
 
-    let mode = policy.openrouter_key_mode.trim().to_ascii_lowercase();
+    let mode = policy_key_mode;
     let key_mode = if mode == "byo" { "byo" } else { "platform" }.to_string();
 
-    let openrouter_api_key = if key_mode == "byo" {
+    let openrouter_api_key = if credential_boundary.is_enforced() {
+        credential_boundary.openrouter_api_key().map(str::to_owned)
+    } else if key_mode == "byo" {
         let k = load_byo_openrouter_key(pool, company_id).await?;
         let s = k.filter(|v| !v.trim().is_empty()).ok_or_else(|| {
             "BYO OpenRouter mode is enabled but no `openrouter_api_key` credential is configured"
@@ -707,14 +762,29 @@ pub async fn enter_company_llm_scope(
             .ok()
             .filter(|value| !value.trim().is_empty())
     };
-    let openrouter_base_url = std::env::var("OPENROUTER_BASE_URL")
-        .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_owned());
-    let ollama_base_url = std::env::var("OLLAMA_URL")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .map(|value| format!("{}/v1", value.trim_end_matches('/')));
+    let openrouter_base_url = if credential_boundary.is_enforced() {
+        company_os_core::credential_boundary::OPENROUTER_GATEWAY_URL.to_owned()
+    } else {
+        std::env::var("OPENROUTER_BASE_URL")
+            .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_owned())
+    };
+    let ollama_base_url = if credential_boundary.is_enforced() {
+        None
+    } else {
+        std::env::var("OLLAMA_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| format!("{}/v1", value.trim_end_matches('/')))
+    };
+    credential_boundary
+        .validate_provider(
+            "openrouter",
+            &openrouter_base_url,
+            openrouter_api_key.as_deref(),
+        )
+        .map_err(|error| error.to_string())?;
 
-    let max_completion_tokens_per_run = effective_max_tokens_per_run(&policy);
+    let max_completion_tokens_per_run = Some(effective_max_tokens_per_run(&policy));
 
     let spend_agent_ref = spend_agent_ref
         .map(str::trim)
@@ -994,6 +1064,51 @@ pub fn gateway_status_json() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ceilings_fall_back_to_finite_platform_defaults() {
+        let unconfigured = PolicyRow::default();
+        assert_eq!(
+            unconfigured.daily_spend_cap_usd, None,
+            "fixture must model a company with no policy row"
+        );
+        assert_eq!(
+            resolve_ceiling(None, None, PLATFORM_DEFAULT_DAILY_SPEND_CAP_USD),
+            25.0
+        );
+        assert_eq!(
+            resolve_ceiling(None, None, PLATFORM_DEFAULT_MONTHLY_SPEND_CAP_USD),
+            250.0
+        );
+        assert_eq!(
+            resolve_ceiling(None, None, PLATFORM_DEFAULT_MAX_THREAD_TURNS),
+            200
+        );
+        assert_eq!(
+            resolve_ceiling(None, None, PLATFORM_DEFAULT_MAX_COMPLETION_TOKENS_PER_RUN),
+            200_000
+        );
+        assert!(PLATFORM_DEFAULT_DAILY_SPEND_CAP_USD > 0.0);
+        assert!(PLATFORM_DEFAULT_MONTHLY_SPEND_CAP_USD > 0.0);
+        assert!(PLATFORM_DEFAULT_MAX_THREAD_TURNS > 0);
+        assert!(PLATFORM_DEFAULT_MAX_COMPLETION_TOKENS_PER_RUN > 0);
+    }
+
+    #[test]
+    fn company_policy_wins_over_environment_which_wins_over_platform_default() {
+        assert_eq!(resolve_ceiling(Some(7.5), Some(40.0), 25.0), 7.5);
+        assert_eq!(resolve_ceiling(None, Some(40.0), 25.0), 40.0);
+        assert_eq!(resolve_ceiling(Some(12), Some(300), 200), 12);
+        assert_eq!(resolve_ceiling(None, Some(300), 200), 300);
+    }
+
+    #[test]
+    fn non_positive_values_are_not_ceilings_and_do_not_reopen_the_gateway() {
+        assert_eq!(resolve_ceiling(Some(0.0), None, 25.0), 25.0);
+        assert_eq!(resolve_ceiling(Some(-1.0), Some(0.0), 25.0), 25.0);
+        assert_eq!(resolve_ceiling(None, Some(-5), 200), 200);
+        assert_eq!(resolve_ceiling(Some(0), Some(90), 200), 90);
+    }
 
     #[sqlx::test(migrations = "./migrations")]
     async fn numeric_gateway_cost_resolves_the_canonical_receipt_procedure(pool: PgPool) {

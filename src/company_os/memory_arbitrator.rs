@@ -461,6 +461,47 @@ pub fn memory_body_byte_budget() -> usize {
         .unwrap_or(8192)
 }
 
+pub fn company_storage_budget_bytes() -> i64 {
+    std::env::var("HSM_COMPANY_STORAGE_BUDGET_BYTES")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(64 * 1024 * 1024)
+}
+
+fn memory_storage_bytes(req: &MemoryWriteRequest) -> i64 {
+    let mut bytes = req.title.len() + req.body.len() + req.source.len();
+    bytes += req.tags.iter().map(String::len).sum::<usize>();
+    bytes += req.summary_l0.as_deref().map_or(0, str::len);
+    bytes += req.summary_l1.as_deref().map_or(0, str::len);
+    bytes as i64 + 1024
+}
+
+async fn memory_storage_budget_allows(
+    tx: &mut Transaction<'_, Postgres>,
+    req: &MemoryWriteRequest,
+) -> Result<bool, sqlx::Error> {
+    let budget = company_storage_budget_bytes();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+        .bind(req.company_id.to_string())
+        .execute(&mut **tx)
+        .await?;
+    let used: i64 = sqlx::query_scalar(
+        r#"SELECT COALESCE(SUM(
+                 octet_length(title) + octet_length(body) + octet_length(source)
+                 + COALESCE(pg_column_size(tags), 0)
+                 + COALESCE(octet_length(summary_l0), 0)
+                 + COALESCE(octet_length(summary_l1), 0)
+               ), 0)::bigint
+           FROM company_memory_entries_stored
+           WHERE company_id = $1"#,
+    )
+    .bind(req.company_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(used.saturating_add(memory_storage_bytes(req)) <= budget)
+}
+
 pub fn worker_context_memory_byte_budget() -> usize {
     std::env::var("HSM_COMPANY_MEMORY_LLM_CONTEXT_MAX_BYTES")
         .ok()
@@ -1167,7 +1208,16 @@ async fn admit_and_insert_memory_tx(
     minimize_memory_request(req);
     req.body = truncate_to_byte_budget(req.body.trim(), memory_body_byte_budget());
     let candidate_id = Uuid::new_v4();
-    let receipt = evaluate_memory_admission_tx(tx, req, candidate_id, consolidation).await?;
+    let mut receipt = evaluate_memory_admission_tx(tx, req, candidate_id, consolidation).await?;
+
+    if matches!(
+        receipt.action,
+        AdmissionAction::Admit | AdmissionAction::Supersede | AdmissionAction::Contradict
+    ) && !memory_storage_budget_allows(tx, req).await?
+    {
+        receipt.action = AdmissionAction::Reject;
+        receipt.reason_code = "company_storage_budget_exceeded".into();
+    }
 
     match receipt.action {
         AdmissionAction::Reject => {
@@ -1771,13 +1821,8 @@ mod tests {
     #[test]
     fn canonical_memory_body_matches_the_admission_pipeline() {
         let raw = "  token=sk-live-abcdefghijklmnopqrstuvwxyz0123456789 persona weights  ";
-        let mut req = MemoryWriteRequest::dream_episodic(
-            Uuid::nil(),
-            "t".into(),
-            raw.into(),
-            vec![],
-            "test",
-        );
+        let mut req =
+            MemoryWriteRequest::dream_episodic(Uuid::nil(), "t".into(), raw.into(), vec![], "test");
         minimize_memory_request(&mut req);
         req.body = truncate_to_byte_budget(req.body.trim(), memory_body_byte_budget());
         assert_eq!(

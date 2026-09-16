@@ -68,7 +68,6 @@ pub(crate) fn resolve_admission_contract(
         require_deferred_tool_discovery: true,
         require_read_receipts: true,
         deny_generated_file_edits: true,
-        ..GuardrailLayer::default()
     }];
 
     if let Some((version, policy)) = evidence.active_runtime_policy {

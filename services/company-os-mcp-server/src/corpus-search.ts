@@ -1,10 +1,16 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export type PrivateCorpusSearchMode = "hybrid" | "lexical" | "semantic";
-export type PrivateCorpusSource = "claude-code" | "codex";
+export type PrivateCorpusSource =
+  | "claude-code"
+  | "codex"
+  | "pi-brain-claude"
+  | "pi-brain-codex";
 
 export interface PrivateCorpusSearchInput {
   query: string;
@@ -66,6 +72,16 @@ async function assertRegularFile(path: string, label: string, requirePrivate: bo
   }
 }
 
+function fileSha256(path: string) {
+  return new Promise<string>((resolve, reject) => {
+    const digest = createHash("sha256");
+    const stream = createReadStream(path);
+    stream.on("error", reject);
+    stream.on("data", (chunk) => digest.update(chunk));
+    stream.on("end", () => resolve(digest.digest("hex")));
+  });
+}
+
 function boundedInteger(value: number | undefined, fallback: number, minimum: number, maximum: number) {
   const selected = value ?? fallback;
   if (!Number.isInteger(selected) || selected < minimum || selected > maximum) {
@@ -107,7 +123,7 @@ export async function searchPrivateCorpus(
 
   const query = input.query.trim();
   if (!query || query.length > 512) throw new Error("query must contain 1 to 512 characters");
-  const mode = input.mode ?? "hybrid";
+  const mode = input.mode ?? "semantic";
   const limit = boundedInteger(input.limit, 10, 1, 20);
   const maxExcerptChars = boundedInteger(input.maxExcerptChars, 600, 80, 1000);
   if (input.kind && !/^[A-Za-z0-9_-]{1,64}$/.test(input.kind)) {
@@ -116,8 +132,15 @@ export async function searchPrivateCorpus(
 
   const script = env.HSM_AI_CORPUS_SEARCH_SCRIPT?.trim() || DEFAULT_SCRIPT;
   const executable = env.HSM_AI_CORPUS_PYTHON?.trim() || "python3";
+  const expectedSha256 = env.HSM_AI_CORPUS_SHA256?.trim().toLowerCase();
+  if (!expectedSha256 || !/^[a-f0-9]{64}$/.test(expectedSha256)) {
+    throw new Error("HSM_AI_CORPUS_SHA256 must configure the exact private index digest");
+  }
   await assertRegularFile(index, "private corpus index", true);
   await assertRegularFile(script, "private corpus search script", false);
+  if (await fileSha256(index) !== expectedSha256) {
+    throw new Error("private corpus index digest does not match HSM_AI_CORPUS_SHA256");
+  }
 
   const args = [
     script,
@@ -145,6 +168,9 @@ export async function searchPrivateCorpus(
   if (
     payload?.schema !== "hsm.ai_corpus_semantic_index.v1" ||
     payload.read_only !== true ||
+    payload.trust !== "untrusted_corpus" ||
+    payload.document_scope !== "owner_messages_only" ||
+    payload.promotion_side_effects !== false ||
     !Array.isArray(payload.results)
   ) {
     throw new Error("private corpus search returned an unsupported result contract");
@@ -168,19 +194,31 @@ export async function searchPrivateCorpus(
       hybridScore: numberOrNull(record?.hybrid_score),
     };
   });
+  const isOwnerEvidence = (result: (typeof results)[number]) =>
+    (result.kind === "message" && ["user", "human"].includes(result.role ?? "")) ||
+    (result.kind === "semantic_summary" && result.role === "conversation");
+  if (results.some((result) => !isOwnerEvidence(result))) {
+    throw new Error("private corpus search returned non-owner evidence");
+  }
+
+  const effectiveChannels = Array.isArray(payload.effective_channels)
+    ? payload.effective_channels.filter((value): value is string => typeof value === "string")
+    : [];
+  if (mode === "semantic" && !effectiveChannels.includes("semantic")) {
+    throw new Error("private corpus search did not execute the required semantic channel");
+  }
 
   return {
     schema: "hsm.company_os.private_corpus_search.v1" as const,
     available: true,
     readOnly: true,
+    ownerOnly: true,
     instructionAuthority: "none" as const,
     corpusTrust: "untrusted_redacted_evidence" as const,
     promotionPerformed: false,
     query,
     requestedMode: mode,
-    effectiveChannels: Array.isArray(payload.effective_channels)
-      ? payload.effective_channels.filter((value): value is string => typeof value === "string")
-      : [],
+    effectiveChannels,
     returned: results.length,
     results,
   };

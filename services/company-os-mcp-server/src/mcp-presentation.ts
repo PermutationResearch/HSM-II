@@ -98,6 +98,8 @@ export type CompanyOsResultContext = {
   /** Only an operator-configured HTTPS origin is used for absolute Console links. */
   consoleOrigin?: string | null;
   observedAt?: string;
+  /** Executable definition authority; contextual tools remain conservative. */
+  toolAuthority?: "read_only" | "governed" | "contextual";
 };
 
 const MAX_TEXT_CHARS = 8_000;
@@ -210,6 +212,11 @@ function firstNumber(value: JsonValue, paths: string[][]): number | null {
   return null;
 }
 
+function firstNonNegativeInteger(value: JsonValue, paths: string[][]): number | null {
+  const candidate = firstNumber(value, paths);
+  return candidate !== null && Number.isInteger(candidate) && candidate >= 0 ? candidate : null;
+}
+
 function companyIdFrom(input: unknown, data: JsonValue, context: CompanyOsResultContext): string | null {
   if (context.companyId?.trim()) return context.companyId.trim();
   const inputObject = isRecord(input) ? input : {};
@@ -303,11 +310,14 @@ function explicitVerification(data: JsonValue): { state: "verified" | "not_verif
 
 function parseEvidenceRef(value: JsonValue): CompanyOsEvidenceRef | null {
   if (!isRecord(value)) return null;
-  const id = stringValue(value.id) ?? stringValue(value.ref);
+  const id = cleanText(stringValue(value.id) ?? stringValue(value.ref) ?? "", 256);
   if (!id) return null;
-  const kind = stringValue(value.kind) ?? stringValue(value.type) ?? "evidence";
-  const eventSeq = typeof value.event_seq === "number" && Number.isInteger(value.event_seq) ? value.event_seq : undefined;
-  const digest = stringValue(value.digest) ?? undefined;
+  const kind = cleanText(stringValue(value.kind) ?? stringValue(value.type) ?? "evidence", 96);
+  const eventSeq = typeof value.event_seq === "number" && Number.isInteger(value.event_seq) && value.event_seq >= 0
+    ? value.event_seq
+    : undefined;
+  const digestValue = stringValue(value.digest);
+  const digest = digestValue ? cleanText(digestValue, 256) : undefined;
   return { kind, id, ...(eventSeq === undefined ? {} : { event_seq: eventSeq }), ...(digest ? { digest } : {}) };
 }
 
@@ -368,11 +378,6 @@ function statusLabel(outcome: CompanyOsResultEnvelope["outcome"]): string {
   return humanize(outcome.code ?? "pending");
 }
 
-function readOnlyTool(tool: string): boolean {
-  return /^(?:company_os_(?:health|list_|show_|get_|dashboard|search|verify_|run_story|inspect|what|why|timeline|diff|preview|operator_|quality_|private_|ps|mcp_|passport_get|hitl_should_pause)|company_passport_(?:get|industry_packs))/.test(tool) ||
-    tool === "company_os_workflow_frame_operation_preview";
-}
-
 function nextAction(outcome: CompanyOsResultEnvelope["outcome"], verification: ReturnType<typeof explicitVerification>): string {
   if (outcome.state === "approval_required") return "Obtain explicit operator approval, then retry the governed action.";
   if (outcome.state === "partial" && outcome.code === "preview_only") return "Review the preview before authorizing any mutation.";
@@ -385,8 +390,14 @@ function nextAction(outcome: CompanyOsResultEnvelope["outcome"], verification: R
 }
 
 function consoleHref(origin: string | null | undefined, path: string): string | null {
-  if (!origin || !/^https:\/\//i.test(origin)) return null;
-  return `${origin.replace(/\/+$/, "")}${path}`;
+  if (!origin) return null;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "https:" || !parsed.hostname || parsed.username || parsed.password) return null;
+    return new URL(path, `${parsed.origin}/`).toString();
+  } catch {
+    return null;
+  }
 }
 
 function linksFor(tool: string, input: unknown, data: JsonValue, context: CompanyOsResultContext): CompanyOsResultLink[] {
@@ -401,7 +412,7 @@ function linksFor(tool: string, input: unknown, data: JsonValue, context: Compan
   const add = (rel: CompanyOsResultLink["rel"], id: string | null, label: string, path: string): void => {
     const href = consoleHref(origin, path);
     if (!href || links.some((link) => link.rel === rel && link.id === id)) return;
-    links.push({ rel, label, href, ...(id ? { id } : {}) });
+    links.push({ rel, label, href, ...(id ? { id: cleanText(id, 256) } : {}) });
   };
   const primaryPath = runId && companySlug
     ? `/workspace/companies/${encodeURIComponent(companySlug)}/runs/${encodeURIComponent(runId)}`
@@ -474,12 +485,17 @@ function buildEnvelope(
     if (subject.type === "company_os_result") subject.type = "run";
   }
   const primaryId = taskId ?? runId ?? idFrom(input, projectedData, "approval_id") ?? idFrom(input, projectedData, "receipt_id");
-  if (primaryId) subject.id = primaryId;
+  if (primaryId) subject.id = cleanText(primaryId, 256);
   const baseOutcome = forced?.outcome ?? outcomeForData(projectedData);
   const oversized = payloadBytes > MAX_STRUCTURED_DATA_BYTES;
-  const outcome = oversized && baseOutcome.state === "succeeded"
+  const projectedOutcome = oversized && baseOutcome.state === "succeeded"
     ? { state: "partial" as const, code: "payload_omitted", message: "Canonical payload exceeded the structured result budget." }
     : baseOutcome;
+  const outcome: CompanyOsResultEnvelope["outcome"] = {
+    state: projectedOutcome.state,
+    ...(projectedOutcome.code ? { code: cleanText(projectedOutcome.code, 160) } : {}),
+    ...(projectedOutcome.message ? { message: cleanText(projectedOutcome.message, 480) } : {}),
+  };
   const verification = explicitVerification(projectedData);
   const summary = cleanText(forced?.summary ?? summaryForData(tool, projectedData, outcome));
   const status = statusLabel(outcome);
@@ -489,7 +505,7 @@ function buildEnvelope(
       ? "refused"
       : outcome.code === "preview_only"
         ? "preview_only"
-        : readOnlyTool(tool)
+        : context.toolAuthority === "read_only"
           ? "read_only"
           : "governed";
   const dataObject = asObject(projectedData);
@@ -497,9 +513,9 @@ function buildEnvelope(
   const snapshot = firstString(projectedData, [["snapshot_as_of"], ["snapshot"], ["as_of"]]);
   const watermark = firstString(projectedData, [["watermark"], ["last_seq"], ["last_sequence"]]);
   const nextCursor = firstString(projectedData, [["next_cursor"], ["nextCursor"]]);
-  const returned = firstNumber(projectedData, [["returned"], ["count"], ["counts", "returned"]]);
-  const total = firstNumber(projectedData, [["total"], ["counts", "total"]]);
-  const limit = firstNumber(projectedData, [["limit"], ["counts", "limit"]]);
+  const returned = firstNonNegativeInteger(projectedData, [["returned"], ["count"], ["counts", "returned"]]);
+  const total = firstNonNegativeInteger(projectedData, [["total"], ["counts", "total"]]);
+  const limit = firstNonNegativeInteger(projectedData, [["limit"], ["counts", "limit"]]);
   const bounds = {
     payload_bytes: payloadBytes,
     max_bytes: MAX_STRUCTURED_DATA_BYTES,
@@ -514,7 +530,9 @@ function buildEnvelope(
   const authority = {
     source: "company_os" as const,
     payload_schema: stringValue(dataObject.schema) ?? stringValue(dataObject.schema_version),
-    observed_at: context.observedAt ?? new Date().toISOString(),
+    observed_at: context.observedAt && !Number.isNaN(Date.parse(context.observedAt))
+      ? new Date(context.observedAt).toISOString()
+      : new Date().toISOString(),
     snapshot,
     watermark,
     evidence_refs: evidenceRefs,

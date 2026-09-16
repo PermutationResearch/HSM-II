@@ -65,6 +65,21 @@ impl From<sqlx::Error> for CredentialError {
 /// Retrieve a live access token for `account_id`, refreshing proactively if
 /// the stored token expires within 2 minutes.
 pub async fn get_access_token(pool: &PgPool, account_id: Uuid) -> Result<String, CredentialError> {
+    Ok(get_access_token_versioned(pool, account_id).await?.value)
+}
+
+// No Debug: the value is a provider credential. The version is read in the
+// same row snapshot as the token so post-request health updates cannot use a
+// pre-refresh timestamp or overwrite a later reconnect.
+pub(crate) struct VersionedAccessToken {
+    pub(crate) value: String,
+    pub(crate) updated_at: chrono::DateTime<Utc>,
+}
+
+pub(crate) async fn get_access_token_versioned(
+    pool: &PgPool,
+    account_id: Uuid,
+) -> Result<VersionedAccessToken, CredentialError> {
     #[derive(sqlx::FromRow)]
     struct TokenRow {
         auth_state: serde_json::Value,
@@ -74,11 +89,12 @@ pub async fn get_access_token(pool: &PgPool, account_id: Uuid) -> Result<String,
         provider: Option<String>,
         company_id: Uuid,
         account_ref: String,
+        updated_at: chrono::DateTime<Utc>,
     }
 
     let row = sqlx::query_as::<_, TokenRow>(
         r#"SELECT auth_state, refresh_token, token_expires_at,
-                  token_refresh_status, provider, company_id, account_ref
+                  token_refresh_status, provider, company_id, account_ref, updated_at
            FROM connector_accounts WHERE id = $1"#,
     )
     .bind(account_id)
@@ -96,36 +112,31 @@ pub async fn get_access_token(pool: &PgPool, account_id: Uuid) -> Result<String,
         .unwrap_or(false);
 
     if needs_refresh {
-        if let Some(refresh_token) = &row.refresh_token {
+        if row.refresh_token.is_some() {
             let provider = row.provider.as_deref().unwrap_or("").to_string();
-            let refresh_context = connector_secret_context(
-                row.company_id,
-                &provider,
-                &row.account_ref,
-                "refresh_token",
-            );
-            let refresh_token = decrypt_company_secret_stored_for(&refresh_context, refresh_token)
-                .map_err(CredentialError::RefreshFailed)?;
             refresh_token_for_account(
                 pool,
                 account_id,
                 row.company_id,
                 &provider,
                 &row.account_ref,
-                &refresh_token,
             )
             .await?;
             // Re-fetch the refreshed auth_state in one extra query (avoids async recursion).
-            let fresh: Option<serde_json::Value> =
-                sqlx::query_scalar("SELECT auth_state FROM connector_accounts WHERE id = $1")
-                    .bind(account_id)
-                    .fetch_optional(pool)
-                    .await?;
-            let fresh = fresh.ok_or(CredentialError::NoToken)?;
+            let fresh: Option<(serde_json::Value, chrono::DateTime<Utc>)> = sqlx::query_as(
+                "SELECT auth_state,updated_at FROM connector_accounts WHERE id = $1",
+            )
+            .bind(account_id)
+            .fetch_optional(pool)
+            .await?;
+            let (fresh, updated_at) = fresh.ok_or(CredentialError::NoToken)?;
             let fresh =
                 decrypt_auth_state_stored(row.company_id, &provider, &row.account_ref, &fresh)
                     .map_err(CredentialError::RefreshFailed)?;
-            return extract_access_token(&fresh).ok_or(CredentialError::NoToken);
+            return Ok(VersionedAccessToken {
+                value: extract_access_token(&fresh).ok_or(CredentialError::NoToken)?,
+                updated_at,
+            });
         }
         sqlx::query(
             "UPDATE connector_accounts SET token_refresh_status='needs_reconsent',last_error='expired access token has no refresh token',updated_at=now() WHERE id=$1",
@@ -143,7 +154,10 @@ pub async fn get_access_token(pool: &PgPool, account_id: Uuid) -> Result<String,
         &row.auth_state,
     )
     .map_err(CredentialError::RefreshFailed)?;
-    extract_access_token(&auth_state).ok_or(CredentialError::NoToken)
+    Ok(VersionedAccessToken {
+        value: extract_access_token(&auth_state).ok_or(CredentialError::NoToken)?,
+        updated_at: row.updated_at,
+    })
 }
 
 /// Force an immediate token refresh, regardless of expiry. Used by the
@@ -164,19 +178,14 @@ pub async fn force_refresh(pool: &PgPool, account_id: Uuid) -> Result<(), Creden
     .await?
     .ok_or(CredentialError::NotFound)?;
 
-    let rt = row.refresh_token.ok_or(CredentialError::NoToken)?;
+    row.refresh_token.ok_or(CredentialError::NoToken)?;
     let provider = row.provider.as_deref().unwrap_or("").to_string();
-    let refresh_context =
-        connector_secret_context(row.company_id, &provider, &row.account_ref, "refresh_token");
-    let rt = decrypt_company_secret_stored_for(&refresh_context, &rt)
-        .map_err(CredentialError::RefreshFailed)?;
     refresh_token_for_account(
         pool,
         account_id,
         row.company_id,
         &provider,
         &row.account_ref,
-        &rt,
     )
     .await
 }
@@ -189,7 +198,6 @@ async fn refresh_token_for_account(
     company_id: Uuid,
     provider: &str,
     account_ref: &str,
-    refresh_token: &str,
 ) -> Result<(), CredentialError> {
     let refresh_started_at = Utc::now();
     let auth_context = connector_secret_context(company_id, provider, account_ref, "auth_state");
@@ -248,7 +256,23 @@ async fn refresh_token_for_account(
         CredentialError::RefreshFailed("credential refresh is already in progress".to_string())
     })?;
 
-    match call_token_endpoint(provider, refresh_token).await {
+    let token_result = async {
+        // Read both parts of the credential only after claiming this version.
+        // A reconnect before the claim must not pair its new client config
+        // with a refresh token captured from the previous login.
+        let (stored, stored_refresh): (Value, Option<String>) = sqlx::query_as("SELECT auth_state,refresh_token FROM connector_accounts WHERE id=$1 AND token_refresh_claim=$2 AND token_refresh_generation=$3")
+            .bind(account_id).bind(claim).bind(generation).fetch_optional(pool).await
+            .map_err(|_| "Could not read the claimed OAuth client configuration".to_string())?
+            .ok_or_else(|| "Credential refresh claim was superseded".to_string())?;
+        let auth = decrypt_auth_state_stored(company_id, provider, account_ref, &stored)?;
+        let stored_refresh = stored_refresh.ok_or("The claimed account has no refresh token")?;
+        let refresh_token = decrypt_company_secret_stored_for(&refresh_context, &stored_refresh)?;
+        match super::connector_oauth::refresh_direct_token(provider, &refresh_token, &auth).await {
+            Some(result) => result,
+            None => call_token_endpoint(provider, &refresh_token).await,
+        }
+    }.await;
+    match token_result {
         Ok(resp) => {
             let outcome: Result<(), CredentialError> = async {
                 let expires_at = resp["expires_in"]
@@ -316,7 +340,7 @@ async fn refresh_token_for_account(
                        token_refresh_status     = 'ok',
                        token_refresh_claim      = NULL,
                        token_last_refreshed_at  = now(),
-                       last_success_at          = now(),
+                       last_success_at          = CASE WHEN config_meta->>'connection_source'='native_oauth' THEN last_success_at ELSE now() END,
                        updated_at               = now()
                    WHERE id = $1 AND token_refresh_claim=$6 AND token_refresh_generation=$7"#,
                 )
@@ -455,24 +479,11 @@ fn validate_oauth_token_url(
     configured_url: &str,
     allowed_origins_csv: &str,
 ) -> Result<(), String> {
-    super::openapi_connector::is_safe_url(configured_url)?;
-    let parsed = url::Url::parse(configured_url).map_err(|_| "invalid OAuth token URL")?;
-    if parsed.scheme() != "https" {
-        return Err("OAuth token endpoints require HTTPS".to_string());
-    }
-    let configured_origin = super::openapi_connector::canonical_origin(configured_url)
-        .ok_or("OAuth token URL has no canonical origin")?;
-    let default_origin = super::openapi_connector::canonical_origin(default_url)
-        .ok_or("default OAuth token URL has no canonical origin")?;
-    let explicitly_allowed = allowed_origins_csv
-        .split(',')
-        .map(str::trim)
-        .filter(|origin| !origin.is_empty())
-        .any(|origin| origin.eq_ignore_ascii_case(&configured_origin));
-    if configured_origin != default_origin && !explicitly_allowed {
-        return Err("OAuth token endpoint origin is not allowlisted".to_string());
-    }
-    Ok(())
+    crate::tools::security::validate_oauth_token_endpoint(
+        default_url,
+        configured_url,
+        allowed_origins_csv,
+    )
 }
 
 fn default_token_url(provider: &str) -> Option<&'static str> {

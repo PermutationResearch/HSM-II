@@ -150,8 +150,10 @@ async fn authorize_agent_lifecycle_tx(
     )
     .await?;
     let authority: Option<(String, String)> = sqlx::query_as(
+        // A model-backed agent (adapter_type set) never carries owner/admin
+        // authority, whatever its role says (review finding AG-3).
         r#"SELECT role,status FROM company_agents
-           WHERE company_id=$1 AND name=$2
+           WHERE company_id=$1 AND name=$2 AND adapter_type IS NULL
            FOR UPDATE"#,
     )
     .bind(company_id)
@@ -197,10 +199,16 @@ pub struct CreateAgentBody {
     pub adapter_type: Option<String>,
     #[serde(default)]
     pub adapter_config: Option<Value>,
+    /// Select skill references without round-tripping adapter configuration.
+    #[serde(default)]
+    pub skill_refs: Option<Vec<String>>,
     #[serde(default)]
     pub budget_monthly_cents: Option<i32>,
     #[serde(default)]
     pub briefing: Option<String>,
+    /// Builders can create a reviewed agent without starting its work.
+    #[serde(default)]
+    pub status: Option<String>,
     #[serde(default)]
     pub sort_order: Option<i32>,
 }
@@ -761,13 +769,24 @@ async fn create_agent(
             ));
         }
     }
-    let cfg = body.adapter_config.unwrap_or_else(|| json!({}));
+    let status = body.status.as_deref().unwrap_or("active").trim();
+    if !matches!(status, "active" | "paused") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "status must be active or paused" })),
+        ));
+    }
+    let mut cfg = body.adapter_config.unwrap_or_else(|| json!({}));
+    if let Some(skill_refs) = body.skill_refs.as_deref() {
+        cfg = adapter_config_with_skill_refs(&cfg, skill_refs)
+            .map_err(|message| (StatusCode::BAD_REQUEST, Json(json!({ "error": message }))))?;
+    }
     let sort_order = body.sort_order.unwrap_or(0);
     let row = sqlx::query_as::<_, CompanyAgentRow>(
         r#"INSERT INTO company_agents (
                company_id, name, role, title, capabilities, reports_to,
-               adapter_type, adapter_config, budget_monthly_cents, briefing, sort_order
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11)
+               adapter_type, adapter_config, budget_monthly_cents, briefing, sort_order, status
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12)
            RETURNING id, company_id, name, role, title, capabilities, reports_to, adapter_type,
                      adapter_config, budget_monthly_cents, briefing, status, sort_order,
                      created_at::text, updated_at::text"#,
@@ -783,6 +802,7 @@ async fn create_agent(
     .bind(body.budget_monthly_cents)
     .bind(&body.briefing)
     .bind(sort_order)
+    .bind(status)
     .fetch_one(&mut *tx)
     .await;
     match row {
@@ -1019,13 +1039,17 @@ async fn hire_pack(
 
 #[derive(Deserialize, Default)]
 pub struct PatchAgentBody {
+    /// The opaque `updated_at` value from the reviewed roster snapshot. Older
+    /// clients may omit this field; submitted revisions are checked under lock.
+    #[serde(default)]
+    pub expected_updated_at: Option<String>,
     #[serde(default)]
     pub role: Option<String>,
     #[serde(default)]
     pub title: Option<Value>,
     #[serde(default)]
     pub capabilities: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_patch_value")]
     pub reports_to: Option<Value>,
     #[serde(default)]
     pub adapter_type: Option<Value>,
@@ -1035,7 +1059,7 @@ pub struct PatchAgentBody {
     /// `adapter_config.paperclip.skills`; all other adapter fields stay intact.
     #[serde(default)]
     pub skill_refs: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_patch_value")]
     pub budget_monthly_cents: Option<Value>,
     #[serde(default)]
     pub briefing: Option<Value>,
@@ -1043,6 +1067,12 @@ pub struct PatchAgentBody {
     pub status: Option<String>,
     #[serde(default)]
     pub sort_order: Option<i32>,
+}
+
+fn present_patch_value<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 
 fn opt_str_patch(v: Option<Value>) -> Result<Option<Option<String>>, &'static str> {
@@ -1102,6 +1132,27 @@ async fn patch_agent(
             Json(json!({ "error": "agent not found" })),
         ));
     };
+
+    if body
+        .expected_updated_at
+        .as_deref()
+        .is_some_and(|expected| expected != current.updated_at)
+    {
+        // Roll back handler work before recording refusal evidence on a fresh
+        // transaction. Receipt failures cannot turn a rejected edit into a
+        // different response or leave the agent mutation partially committed.
+        let refusal = json!({
+            "error": "agent changed after review; refresh and review the current agent",
+            "code": "stale_agent_revision",
+            "reason_code": "stale_agent_revision",
+            "current_updated_at": &current.updated_at,
+        });
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %agent_id, %error, "agent revision refusal rollback failed");
+        }
+        record_agent_revision_refusal(pool, company_id, agent_id, &actor, &governance).await;
+        return Err((StatusCode::CONFLICT, Json(refusal)));
+    }
 
     let mut role = current.role.clone();
     if let Some(r) = &body.role {
@@ -1342,6 +1393,44 @@ async fn patch_agent(
         .await
         .map_err(|error| db_err("patch company agent", error))?;
     Ok(Json(json!({ "agent": row })))
+}
+
+async fn record_agent_revision_refusal(
+    pool: &PgPool,
+    company_id: Uuid,
+    agent_id: Uuid,
+    actor: &str,
+    governance: &Value,
+) {
+    let result = async {
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|error| db_err("agent revision refusal", error))?;
+        sqlx::query("SELECT company_set_tenant_context($1)")
+            .bind(company_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| db_err("agent revision refusal tenant context", error))?;
+        super::tool_catalog::record_governed_receipt_tx(
+            &mut tx,
+            company_id,
+            actor,
+            "company_agent_update_refused",
+            "company_agent",
+            &agent_id.to_string(),
+            json!({ "reason_code": "stale_agent_revision" }),
+            governance,
+        )
+        .await?;
+        tx.commit()
+            .await
+            .map_err(|error| db_err("agent revision refusal commit", error))
+    }
+    .await;
+    if let Err((status, _)) = result {
+        tracing::warn!(%company_id, %agent_id, %status, "agent revision refusal receipt failed");
+    }
 }
 
 async fn delete_agent(
@@ -2532,10 +2621,204 @@ mod authority_lifecycle_tests {
             reports_to: None,
             adapter_type: None,
             adapter_config: None,
+            skill_refs: None,
             budget_monthly_cents: None,
             briefing: None,
+            status: None,
             sort_order: None,
         }
+    }
+
+    async fn builder_fixture(
+        pool: &PgPool,
+    ) -> (
+        ConsoleState,
+        Uuid,
+        String,
+        super::super::http_api::VerifiedMutationAdmission,
+    ) {
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies(slug,display_name) VALUES($1,$1) RETURNING id",
+        )
+        .bind(format!("builder-{}", Uuid::new_v4()))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let bootstrap =
+            super::super::work_package_api::bootstrap_owner_principal(pool, company_id, true)
+                .await
+                .unwrap();
+        let token = bootstrap["principal_token"].as_str().unwrap().to_owned();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/agent-builder-test"),
+            Some(pool.clone()),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "owner".into(),
+            platform_authority: false,
+        };
+        (state, company_id, token, admission)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn builder_create_saves_paused_status_and_narrow_skills_together(pool: PgPool) {
+        let (state, company_id, token, admission) = builder_fixture(&pool).await;
+        let mut body = create_body("weekly-assistant", "worker");
+        body.status = Some("paused".into());
+        body.adapter_config =
+            Some(json!({"model":"unchanged","paperclip":{"mode":"draft","skills":["old"]}}));
+        body.skill_refs = Some(vec!["weekly-update".into(), " Weekly-update ".into()]);
+        let (status, Json(created)) = create_agent(
+            State(state),
+            principal_headers(&token, company_id),
+            Path(company_id),
+            Extension(admission),
+            Json(body),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        let agent_id = Uuid::parse_str(created["agent"]["id"].as_str().unwrap()).unwrap();
+        let stored: (String, SqlxJson<Value>) =
+            sqlx::query_as("SELECT status,adapter_config FROM company_agents WHERE id=$1")
+                .bind(agent_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored.0, "paused",
+            "a newly built agent must not run before review"
+        );
+        assert_eq!(
+            stored.1 .0,
+            json!({"model":"unchanged","paperclip":{"mode":"draft","skills":["weekly-update"]}})
+        );
+        let receipt: String = sqlx::query_scalar("SELECT payload->>'status' FROM governance_events WHERE company_id=$1 AND action='company_agent_created' AND subject_id=$2")
+            .bind(company_id).bind(agent_id.to_string()).fetch_one(&pool).await.unwrap();
+        assert_eq!(receipt, "paused");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn builder_agent_revision_fence_preserves_newer_edit_and_receipts_conflict(pool: PgPool) {
+        let (state, company_id, token, admission) = builder_fixture(&pool).await;
+        let (_, Json(created)) = create_agent(
+            State(state.clone()),
+            principal_headers(&token, company_id),
+            Path(company_id),
+            Extension(admission.clone()),
+            Json(create_body("reviewed-assistant", "worker")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            created["agent"]["status"], "active",
+            "omitted create status retains compatibility"
+        );
+        let agent_id = Uuid::parse_str(created["agent"]["id"].as_str().unwrap()).unwrap();
+        let reviewed_at = created["agent"]["updated_at"].as_str().unwrap().to_owned();
+        let Json(updated) = patch_agent(
+            State(state.clone()),
+            principal_headers(&token, company_id),
+            Path((company_id, agent_id)),
+            Extension(admission.clone()),
+            Json(PatchAgentBody {
+                expected_updated_at: Some(reviewed_at.clone()),
+                title: Some(json!("Newer reviewed title")),
+                ..PatchAgentBody::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated["agent"]["title"], "Newer reviewed title");
+        let refused = patch_agent(
+            State(state.clone()),
+            principal_headers(&token, company_id),
+            Path((company_id, agent_id)),
+            Extension(admission.clone()),
+            Json(PatchAgentBody {
+                expected_updated_at: Some(reviewed_at),
+                title: Some(json!("Stale overwrite")),
+                ..PatchAgentBody::default()
+            }),
+        )
+        .await
+        .expect_err("a stale reviewed snapshot must not overwrite a newer edit");
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert_eq!(refused.1 .0["reason_code"], "stale_agent_revision");
+        let stored: String = sqlx::query_scalar("SELECT title FROM company_agents WHERE id=$1")
+            .bind(agent_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, "Newer reviewed title");
+        let receipt: String = sqlx::query_scalar("SELECT payload->>'reason_code' FROM governance_events WHERE company_id=$1 AND action='company_agent_update_refused' AND subject_id=$2")
+            .bind(company_id).bind(agent_id.to_string()).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            receipt, "stale_agent_revision",
+            "refusal evidence must survive the rolled-back update"
+        );
+        let Json(legacy) = patch_agent(
+            State(state),
+            principal_headers(&token, company_id),
+            Path((company_id, agent_id)),
+            Extension(admission),
+            Json(PatchAgentBody {
+                title: Some(json!("Unversioned client update")),
+                ..PatchAgentBody::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(legacy["agent"]["title"], "Unversioned client update");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn builder_can_clear_budget_and_manager_with_explicit_null(pool: PgPool) {
+        let (state, company_id, token, admission) = builder_fixture(&pool).await;
+        let owner_id = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name='owner'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut body = create_body("clearable-assistant", "worker");
+        body.budget_monthly_cents = Some(2500);
+        body.reports_to = Some(owner_id);
+        let (_, Json(created)) = create_agent(
+            State(state.clone()),
+            principal_headers(&token, company_id),
+            Path(company_id),
+            Extension(admission.clone()),
+            Json(body),
+        )
+        .await
+        .unwrap();
+        let agent_id = Uuid::parse_str(created["agent"]["id"].as_str().unwrap()).unwrap();
+        let patch = serde_json::from_value::<PatchAgentBody>(json!({
+            "expected_updated_at": created["agent"]["updated_at"],
+            "budget_monthly_cents": null,
+            "reports_to": null,
+        }))
+        .unwrap();
+        let Json(updated) = patch_agent(
+            State(state),
+            principal_headers(&token, company_id),
+            Path((company_id, agent_id)),
+            Extension(admission),
+            Json(patch),
+        )
+        .await
+        .unwrap();
+        assert!(
+            updated["agent"]["budget_monthly_cents"].is_null(),
+            "explicit null clears the reviewed budget"
+        );
+        assert!(
+            updated["agent"]["reports_to"].is_null(),
+            "explicit null clears the reviewed manager"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

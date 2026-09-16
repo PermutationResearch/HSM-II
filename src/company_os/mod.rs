@@ -80,6 +80,7 @@ mod run_story;
 pub mod session_kernel;
 mod session_projection;
 pub(crate) mod setup_readiness;
+pub mod skill_library;
 // The single authority for run-status terminality. Every Rust and SQL site that
 // decides whether a status stamps `finished_at` derives from `RunStatus::is_finished`
 // (bead `hsm-run-lifecycle-terminality-authority-u2q.1`).
@@ -100,9 +101,11 @@ pub mod subagent_delegation;
 // Crate-internal so the retrieval benchmark (`src/eval`) can measure the REAL
 // `reciprocal_rank_fusion_weighted` rather than reimplementing it
 // (bead `hsm-memory-retrieval-benchmark-1lq`).
+mod account_connectors;
 pub mod company_memory_hybrid; // pub: used by src/bin/hsm_memory_embed_backfill.rs
 mod company_ralph;
 pub mod company_search;
+mod connector_oauth;
 mod connectors;
 pub mod context_map_peek;
 mod context_map_promotion;
@@ -116,8 +119,11 @@ pub mod daemon_auth;
 pub mod daemon_scheduler;
 mod db_intelligence;
 pub mod dead_star;
+mod decision_action_bindings_http;
 pub(crate) mod decision_calibration;
+mod decision_episodes_http;
 pub(crate) mod decision_evidence;
+mod decision_outcomes_http;
 pub mod desktop_control;
 mod diagnostics_store;
 pub mod dialogue_api;
@@ -133,6 +139,7 @@ mod env_flags;
 mod eval_harness;
 mod eval_packs;
 mod event_provenance;
+mod improvement_episodes_http;
 // One test per escalation-emitting site, calling the same named seams the
 // production paths call (bead hsm-doctrine-escalation-envelope-66ki).
 #[cfg(test)]
@@ -220,11 +227,14 @@ pub mod news_digest_generation;
 pub mod news_feed;
 pub(crate) mod observed_si_cycle;
 pub mod onboarding_contracts;
+mod outcome_quality;
 pub(crate) mod pack_registry;
 /// Provider-neutral pack discovery and governed context compilation.
 pub use company_os_core::pack;
+pub mod live_scoring;
 mod openapi_connector;
 pub mod operator_turn_routing;
+pub mod otel_projection;
 pub(crate) mod outcome_radar;
 mod paperclip_import;
 mod paperclip_parity;
@@ -265,8 +275,6 @@ pub mod review_rollout_eval;
 pub(crate) mod risk_posture;
 mod rlm_repl;
 mod rlm_tools_bridge;
-pub mod live_scoring;
-pub mod otel_projection;
 pub mod run_execution_events;
 pub mod runtime_composition;
 mod runtime_console;
@@ -303,9 +311,11 @@ pub mod tool_cycle_journal;
 pub mod tool_cycle_resume;
 pub mod trace2skill_bridge;
 pub(crate) mod trace_derivation_reconciler;
+mod trace_query;
 pub mod trace_router;
 mod trace_skill_promotion;
 pub mod trace_store;
+mod trace_stream;
 mod traces;
 mod trigger_delivery;
 pub mod ttsr;

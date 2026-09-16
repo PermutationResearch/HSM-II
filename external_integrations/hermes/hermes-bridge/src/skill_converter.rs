@@ -105,11 +105,9 @@ Apply principle: {}
             .and_then(|c| c.as_f64())
             .or_else(|| {
                 skill.tags.iter().find_map(|tag| {
-                    if let Some(stripped) = tag.strip_prefix("confidence:") {
-                        stripped.parse::<f64>().ok().map(|c| c / 100.0)
-                    } else {
-                        None
-                    }
+                    tag.strip_prefix("confidence:")
+                        .and_then(|value| value.parse::<f64>().ok())
+                        .map(|confidence| confidence / 100.0)
                 })
             })
             .unwrap_or(0.5);
@@ -142,31 +140,25 @@ Apply principle: {}
 
     /// Extract principle from Hermes skill content
     fn extract_principle(&self, content: &str) -> Option<String> {
-        // Look for "## Principle" section
-        let lines: Vec<&str> = content.lines().collect();
         let mut in_principle = false;
         let mut principle_lines = Vec::new();
-
-        for line in lines {
-            if line.trim() == "## Principle" {
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed == "## Principle" {
                 in_principle = true;
                 continue;
             }
-            if in_principle {
-                if line.starts_with("##") {
-                    break;
-                }
-                if !line.trim().is_empty() {
-                    principle_lines.push(line.trim());
-                }
+            if !in_principle {
+                continue;
+            }
+            if line.starts_with("##") {
+                break;
+            }
+            if !trimmed.is_empty() {
+                principle_lines.push(trimmed);
             }
         }
-
-        if principle_lines.is_empty() {
-            None
-        } else {
-            Some(principle_lines.join(" "))
-        }
+        (!principle_lines.is_empty()).then(|| principle_lines.join(" "))
     }
 
     /// Generate Hermes-compatible system prompt from HSM-II context

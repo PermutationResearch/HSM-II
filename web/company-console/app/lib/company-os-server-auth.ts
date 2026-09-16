@@ -48,7 +48,11 @@ function isCompanyOsRequest(input: RequestInfo | URL): boolean {
       COMPANY_OS_UPSTREAM,
     );
     const upstream = new URL(COMPANY_OS_UPSTREAM);
-    return target.origin === upstream.origin && target.pathname.startsWith("/api/company/");
+    return (
+      target.origin === upstream.origin &&
+      (target.pathname.startsWith("/api/company/") ||
+        target.pathname.startsWith("/api/approvals/"))
+    );
   } catch {
     return false;
   }

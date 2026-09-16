@@ -32,6 +32,9 @@ function config(scope: string[]): CompanyOsRemoteMcpConfig {
     path: "/mcp",
     maxBodyBytes: 256 * 1024,
     maxRequestsPerMinute: 100,
+    maxSessions: 4,
+    sessionIdleTtlMs: 60_000,
+    maxRateLimitKeys: 8,
     toolScope: new Set(scope),
     allowMutations: false,
     allowedHosts: [],
@@ -231,6 +234,52 @@ test("remote HTTP MCP rejects an unknown session and oversized body", async () =
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", padding: "x".repeat(20_000) }),
     });
     assert.equal(oversized.status, 413);
+  } finally {
+    await server.close();
+  }
+});
+
+test("remote HTTP MCP keeps initialized sessions within the configured cap", async () => {
+  const remoteConfig = config(["company_os_health"]);
+  remoteConfig.maxSessions = 1;
+  const server = await startCompanyOsRemoteMcpHttpServer({
+    config: remoteConfig,
+    createRuntime: runtimeFactory(remoteConfig, []),
+    loadAuthFiles: false,
+    recordRefusal: () => {},
+  });
+
+  try {
+    const endpoint = await listeningAddress(server);
+    const initializeBody = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "cap-test", version: "1" } },
+    });
+    const first = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer grok-secret",
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: initializeBody,
+    });
+    assert.equal(first.status, 200);
+    assert.ok(first.headers.get("mcp-session-id"));
+    assert.equal(server.sessions.size, 1);
+
+    const second = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer grok-secret",
+        "content-type": "application/json",
+      },
+      body: initializeBody,
+    });
+    assert.equal(second.status, 503);
+    assert.equal(server.sessions.size, 1);
   } finally {
     await server.close();
   }

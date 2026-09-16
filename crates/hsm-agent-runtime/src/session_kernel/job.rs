@@ -489,7 +489,6 @@ impl JobRegistry {
         self.jobs.get(id)
     }
 
-    #[must_use]
     pub fn iter(&self) -> impl Iterator<Item = (&JobId, &JobRecord)> {
         self.jobs.iter()
     }

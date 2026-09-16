@@ -181,15 +181,16 @@ impl ReplayRecording {
                     ))
                 })?;
             let event_session = event.session_id.to_string();
-            if let Some(existing) = &session_id {
-                if existing != &event_session {
-                    return Err(ReplayError::Invalid(format!(
-                        "JSONL contains multiple sessions: {existing:?} and {event_session:?}"
-                    )));
-                }
-            } else {
-                session_id = Some(event_session);
+            if session_id
+                .as_ref()
+                .is_some_and(|existing| existing != &event_session)
+            {
+                let existing = session_id.as_deref().expect("session ID checked above");
+                return Err(ReplayError::Invalid(format!(
+                    "JSONL contains multiple sessions: {existing:?} and {event_session:?}"
+                )));
             }
+            session_id.get_or_insert(event_session);
             if event.kind != AgentEventKind::ModelCallCompleted {
                 continue;
             }
@@ -340,44 +341,17 @@ impl Service<ProviderAttempt> for ReplayProvider {
                 true,
             ))));
         };
-        if !state.fault_used {
-            if let Some(fault) = frame.fault.clone() {
-                state.fault_used = true;
-                let retryable = replay_fault_retryable(&fault, &attempt);
-                if let Some(error) = fault.as_error() {
-                    if !retryable {
-                        state.frames.pop_front();
-                        state.fault_used = false;
-                        state.consumed += 1;
-                    }
-                    drop(state);
-                    drop(
-                        attempt
-                            .events
-                            .emit_lazy(AgentEventKind::ModelCallFailed, || {
-                                serde_json::json!({
-                                    "replay": true,
-                                    "fault": fault,
-                                    "attempt": attempt.attempt,
-                                })
-                            }),
-                    );
-                    return Box::pin(std::future::ready(Err(error)));
+        let fault = (!state.fault_used).then(|| frame.fault.clone()).flatten();
+        if let Some(fault) = fault {
+            let outcome = prepare_replay_fault(&mut state, &fault, &attempt);
+            drop(state);
+            return match outcome {
+                PreparedReplayFault::Error(error) => {
+                    emit_replay_fault(&attempt, &fault);
+                    Box::pin(std::future::ready(Err(error)))
                 }
-                // A hang/cancellation override is terminal from the
-                // recording's point of view; the caller's cancellation drops
-                // this pending future without consuming a later frame.
-                state.frames.pop_front();
-                state.fault_used = false;
-                state.consumed += 1;
-                drop(state);
-                return match fault {
-                    ReplayFault::Hang | ReplayFault::Cancelled => Box::pin(std::future::pending()),
-                    _ => Box::pin(std::future::ready(Err(TransportError::ambiguous(
-                        "replay fault override",
-                    )))),
-                };
-            }
+                PreparedReplayFault::Pending => Box::pin(std::future::pending()),
+            };
         }
         state.frames.pop_front();
         state.fault_used = false;
@@ -392,6 +366,48 @@ impl Service<ProviderAttempt> for ReplayProvider {
         };
         Box::pin(std::future::ready(Ok(response.into())))
     }
+}
+
+enum PreparedReplayFault {
+    Error(TransportError),
+    Pending,
+}
+
+fn emit_replay_fault(attempt: &ProviderAttempt, fault: &ReplayFault) {
+    drop(
+        attempt
+            .events
+            .emit_lazy(AgentEventKind::ModelCallFailed, || {
+                serde_json::json!({
+                    "replay": true,
+                    "fault": fault,
+                    "attempt": attempt.attempt,
+                })
+            }),
+    );
+}
+
+fn prepare_replay_fault(
+    state: &mut ReplayState,
+    fault: &ReplayFault,
+    attempt: &ProviderAttempt,
+) -> PreparedReplayFault {
+    state.fault_used = true;
+    if let Some(error) = fault.as_error() {
+        if !replay_fault_retryable(fault, attempt) {
+            state.frames.pop_front();
+            state.fault_used = false;
+            state.consumed += 1;
+        }
+        return PreparedReplayFault::Error(error);
+    }
+    // A hang/cancellation override is terminal from the recording's point of
+    // view; the caller's cancellation drops this pending future without
+    // consuming a later frame.
+    state.frames.pop_front();
+    state.fault_used = false;
+    state.consumed += 1;
+    PreparedReplayFault::Pending
 }
 
 fn replay_fault_retryable(fault: &ReplayFault, attempt: &ProviderAttempt) -> bool {

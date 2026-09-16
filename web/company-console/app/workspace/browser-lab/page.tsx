@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
+  BROWSER_AGENT_CAPABILITIES,
   BROWSER_AGENT_LAB_STORAGE_KEY,
   createBrowserAgentLabRun,
   restoreBrowserLabCheckpoint,
@@ -31,9 +32,9 @@ function saveRuns(runs: BrowserLabRun[]) {
 }
 
 function statusClass(status: string) {
-  if (status === "captured") return "border-emerald-400/30 bg-emerald-400/10 text-emerald-100";
-  if (status === "lab_only") return "border-amber-300/30 bg-amber-300/10 text-amber-100";
-  return "border-white/15 bg-white/5 text-white/70";
+  if (status === "captured") return "border-emerald-500/30 bg-emerald-400/10 text-foreground";
+  if (status === "lab_only") return "border-amber-500/30 bg-amber-300/10 text-foreground";
+  return "border-admin-border bg-black/5 text-foreground";
 }
 
 export default function BrowserAgentLabPage() {
@@ -87,9 +88,59 @@ export default function BrowserAgentLabPage() {
               receipts before anything is promoted to Company OS.
             </p>
           </div>
-          <div className="rounded-md border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-xs text-amber-100">
+          <div className="rounded-md border border-amber-500/30 bg-amber-300/10 px-3 py-2 text-xs text-foreground">
             Lab only: no connector secrets, no company writes, no trust promotion.
           </div>
+        </div>
+      </section>
+
+      <section
+        className="rounded-lg border border-admin-border bg-admin-card/70 p-4"
+        data-testid="browser-agent-capabilities"
+      >
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <p className="pc-page-eyebrow">Web engineering loop</p>
+            <h2 className="text-base font-semibold text-foreground">Chrome evidence with current platform guidance</h2>
+            <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
+              Search the modern-web skill, inspect the real page through isolated Chrome DevTools, then attach the
+              browser evidence to the Company OS run story.
+            </p>
+          </div>
+          <div className="flex gap-3 text-xs">
+            <a
+              className="text-[#79b8ff] hover:underline"
+              href="https://developer.chrome.com/docs/devtools/agents"
+              target="_blank"
+              rel="noreferrer"
+            >
+              DevTools for agents
+            </a>
+            <a
+              className="text-[#79b8ff] hover:underline"
+              href="https://developer.chrome.com/docs/modern-web-guidance"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Modern Web Guidance
+            </a>
+          </div>
+        </div>
+        <div className="mt-4 grid gap-3 lg:grid-cols-3">
+          {BROWSER_AGENT_CAPABILITIES.map((capability) => (
+            <article key={capability.id} className="rounded-md border border-admin-border bg-black/20 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[10px] uppercase tracking-wide text-muted-foreground">
+                  {capability.layer}
+                </span>
+                <span className="rounded border border-[#447baa]/30 bg-[#79b8ff]/10 px-2 py-0.5 font-mono text-[9px] uppercase text-foreground">
+                  {capability.status}
+                </span>
+              </div>
+              <h3 className="mt-3 text-sm font-medium text-foreground">{capability.label}</h3>
+              <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{capability.detail}</p>
+            </article>
+          ))}
         </div>
       </section>
 

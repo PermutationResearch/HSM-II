@@ -16,6 +16,12 @@ This document labels the **supported product spine** vs legacy/research surfaces
 
 ## Product spine (mechanical contract)
 
+The narrowly scoped native task/memory deployment with an isolated provider
+credential gateway is documented in
+[Secured local deployment](SECURED_LOCAL_DEPLOYMENT.md). It uses the same
+runtime and ledger, adds fail-closed admission, and does not widen the desktop
+or public-release claim. Existing companion installations remain host-managed.
+
 The supported product is one line:
 
 > one authored company/agent surface → one turn runtime → Postgres Company OS ledger → console
@@ -26,6 +32,11 @@ The supported product is one line:
 | One turn runtime | One dependency-light kernel owns the agent turn; Company OS drives it through one runtime session from the execute-worker path | `Turn` / `TurnExecutor` in `crates/hsm-agent-core`, `RuntimeSession` in `crates/hsm-agent-runtime`, `src/company_os/http_worker.rs` |
 | Postgres Company OS ledger | The only world model: tasks, runs, agents, memory, governance receipts; every mutation takes the company authority lock in its own transaction and commits with its receipt or not at all | `migrations/`, `connect_optional_pools`, `lock_mutation_authority_tx`, `record_governed_receipt_tx` |
 | Console | `hsm_console` serves the ledger over HTTP; the Company Console reads and acts through that API only | `src/bin/hsm_console.rs`, `console_router`, `web/company-console/app`, `scripts/company-os-up.sh` |
+
+Cross-cutting authority is recorded in
+`config/company-os-canonical-authority-matrix.v1.json`. Entries are classified
+as `authoritative`, `generated`, or `adapter`; a release claim must not infer
+authority from a similarly named compatibility surface.
 
 Everything else is an **optional internal or a plugin**. The ledger
 [`PRODUCT_SPINE.json`](PRODUCT_SPINE.json) records each one with its gate and a

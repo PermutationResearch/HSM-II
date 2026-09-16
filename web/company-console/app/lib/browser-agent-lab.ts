@@ -57,6 +57,41 @@ export type BrowserLabRun = {
   receipts: BrowserLabReceipt[];
 };
 
+export type BrowserAgentCapability = {
+  id: "chrome_devtools" | "modern_web_guidance" | "verified_web_loop";
+  layer: "Runtime" | "Guidance" | "Evidence";
+  label: string;
+  status: "catalogued" | "available" | "required";
+  detail: string;
+};
+
+export const BROWSER_AGENT_CAPABILITIES: BrowserAgentCapability[] = [
+  {
+    id: "chrome_devtools",
+    layer: "Runtime",
+    label: "Chrome DevTools for agents",
+    status: "catalogued",
+    detail:
+      "Official MCP runtime for isolated Chrome inspection, interaction, emulation, console/network debugging, Lighthouse, and performance traces. Tools still require company promotion.",
+  },
+  {
+    id: "modern_web_guidance",
+    layer: "Guidance",
+    label: "Modern Web Guidance",
+    status: "available",
+    detail:
+      "Baseline-aware Chrome guidance is available through the Company OS skill catalog before implementation and during review.",
+  },
+  {
+    id: "verified_web_loop",
+    layer: "Evidence",
+    label: "Guidance → browser → receipt",
+    status: "required",
+    detail:
+      "A recommendation becomes trusted only after semantic browser state and rendered evidence are attached to the run story.",
+  },
+];
+
 export const BROWSER_AGENT_LAB_STORAGE_KEY = "company-os-browser-agent-lab-runs";
 
 function iso(now: Date): string {

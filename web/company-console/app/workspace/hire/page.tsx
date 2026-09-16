@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { CheckCircle2, ChevronRight, Loader2, Users } from "lucide-react";
 import { Button } from "@/app/components/ui/button";
@@ -169,7 +169,7 @@ function CostBanner({
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
-export default function WorkspaceHirePage() {
+function WorkspaceHireContent() {
   const { apiBase, companyId } = useWorkspace();
   const router = useRouter();
   const qc = useQueryClient();
@@ -450,5 +450,20 @@ export default function WorkspaceHirePage() {
         </div>
       ) : null}
     </div>
+  );
+}
+
+export default function WorkspaceHirePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex h-64 items-center justify-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" />
+          Loading hiring options…
+        </div>
+      }
+    >
+      <WorkspaceHireContent />
+    </Suspense>
   );
 }

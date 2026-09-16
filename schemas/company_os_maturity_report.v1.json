@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsmii.local/schemas/company_os_maturity_report.v1.json",
+  "title": "Company OS nine-gap maturity report",
+  "type": "object",
+  "required": ["schema", "generated_at", "manifest", "subject", "overall_status", "counts", "gates"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "hsm.company_os.maturity_report.v1" },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "manifest": {
+      "type": "object",
+      "required": ["path", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+      }
+    },
+    "subject": { "type": ["string", "null"] },
+    "overall_status": { "enum": ["pass", "fail"] },
+    "counts": {
+      "type": "object",
+      "required": ["total", "pass", "fail"],
+      "additionalProperties": false,
+      "properties": {
+        "total": { "const": 9 },
+        "pass": { "type": "integer", "minimum": 0, "maximum": 9 },
+        "fail": { "type": "integer", "minimum": 0, "maximum": 9 }
+      }
+    },
+    "gates": {
+      "type": "array",
+      "minItems": 9,
+      "maxItems": 9,
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "disposition", "owner", "status", "evidence_path", "reasons", "requirements"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "disposition": { "type": "string" },
+          "owner": { "type": "string" },
+          "status": { "enum": ["pass", "fail"] },
+          "evidence_path": { "type": ["string", "null"] },
+          "reasons": { "type": "array", "items": { "type": "string" } },
+          "requirements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "status"],
+              "additionalProperties": false,
+              "properties": {
+                "id": { "type": "string" },
+                "status": { "enum": ["pass", "fail", "unknown", "missing"] }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

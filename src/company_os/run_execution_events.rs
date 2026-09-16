@@ -110,6 +110,9 @@ pub fn append_body_from_runtime_event(
     event: &RuntimeEventV2,
 ) -> Result<AppendRunEventBody, String> {
     event.validate()?;
+    if company_os_api::worker_events::is_host_only_execution_event(&event.event_kind) {
+        return Err("host_only_execution_event".into());
+    }
     let mut payload = match event.payload.clone() {
         Value::Object(map) => map,
         other => {
@@ -1039,6 +1042,11 @@ async fn append_insert_tx(
     body: &AppendRunEventBody,
     workflow: Option<&WorkflowEventIdentity>,
 ) -> Result<RunExecutionEventRow, sqlx::Error> {
+    // This host observation belongs to task_events at the transport boundary;
+    // no generic or runtime-v2 run-event producer may impersonate it.
+    if company_os_api::worker_events::is_host_only_execution_event(&body.event_type) {
+        return Err(sqlx::Error::Protocol("host_only_execution_event".into()));
+    }
     let seq = next_run_seq_for_parent_tx(tx, run_id, company_id, task_id).await?;
     let payload =
         normalize_payload_for_raw_output_contract(body.tool_name.as_deref(), body.payload.clone());
@@ -1500,6 +1508,17 @@ async fn append_run_event(
             Json(json!({ "error": "run not found" })),
         ));
     };
+    admission.require_company(company_id)?;
+    if company_os_api::worker_events::is_host_only_execution_event(&body.event_type) {
+        return Err(super::execution_log::host_only_event_refusal(
+            &st,
+            company_id,
+            binding.task_id,
+            Some(run_id),
+            Some(admission.actor.clone()),
+        )
+        .await);
+    }
     if binding.status == "settlement_pending" {
         return Err((
             StatusCode::CONFLICT,
@@ -1623,6 +1642,17 @@ async fn append_runtime_event_http(
             Json(json!({ "error": "run not found" })),
         ));
     };
+    admission.require_company(company_id)?;
+    if company_os_api::worker_events::is_host_only_execution_event(&event.event_kind) {
+        return Err(super::execution_log::host_only_event_refusal(
+            &st,
+            company_id,
+            binding.task_id,
+            Some(run_id),
+            Some(admission.actor.clone()),
+        )
+        .await);
+    }
     if event
         .task_id
         .is_some_and(|task_id| Some(task_id) != binding.task_id)
@@ -1825,6 +1855,8 @@ fn internal(e: sqlx::Error) -> (StatusCode, Json<Value>) {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    mod worker_prompt_delivery;
 
     /// Seed an owner principal and the admission the middleware would have inserted, so a handler
     /// that now revalidates still reaches the behaviour these tests assert.

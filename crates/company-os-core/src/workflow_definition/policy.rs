@@ -52,4 +52,7 @@ impl NodeExecutionPolicy {
     pub fn fallback(&self) -> Option<&str> {
         self.fallback.as_deref()
     }
+    pub fn handbook_knowledge(&self) -> Option<&str> {
+        self.handbook_knowledge.as_deref()
+    }
 }

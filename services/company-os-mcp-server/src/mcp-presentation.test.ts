@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { z } from "zod";
 
 import {
   ApprovalRequiredError,
@@ -10,11 +11,13 @@ import {
   createCompanyOsMcpErrorResult,
   createCompanyOsMcpSuccessResult,
 } from "./mcp-presentation.js";
+import { COMPANY_OS_RESULT_OUTPUT_SHAPE } from "./result-output-schema.js";
 
 const context = {
   companyId: "company-1",
   consoleOrigin: "https://console.example.test",
   observedAt: "2026-09-03T12:00:00.000Z",
+  toolAuthority: "read_only" as const,
 };
 
 test("result envelope preserves bounded task data and supplies a Console-ready presentation", () => {
@@ -130,11 +133,37 @@ test("presentation data redacts secret-shaped fields and does not invent Console
     "company_os_get_company",
     {},
     { company: { id: "company-1", token: "super-secret", name: "Gestion Velora" }, api_key: "sk-123456789012345" },
-    { companyId: "company-1", observedAt: context.observedAt },
+    { companyId: "company-1", observedAt: context.observedAt, toolAuthority: "read_only" },
   );
 
   const serialized = JSON.stringify(result.structuredContent);
   assert.equal(serialized.includes("super-secret"), false);
   assert.equal(serialized.includes("sk-123456789012345"), false);
   assert.equal(result.structuredContent.links.length, 0);
+});
+
+test("result projection sanitizes values that would violate the advertised envelope", () => {
+  const result = createCompanyOsMcpSuccessResult(
+    "company_os_list_tasks",
+    {},
+    {
+      returned: -1,
+      total: 1.5,
+      limit: Number.NaN,
+      evidence_refs: [{ kind: "k".repeat(120), id: "i".repeat(300), event_seq: -4 }],
+    },
+    {
+      companyId: "company-1",
+      consoleOrigin: "https://",
+      observedAt: "not-a-date",
+      toolAuthority: "read_only",
+    },
+  );
+
+  assert.equal(result.structuredContent.links.length, 0);
+  assert.equal(result.structuredContent.bounds.returned, null);
+  assert.equal(result.structuredContent.bounds.total, null);
+  assert.equal(result.structuredContent.bounds.limit, null);
+  assert.equal(result.structuredContent.authority.evidence_refs[0]?.event_seq, undefined);
+  assert.doesNotThrow(() => z.object(COMPANY_OS_RESULT_OUTPUT_SHAPE).parse(result.structuredContent));
 });

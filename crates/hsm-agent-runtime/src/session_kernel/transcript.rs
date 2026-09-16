@@ -157,7 +157,6 @@ impl Transcript {
         self.blocks.get(id)
     }
 
-    #[must_use]
     pub fn blocks(&self) -> impl Iterator<Item = &TranscriptBlock> {
         self.order.iter().filter_map(|id| self.blocks.get(id))
     }
@@ -379,13 +378,7 @@ pub fn verify_transcript(events: &[TranscriptEventKind]) -> TranscriptInvariantR
         match transcript.apply(&TranscriptEvent {
             kind: event.clone(),
         }) {
-            Ok(()) => {
-                if let TranscriptEventKind::Commit { id } = event {
-                    if let Some(block) = transcript.get(id) {
-                        last_committed = Some((block.ordinal, id.as_str().to_owned()));
-                    }
-                }
-            }
+            Ok(()) => update_last_committed(&mut last_committed, &transcript, event),
             Err(error) => {
                 violations.push(TranscriptViolation::InvalidEvent {
                     detail: error.to_string(),
@@ -398,6 +391,19 @@ pub fn verify_transcript(events: &[TranscriptEventKind]) -> TranscriptInvariantR
         passed: violations.is_empty(),
         blocks_checked: transcript.len(),
         violations,
+    }
+}
+
+fn update_last_committed(
+    last_committed: &mut Option<(u64, String)>,
+    transcript: &Transcript,
+    event: &TranscriptEventKind,
+) {
+    let TranscriptEventKind::Commit { id } = event else {
+        return;
+    };
+    if let Some(block) = transcript.get(id) {
+        *last_committed = Some((block.ordinal, id.as_str().to_owned()));
     }
 }
 

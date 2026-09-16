@@ -1,0 +1,35 @@
+name: Company OS onboarding docs
+
+on:
+  push:
+    branches: [main, "feat/**", "fix/**", "chore/**"]
+    paths:
+      - ".github/workflows/company-os-onboarding-docs.yml"
+      - "docs/QUICKSTART.md"
+      - "install.sh"
+      - "scripts/company-os-onboarding-docs.test.mjs"
+  pull_request:
+    paths:
+      - ".github/workflows/company-os-onboarding-docs.yml"
+      - "docs/QUICKSTART.md"
+      - "install.sh"
+      - "scripts/company-os-onboarding-docs.test.mjs"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: company-os-onboarding-docs-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  onboarding-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Verify supported onboarding profiles and installer help
+        run: node --test scripts/company-os-onboarding-docs.test.mjs

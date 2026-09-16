@@ -1,0 +1,305 @@
+{
+  "schema": "company_os.marketing_pages.v2",
+  "publicName": "Company OS",
+  "nav": [
+    {
+      "label": "Templates",
+      "href": "templates.html"
+    },
+    {
+      "label": "Pricing",
+      "href": "pricing.html"
+    },
+    {
+      "label": "Docs",
+      "href": "docs/"
+    },
+    {
+      "label": "Product",
+      "href": "website-ii.html"
+    }
+  ],
+  "navSecondary": {
+    "label": "Console",
+    "href": "docs/guide/reference/company-os-start-here.html"
+  },
+  "navCta": {
+    "label": "Download",
+    "href": "download.html"
+  },
+  "footer": {
+    "columns": [
+      {
+        "title": "Product",
+        "links": [
+          {
+            "label": "Download",
+            "href": "download.html"
+          },
+          {
+            "label": "Pricing",
+            "href": "pricing.html"
+          },
+          {
+            "label": "Templates",
+            "href": "templates.html"
+          }
+        ]
+      },
+      {
+        "title": "Company",
+        "links": [
+          {
+            "label": "Home",
+            "href": "index.html"
+          },
+          {
+            "label": "Product view",
+            "href": "website-ii.html"
+          },
+          {
+            "label": "Docs",
+            "href": "docs/"
+          }
+        ]
+      },
+      {
+        "title": "Operating loop",
+        "links": [
+          {
+            "label": "Meaning / Work / Authority",
+            "href": "website-ii.html#proof"
+          },
+          {
+            "label": "Evidence / Learning",
+            "href": "website-ii.html#trust"
+          }
+        ]
+      }
+    ],
+    "note": "Company OS - institutional machinery for human and AI work"
+  },
+  "templates": {
+    "meta": {
+      "title": "Templates | Company OS",
+      "description": "Browse what Company OS can do. Use a template as a starting point, or save it as a workflow that runs on a schedule with approvals and receipts."
+    },
+    "headline": "40 templates",
+    "lede": "Browse what Company OS can do. Use a template as a starting point, or save it as a workflow that runs on a schedule.",
+    "searchPlaceholder": "Search tasks, connectors, agents...",
+    "forLabel": "For",
+    "forAll": "Everyone",
+    "scheduledLabel": "Scheduled",
+    "featuredLabel": "Featured",
+    "seeAll": "See all",
+    "useLabel": "Use this template",
+    "saveLabel": "Save as workflow",
+    "backLabel": "Back",
+    "promptLabel": "Prompt",
+    "worksWithLabel": "Works with",
+    "relatedLabel": "Related templates",
+    "governanceLabel": "How Company OS runs it",
+    "packLabels": {
+      "property_management": "Property management",
+      "gestion_velora": "Gestion Velora",
+      "professional_services": "Professional services",
+      "retail_ecommerce": "Retail and e-commerce",
+      "general_business": "General business"
+    },
+    "effectLabels": {
+      "read_only": "Runs on its own. Reads the company record only.",
+      "network_request": "Runs on its own. Reads outside sites in a company session; changes nothing.",
+      "external_mutation": "Drafts, then waits. Anything that leaves the company is staged for your approval.",
+      "financial": "Never pays. Refunds and payments are staged for the payment approval class."
+    }
+  },
+  "pricing": {
+    "meta": {
+      "title": "Pricing | Company OS",
+      "description": "Company OS pricing: a free tier with daily work credits, an Operator plan, and a Company plan with pooled credits per seat. Approvals and receipts are never metered."
+    },
+    "headline": "Pricing",
+    "lede": "Credits are used when Company OS runs agent work. Longer tasks use more. Approvals and receipts are free.",
+    "preview": "Preview pricing. Paid plans cannot be purchased yet: Company OS is in an invite-only private alpha, and these tiers may change before general availability.",
+    "billing": {
+      "monthly": "Monthly",
+      "annual": "Annual",
+      "save": "Save 17%"
+    },
+    "tiers": [
+      {
+        "id": "free",
+        "name": "Free",
+        "subline": "Try Company OS",
+        "icon": "compass",
+        "variants": [
+          {
+            "id": "free",
+            "label": "Free",
+            "monthly": 0,
+            "unit": "",
+            "credits": "3,000 credits to start"
+          }
+        ],
+        "includesLabel": "Includes:",
+        "features": [
+          "3,000 credits to start",
+          "+100 credits daily, capped at 1,000",
+          "All 40 templates, run on demand",
+          "Approvals and receipts on every action",
+          "Console and desktop app"
+        ],
+        "cta": {
+          "label": "Download Company OS",
+          "href": "download.html"
+        },
+        "highlight": false
+      },
+      {
+        "id": "operator",
+        "name": "Operator",
+        "subline": "For getting more done, solo",
+        "icon": "person",
+        "variants": [
+          {
+            "id": "pro",
+            "label": "Pro",
+            "monthly": 20,
+            "unit": "/mo",
+            "credits": "10,000 credits / month"
+          },
+          {
+            "id": "pro-plus",
+            "label": "Pro+",
+            "monthly": 40,
+            "unit": "/mo",
+            "credits": "25,000 credits / month"
+          },
+          {
+            "id": "max",
+            "label": "Max",
+            "monthly": 100,
+            "unit": "/mo",
+            "credits": "75,000 credits / month"
+          }
+        ],
+        "includesLabel": "Everything in Free, plus:",
+        "features": [
+          "Save templates as scheduled workflows",
+          "Up to three companies",
+          "Email, Slack, Notion, GitHub, Stripe connectors",
+          "Top up credits anytime"
+        ],
+        "cta": {
+          "label": "Not yet available",
+          "href": "download.html#plan=operator",
+          "available": false
+        },
+        "highlight": true
+      },
+      {
+        "id": "company",
+        "name": "Company",
+        "subline": "For shared workspaces",
+        "icon": "people",
+        "variants": [
+          {
+            "id": "pro",
+            "label": "Pro",
+            "monthly": 50,
+            "unit": "/seat/mo",
+            "credits": "25,000 pooled credits / seat / month"
+          },
+          {
+            "id": "max",
+            "label": "Max",
+            "monthly": 100,
+            "unit": "/seat/mo",
+            "credits": "60,000 pooled credits / seat / month"
+          }
+        ],
+        "includesLabel": "Everything in Operator, plus:",
+        "features": [
+          "Multiple approvers and delegation with expiry",
+          "Company packs: roster, policies, document profiles",
+          "Centralized billing and usage analytics",
+          "Dedicated support channel"
+        ],
+        "cta": {
+          "label": "Not yet available",
+          "href": "download.html#plan=company",
+          "available": false
+        },
+        "highlight": false
+      }
+    ],
+    "faq": [
+      {
+        "q": "What is a work credit?",
+        "a": "One agent step: reading a page, calling a tool, or drafting an artifact. A typical scheduled template run uses 20 to 80 credits."
+      },
+      {
+        "q": "Does an approval cost credits?",
+        "a": "No. Approving, rejecting, or reading a receipt is never metered."
+      },
+      {
+        "q": "Can I run it on my own machine?",
+        "a": "Yes. The desktop app keeps the company record local. Credits meter model work, not storage."
+      },
+      {
+        "q": "What happens when I run out?",
+        "a": "Scheduled workflows pause and read-only templates keep running from the daily allowance. Nothing is deleted."
+      }
+    ]
+  },
+  "download": {
+    "meta": {
+      "title": "Download Company OS Desktop",
+      "description": "Download Company OS Desktop for macOS. Governed agents, approvals, and receipts in one local application."
+    },
+    "badgeStarted": "Download started",
+    "badgePending": "Company OS Desktop",
+    "headlineStarted": "Thanks for downloading Company OS",
+    "headlinePending": "Company OS Desktop for macOS",
+    "didntStart": "Didn't start?",
+    "manualLabel": "Download manually",
+    "pendingLabel": "Preview build not yet published",
+    "pendingNote": "The packaged desktop build will appear here as soon as it is published to this site. Until then, use the Company Console or build the app from source.",
+    "platform": "Apple silicon, macOS 12 or later",
+    "unsignedNote": "This preview build is not notarized. On first launch, right-click the app and choose Open.",
+    "steps": [
+      {
+        "title": "Open the installer",
+        "text": "Click Company OS.dmg in your downloads, top-right corner of this window.",
+        "figure": "dmg"
+      },
+      {
+        "title": "Drag it into Applications",
+        "text": "When the disk image opens, drag Company OS into Applications and launch it.",
+        "figure": "install"
+      },
+      {
+        "title": "You're in",
+        "text": "The Company Passport commissions your first company. Then pick a template and hand off the first task.",
+        "figure": "spotlight"
+      }
+    ],
+    "alternatives": [
+      {
+        "title": "Company Console",
+        "text": "The browser workspace. Start the local stack and open the console.",
+        "href": "docs/guide/reference/company-os-start-here.html"
+      },
+      {
+        "title": "Build from source",
+        "text": "Package the desktop app with the release script in the repository.",
+        "href": "docs/"
+      },
+      {
+        "title": "Release manifest",
+        "text": "Version, size, and checksum of the published build.",
+        "href": "downloads/manifest.json"
+      }
+    ]
+  }
+}

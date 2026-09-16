@@ -528,6 +528,7 @@ impl PredicateArgs {
     /// Every failure mode is a refusal: there is no partially-valid predicate,
     /// because a sensor that guesses at its own arguments is a sensor that can
     /// release a run on the wrong condition.
+    #[allow(clippy::excessive_nesting, reason = "typed predicate argument parser")]
     pub fn parse(
         kind: WaitPredicateKind,
         args: &serde_json::Value,

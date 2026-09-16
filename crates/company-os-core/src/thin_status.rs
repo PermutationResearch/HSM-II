@@ -190,6 +190,7 @@ impl ThinStatus {
     }
 
     /// Strict inverse of [`ThinStatus::render_thin`].
+    #[allow(clippy::excessive_nesting, reason = "bounded tagged-text parser")]
     pub fn parse_thin(text: &str) -> Result<Self, ThinRejection> {
         // Order rank per tag; items all share the final rank and must be dense.
         fn rank(tag: &str) -> Option<u8> {

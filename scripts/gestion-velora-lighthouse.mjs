@@ -44,6 +44,25 @@ export const TRACE_STEPS = [
   "verified_result",
   "reusable_memory_or_skill",
 ];
+export const EXECUTION_MODES_BY_ARM = {
+  manual: new Set(["manual"]),
+  model_only: new Set(["model_only_cli"]),
+  company_os: new Set([
+    "company_os_attended_external_runner",
+    "company_os_native_codex",
+  ]),
+};
+const EXECUTION_STATUSES = new Set(["not_started", "running", "succeeded", "failed", "unresolved"]);
+const DELIVERABLE_STATUSES = new Set(["not_produced", "draft_ready", "accepted", "rejected"]);
+const REVIEW_STATUSES = new Set(["not_started", "pending", "passed", "failed"]);
+const DISTRIBUTION_STATUSES = new Set(["not_applicable", "not_started", "pending", "sent", "failed", "unresolved"]);
+const OPERATOR_EFFORT_FIELDS = [
+  "setup_seconds",
+  "supervision_seconds",
+  "correction_seconds",
+  "recovery_seconds",
+  "review_seconds",
+];
 
 const NUMERIC_METRICS = new Set(METRIC_IDS.filter((metric) => metric !== "knowledge_reused_next_run"));
 const EVIDENCE_TYPES = new Set([
@@ -119,6 +138,48 @@ export function validateDefinition(definition, { repoRoot = REPO_ROOT } = {}) {
   }
   if (!nonEmptyString(definition.version)) errors.push(issue("version", "is required"));
   if (!nonEmptyString(definition.promise)) errors.push(issue("promise", "is required"));
+
+  if (!isRecord(definition.review_rubric)) {
+    errors.push(issue("review_rubric", "is required"));
+  } else {
+    if (!nonEmptyString(definition.review_rubric.version)) {
+      errors.push(issue("review_rubric.version", "is required"));
+    }
+    const passingScore = definition.review_rubric.passing_score_pct;
+    if (typeof passingScore !== "number" || passingScore < 0 || passingScore > 100) {
+      errors.push(issue("review_rubric.passing_score_pct", "must be between 0 and 100"));
+    }
+    const dimensions = Array.isArray(definition.review_rubric.dimensions)
+      ? definition.review_rubric.dimensions
+      : [];
+    const dimensionIds = new Set();
+    let totalWeight = 0;
+    for (const [index, dimension] of dimensions.entries()) {
+      if (!isRecord(dimension)) {
+        errors.push(issue(`review_rubric.dimensions[${index}]`, "must be an object"));
+        continue;
+      }
+      if (!nonEmptyString(dimension.id)) {
+        errors.push(issue(`review_rubric.dimensions[${index}].id`, "is required"));
+      } else if (dimensionIds.has(dimension.id)) {
+        errors.push(issue(`review_rubric.dimensions[${index}].id`, "must be unique"));
+      } else {
+        dimensionIds.add(dimension.id);
+      }
+      if (!nonEmptyString(dimension.description)) {
+        errors.push(issue(`review_rubric.dimensions[${index}].description`, "is required"));
+      }
+      if (typeof dimension.weight !== "number" || !Number.isFinite(dimension.weight) || dimension.weight <= 0) {
+        errors.push(issue(`review_rubric.dimensions[${index}].weight`, "must be positive"));
+      } else {
+        totalWeight += dimension.weight;
+      }
+    }
+    if (dimensions.length === 0) errors.push(issue("review_rubric.dimensions", "must not be empty"));
+    if (Math.abs(totalWeight - 1) > 1e-9) {
+      errors.push(issue("review_rubric.dimensions", `weights must total 1 (got ${totalWeight})`));
+    }
+  }
 
   if (!isRecord(definition.company)) {
     errors.push(issue("company", "is required"));
@@ -257,6 +318,15 @@ export function validateResult(result, definition) {
   if (!caseIds(definition).has(result.case_id)) errors.push(issue("case_id", `unknown case ${String(result.case_id)}`));
   if (!ARM_IDS.includes(result.arm)) errors.push(issue("arm", `unsupported arm ${String(result.arm)}`));
   if (!nonEmptyString(result.run_id)) errors.push(issue("run_id", "is required"));
+  const allowedModes = EXECUTION_MODES_BY_ARM[result.arm];
+  if (!nonEmptyString(result.execution_mode)) {
+    errors.push(issue("execution_mode", "is required and must name the path that actually ran"));
+  } else if (!allowedModes?.has(result.execution_mode)) {
+    errors.push(issue(
+      "execution_mode",
+      `unsupported for ${String(result.arm)}; expected ${allowedModes ? Array.from(allowedModes).join(" or ") : "a known arm"}`,
+    ));
+  }
   for (const field of [
     "input_ref",
     "input_digest",
@@ -288,6 +358,44 @@ export function validateResult(result, definition) {
     );
     if (!inputEvidence || inputEvidence.digest !== result.input_digest) {
       errors.push(issue("evidence", "must include the frozen input_ref with the exact input_digest"));
+    }
+  }
+
+  const outcome = result.outcome;
+  if (!isRecord(outcome)) {
+    errors.push(issue("outcome", "is required"));
+  } else {
+    if (!EXECUTION_STATUSES.has(outcome.execution_status)) {
+      errors.push(issue("outcome.execution_status", "has an unsupported value"));
+    }
+    if (!DELIVERABLE_STATUSES.has(outcome.deliverable_status)) {
+      errors.push(issue("outcome.deliverable_status", "has an unsupported value"));
+    }
+    if (!REVIEW_STATUSES.has(outcome.review_status)) {
+      errors.push(issue("outcome.review_status", "has an unsupported value"));
+    }
+    if (!DISTRIBUTION_STATUSES.has(outcome.distribution_status)) {
+      errors.push(issue("outcome.distribution_status", "has an unsupported value"));
+    }
+    if (outcome.deliverable_status === "accepted" &&
+        (outcome.execution_status !== "succeeded" || outcome.review_status !== "passed")) {
+      errors.push(issue(
+        "outcome.deliverable_status",
+        "accepted requires succeeded execution and passed review",
+      ));
+    }
+    if (outcome.deliverable_status === "draft_ready" && outcome.execution_status !== "succeeded") {
+      errors.push(issue("outcome.deliverable_status", "draft_ready requires succeeded execution"));
+    }
+    if (outcome.deliverable_status === "rejected" && outcome.review_status !== "failed") {
+      errors.push(issue("outcome.review_status", "rejected deliverables require failed review"));
+    }
+    if (["failed", "unresolved", "not_started", "running"].includes(outcome.execution_status) &&
+        outcome.deliverable_status === "accepted") {
+      errors.push(issue("outcome.deliverable_status", "cannot be accepted before execution succeeds"));
+    }
+    if (outcome.distribution_status === "sent" && outcome.deliverable_status !== "accepted") {
+      errors.push(issue("outcome.distribution_status", "sent requires an accepted deliverable"));
     }
   }
 
@@ -324,6 +432,124 @@ export function validateResult(result, definition) {
     }
   }
   warnings.push(...missingMeasurementWarnings(measurements, result.case_id));
+
+  const operatorEffort = result.operator_effort;
+  if (!isRecord(operatorEffort)) {
+    errors.push(issue("operator_effort", "is required"));
+  } else {
+    let totalSeconds = 0;
+    for (const field of OPERATOR_EFFORT_FIELDS) {
+      const value = operatorEffort[field];
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+        errors.push(issue(`operator_effort.${field}`, "must be a non-negative finite number"));
+      } else {
+        totalSeconds += value;
+      }
+    }
+    errors.push(...validateEvidenceRef(operatorEffort.evidence_ref, "operator_effort.evidence_ref"));
+    if (isRecord(operatorEffort.evidence_ref)) {
+      const refKey = evidenceKey(operatorEffort.evidence_ref);
+      if (operatorEffort.evidence_ref.type !== "time_log") {
+        errors.push(issue("operator_effort.evidence_ref.type", "must be time_log"));
+      }
+      if (!evidenceKeys.has(refKey)) {
+        errors.push(issue("operator_effort.evidence_ref", `does not appear in evidence (${refKey})`));
+      }
+    }
+    const recordedMinutes = measurements.human_minutes?.value;
+    if (typeof recordedMinutes === "number" && Number.isFinite(recordedMinutes) &&
+        Math.abs(totalSeconds / 60 - recordedMinutes) > (1 / 60)) {
+      errors.push(issue(
+        "operator_effort",
+        `breakdown totals ${(totalSeconds / 60).toFixed(2)} minutes but human_minutes is ${recordedMinutes}`,
+      ));
+    }
+  }
+
+  const review = result.independent_review;
+  if (!isRecord(review)) {
+    errors.push(issue("independent_review", "is required"));
+  } else {
+    if (review.status !== "completed") {
+      errors.push(issue("independent_review.status", "must be completed"));
+    }
+    if (review.blinded_to_arm !== true) {
+      errors.push(issue("independent_review.blinded_to_arm", "must be true"));
+    }
+    if (review.reviewer_id !== result.reviewer_id) {
+      errors.push(issue("independent_review.reviewer_id", "must equal reviewer_id"));
+    }
+    if (review.rubric_digest !== result.review_rubric_digest) {
+      errors.push(issue("independent_review.rubric_digest", "must equal review_rubric_digest"));
+    }
+    errors.push(...validateEvidenceRef(review.evidence_ref, "independent_review.evidence_ref"));
+    if (isRecord(review.evidence_ref)) {
+      const refKey = evidenceKey(review.evidence_ref);
+      if (review.evidence_ref.type !== "independent_review") {
+        errors.push(issue("independent_review.evidence_ref.type", "must be independent_review"));
+      }
+      if (!evidenceKeys.has(refKey)) {
+        errors.push(issue("independent_review.evidence_ref", `does not appear in evidence (${refKey})`));
+      }
+    }
+    const expectedDimensions = new Map(
+      (definition.review_rubric?.dimensions ?? []).map((dimension) => [dimension.id, dimension.weight]),
+    );
+    const scores = Array.isArray(review.dimension_scores) ? review.dimension_scores : [];
+    const seenScores = new Set();
+    let weightedScore = 0;
+    for (const [index, score] of scores.entries()) {
+      if (!isRecord(score) || !expectedDimensions.has(score.dimension_id)) {
+        errors.push(issue(`independent_review.dimension_scores[${index}]`, "has an unknown dimension"));
+        continue;
+      }
+      if (seenScores.has(score.dimension_id)) {
+        errors.push(issue(`independent_review.dimension_scores[${index}].dimension_id`, "must be unique"));
+        continue;
+      }
+      seenScores.add(score.dimension_id);
+      if (typeof score.score_pct !== "number" || !Number.isFinite(score.score_pct) ||
+          score.score_pct < 0 || score.score_pct > 100) {
+        errors.push(issue(`independent_review.dimension_scores[${index}].score_pct`, "must be between 0 and 100"));
+      } else {
+        weightedScore += score.score_pct * expectedDimensions.get(score.dimension_id);
+      }
+    }
+    for (const dimensionId of expectedDimensions.keys()) {
+      if (!seenScores.has(dimensionId)) {
+        errors.push(issue("independent_review.dimension_scores", `missing ${dimensionId}`));
+      }
+    }
+    if (!Array.isArray(review.critical_failures) ||
+        review.critical_failures.some((failure) => !nonEmptyString(failure))) {
+      errors.push(issue("independent_review.critical_failures", "must be an array of non-empty strings"));
+    }
+    if (typeof review.correctness_pct !== "number" ||
+        Math.abs(weightedScore - review.correctness_pct) > 0.01) {
+      errors.push(issue(
+        "independent_review.correctness_pct",
+        `must equal weighted dimension score ${weightedScore.toFixed(2)}`,
+      ));
+    }
+    const measuredCorrectness = measurements.correctness_pct?.value;
+    if (typeof measuredCorrectness === "number" &&
+        Math.abs(measuredCorrectness - review.correctness_pct) > 0.01) {
+      errors.push(issue(
+        "measurements.correctness_pct.value",
+        "must equal independent_review.correctness_pct",
+      ));
+    }
+    const expectedReviewStatus = weightedScore >= (definition.review_rubric?.passing_score_pct ?? 101) &&
+      Array.isArray(review.critical_failures) && review.critical_failures.length === 0
+      ? "passed"
+      : "failed";
+    if (outcome?.review_status !== expectedReviewStatus) {
+      errors.push(issue(
+        "outcome.review_status",
+        `must be ${expectedReviewStatus} for the independent review evidence`,
+      ));
+    }
+  }
 
   if (result.arm === "company_os") {
     const companyOs = result.company_os;
@@ -461,11 +687,50 @@ function metricAggregate(records, metric) {
   };
 }
 
+function operatorEffortAggregate(records, field) {
+  const values = records
+    .map((record) => record?.operator_effort?.[field])
+    .filter((value) => typeof value === "number" && Number.isFinite(value));
+  return values.length
+    ? { count: values.length, meanMinutes: values.reduce((sum, value) => sum + value, 0) / values.length / 60 }
+    : { count: 0, meanMinutes: null };
+}
+
+function renderOperatorEffort(definition, aggregate) {
+  const fields = [
+    ["Setup", "setup_seconds"],
+    ["Supervision", "supervision_seconds"],
+    ["Correction", "correction_seconds"],
+    ["Recovery", "recovery_seconds"],
+    ["Review", "review_seconds"],
+  ];
+  const lines = [
+    "## Operator effort breakdown",
+    "",
+    "Average active minutes per recorded case. The five components must reconcile to the headline human-minutes metric; setup work is not hidden.",
+    "",
+    "| Arm | Setup | Supervision | Correction | Recovery | Review |",
+    "| --- | ---: | ---: | ---: | ---: | ---: |",
+  ];
+  for (const arm of ARM_IDS) {
+    const records = aggregate.arms[arm].usableRecords;
+    const values = fields.map(([, field]) => operatorEffortAggregate(records, field));
+    lines.push(`| ${armLabel(definition, arm)} | ${values.map((value) => value.count ? `${formatNumber(value.meanMinutes, 1)} (n=${value.count})` : "—").join(" | ")} |`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
 function statusLabel(status) {
   if (status === "complete") return "complete";
   if (status === "partial") return "partial";
   if (status === "invalid") return "invalid";
   return "pending";
+}
+
+function renderCaseState(row) {
+  if (!row.result) return "pending";
+  const outcome = row.result.outcome ?? {};
+  return `${row.status}<br><code>${row.result.execution_mode}</code><br>${outcome.execution_status}/${outcome.deliverable_status}/${outcome.review_status}/${outcome.distribution_status}`;
 }
 
 /**
@@ -658,6 +923,7 @@ export function renderScorecard(definition, aggregate, { generatedAt = null, res
     const summary = aggregate.arms[arm];
     lines.push(`| ${armLabel(definition, arm)} | ${summary.completeCases}/${totalCases} | ${formatMetricAggregate("correctness_pct", summary.metrics.correctness_pct)} | ${formatMetricAggregate("cycle_time_seconds", summary.metrics.cycle_time_seconds)} | ${formatMetricAggregate("human_minutes", summary.metrics.human_minutes)} | ${formatMetricAggregate("rework_count", summary.metrics.rework_count)} | ${formatMetricAggregate("escalation_count", summary.metrics.escalation_count)} | ${formatMetricAggregate("model_tool_cost_usd", summary.metrics.model_tool_cost_usd)} | ${formatMetricAggregate("knowledge_reused_next_run", summary.metrics.knowledge_reused_next_run)} |`);
   }
+  lines.push("", renderOperatorEffort(definition, aggregate), "");
   lines.push(
     "",
     "## Case coverage",
@@ -668,7 +934,7 @@ export function renderScorecard(definition, aggregate, { generatedAt = null, res
     "| --- | --- | --- | --- |",
   );
   for (const item of definition.cases) {
-    lines.push(`| ${item.id} — ${item.title} | ${aggregate.arms.manual.rows.find((row) => row.caseId === item.id).status} | ${aggregate.arms.model_only.rows.find((row) => row.caseId === item.id).status} | ${aggregate.arms.company_os.rows.find((row) => row.caseId === item.id).status} |`);
+    lines.push(`| ${item.id} — ${item.title} | ${renderCaseState(aggregate.arms.manual.rows.find((row) => row.caseId === item.id))} | ${renderCaseState(aggregate.arms.model_only.rows.find((row) => row.caseId === item.id))} | ${renderCaseState(aggregate.arms.company_os.rows.find((row) => row.caseId === item.id))} |`);
   }
   lines.push("", renderTrace(aggregate.completeTrace), "");
 
@@ -684,7 +950,10 @@ export function renderScorecard(definition, aggregate, { generatedAt = null, res
     "## Evidence gate",
     "",
     "- Correctness comes from an independent blind review, not the executing model.",
+    "- Each review records the frozen rubric digest, per-dimension scores, critical failures, and the weighted total.",
     "- Cycle time and human minutes come from timing and active-time records using the shared start/end boundary.",
+    "- Human minutes reconcile to setup, supervision, correction, recovery, and review time; runner setup is not counted as product savings.",
+    "- Execution mode and execution/deliverable/review/distribution states are rendered separately for every case.",
     "- Rework, escalation, cost, and knowledge reuse each point to a task, run, receipt, log, memory, or skill reference.",
     "- Company OS results include the tenant-bound task, run, and receipt IDs; consequential actions remain approval-gated.",
     "- The first case may mark knowledge reuse as `not_applicable`; later cases must provide evidence of actual reuse.",

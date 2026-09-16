@@ -1,5 +1,7 @@
 //! Lightweight HTTP API for the company console dashboard (trail, memory listing, graph, search, autoDream, email paste).
 
+mod trail_tail;
+
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Query, State},
@@ -21,6 +23,8 @@ use std::sync::{
 use tokio::sync::Mutex;
 use tokio::sync::{Notify, Semaphore};
 use tower_http::cors::CorsLayer;
+
+use self::trail_tail::{BackwardLines, TRAIL_TAIL_CHUNK_BYTES};
 
 use crate::architecture_blueprint::embedded_blueprint;
 use crate::harness::{
@@ -99,6 +103,185 @@ mod runtime_shutdown_tests {
             .expect("active request interrupted promptly")
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+}
+
+#[cfg(test)]
+mod console_route_auth_tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    /// Every `/api/console/*` route the console router registers.
+    ///
+    /// Kept as an explicit list rather than derived from the router so that
+    /// adding a route without adding it here is a visible omission in review,
+    /// and so the assertion below cannot silently shrink to nothing.
+    const CONSOLE_ROUTES: &[(&str, &str)] = &[
+        ("GET", "/api/console/trail"),
+        ("GET", "/api/console/memory-files"),
+        ("GET", "/api/console/stats"),
+        ("GET", "/api/console/graph/trail"),
+        ("GET", "/api/console/graph/hypergraph"),
+        ("GET", "/api/console/search?q=secret"),
+        ("GET", "/api/console/autodream"),
+        ("POST", "/api/console/email-draft"),
+        ("POST", "/api/console/anti-sycophancy"),
+        ("POST", "/api/console/council-socratic"),
+    ];
+
+    fn auth_test_state() -> ConsoleState {
+        ConsoleState::new(std::path::PathBuf::from("/tmp/hsm-console-auth-test"), None)
+    }
+
+    /// hsm-cjq0: no `/api/console/*` route answers without the transport bearer.
+    ///
+    /// This holds in both transport configurations, which is what keeps it from
+    /// passing vacuously: with no token configured `require_company_api_transport`
+    /// fails closed, and with a token configured the request carries none. Either
+    /// way the answer is 401, so the test needs no environment mutation and does
+    /// not race the other tests in this binary over process-global env state.
+    ///
+    /// Before the routes were moved inside the authenticated sub-router the seven
+    /// GETs returned 200 here.
+    #[tokio::test]
+    async fn console_routes_refuse_unauthenticated_requests() {
+        for (method, uri) in CONSOLE_ROUTES {
+            let app = console_router(auth_test_state());
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .method(*method)
+                        .uri(*uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {uri} answered without a transport bearer; \
+                 register it inside the authenticated sub-router in console_router"
+            );
+        }
+    }
+
+    /// Sensitivity check for `console_routes_refuse_unauthenticated_requests`.
+    ///
+    /// AGENTS.md requires proving a regression test fails without the fix. The
+    /// literal way to do that - move the routes back out, watch it go red,
+    /// move them in again - leaves the tree unauthenticated for the length of a
+    /// test run and depends on someone restoring it correctly. This instead
+    /// reconstructs the exact pre-fix arrangement here, in test-only code: an
+    /// `/api/console/*` route registered on the OUTER router, before the merge
+    /// that carries `require_company_api_auth`, under the same trailing layers.
+    ///
+    /// It answers something other than 401, which is precisely the defect the
+    /// coverage test above detects. `PublicRoutes` / `Authenticated` make this
+    /// arrangement unwritable inside `console_router`; this test shows it is
+    /// still a live hazard in raw axum, which is why the coverage test stays.
+    /// If this assertion ever fails, axum's layering semantics have changed and
+    /// both tests should be retired together, not this one alone.
+    #[tokio::test]
+    async fn a_console_route_registered_outside_the_auth_group_is_not_authenticated() {
+        let state = auth_test_state();
+        let pre_fix_shape = Router::new()
+            .route("/api/console/stats", get(get_stats))
+            .merge(crate::company_os::router())
+            .layer(from_fn_with_state(
+                state.clone(),
+                crate::company_os::require_company_mutation_admission,
+            ))
+            .layer(from_fn_with_state(
+                state.clone(),
+                interrupt_on_runtime_shutdown,
+            ))
+            .with_state(state);
+        let response = pre_fix_shape
+            .oneshot(
+                Request::builder()
+                    .uri("/api/console/stats")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "a route registered outside the authenticated sub-router answered 401; \
+             if that is now structural, console_routes_refuse_unauthenticated_requests \
+             no longer proves anything and both tests should be replaced"
+        );
+    }
+
+    /// The reviewed public surface, pinned. A `PublicRoutes::get` or `foreign`
+    /// anywhere in the console changes this list, so widening the public
+    /// surface cannot happen without editing a test that says so.
+    #[test]
+    fn public_manifest_is_exactly_the_reviewed_allowlist() {
+        let public = console_public_routes();
+        let paths: Vec<&str> = public.manifest().iter().map(|(path, _)| *path).collect();
+        assert_eq!(paths, ["/", "/api/health", "/api/architecture"]);
+        for (path, reason) in public.manifest() {
+            assert!(
+                !reason.trim().is_empty(),
+                "{path} is public without a written reason"
+            );
+        }
+    }
+
+    /// Every manifest entry actually answers without the bearer; none of them
+    /// reads company data, a home path, or the filesystem.
+    #[tokio::test]
+    async fn public_console_routes_answer_without_the_bearer() {
+        for (uri, _) in console_public_routes().manifest() {
+            let app = console_router(auth_test_state());
+            let response = app
+                .oneshot(Request::builder().uri(*uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_ne!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{uri} is part of the intentionally public allowlist"
+            );
+        }
+    }
+
+    /// Binary-supplied public routers (the observability endpoints) enter
+    /// through the same manifest and are served without the bearer.
+    #[tokio::test]
+    async fn binary_supplied_public_routes_are_recorded_and_served() {
+        let probe = || {
+            PublicRoutes::new().foreign(
+                Router::new().route("/metrics-probe", get(|| async { "ok" })),
+                &["/metrics-probe"],
+                PublicReason("test: a scraper cannot carry the bearer"),
+            )
+        };
+        let recorded: Vec<&str> = console_public_routes()
+            .extend(probe())
+            .manifest()
+            .iter()
+            .map(|(path, _)| *path)
+            .collect();
+        assert_eq!(
+            recorded,
+            ["/", "/api/health", "/api/architecture", "/metrics-probe"]
+        );
+
+        let response = console_app(auth_test_state(), probe())
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics-probe")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
     }
 }
 
@@ -370,51 +553,121 @@ async fn get_architecture() -> Json<Value> {
     }))
 }
 
-pub fn console_router(state: ConsoleState) -> Router {
-    Router::new()
-        .route("/", get(root_landing))
-        .route("/api/health", get(health))
-        .route("/api/architecture", get(get_architecture))
-        .route("/api/console/trail", get(get_trail))
-        .route("/api/console/memory-files", get(get_memory_files))
-        .route("/api/console/stats", get(get_stats))
-        .route("/api/console/graph/trail", get(get_graph_trail))
-        .route("/api/console/graph/hypergraph", get(get_graph_hypergraph))
-        .route("/api/console/search", get(get_search))
-        .route("/api/console/autodream", get(get_autodream))
-        // hsm-cjq0: the console's own mutations, behind the transport bearer.
-        //
-        // These three were previously registered directly on this router, which
-        // left them completely unauthenticated: `require_company_api_auth` is
-        // layered INSIDE `company_os::router()`, so merging that router does not
-        // extend the check backwards over routes registered here, and the
-        // mutation-admission layer below returns early for any path that is not
-        // `/api/company/*`. CORS does not constrain non-browser clients, so the
-        // effective guard was none at all.
-        //
-        // They are grouped into their own sub-router so the bearer layer applies
-        // to exactly these three and not to the intentionally public `/` landing
-        // page or `/api/health`.
-        .merge(
-            Router::new()
-                .route(
-                    "/api/console/email-draft",
-                    post(post_email_draft).layer(DefaultBodyLimit::max(EMAIL_DRAFT_MAX_BYTES)),
-                )
-                .route(
-                    "/api/console/anti-sycophancy",
-                    post(post_anti_sycophancy).layer(DefaultBodyLimit::max(ANTI_SYC_MAX_BYTES)),
-                )
-                .route(
-                    "/api/console/council-socratic",
-                    post(post_council_socratic)
-                        .layer(DefaultBodyLimit::max(COUNCIL_SOCRATIC_MAX_BYTES)),
-                )
-                .layer(axum::middleware::from_fn(
-                    crate::company_os::require_company_api_auth,
-                )),
-        )
-        .merge(crate::company_os::router())
+/// Written reason a route answers without the Company API transport bearer.
+///
+/// Every public route on the console listener carries one, and the set of
+/// public routes is pinned by `console_route_auth_tests`. Widening the public
+/// surface is a deliberate act that changes a reviewed list - never a side
+/// effect of where a `.route()` call landed relative to a layer.
+#[derive(Clone, Copy, Debug)]
+pub struct PublicReason(pub &'static str);
+
+/// The only way to register a route that is NOT behind `require_company_api_auth`.
+///
+/// hsm-cjq0 and its second instance (the seven `/api/console/*` GETs) were the
+/// same mistake: authentication on this listener is an axum layer, so a route
+/// is protected if and only if it was registered before the layer call on the
+/// right router, and nothing said so. This type makes the outer router
+/// unwritable by hand: [`compose_console`] registers no routes itself, takes
+/// its public routes only from here, and takes everything else only as an
+/// [`Authenticated`] router, which cannot exist without the bearer layer.
+#[derive(Default)]
+pub struct PublicRoutes {
+    console: Router<ConsoleState>,
+    /// Routers with their own state (the observability endpoints), merged
+    /// after console state is applied - where `hsm_console` merged them
+    /// before, outside the company layers, which are irrelevant to them.
+    foreign: Vec<Router>,
+    manifest: Vec<(&'static str, &'static str)>,
+}
+
+impl PublicRoutes {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A public `GET` served with console state.
+    pub fn get<H, T>(mut self, path: &'static str, handler: H, reason: PublicReason) -> Self
+    where
+        H: axum::handler::Handler<T, ConsoleState>,
+        T: 'static,
+    {
+        self.console = self.console.route(path, get(handler));
+        self.manifest.push((path, reason.0));
+        self
+    }
+
+    /// A public router carrying its own state. `paths` go into the manifest so
+    /// the reviewed list stays complete; they are not used for routing.
+    pub fn foreign(mut self, router: Router, paths: &[&'static str], reason: PublicReason) -> Self {
+        for path in paths {
+            self.manifest.push((path, reason.0));
+        }
+        self.foreign.push(router);
+        self
+    }
+
+    pub fn extend(mut self, other: PublicRoutes) -> Self {
+        self.console = self.console.merge(other.console);
+        self.foreign.extend(other.foreign);
+        self.manifest.extend(other.manifest);
+        self
+    }
+
+    /// `(path, reason)` for every public route, in registration order.
+    pub fn manifest(&self) -> &[(&'static str, &'static str)] {
+        &self.manifest
+    }
+}
+
+/// A router whose every route sits behind `require_company_api_auth`.
+///
+/// The field is private and nothing can add a route after construction, so
+/// the only ways into the composed console without a [`PublicReason`] are
+/// [`authenticated`], which applies the layer, and
+/// [`Authenticated::company_os_api`], which takes no router at all.
+pub(crate) struct Authenticated(Router<ConsoleState>);
+
+impl Authenticated {
+    /// The Company OS API applies `require_company_api_auth` as the last layer
+    /// of its own composition (`http_api::router`), so it is authenticated by
+    /// construction there; layering it again would run the bearer check twice
+    /// per request. This takes no argument precisely so it cannot launder any
+    /// other router past the layer.
+    pub(crate) fn company_os_api() -> Self {
+        Authenticated(crate::company_os::router())
+    }
+
+    pub(crate) fn merge(self, other: Authenticated) -> Self {
+        Authenticated(self.0.merge(other.0))
+    }
+}
+
+/// Put `routes` behind the transport bearer.
+pub(crate) fn authenticated(routes: Router<ConsoleState>) -> Authenticated {
+    Authenticated(routes.layer(axum::middleware::from_fn(
+        crate::company_os::require_company_api_auth,
+    )))
+}
+
+/// Compose the console listener: the reviewed public surface, everything else
+/// behind the bearer, then the process-wide layers.
+///
+/// This is the only place the outer router is built and it registers no
+/// routes of its own. CORS is applied here and is not a guard: it does not
+/// constrain non-browser clients.
+pub(crate) fn compose_console(
+    state: ConsoleState,
+    public: PublicRoutes,
+    auth: Authenticated,
+) -> Router {
+    let PublicRoutes {
+        console,
+        foreign,
+        manifest: _,
+    } = public;
+    let app = console
+        .merge(auth.0)
         .layer(from_fn_with_state(
             state.clone(),
             crate::company_os::require_company_mutation_admission,
@@ -424,7 +677,84 @@ pub fn console_router(state: ConsoleState) -> Router {
             interrupt_on_runtime_shutdown,
         ))
         .layer(console_cors_layer())
-        .with_state(state)
+        .with_state(state);
+    foreign
+        .into_iter()
+        .fold(app, |app, router| app.merge(router))
+}
+
+/// The reviewed public surface of the console listener. Each entry states why
+/// it is safe without the bearer; `console_route_auth_tests` pins the list.
+pub fn console_public_routes() -> PublicRoutes {
+    PublicRoutes::new()
+        .get(
+            "/",
+            root_landing,
+            PublicReason("static 'this is the API, not the dashboard' notice; serves no data"),
+        )
+        .get(
+            "/api/health",
+            health,
+            PublicReason("liveness probe; reads nothing"),
+        )
+        .get(
+            "/api/architecture",
+            get_architecture,
+            PublicReason(
+                "compile-time blueprint with a null runtime; no company data, home path, or filesystem",
+            ),
+        )
+}
+
+/// Everything the console itself serves behind the bearer.
+///
+/// These read the task trail (which carries `user_preview` /
+/// `assistant_preview` conversation content), every memory markdown path plus
+/// a snippet, and the absolute home path, and offer a substring search across
+/// all of it. They were unauthenticated until they were moved here, and
+/// `deploy/company-os/fly.toml` binds 0.0.0.0 with nothing in front.
+///
+/// The Company Console is unaffected by the bearer: its pages use same-origin
+/// URLs (`getConsoleApiBase()` returns ""), so they reach Rust through the
+/// Next.js proxy at `web/company-console/app/api/console/[[...path]]/route.ts`,
+/// which replaces the browser's Authorization header with the upstream
+/// `HSM_COMPANY_API_BEARER_TOKEN` for every method.
+fn console_authenticated_routes() -> Router<ConsoleState> {
+    Router::new()
+        .route("/api/console/trail", get(get_trail))
+        .route("/api/console/memory-files", get(get_memory_files))
+        .route("/api/console/stats", get(get_stats))
+        .route("/api/console/graph/trail", get(get_graph_trail))
+        .route("/api/console/graph/hypergraph", get(get_graph_hypergraph))
+        .route("/api/console/search", get(get_search))
+        .route("/api/console/autodream", get(get_autodream))
+        .route(
+            "/api/console/email-draft",
+            post(post_email_draft).layer(DefaultBodyLimit::max(EMAIL_DRAFT_MAX_BYTES)),
+        )
+        .route(
+            "/api/console/anti-sycophancy",
+            post(post_anti_sycophancy).layer(DefaultBodyLimit::max(ANTI_SYC_MAX_BYTES)),
+        )
+        .route(
+            "/api/console/council-socratic",
+            post(post_council_socratic).layer(DefaultBodyLimit::max(COUNCIL_SOCRATIC_MAX_BYTES)),
+        )
+}
+
+/// The console listener with no binary-supplied public routes.
+pub fn console_router(state: ConsoleState) -> Router {
+    console_app(state, PublicRoutes::new())
+}
+
+/// The console listener plus public routes the binary supplies; `hsm_console`
+/// adds the observability endpoints this way.
+pub fn console_app(state: ConsoleState, extra_public: PublicRoutes) -> Router {
+    compose_console(
+        state,
+        console_public_routes().extend(extra_public),
+        authenticated(console_authenticated_routes()).merge(Authenticated::company_os_api()),
+    )
 }
 
 fn console_cors_layer() -> CorsLayer {
@@ -486,25 +816,54 @@ async fn root_landing() -> Html<&'static str> {
 }
 
 async fn health() -> Json<Value> {
-    Json(json!({ "status": "ok", "service": "hsm-console" }))
+    // Expose only the selected boundary mode and permitted worker identity;
+    // the generated credential itself never enters a health response.
+    let boundary = company_os_core::credential_boundary::CredentialBoundaryConfig::from_env();
+    let (mode, valid) = match boundary {
+        Ok(config) => (config.mode_label(), true),
+        Err(_) => ("invalid", false),
+    };
+    Json(json!({
+        "status": "ok",
+        "service": "hsm-console",
+        "credential_boundary": mode,
+        "credential_boundary_valid": valid,
+        "credential_boundary_native_worker_backend": company_os_core::credential_boundary::NATIVE_WORKER_BACKEND,
+    }))
 }
 
+/// The last `limit` valid trail rows, in file order.
+///
+/// Reads the file from the end and stops as soon as `limit` rows have parsed,
+/// so ordinary cost tracks the requested limit rather than the file. Strict
+/// row-size and total-scan budgets also fail malformed or invalid-row-heavy
+/// trails explicitly instead of allowing one request to consume O(file) work.
 async fn read_trail_rows(home: &Path, limit: usize) -> Result<Vec<Value>, std::io::Error> {
     let path = home.join("memory/task_trail.jsonl");
     if !path.is_file() {
         return Ok(Vec::new());
     }
-    let raw = tokio::fs::read_to_string(&path).await?;
-    let mut rows: Vec<Value> = Vec::new();
-    for line in raw.lines().filter(|l| !l.trim().is_empty()) {
-        if let Ok(v) = serde_json::from_str::<Value>(line) {
-            rows.push(v);
-        }
-    }
     let lim = limit.clamp(1, 2000);
-    if rows.len() > lim {
-        rows = rows[rows.len() - lim..].to_vec();
-    }
+    let mut rows = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<Value>> {
+        let file = std::fs::File::open(&path)?;
+        let mut rows = Vec::with_capacity(lim.min(256));
+        for line in BackwardLines::new(file, TRAIL_TAIL_CHUNK_BYTES)? {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                rows.push(value);
+            }
+            if rows.len() == lim {
+                break;
+            }
+        }
+        Ok(rows)
+    })
+    .await
+    .map_err(std::io::Error::other)??;
+    rows.reverse();
     Ok(rows)
 }
 
@@ -1302,4 +1661,137 @@ async fn post_council_socratic_inner(
         "ok": true,
         "result": run,
     })))
+}
+
+#[cfg(test)]
+mod trail_tail_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::io::{Cursor, Read, Seek, SeekFrom};
+    use std::rc::Rc;
+
+    fn backward(input: &str, chunk: usize) -> Vec<String> {
+        BackwardLines::new(Cursor::new(input.as_bytes().to_vec()), chunk)
+            .expect("seekable")
+            .map(|line| line.expect("read"))
+            .collect()
+    }
+
+    fn naive(input: &str) -> Vec<String> {
+        input.lines().rev().map(str::to_owned).collect()
+    }
+
+    /// The pure core agrees with `str::lines().rev()` on every awkward shape,
+    /// at chunk sizes that split lines, split multi-byte characters, and
+    /// exceed the whole input.
+    #[test]
+    fn backward_lines_match_naive_reverse_lines() {
+        let long = "x".repeat(300);
+        let two_long = format!("{long}\n{long}\n");
+        let inputs = [
+            "",
+            "\n",
+            "a",
+            "a\n",
+            "a\nb",
+            "a\nb\n",
+            "\n\n",
+            "a\n\nb\n",
+            "\r\n",
+            "x\r\ny\r\n",
+            "h\u{e9}llo\nw\u{f6}rld\n\u{2713} ok\n",
+            "\u{1f600}\n\u{1f600}",
+            long.as_str(),
+            two_long.as_str(),
+        ];
+        for input in inputs {
+            for chunk in [1, 2, 3, 5, 7, 64, 64 * 1024] {
+                assert_eq!(
+                    backward(input, chunk),
+                    naive(input),
+                    "input {input:?} chunk {chunk}"
+                );
+            }
+        }
+    }
+
+    struct Counting<R> {
+        inner: R,
+        read: Rc<Cell<usize>>,
+    }
+
+    impl<R: Read> Read for Counting<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read.set(self.read.get() + n);
+            Ok(n)
+        }
+    }
+
+    impl<R: Seek> Seek for Counting<R> {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    /// The bound that matters: the last 50 lines of a ~12 MB trail cost a
+    /// couple of chunks, not the file. This is the O(limit) guarantee the
+    /// trail endpoints rely on.
+    #[test]
+    fn taking_a_few_lines_reads_a_bounded_number_of_bytes() {
+        let line = format!("{{\"kind\":\"turn\",\"pad\":\"{}\"}}\n", "p".repeat(100));
+        let file: String = std::iter::repeat(line.as_str()).take(100_000).collect();
+        assert!(file.len() > 10_000_000);
+        let read = Rc::new(Cell::new(0));
+        let reader = Counting {
+            inner: Cursor::new(file.into_bytes()),
+            read: Rc::clone(&read),
+        };
+        let lines: Vec<String> = BackwardLines::new(reader, TRAIL_TAIL_CHUNK_BYTES)
+            .expect("seekable")
+            .take(50)
+            .map(|line| line.expect("read"))
+            .collect();
+        assert_eq!(lines.len(), 50);
+        assert!(
+            read.get() <= 2 * TRAIL_TAIL_CHUNK_BYTES,
+            "read {} bytes for 50 lines; expected at most two chunks",
+            read.get()
+        );
+    }
+
+    /// `read_trail_rows` keeps its original contract - the last `limit` VALID
+    /// rows in file order - so blank and unparseable lines near the end do not
+    /// shrink the result.
+    #[tokio::test]
+    async fn read_trail_rows_returns_the_last_valid_rows_in_file_order() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let dir = home.path().join("memory");
+        std::fs::create_dir_all(&dir).expect("memory dir");
+        let mut body = String::new();
+        for i in 0..500 {
+            body.push_str(&format!("{{\"i\":{i}}}\n"));
+            if i % 7 == 0 {
+                body.push('\n');
+            }
+            if i % 11 == 0 {
+                body.push_str("not json\n");
+            }
+        }
+        body.push_str("{\"i\":500}\n\n{ broken\n");
+        std::fs::write(dir.join("task_trail.jsonl"), body).expect("write trail");
+
+        let rows = read_trail_rows(home.path(), 3).await.expect("read");
+        let ids: Vec<i64> = rows.iter().map(|row| row["i"].as_i64().unwrap()).collect();
+        assert_eq!(ids, [498, 499, 500]);
+
+        let all = read_trail_rows(home.path(), 2000).await.expect("read all");
+        assert_eq!(all.len(), 501);
+        assert_eq!(all[0]["i"], 0);
+
+        let missing = read_trail_rows(&home.path().join("nope"), 10)
+            .await
+            .expect("missing trail is empty, not an error");
+        assert!(missing.is_empty());
+    }
 }

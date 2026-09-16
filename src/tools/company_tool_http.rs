@@ -100,8 +100,40 @@ pub(crate) fn apply_company_api_auth_values(
     request
 }
 
+/// Whether the host's ambient Company OS bearer may be attached to a tool
+/// request. It is admitted only inside an admitted run: an active LLM gateway
+/// scope or a bound company tool scope. Outside both, the request goes out
+/// without the bearer and the API refuses it, unless the operator explicitly
+/// sets `HSM_COMPANY_TOOL_ALLOW_AMBIENT_BEARER=1` for a legacy standalone
+/// caller (review finding AG-4: in-process tools acted with the host's full
+/// authority from any context).
+pub(crate) fn ambient_bearer_admitted(
+    env: impl Fn(&str) -> Option<String>,
+    in_gateway_scope: bool,
+    in_tool_scope: bool,
+) -> bool {
+    in_gateway_scope
+        || in_tool_scope
+        || env("HSM_COMPANY_TOOL_ALLOW_AMBIENT_BEARER").is_some_and(|value| value.trim() == "1")
+}
+
+pub(crate) fn scoped_company_bearer(env: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let admitted = ambient_bearer_admitted(
+        &env,
+        crate::company_os::model_gateway::peek_active().is_some(),
+        scope_company_id().is_some(),
+    );
+    if !admitted {
+        tracing::warn!(
+            "company tool request outside an admitted run scope: ambient bearer withheld (set HSM_COMPANY_TOOL_ALLOW_AMBIENT_BEARER=1 only for a legacy standalone caller)"
+        );
+        return None;
+    }
+    resolve_company_bearer(env)
+}
+
 pub(crate) fn apply_company_bearer(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-    let bearer = resolve_company_bearer(|key| std::env::var(key).ok());
+    let bearer = scoped_company_bearer(|key| std::env::var(key).ok());
     let principal = resolve_company_principal(|key| std::env::var(key).ok());
     apply_company_api_auth_values(request, bearer.as_deref(), principal.as_deref())
 }
@@ -174,4 +206,21 @@ pub(crate) async fn resolve_from_llm_context(
         .and_then(Value::as_str)
         .map(str::to_string);
     Ok((company_id, agent_id))
+}
+
+#[cfg(test)]
+mod ambient_bearer_tests {
+    use super::ambient_bearer_admitted;
+
+    #[test]
+    fn the_ambient_bearer_needs_an_admitted_scope_or_an_explicit_legacy_opt_in() {
+        let no_env = |_: &str| None;
+        assert!(!ambient_bearer_admitted(no_env, false, false));
+        assert!(ambient_bearer_admitted(no_env, true, false));
+        assert!(ambient_bearer_admitted(no_env, false, true));
+        let opt_in = |_: &str| Some("1".to_string());
+        assert!(ambient_bearer_admitted(opt_in, false, false));
+        let wrong_value = |_: &str| Some("yes".to_string());
+        assert!(!ambient_bearer_admitted(wrong_value, false, false));
+    }
 }

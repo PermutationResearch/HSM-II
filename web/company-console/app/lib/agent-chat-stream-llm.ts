@@ -5,6 +5,10 @@ import {
 } from "@/app/lib/agent-chat-provider.mjs";
 import { readTextCapped, type AgentChatBackend } from "@/app/lib/agent-chat-server";
 import type { NdjsonLineWriter } from "@/app/lib/agent-chat-stream-runtime";
+import {
+  appendAgentChatResponseText,
+  appendAgentChatStreamBuffer,
+} from "@/app/lib/agent-chat-stream-limits";
 
 type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
@@ -32,30 +36,37 @@ export async function streamAgentChat(params: {
   const decoder = new TextDecoder();
   let buffer = "";
   let full = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split(/\n/);
-    buffer = lines.pop() ?? "";
-    for (const raw of lines) {
-      const line = raw.trim();
-      if (!line || line === "data: [DONE]") continue;
-      const payload = line.startsWith("data:") ? line.slice(5).trim() : line;
-      try {
-        const json = JSON.parse(payload);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer = appendAgentChatStreamBuffer(buffer, decoder.decode(value, { stream: true }));
+      const lines = buffer.split(/\n/);
+      buffer = lines.pop() ?? "";
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line || line === "data: [DONE]") continue;
+        const payload = line.startsWith("data:") ? line.slice(5).trim() : line;
+        let json;
+        try {
+          json = JSON.parse(payload);
+        } catch {
+          // Ignore partial/non-JSON stream keepalive lines.
+          continue;
+        }
         const piece =
           params.backend.provider === "ollama"
             ? normalizeChatContent(json?.message?.content)
             : openAiStreamDeltaToText(json?.choices?.[0]?.delta);
         if (piece) {
-          full += piece;
+          full = appendAgentChatResponseText(full, piece);
           await params.write({ type: "stream_event", event: "text_delta", text: piece });
         }
-      } catch {
-        // Ignore partial/non-JSON stream keepalive lines.
       }
     }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
   return full.trim();
 }

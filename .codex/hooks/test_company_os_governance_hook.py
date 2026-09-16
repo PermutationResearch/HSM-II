@@ -78,6 +78,7 @@ class GovernanceHookTests(unittest.TestCase):
             "role": "owner",
             "provider": "codex",
             "model": "test-model",
+            "workspace_roots": ["/workspace"],
             "delegable": False,
         }
         payload = base64.urlsafe_b64encode(
@@ -89,6 +90,7 @@ class GovernanceHookTests(unittest.TestCase):
             "HSM_COMPANY_OS_RUN_GRANT_SIGNATURE": "a" * 64,
             "HSM_COMPANY_OS_RUN_ID": claims["run_id"],
             "HSM_COMPANY_ID": claims["company_id"],
+            "HSM_COMPANY_OS_NATIVE_ACTION_WORKSPACE_ROOT": "/workspace",
             "HSM_COMPANY_OS_NATIVE_ACTION_STATE_DIR": state_dir,
         }
 
@@ -277,6 +279,33 @@ class GovernanceHookTests(unittest.TestCase):
             self.assertEqual(len(state_files), 1)
             self.assertEqual(state_files[0].stat().st_mode & 0o777, 0o600)
 
+    def test_run_capability_resolves_relative_omp_reads_from_admitted_workspace(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook,
+            "post_capability_json",
+            return_value={
+                "decision": "allow",
+                "binding_digest": "sha256:" + "c" * 64,
+            },
+        ) as authority:
+            data = {
+                "tool_use_id": "omp-private-launch-read",
+                "tool_name": "read",
+                "tool_input": {"path": ".agents/skills/br-coordinate/SKILL.md"},
+                "cwd": "/private/tmp/company-os-omp-mcp.example/launch",
+            }
+
+            result = hook.run_capability_pre_tool(data)
+
+            self.assertTrue(result["allowed"])
+            intent = authority.call_args.args[1]
+            self.assertEqual(
+                intent["targets"],
+                ["/workspace/.agents/skills/br-coordinate/SKILL.md"],
+            )
+
     def test_run_capability_authorizes_omp_xdev_company_os_write_as_mcp(self):
         with tempfile.TemporaryDirectory() as state_dir, patch.dict(
             os.environ, self.run_capability_env(state_dir), clear=True
@@ -315,11 +344,14 @@ class GovernanceHookTests(unittest.TestCase):
             "payload": "payload",
             "signature": "signature",
         }
-        for path, content in (
-            ("xd://report_issue", "{}"),
-            ("xd://mcp__company_os_dashboard", "not-json"),
-            ("xd://mcp__company_os_dashboard", "[]"),
-            ("xd://mcp__company_os_däshboard", "{}"),
+        # A virtual-device write that is not a well-formed Company OS call is
+        # the named device tool (unsupported), never an MCP call and never a
+        # file write to a path that does not exist.
+        for path, content, device in (
+            ("xd://report_issue", "{}", "report_issue"),
+            ("xd://mcp__company_os_dashboard", "not-json", "mcp__company_os_dashboard"),
+            ("xd://mcp__company_os_dashboard", "[]", "mcp__company_os_dashboard"),
+            ("xd://mcp__company_os_däshboard", "{}", "mcp__company_os_däshboard"),
         ):
             with self.subTest(path=path, content=content):
                 intent = hook.native_action_intent(
@@ -331,8 +363,66 @@ class GovernanceHookTests(unittest.TestCase):
                     },
                     context,
                 )
-                self.assertEqual(intent["kind"], "file_write")
-                self.assertEqual(intent["tool_name"], "write")
+                self.assertEqual(intent["kind"], "unsupported")
+                self.assertEqual(intent["tool_name"], device)
+                self.assertEqual(intent["targets"], [])
+                self.assertEqual(
+                    intent["command"],
+                    hook.canonical_digest({"path": path, "content": content}),
+                )
+
+    def test_omp_xdev_write_binds_the_device_name_and_arguments_without_intent(self):
+        context = {
+            "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "payload": "payload",
+            "signature": "signature",
+        }
+        tool_input = {
+            "i": "Reporting hub interception bug",
+            "path": "xd://report_issue",
+            "content": '{"title":"hub interception bug"}',
+        }
+        intent = hook.native_action_intent(
+            {
+                "tool_use_id": "omp-xdev-report-1",
+                "tool_name": "write",
+                "tool_input": tool_input,
+                "cwd": "/workspace",
+            },
+            context,
+        )
+        self.assertEqual(intent["kind"], "unsupported")
+        self.assertEqual(intent["tool_name"], "report_issue")
+        self.assertEqual(intent["targets"], [])
+        self.assertEqual(
+            intent["command"],
+            hook.canonical_digest(
+                {"path": "xd://report_issue", "content": '{"title":"hub interception bug"}'}
+            ),
+        )
+
+    def test_omp_xdev_device_names_follow_the_adapter_resolver(self):
+        self.assertEqual(hook._omp_xdev_tool_name("xd://report_issue"), "report_issue")
+        self.assertEqual(hook._omp_xdev_tool_name("  XD://hub "), "hub")
+        for rejected in ("xd://", "xd://a/b", "xd://a?x", "xd://a#f", "xd://a b", "/tmp/xd://a", "file.txt"):
+            with self.subTest(path=rejected):
+                self.assertIsNone(hook._omp_xdev_tool_name(rejected))
+        # A real file write is untouched.
+        intent = hook.native_action_intent(
+            {
+                "tool_use_id": "plain-write",
+                "tool_name": "write",
+                "tool_input": {"path": "notes.md", "content": "hello"},
+                "cwd": "/workspace",
+            },
+            {
+                "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                "payload": "payload",
+                "signature": "signature",
+            },
+        )
+        self.assertEqual(intent["kind"], "file_write")
+        self.assertEqual(intent["tool_name"], "write")
 
     def test_run_capability_authorizes_bounded_omp_eval_company_os_call_as_mcp(self):
         with tempfile.TemporaryDirectory() as state_dir, patch.dict(
@@ -395,6 +485,74 @@ class GovernanceHookTests(unittest.TestCase):
         self.assertEqual(intent["kind"], "mcp")
         self.assertEqual(intent["tool_name"], "company_os_health")
         self.assertEqual(intent["command"], hook.canonical_digest({}))
+
+    def test_omp_todo_denial_retains_exact_argument_digest(self):
+        context = {
+            "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "payload": "payload",
+            "signature": "signature",
+        }
+        tool_input = {
+            "i": "Tracking backlog assessment",
+            "op": "init",
+            "list": [
+                {
+                    "phase": "Assessment",
+                    "items": [
+                        "Check ledger health and active ownership",
+                        "Compare authoritative and graph rankings",
+                        "Inspect leading candidates and recommend",
+                    ],
+                }
+            ],
+        }
+        canonical_arguments = {key: value for key, value in tool_input.items() if key != "i"}
+
+        intent = hook.native_action_intent(
+            {
+                "tool_use_id": "omp-todo-1",
+                "tool_name": "todo",
+                "tool_input": tool_input,
+            },
+            context,
+        )
+
+        self.assertEqual(intent["kind"], "unsupported")
+        self.assertEqual(intent["tool_name"], "todo")
+        self.assertEqual(intent["command"], hook.canonical_digest(canonical_arguments))
+
+    def test_omp_todo_is_local_only_and_never_enters_native_action_authority(self):
+        with tempfile.TemporaryDirectory() as state_dir, patch.dict(
+            os.environ, self.run_capability_env(state_dir), clear=True
+        ), patch.object(
+            hook,
+            "post_capability_json",
+            side_effect=AssertionError("local todo must not call Company OS authority"),
+        ) as authority:
+            data = {
+                "tool_use_id": "omp-local-todo-1",
+                "tool_name": "todo",
+                "tool_input": {
+                    "i": "Track the current work",
+                    "op": "init",
+                    "list": [
+                        {
+                            "phase": "Execution",
+                            "items": ["Fix the regression", "Verify the fix"],
+                        }
+                    ],
+                },
+            }
+
+            opening = hook.run_capability_pre_tool(data)
+            terminal = hook.run_capability_post_tool(
+                {**data, "tool_response": {"updated": True}}
+            )
+
+            self.assertEqual(opening, {"allowed": True, "local_only": True})
+            self.assertEqual(terminal, {"settled": True, "local_only": True})
+            authority.assert_not_called()
+            self.assertEqual(list(Path(state_dir).iterdir()), [])
 
     def test_nested_omp_transport_uses_one_authorization_and_one_settlement(self):
         responses = [
@@ -753,6 +911,36 @@ class GovernanceHookTests(unittest.TestCase):
                     context,
                 )
                 self.assertNotEqual(intent["kind"], "mcp")
+
+    def test_run_capability_binds_programmable_omp_eval_to_its_acp_command(self):
+        context = {
+            "run_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "payload": "payload",
+            "signature": "signature",
+        }
+        intent = hook.native_action_intent(
+            {
+                "tool_use_id": "omp-eval-beads-1",
+                "tool_name": "eval",
+                "tool_input": {
+                    "language": "py",
+                    "title": "inspect remaining beads",
+                    "code": "items = tool.grep(pattern='open', path='.beads')\ndisplay(items)",
+                    "timeout": 60,
+                    "reset": False,
+                },
+            },
+            context,
+        )
+
+        self.assertEqual(intent["kind"], "shell")
+        self.assertEqual(intent["tool_name"], "eval")
+        self.assertEqual(
+            intent["command"],
+            "[py] inspect remaining beads\n"
+            "items = tool.grep(pattern='open', path='.beads')\n"
+            "display(items)",
+        )
 
     def test_run_capability_result_without_pre_execution_authorization_fails_closed(self):
         with tempfile.TemporaryDirectory() as state_dir, patch.dict(

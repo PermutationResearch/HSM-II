@@ -46,7 +46,12 @@ fn run() -> Result<i32> {
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .status()
-        .with_context(|| format!("spawn provider broker implementation {}", implementation.display()))?;
+        .with_context(|| {
+            format!(
+                "spawn provider broker implementation {}",
+                implementation.display()
+            )
+        })?;
     Ok(status.code().unwrap_or(1))
 }
 
@@ -65,9 +70,15 @@ fn validate_arguments(args: &[OsString]) -> Result<()> {
             is(protocol, "acp")
         }
         [readiness_flag, _, model_flag, _]
-            if is(readiness_flag, "--readiness") && is(model_flag, "--model") => true,
+            if is(readiness_flag, "--readiness") && is(model_flag, "--model") =>
+        {
+            true
+        }
         [batch_flag, _, models_flag, _]
-            if is(batch_flag, "--readiness-batch") && is(models_flag, "--models") => true,
+            if is(batch_flag, "--readiness-batch") && is(models_flag, "--models") =>
+        {
+            true
+        }
         [mcp_flag] if is(mcp_flag, "--mcp") => true,
         _ => false,
     };

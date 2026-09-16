@@ -449,6 +449,25 @@ pub struct ExecutorMcp {
     control_token: String,
 }
 
+/// Resolve the smallest useful read root for a JavaScript MCP entry point.
+///
+/// Compiled entries commonly live in `dist/` while their bare package imports
+/// resolve through the sibling package-level `node_modules/`. Granting only
+/// `dist/` therefore breaks module loading. We inspect at most the entry
+/// directory and its direct parent, avoiding an accidental walk up to the
+/// repository or filesystem root.
+fn executor_mcp_script_root(script: &Path) -> Result<PathBuf, String> {
+    let parent = script
+        .parent()
+        .ok_or_else(|| "HSM_EXECUTOR_MCP_SCRIPT has no parent directory".to_string())?;
+    for candidate in parent.ancestors().take(2) {
+        if candidate.join("package.json").is_file() {
+            return Ok(candidate.to_path_buf());
+        }
+    }
+    Ok(parent.to_path_buf())
+}
+
 impl ExecutorMcp {
     /// Env the shim needs to describe this server to the CLI. The control token
     /// is credential-shaped, so it can only arrive through this explicit path.
@@ -491,10 +510,7 @@ pub fn resolve_executor_mcp() -> Result<ExecutorMcp, String> {
     };
     let command = PathBuf::from(required("HSM_EXECUTOR_MCP_COMMAND")?);
     let script = PathBuf::from(required("HSM_EXECUTOR_MCP_SCRIPT")?);
-    let script_root = script
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| "HSM_EXECUTOR_MCP_SCRIPT has no parent directory".to_string())?;
+    let script_root = executor_mcp_script_root(&script)?;
     Ok(ExecutorMcp {
         command,
         script,
@@ -597,6 +613,23 @@ mod tests {
         assert!(VendorProvider::Codex.is_enabled());
         assert!(VendorProvider::Codex.disallowed_native_tools().is_empty());
         assert!(VendorProvider::Codex.binary_env_var().is_some());
+    }
+
+    #[test]
+    fn executor_mcp_read_root_includes_package_dependencies_without_widening_to_repo() {
+        let root = std::env::temp_dir().join(format!("hsm-executor-root-test-{}", Uuid::new_v4()));
+        let package = root.join("executor");
+        let dist = package.join("dist");
+        std::fs::create_dir_all(&dist).expect("create executor fixture");
+        std::fs::write(package.join("package.json"), "{}\n").expect("write package manifest");
+        let script = dist.join("mcp-server.js");
+        std::fs::write(&script, "// fixture\n").expect("write MCP fixture");
+
+        assert_eq!(
+            executor_mcp_script_root(&script).expect("resolve package root"),
+            package
+        );
+        std::fs::remove_dir_all(&root).expect("remove executor fixture");
     }
 
     /// Gemini's docs use two naming schemes for the same tools. Both must be

@@ -18,6 +18,12 @@ export function evidenceLabel(ref: {
   return `${ref.kind.replaceAll("_", " ")} · ${suffix}`;
 }
 
+export type DecisionCardView = {
+  probability: number | null;
+  changedByGate: boolean;
+  fallbackReasons: string[];
+};
+
 export function decisionCardView(card: {
   status: { state: string };
   chosen_action: string;
@@ -26,19 +32,18 @@ export function decisionCardView(card: {
     candidates?: Array<{ action: string; probability?: number }>;
     fallback?: { reason_codes?: string[] };
   } | null;
-}): {
-  probability: number | null;
-  changedByGate: boolean;
-  fallbackReasons: string[];
-} {
+}): DecisionCardView {
   const selected = card.status.state === "available"
     ? card.evidence?.candidates?.find((candidate) => candidate.action === card.chosen_action)
     : undefined;
-  const probability = typeof selected?.probability === "number"
-    && Number.isFinite(selected.probability)
-    && selected.probability >= 0
-    && selected.probability <= 1
-    ? selected.probability
+  // A probability is only shown when it is a real unit-interval number; an
+  // absent or out-of-range value renders as "no probability", never as 0.
+  const candidateProbability = selected?.probability;
+  const probability = candidateProbability !== undefined
+    && Number.isFinite(candidateProbability)
+    && candidateProbability >= 0
+    && candidateProbability <= 1
+    ? candidateProbability
     : null;
   const fallbackReasons = Array.isArray(card.evidence?.fallback?.reason_codes)
     ? card.evidence.fallback.reason_codes.filter((reason): reason is string => typeof reason === "string")

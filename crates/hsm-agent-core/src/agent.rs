@@ -276,11 +276,13 @@ impl TurnCancellation {
 
     /// Waits until cancellation is requested.
     pub async fn cancelled(&self) {
-        let notified = self.notify.listen();
-        if self.is_cancelled() {
-            return;
+        loop {
+            let notified = self.notify.listen();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
         }
-        notified.await;
     }
 }
 
@@ -491,11 +493,12 @@ async fn drive<E: TurnExecutor, R: AgentRuntime>(
                     // to terminate/reap owned children before its future is
                     // dropped. Non-cooperative executors still stop at the
                     // deadline.
-                    if !cancellation_drain_timeout.is_zero() {
-                        let delay = runtime.delay(cancellation_drain_timeout);
-                        pin_mut!(delay);
-                        let _ = select(execution, delay).await;
-                    }
+                    drain_cancelled_execution(
+                        runtime.clone(),
+                        cancellation_drain_timeout,
+                        execution,
+                    )
+                    .await;
                     Err(AgentError::Cancelled)
                 }
                 Either::Right((result, _cancelled)) => {
@@ -522,6 +525,19 @@ async fn drive<E: TurnExecutor, R: AgentRuntime>(
         // The caller may have dropped its Turn; that must not stop the driver.
         drop(result.send(outcome));
     }
+}
+
+async fn drain_cancelled_execution<R, F>(runtime: R, timeout: Duration, execution: F)
+where
+    R: AgentRuntime,
+    F: Future,
+{
+    if timeout.is_zero() {
+        return;
+    }
+    let delay = runtime.delay(timeout);
+    pin_mut!(execution, delay);
+    let _ = select(execution, delay).await;
 }
 
 fn new_session_id() -> String {

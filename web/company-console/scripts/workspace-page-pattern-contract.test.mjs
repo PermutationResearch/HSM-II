@@ -52,6 +52,14 @@ test("high-traffic workspace routes use the shared page pattern", () => {
   assert.match(businessData, /\/intelligence\/business-data\/analytics\/run/);
 });
 
+test("workspace hire isolates search parameters behind a Suspense boundary", () => {
+  const hire = read("app/workspace/hire/page.tsx");
+
+  assert.match(hire, /import \{[^}]*Suspense[^}]*\} from ["']react["']/);
+  assert.match(hire, /function WorkspaceHireContent\(\)/);
+  assert.match(hire, /<Suspense[\s\S]*<WorkspaceHireContent \/>[\s\S]*<\/Suspense>/);
+});
+
 test("business data layer is reachable from workspace and scenario proof", () => {
   const shell = read("app/components/console/ConsoleAppShell.tsx");
   const scenarioLab = read("../../src/company_os/scenario_lab.rs");

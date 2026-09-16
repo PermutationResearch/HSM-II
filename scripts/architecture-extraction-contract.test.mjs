@@ -133,3 +133,24 @@ test("A8 binary consolidation catalog classifies every current binary", () => {
     );
   }
 });
+
+test("legacy binaries stay behind the explicit quarantine feature", () => {
+  const cargoToml = readFileSync(join(repoRoot, "Cargo.toml"), "utf8");
+  const catalog = JSON.parse(readFileSync(join(repoRoot, "docs/company-os/BINARY_CONSOLIDATION_CATALOG.json"), "utf8"));
+  const legacyFiles = catalog.binaries
+    .filter((entry) => entry.target === "legacy")
+    .map((entry) => entry.file);
+
+  assert.match(cargoToml, /legacy-binaries\s*=\s*\[/);
+  for (const file of legacyFiles) {
+    const escapedFile = file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const section = cargoToml.match(
+      new RegExp(`name = "[^\"]+"[\\s\\S]*?path = "(?:src/)?(?:bin/)?${escapedFile}"[\\s\\S]*?(?=\\n\\[\\[bin\\]\\]|$)`),
+    )?.[0] ?? "";
+    assert.match(section, /required-features = \["legacy-binaries"\]/, `${file} is not quarantined`);
+  }
+  assert.match(
+    readFileSync(join(repoRoot, "docs/architecture/LEGACY_BINARY_REACHABILITY_MAP.md"), "utf8"),
+    /explicit Cargo target/i,
+  );
+});

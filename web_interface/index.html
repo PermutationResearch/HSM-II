@@ -406,8 +406,9 @@
 
     @media (max-width: 1080px) {
       :root { --page: calc(100vw - 36px); }
-      .nav-inner { grid-template-columns: 1fr auto; }
-      .nav-links { display: none; }
+      .nav-inner { grid-template-columns: auto 1fr auto; column-gap: 20px; }
+      .nav-links { display: flex; gap: 22px; justify-self: end; }
+      .nav-links a:not(.nav-page) { display: none; }
       .hero-inner { grid-template-columns: 1fr; gap: 40px; }
       .hero-side { display: none; }
       .hero-lower { align-items: flex-start; flex-direction: column; gap: 28px; }
@@ -2984,8 +2985,9 @@
 
     @media (max-width: 1080px) {
       :root { --page: calc(100vw - 52px); }
-      .nav-links { display: none; }
-      .nav-end { margin-left: auto; }
+      .nav-links { display: flex; gap: 22px; justify-self: end; }
+      .nav-links a:not(.nav-page) { display: none; }
+      .nav-end { margin-left: 0; }
       .hero-copy { max-width: 760px; }
     }
 
@@ -4471,11 +4473,13 @@
         <a href="#how">How it works</a>
         <a href="#system">System</a>
         <a href="#capabilities">Capabilities</a>
+        <a class="nav-page" href="templates.html">Templates</a>
+        <a class="nav-page" href="pricing.html">Pricing</a>
         <a href="docs/">Documentation</a>
       </div>
       <div class="nav-end">
         <a class="nav-login" href="website-ii.html">Product view</a>
-        <a class="button button-primary" href="#start">Run a proof</a>
+        <a class="button button-primary" href="download.html">Download</a>
       </div>
     </div>
   </nav>
@@ -4855,7 +4859,7 @@
       <div class="footer-left">
         <a class="brand" href="#hero"><span class="brand-mark" aria-hidden="true"></span>Company OS</a>
         <span class="footer-statement">The execution control plane for durable, governed AI work.</span>
-        <div class="footer-links"><a href="#how">How it works</a><a href="#system">System</a><a href="docs/">Docs</a><a href="website-ii.html">Product</a></div>
+        <div class="footer-links"><a href="#how">How it works</a><a href="#system">System</a><a href="templates.html">Templates</a><a href="pricing.html">Pricing</a><a href="download.html">Download</a><a href="docs/">Docs</a><a href="website-ii.html">Product</a></div>
       </div>
       <div class="footer-meta">HSM-II / LOCAL-FIRST<br>© 2026 COMPANY OS</div>
     </div>

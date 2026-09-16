@@ -81,3 +81,20 @@ export function resolveDesktopMcpConfig(
     adapterGeneration,
   };
 }
+
+/** Host bootstrap may discover only the adapter identity, never run authority. */
+export function resolveDesktopHostBinding(env: DesktopMcpEnvironment = process.env) {
+  const companyId = requiredUuid(env, "HSM_COMPANY_ID");
+  const principalCompanyId = requiredUuid(env, "HSM_COMPANY_PRINCIPAL_COMPANY_ID");
+  if (companyId !== principalCompanyId) throw new Error("principal company binding does not match HSM_COMPANY_ID");
+  return {
+    apiBase: apiOrigin(env),
+    companyId,
+    principalCompanyId,
+    bearerToken: required(env, "HSM_COMPANY_API_BEARER_TOKEN"),
+    principalToken: required(env, "HSM_COMPANY_PRINCIPAL_TOKEN"),
+    runId: requiredUuid(env, "HSM_COMPANY_DESKTOP_RUN_ID"),
+    runGrant: required(env, "HSM_COMPANY_DESKTOP_RUN_GRANT"),
+    runGrantSignature: required(env, "HSM_COMPANY_DESKTOP_RUN_GRANT_SIGNATURE", 1024),
+  };
+}

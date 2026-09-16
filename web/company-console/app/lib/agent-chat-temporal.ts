@@ -119,13 +119,15 @@ async function chatCompletionNonStream(params: {
   maxTokens: number;
   temperature: number;
   onResponse?: (payload: JsonObject) => void;
+  signal?: AbortSignal;
 }): Promise<string> {
-  const { backend, messages, maxTokens, temperature, onResponse } = params;
+  const { backend, messages, maxTokens, temperature, onResponse, signal } = params;
   const req = buildChatCompletionRequest({ backend, messages, maxTokens, temperature, stream: false });
   const res = await fetch(req.url, {
     method: "POST",
     headers: req.headers,
     body: req.body,
+    signal,
   });
   if (!res.ok) {
     const errText = (await readTextCapped(res)) || res.statusText;
@@ -145,6 +147,7 @@ export async function extractTimelineFromCorpus(
   backend: AgentChatBackend,
   corpus: string,
   onResponse?: (payload: JsonObject) => void,
+  signal?: AbortSignal,
 ): Promise<string> {
   const system =
     "You extract chronological factual events from an operator/agent thread. Output plain text only: one event per line, oldest first. " +
@@ -163,6 +166,7 @@ export async function extractTimelineFromCorpus(
         maxTokens: 1024,
         temperature: 0.1,
         onResponse,
+        signal,
       })
     ).trim() || ""
   );
@@ -187,8 +191,9 @@ export async function verifyTemporalGrounding(params: {
   reply: string;
   evidence: string;
   onResponse?: (payload: JsonObject) => void;
+  signal?: AbortSignal;
 }): Promise<boolean> {
-  const { backend, question, reply, evidence, onResponse } = params;
+  const { backend, question, reply, evidence, onResponse, signal } = params;
   const prompt =
     `You are a strict verifier.\nQuestion: ${question}\nCandidate reply:\n${reply}\n\nEvidence (thread excerpt):\n${evidence.slice(0, 8000)}\n\n` +
     `Respond with exactly one token: SUPPORTED or UNSUPPORTED.\n` +
@@ -199,6 +204,7 @@ export async function verifyTemporalGrounding(params: {
     maxTokens: 16,
     temperature: 0,
     onResponse,
+    signal,
   });
   return out.toUpperCase().trim().replace(/^[^A-Z]+/, "").startsWith("SUPPORTED");
 }

@@ -49,7 +49,7 @@ Model choice and execution authority are separate:
 - In Codex or Claude companion mode, the connected host is the callable model
   adapter. Company OS supplies governed tools and keeps native model execution
   disabled; it must not redirect the turn through the server's provider order.
-- Zeron provider runs snapshot the selected provider/model during the existing
+- Company OS Desktop provider runs snapshot the selected provider/model during the existing
   `agent-runs` admission. Company OS derives `model_source` itself:
   `ledger_adopted` when it matches `company_active_model`, `host_named` for an
   ordinary picker choice, or `host_default` when the admitted adapter retains
@@ -96,15 +96,15 @@ Every model-aware run admission carries an immutable
 `hsm.company_os.host_model_binding.v1` object in `agent_runs.meta`:
 
 - `provider`, `model`, and `effective_model` identify the selected adapter;
-- `source` is one of `codex_host`, `claude_host`, `zeron_selected`, or
-  `company_adopted_fallback`;
+- `source` is one of `codex_host`, `claude_host`, `zeron_selected` (the legacy
+  wire value for a Company OS Desktop selection), or `company_adopted_fallback`;
 - `attestation` is a non-secret authority/reference pair;
 - `fallback_policy` is `deny` for an attended host and `company_adopted` only
   for the parity-gated Company fallback, with a required `fallback_reason`.
 
 Codex and Claude host bindings are accepted only with matching provider and
-attestation authorities. Zeron bindings preserve the provider selected in its
-OMP/pi/local/OpenRouter lane. A bare `model`, `provider`, or `model_source`
+attestation authorities. Company OS Desktop bindings preserve the provider and
+model selected in the broker-backed OMP, Pi, or OpenRouter adapter. A bare `model`, `provider`, or `model_source`
 field is rejected for worker/unattended admissions; it is not model authority.
 Attended hosts may attach the binding after run creation through the
 authenticated `POST …/agent-runs/:run_id/host-model-binding` handoff. The

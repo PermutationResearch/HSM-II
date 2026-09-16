@@ -330,9 +330,14 @@ mod tests {
 
     #[test]
     fn userinfo_and_sensitive_query_values_are_stripped() {
-        let scrubbed = scrub_url(&format!("https://user:{SECRET}@api.example.com/v1/x?token={SECRET}&page=2"));
+        let scrubbed = scrub_url(&format!(
+            "https://user:{SECRET}@api.example.com/v1/x?token={SECRET}&page=2"
+        ));
         assert!(!scrubbed.contains(SECRET), "secret survived: {scrubbed}");
-        assert!(scrubbed.contains("page=2"), "benign param dropped: {scrubbed}");
+        assert!(
+            scrubbed.contains("page=2"),
+            "benign param dropped: {scrubbed}"
+        );
     }
 
     #[test]
@@ -353,7 +358,11 @@ mod tests {
         let body = Value::Object(body_with_secret());
         let base = match_key("POST", url, &body);
 
-        assert_eq!(base, match_key("post", url, &body), "method case must not matter");
+        assert_eq!(
+            base,
+            match_key("post", url, &body),
+            "method case must not matter"
+        );
         assert_ne!(base, match_key("PUT", url, &body), "method must be keyed");
         assert_ne!(
             base,

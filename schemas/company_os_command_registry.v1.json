@@ -336,7 +336,11 @@
         "timeout": { "$ref": "#/$defs/timeout" },
         "retry_policy": { "$ref": "#/$defs/retry" },
         "idempotency": { "$ref": "#/$defs/idempotency" },
-        "receipt_schema": { "$ref": "#/$defs/text" }
+        "receipt_schema": { "$ref": "#/$defs/text" },
+        "stdio": {
+          "enum": ["captured", "streaming"],
+          "default": "captured"
+        }
       }
     }
   }

@@ -216,6 +216,10 @@ impl std::error::Error for PackResolutionError {}
 /// that matches the company/task but lacks a required connector is not
 /// silently downgraded: if it is the only usable candidate, resolution fails
 /// closed with [`PackResolutionError::MissingConnectors`].
+#[allow(
+    clippy::excessive_nesting,
+    reason = "deterministic pack conflict resolution"
+)]
 pub fn resolve_packs(
     request: &PackResolutionRequest,
 ) -> Result<PackResolution, PackResolutionError> {

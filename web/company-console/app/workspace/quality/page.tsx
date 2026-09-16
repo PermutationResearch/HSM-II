@@ -506,11 +506,14 @@ export default function WorkspaceQualityPage() {
             <div className="grid gap-0 [grid-template-columns:repeat(auto-fit,minmax(300px,1fr))]">
               <div className="p-4">
                 <div className="flex items-center justify-between">
-                  <h3 className="font-sans text-[13px] font-semibold text-[color:var(--apple-label)]">Run story</h3>
+                  <h3 className="font-sans text-[13px] font-semibold text-[color:var(--apple-label)]">Evaluation quality verdict</h3>
                   <span className={cn("rounded-md border px-2 py-1 text-[11px] font-medium", toneClass(verdict.tone))}>
                     {verdict.label}
                   </span>
                 </div>
+                <p className="mt-2 text-[11px] leading-5 text-[color:var(--apple-secondary-label)]">
+                  This score is outcome-quality evidence only. It does not certify execution settlement; inspect the exact run story for the separate execution-integrity verdict.
+                </p>
                 <div className="mt-3 divide-y divide-[color:var(--apple-separator)] border-y border-[color:var(--apple-separator)]">
                   <RunStoryRow
                     icon={Sparkles}

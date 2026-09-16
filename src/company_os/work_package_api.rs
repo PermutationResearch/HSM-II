@@ -302,7 +302,7 @@ async fn work_package_admin_principal_tx(
     let (actor, auth) =
         resolve_admin_principal_tx(tx, company_id, headers, claimed_actor, "operator").await?;
     let is_admin: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
     .bind(&actor)
@@ -336,7 +336,7 @@ async fn work_package_lifecycle_guard_tx(
         resolve_admin_principal_tx(tx, company_id, headers, claimed_actor, "operator").await?;
     if actor != target_principal {
         let is_admin: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
         )
         .bind(company_id)
         .bind(&actor)
@@ -369,7 +369,7 @@ async fn signing_key_admin_guard_tx(
     let (actor, auth) =
         resolve_admin_principal_tx(tx, company_id, headers, claimed_actor, "operator").await?;
     let is_admin: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
     .bind(&actor)
@@ -1901,7 +1901,7 @@ async fn create_delegation(
     match body.parent_delegation_id {
         None => {
             let grantor_admin: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+                "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
             )
             .bind(company_id)
             .bind(&actor)
@@ -2312,7 +2312,7 @@ async fn issue_principal_token(
     }
     let (issuer, issuer_auth) =
         work_package_admin_principal_tx(&mut tx, company_id, &headers, &actor).await?;
-    let issuer_admin: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))")
+    let issuer_admin: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)")
         .bind(company_id).bind(&issuer).fetch_one(&mut *tx).await.map_err(|e| db_err("work_package_api.principal.admin", e))?;
     if !issuer_admin || (active_admin_count == 0 && issuer != principal) {
         return Err((

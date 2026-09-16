@@ -1114,16 +1114,7 @@ impl ExtensionManifest {
                     reason: "contains a duplicate dependency".into(),
                 });
             }
-            if let Some(constraint) = dependency.version_constraint.as_deref() {
-                validate_non_empty("spec.dependencies[].versionConstraint", constraint)?;
-                if constraint.len() > 256 || constraint.bytes().any(|byte| byte.is_ascii_control())
-                {
-                    return Err(ExtensionContractError::InvalidField {
-                        field: "spec.dependencies[].versionConstraint",
-                        reason: "must be at most 256 non-control bytes".into(),
-                    });
-                }
-            }
+            validate_dependency_version_constraint(dependency)?;
         }
         if is_remote_protocol(&self.spec.protocol)
             && self
@@ -1190,37 +1181,7 @@ impl ExtensionManifest {
         validate_unique_identifiers("permissions.filesystem", &self.spec.permissions.filesystem)?;
         validate_unique_identifiers("permissions.processes", &self.spec.permissions.processes)?;
         if let Some(ui) = &self.spec.ui {
-            let mut setting_keys = std::collections::BTreeSet::new();
-            for setting in &ui.settings {
-                validate_identifier("spec.ui.settings[].key", &setting.key)?;
-                validate_non_empty("spec.ui.settings[].label", &setting.label)?;
-                validate_identifier("spec.ui.settings[].type", &setting.setting_type)?;
-                if !setting_keys.insert(setting.key.to_ascii_lowercase()) {
-                    return Err(ExtensionContractError::InvalidField {
-                        field: "spec.ui.settings[].key",
-                        reason: "contains a duplicate setting key".into(),
-                    });
-                }
-            }
-            let mut surface_ids = std::collections::BTreeSet::new();
-            for surface in &ui.surfaces {
-                validate_identifier("spec.ui.surfaces[].id", &surface.id)?;
-                if !matches!(
-                    surface.kind.as_str(),
-                    "sidebar" | "settings" | "transcript_card" | "right_panel"
-                ) {
-                    return Err(ExtensionContractError::InvalidField {
-                        field: "spec.ui.surfaces[].kind",
-                        reason: "must be sidebar, settings, transcript_card, or right_panel".into(),
-                    });
-                }
-                if !surface_ids.insert(surface.id.to_ascii_lowercase()) {
-                    return Err(ExtensionContractError::InvalidField {
-                        field: "spec.ui.surfaces[].id",
-                        reason: "contains a duplicate surface id".into(),
-                    });
-                }
-            }
+            validate_ui_contract(ui)?;
         }
         let mut mcp_names = std::collections::BTreeSet::new();
         for declaration in &self.spec.mcp {
@@ -1976,6 +1937,57 @@ fn validate_non_empty(field: &'static str, value: &str) -> Result<(), ExtensionC
             field,
             reason: "must not be empty".into(),
         });
+    }
+    Ok(())
+}
+
+fn validate_dependency_version_constraint(
+    dependency: &ExtensionDependency,
+) -> Result<(), ExtensionContractError> {
+    let Some(constraint) = dependency.version_constraint.as_deref() else {
+        return Ok(());
+    };
+    validate_non_empty("spec.dependencies[].versionConstraint", constraint)?;
+    if constraint.len() > 256 || constraint.bytes().any(|byte| byte.is_ascii_control()) {
+        return Err(ExtensionContractError::InvalidField {
+            field: "spec.dependencies[].versionConstraint",
+            reason: "must be at most 256 non-control bytes".into(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_ui_contract(ui: &ExtensionUiContract) -> Result<(), ExtensionContractError> {
+    let mut setting_keys = std::collections::BTreeSet::new();
+    for setting in &ui.settings {
+        validate_identifier("spec.ui.settings[].key", &setting.key)?;
+        validate_non_empty("spec.ui.settings[].label", &setting.label)?;
+        validate_identifier("spec.ui.settings[].type", &setting.setting_type)?;
+        if !setting_keys.insert(setting.key.to_ascii_lowercase()) {
+            return Err(ExtensionContractError::InvalidField {
+                field: "spec.ui.settings[].key",
+                reason: "contains a duplicate setting key".into(),
+            });
+        }
+    }
+    let mut surface_ids = std::collections::BTreeSet::new();
+    for surface in &ui.surfaces {
+        validate_identifier("spec.ui.surfaces[].id", &surface.id)?;
+        if !matches!(
+            surface.kind.as_str(),
+            "sidebar" | "settings" | "transcript_card" | "right_panel"
+        ) {
+            return Err(ExtensionContractError::InvalidField {
+                field: "spec.ui.surfaces[].kind",
+                reason: "must be sidebar, settings, transcript_card, or right_panel".into(),
+            });
+        }
+        if !surface_ids.insert(surface.id.to_ascii_lowercase()) {
+            return Err(ExtensionContractError::InvalidField {
+                field: "spec.ui.surfaces[].id",
+                reason: "contains a duplicate surface id".into(),
+            });
+        }
     }
     Ok(())
 }

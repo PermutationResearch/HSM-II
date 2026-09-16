@@ -68,7 +68,7 @@ fn available_bytes(publication_directory: &std::fs::File) -> Result<u64, String>
         statistics.f_frsize
     };
     u64::from(statistics.f_bavail)
-        .checked_mul(u64::from(fragment_size))
+        .checked_mul(fragment_size)
         .ok_or_else(|| "VCS broker workspace clone available-byte count overflowed".to_string())
 }
 

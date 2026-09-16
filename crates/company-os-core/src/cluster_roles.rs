@@ -59,7 +59,11 @@ impl CanonicalRole {
     fn ddl(&self) -> String {
         let mut sql = format!("CREATE ROLE {} ", self.name);
         sql.push_str(if self.login { "LOGIN " } else { "NOLOGIN " });
-        sql.push_str(if self.inherit { "INHERIT " } else { "NOINHERIT " });
+        sql.push_str(if self.inherit {
+            "INHERIT "
+        } else {
+            "NOINHERIT "
+        });
         sql.push_str(if self.superuser {
             "SUPERUSER "
         } else {

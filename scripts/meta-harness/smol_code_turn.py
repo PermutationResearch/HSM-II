@@ -194,7 +194,13 @@ def _run_smol_code_turn_sync(
         except Exception as exc:
             lines.append({"type": "error", "message": f"list_tools failed: {exc}"})
             tool_list = []
-        allowed = [t.get("name") for t in tool_list if isinstance(t, dict) and t.get("name")][:40]
+        allowed = [
+            name
+            for tool in tool_list
+            if isinstance(tool, dict)
+            and isinstance(name := tool.get("name"), str)
+            and name
+        ][:40]
         namespace = build_tools_namespace(bridge)
 
         system = _smol_system_prompt(persona, allowed)

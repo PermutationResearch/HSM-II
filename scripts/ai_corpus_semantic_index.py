@@ -27,6 +27,7 @@ import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
 from pathlib import Path
+from typing import TypedDict
 
 
 INDEX_SCHEMA = "hsm.ai_corpus_semantic_index.v1"
@@ -35,6 +36,8 @@ PROPOSAL_MANIFEST_SCHEMA = "hsm.ai_corpus_proposal_manifest.v1"
 ANALYTICS_SCHEMA = "hsm.ai_corpus_quality_analytics.v1"
 DEFAULT_MODEL = "qwen3-embedding:0.6b"
 DEFAULT_OLLAMA = "http://127.0.0.1:11434"
+INGEST_COMMIT_INTERVAL = 100
+EMBEDDING_COMMIT_BATCH_INTERVAL = 10
 REVIEW_STATE = "review_only_not_promoted"
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -61,9 +64,25 @@ STOPWORDS = {
 }
 
 
+class _QualitySignalGroup(TypedDict):
+    all: set[str]
+    by_source: defaultdict[str, set[str]]
+
+
+class _ProposalGroup(TypedDict):
+    conversations: set[str]
+    evidence: list[dict]
+
+
+class _MemoryProposalGroup(_ProposalGroup):
+    sentence: str
+
+
 def _load_normalizer():
     path = ROOT / "scripts" / "ai_conversation_corpus.py"
     spec = importlib.util.spec_from_file_location("ai_conversation_corpus", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load conversation normalizer from {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -106,6 +125,18 @@ def _private_regular_file(path):
     mode = stat.S_IMODE(candidate.stat().st_mode)
     if mode & 0o077:
         raise ValueError("index permissions must not grant group/other access")
+    return candidate
+
+
+def _private_normalized_file(path):
+    candidate = Path(path)
+    if candidate.is_symlink() or not candidate.is_file():
+        raise ValueError("normalized corpus must be a regular non-symlink file")
+    mode = stat.S_IMODE(candidate.stat().st_mode)
+    if mode != 0o600:
+        raise ValueError(
+            "normalized corpus permissions must be exactly 0600, found {:04o}".format(mode)
+        )
     return candidate
 
 
@@ -297,13 +328,18 @@ def _database_schema(connection):
     )
 
 
-def _semantic_summary(record, report, limit=7000):
+def _semantic_summary(record, report, limit=7000, owner_only=False):
     events = record.get("events") or []
     pieces = []
     if record.get("title"):
         pieces.append("title: {}".format(record["title"]))
     preferred = []
     for index, event in enumerate(events):
+        if owner_only and not (
+            event.get("kind") == "message"
+            and event.get("role") in {"user", "human"}
+        ):
+            continue
         text = NORMALIZER.redact_text(
             _content_text(event.get("content", "")),
             report,
@@ -355,7 +391,57 @@ def _index_record_identity(record):
     return indexed
 
 
-def _insert_record(connection, record, excerpt_chars, fts_chunk_chars, report):
+def _iter_normalized_records(path):
+    """Yield verified hsm.ai_conversation.v1 rows without rewriting the source."""
+    source = _private_normalized_file(path)
+    before = _file_identity(source)
+    findings = NORMALIZER.scan_file(source)
+    if findings:
+        raise ValueError(
+            "normalized corpus has residual redaction findings: {}".format(
+                sorted(findings)
+            )
+        )
+    with source.open("r", encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, 1):
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as error:
+                raise ValueError(
+                    "invalid normalized JSONL at line {}: {}".format(
+                        line_number, source
+                    )
+                ) from error
+            if record.get("schema_version") != NORMALIZER.SCHEMA_VERSION:
+                raise ValueError(
+                    "unexpected normalized schema at line {}: {}".format(
+                        line_number, source
+                    )
+                )
+            if not isinstance(record.get("events"), list):
+                raise ValueError(
+                    "normalized record is missing events at line {}: {}".format(
+                        line_number, source
+                    )
+                )
+            provenance = record.get("provenance") or {}
+            if provenance.get("trust") != NORMALIZER.UNTRUSTED:
+                raise ValueError("normalized corpus must be labeled untrusted_corpus")
+            if provenance.get("source_stable_at_read") is False:
+                raise ValueError("normalized corpus contains an unstable source record")
+            for event in record["events"]:
+                if event.get("trust") != NORMALIZER.UNTRUSTED:
+                    raise ValueError(
+                        "every normalized event must be labeled untrusted_corpus"
+                    )
+            yield record
+    if before != _file_identity(source):
+        raise RuntimeError("normalized corpus changed while it was read")
+
+
+def _insert_record(
+    connection, record, excerpt_chars, fts_chunk_chars, report, owner_only=False
+):
     conversation_id = record["conversation_id"]
     events = record.get("events") or []
     connection.execute(
@@ -373,6 +459,11 @@ def _insert_record(connection, record, excerpt_chars, fts_chunk_chars, report):
     document_count = 0
     indexed_chars = 0
     for ordinal, event in enumerate(events):
+        if owner_only and not (
+            event.get("kind") == "message"
+            and event.get("role") in {"user", "human"}
+        ):
+            continue
         # Serializing a safe structured value can create a new credential-shaped
         # adjacency across JSON keys and values. Redact that representation too,
         # then require the serialized form to be a fixed point before indexing.
@@ -417,20 +508,28 @@ def _insert_record(connection, record, excerpt_chars, fts_chunk_chars, report):
             )
             document_count += 1
             indexed_chars += len(chunk)
-    return document_count, indexed_chars, _semantic_summary(record, report)
+    return document_count, indexed_chars, _semantic_summary(
+        record, report, owner_only=owner_only
+    )
 
 
 def build(
     index_path,
-    sources,
+    sources=(),
+    normalized_sources=(),
     embedding_backend="ollama",
     embedding_model=DEFAULT_MODEL,
     embedder=None,
     excerpt_chars=1400,
     fts_chunk_chars=32768,
     embedding_batch_size=16,
+    owner_only=False,
 ):
-    """Build a private index by streaming normalized records from raw sources."""
+    """Build a private index from raw provider exports or normalized private JSONL."""
+    sources = list(sources or ())
+    normalized_sources = list(normalized_sources or ())
+    if not sources and not normalized_sources:
+        raise ValueError("at least one raw or normalized corpus source is required")
     output = _outside_repository(index_path)
     if output.exists() or output.is_symlink():
         raise FileExistsError("refusing to overwrite {}".format(output))
@@ -458,7 +557,12 @@ def build(
                 for record in NORMALIZER.normalize_source(source, Path(input_path), report):
                     record = _index_record_identity(record)
                     documents, indexed_chars, summary = _insert_record(
-                        connection, record, excerpt_chars, fts_chunk_chars, report
+                        connection,
+                        record,
+                        excerpt_chars,
+                        fts_chunk_chars,
+                        report,
+                        owner_only=owner_only,
                     )
                     source_records += 1
                     source_events += len(record.get("events") or [])
@@ -471,12 +575,67 @@ def build(
                     semantic_rows.append(
                         (record["conversation_id"], record.get("source") or source, summary)
                     )
-                    connection.commit()
+                    if source_records % INGEST_COMMIT_INTERVAL == 0:
+                        connection.commit()
+                connection.commit()
                 redactions.update(report.counts)
                 source_manifest.append(
                     {
                         "source": source,
                         "input_ref": NORMALIZER.hash_ref("input", str(Path(input_path).resolve())),
+                        "format": "raw_provider_export",
+                        "records": source_records,
+                        "events": source_events,
+                    }
+                )
+
+            for input_path in normalized_sources:
+                path = _private_normalized_file(input_path)
+                report = NORMALIZER.RedactionReport()
+                source_records = 0
+                source_events = 0
+                embedded_sources = set()
+                source_before = _file_identity(path)
+                source_sha256 = _file_sha256(path)
+                for record in _iter_normalized_records(path):
+                    embedded_sources.add(record.get("source") or "unknown")
+                    record = _index_record_identity(record)
+                    documents, indexed_chars, summary = _insert_record(
+                        connection,
+                        record,
+                        excerpt_chars,
+                        fts_chunk_chars,
+                        report,
+                        owner_only=owner_only,
+                    )
+                    source_records += 1
+                    source_events += len(record.get("events") or [])
+                    counters["records"] += 1
+                    counters["events"] += len(record.get("events") or [])
+                    counters["documents"] += documents
+                    counters["indexed_chars"] += indexed_chars
+                    semantic_rows.append(
+                        (
+                            record["conversation_id"],
+                            record.get("source") or "unknown",
+                            summary,
+                        )
+                    )
+                    if source_records % INGEST_COMMIT_INTERVAL == 0:
+                        connection.commit()
+                connection.commit()
+                if source_before != _file_identity(path):
+                    raise RuntimeError("normalized corpus changed during index build")
+                redactions.update(report.counts)
+                source_manifest.append(
+                    {
+                        "source": "normalized-jsonl",
+                        "embedded_sources": sorted(embedded_sources),
+                        "input_ref": NORMALIZER.hash_ref(
+                            "input", str(path.resolve())
+                        ),
+                        "input_sha256": source_sha256,
+                        "format": NORMALIZER.SCHEMA_VERSION,
                         "records": source_records,
                         "events": source_events,
                     }
@@ -505,7 +664,10 @@ def build(
                                 _bounded_excerpt(summary, excerpt_chars),
                             ),
                         )
-                    connection.commit()
+                    batch_number = start // embedding_batch_size + 1
+                    if batch_number % EMBEDDING_COMMIT_BATCH_INTERVAL == 0:
+                        connection.commit()
+                connection.commit()
             metadata = {
                 "schema": INDEX_SCHEMA,
                 "normalizer_schema": NORMALIZER.SCHEMA_VERSION,
@@ -513,6 +675,7 @@ def build(
                 "trust": NORMALIZER.UNTRUSTED,
                 "read_only_intent": True,
                 "promotion_side_effects": False,
+                "document_scope": "owner_messages_only" if owner_only else "all_events",
                 "embedding_backend": resolved_embedder.identity if resolved_embedder else "none_lexical_only",
                 "embedding_dimensions": embedding_dimensions,
                 "excerpt_chars": excerpt_chars,
@@ -534,7 +697,7 @@ def build(
             connection.close()
         os.chmod(temporary, 0o600)
         os.replace(temporary, output)
-    except Exception:
+    except BaseException:
         try:
             temporary.unlink()
         except FileNotFoundError:
@@ -668,6 +831,13 @@ def search(
     before = _file_identity(index_path)
     connection = _open_read_only(index_path)
     try:
+        metadata = {
+            row["key"]: json.loads(row["value"])
+            for row in connection.execute(
+                "SELECT key,value FROM metadata WHERE key IN "
+                "('trust','document_scope','promotion_side_effects')"
+            )
+        }
         backend = json.loads(connection.execute("SELECT value FROM metadata WHERE key='embedding_backend'").fetchone()[0])
         resolved = embedder
         if mode != "lexical" and backend != "none_lexical_only" and resolved is None:
@@ -707,6 +877,9 @@ def search(
             results.append(item)
     return {
         "schema": INDEX_SCHEMA,
+        "trust": metadata.get("trust"),
+        "document_scope": metadata.get("document_scope", "all_events"),
+        "promotion_side_effects": metadata.get("promotion_side_effects"),
         "query": query,
         "requested_mode": mode,
         "effective_channels": sorted(set(channel for result in results for channel in result.get("channels", [mode]))),
@@ -749,7 +922,7 @@ def _duration_summary(connection):
 
 
 def _quality_signal_counts(connection):
-    by_label = {
+    by_label: dict[str, _QualitySignalGroup] = {
         label: {"all": set(), "by_source": defaultdict(set)}
         for label, _ in ERROR_CLASSES
     }
@@ -961,7 +1134,9 @@ def _canonical_sentence(sentence):
 
 
 def _mine_memories(connection, limit):
-    groups = defaultdict(lambda: {"conversations": set(), "evidence": [], "sentence": ""})
+    groups: defaultdict[str, _MemoryProposalGroup] = defaultdict(
+        lambda: {"conversations": set(), "evidence": [], "sentence": ""}
+    )
     rows = connection.execute(
         """SELECT d.*,c.source FROM documents d JOIN conversations c USING(conversation_id)
             WHERE d.kind='message' AND d.role='assistant' ORDER BY d.document_id"""
@@ -1063,7 +1238,9 @@ def _mine_skills(connection, limit):
 
 
 def _mine_evals(connection, limit):
-    groups = defaultdict(lambda: {"conversations": set(), "evidence": []})
+    groups: defaultdict[str, _ProposalGroup] = defaultdict(
+        lambda: {"conversations": set(), "evidence": []}
+    )
     for row in connection.execute(
         """SELECT d.*,c.source FROM documents d JOIN conversations c USING(conversation_id)
             WHERE d.kind IN ('tool_result','message') ORDER BY d.document_id"""
@@ -1170,7 +1347,9 @@ def _tool_label(tool_name, excerpt):
 
 
 def _mine_documentation(connection, limit):
-    groups = defaultdict(lambda: {"conversations": set(), "evidence": []})
+    groups: defaultdict[str, _ProposalGroup] = defaultdict(
+        lambda: {"conversations": set(), "evidence": []}
+    )
     for row in connection.execute(
         """SELECT d.*,c.source FROM documents d JOIN conversations c USING(conversation_id)
             WHERE d.kind='tool_call' AND d.chunk_index=0 ORDER BY d.document_id"""
@@ -1324,12 +1503,23 @@ def build_parser():
 
     build_parser = subparsers.add_parser("build", help="stream-normalize and build a private index")
     build_parser.add_argument("--index", required=True)
-    build_parser.add_argument("--source", action="append", type=_parse_source, required=True)
+    build_parser.add_argument("--source", action="append", type=_parse_source, default=[])
+    build_parser.add_argument(
+        "--normalized",
+        action="append",
+        default=[],
+        help="mode-0600 hsm.ai_conversation.v1 JSONL (repeatable)",
+    )
     build_parser.add_argument("--embedding-backend", choices=("ollama", "none"), default="ollama")
     build_parser.add_argument("--embedding-model", default=DEFAULT_MODEL)
     build_parser.add_argument("--excerpt-chars", type=int, default=1400)
     build_parser.add_argument("--fts-chunk-chars", type=int, default=32768)
     build_parser.add_argument("--embedding-batch-size", type=int, default=16)
+    build_parser.add_argument(
+        "--owner-only",
+        action="store_true",
+        help="index only user/human messages; suitable for Agent-Me identity review",
+    )
 
     search_parser = subparsers.add_parser("search", help="search an index read-only")
     search_parser.add_argument("--index", required=True)
@@ -1359,11 +1549,13 @@ def main(argv=None):
             result = build(
                 args.index,
                 args.source,
+                normalized_sources=args.normalized,
                 embedding_backend=args.embedding_backend,
                 embedding_model=args.embedding_model,
                 excerpt_chars=args.excerpt_chars,
                 fts_chunk_chars=args.fts_chunk_chars,
                 embedding_batch_size=args.embedding_batch_size,
+                owner_only=args.owner_only,
             )
         elif args.command == "search":
             result = search(

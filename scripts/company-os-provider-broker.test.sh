@@ -7,13 +7,14 @@ BROKER="$ROOT/scripts/company-os-provider-broker-test-signer"
 REAL_NODE="$(command -v node 2>/dev/null || true)"
 REAL_CARGO="$(command -v cargo 2>/dev/null || true)"
 REAL_TOOLCHAIN_CARGO="$(rustup which cargo 2>/dev/null || true)"
+REAL_TOOLCHAIN_RUSTC="$(rustup which rustc 2>/dev/null || true)"
 REAL_CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 REAL_CLAUDE_ACP_LIB="$(find "$HOME/.npm/_npx" -path '*/node_modules/@agentclientprotocol/claude-agent-acp/dist/lib.js' -type f 2>/dev/null | head -1 || true)"
 TEST_TMP="$(mktemp -d)"
 trap 'rm -rf "$TEST_TMP"' EXIT
 TEST_COMMAND_RECEIPTS="$TEST_TMP/command-receipts"
 
-mkdir -p "$TEST_TMP/bin" "$TEST_TMP/home" "$TEST_TMP/codex" "$TEST_TMP/claude"
+mkdir -p "$TEST_TMP/bin" "$TEST_TMP/home/.cargo/bin" "$TEST_TMP/codex" "$TEST_TMP/claude"
 mkdir -p "$TEST_TMP/home/.pi/agent"
 mkdir -p "$TEST_TMP/home/.hsmii"
 if [[ -z "$REAL_NODE" ]]; then
@@ -28,12 +29,17 @@ if [[ -z "$REAL_TOOLCHAIN_CARGO" ]]; then
   echo 'company-os-provider-broker tests require a resolved Rust toolchain' >&2
   exit 1
 fi
+if [[ -z "$REAL_TOOLCHAIN_RUSTC" ]]; then
+  echo 'company-os-provider-broker tests require a resolved Rust compiler' >&2
+  exit 1
+fi
 TEST_PATH="$TEST_TMP/bin:$(dirname -- "$REAL_TOOLCHAIN_CARGO"):/usr/bin:/bin"
 ln -s "$REAL_NODE" "$TEST_TMP/bin/node"
 cat >"$TEST_TMP/bin/cargo" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 export CARGO_HOME=$(printf '%q' "$REAL_CARGO_HOME")
+export TMPDIR="${TMPDIR:-/tmp}"
 export RUSTC_WRAPPER=
 export CARGO_NET_OFFLINE=true
 export CARGO_PROFILE_DEV_DEBUG=0
@@ -43,6 +49,8 @@ fi
 exec $(printf '%q' "$REAL_TOOLCHAIN_CARGO") "\$@"
 EOF
 chmod +x "$TEST_TMP/bin/cargo"
+ln -s "$TEST_TMP/bin/cargo" "$TEST_TMP/home/.cargo/bin/cargo"
+ln -s "$REAL_TOOLCHAIN_RUSTC" "$TEST_TMP/home/.cargo/bin/rustc"
 printf '%s\n' 'provider-broker-test-signing-secret' >"$TEST_TMP/home/.hsmii/company-os-api.bearer"
 chmod 600 "$TEST_TMP/home/.hsmii/company-os-api.bearer"
 printf '%s\n' '{"test_provider_login":"must-remain-private"}' >"$TEST_TMP/home/.pi/agent/auth.json"
@@ -191,6 +199,53 @@ printf 'claude_code_oauth=%s anthropic_auth=%s\n' \
   "${CLAUDE_CODE_OAUTH_TOKEN:+present}" "${ANTHROPIC_AUTH_TOKEN:+present}"
 printf 'omp_agent=%s codex_home=%s\n' \
   "${PI_CODING_AGENT_DIR:-absent}" "${CODEX_HOME:-absent}"
+printf 'omp_pwd=%s\n' "$PWD"
+omp_mcp=absent
+if [[ "$(basename -- "$0")" == "omp" && -f "${PI_CODING_AGENT_DIR:-/nonexistent}/mcp.json" ]]; then
+  omp_mcp=invalid
+  [[ ! -e "$PWD/.mcp.json" && ! -e "$PWD/.omp/mcp.json" ]] || omp_mcp=leaked-into-workspace
+  if [[ "$omp_mcp" == invalid ]] && /usr/bin/python3 - "${PI_CODING_AGENT_DIR}/mcp.json" \
+    "${COMPANY_OS_TEST_EXPECTED_MCP_TOOLS:-company_os_health,company_os_dashboard}" \
+    "${COMPANY_OS_TEST_EXPECTED_AUTH_HOME:-}" <<'PY'
+import json
+import os
+import pathlib
+import stat
+import sys
+path = pathlib.Path(sys.argv[1])
+assert stat.S_IMODE(path.stat().st_mode) == 0o600, "registration must be private"
+config = json.loads(path.read_text(encoding="utf-8"))
+assert list(config) == ["mcpServers"], config
+server = config["mcpServers"]["company-os"]
+assert server["type"] == "stdio"
+assert server["args"] == ["--mcp"]
+assert server["command"].endswith("/scripts/company-os-provider-broker"), server["command"]
+env = server["env"]
+assert env["COMPANY_OS_BROKER_MCP_TOOLS"] == sys.argv[2], env["COMPANY_OS_BROKER_MCP_TOOLS"]
+assert env["COMPANY_OS_BROKER_PROVIDER"] == "omp"
+assert env["COMPANY_OS_BROKER_RUN_GRANT"] and env["COMPANY_OS_BROKER_RUN_GRANT_SIGNATURE"]
+if sys.argv[3]:
+    assert env["HSM_COMPANY_OS_AUTH_HOME"] == sys.argv[3], env["HSM_COMPANY_OS_AUTH_HOME"]
+# The desktop surface is only registered when its tools were granted.
+assert "company-os-desktop" not in config["mcpServers"]
+# The grant never leaks into the provider environment itself.
+assert not os.environ.get("COMPANY_OS_BROKER_RUN_GRANT")
+# The sidecar is pinned to the launcher's command ledger: with no database
+# lane configured here, every lane key is present and empty.
+for ledger_key in (
+    "HSM_COMMAND_LEDGER_DATABASE_URL",
+    "HSM_COMPANY_OS_DATABASE_URL",
+    "HSM_COMPANY_OS_EXECUTOR_DATABASE_URL",
+    "HSM_COMPANY_OS_RECONCILIATION_DATABASE_URL",
+    "HSM_COMPANY_OS_READ_ONLY_DATABASE_URL",
+):
+    assert env.get(ledger_key) == "", (ledger_key, env.get(ledger_key))
+PY
+  then
+    omp_mcp=ok
+  fi
+fi
+printf 'omp_mcp=%s\n' "$omp_mcp"
 printf 'provider_home=%s company_auth_home=%s\n' \
   "${HOME:-absent}" "${HSM_COMPANY_OS_AUTH_HOME:-absent}"
 printf 'native_guard_grant=%s native_guard_signature=%s native_guard_run=%s native_guard_state=%s\n' \
@@ -202,6 +257,8 @@ printf 'native_guard_hook=%s codex_hooks=%s claude_settings=%s\n' \
   "${HSM_COMPANY_OS_NATIVE_GUARD_HOOK:-absent}" \
   "${CODEX_HOME:-absent}/hooks.json" \
   "${CLAUDE_CONFIG_DIR:-absent}/settings.json"
+printf 'native_guard_workspace=%s\n' \
+  "${HSM_COMPANY_OS_NATIVE_ACTION_WORKSPACE_ROOT:-absent}"
 printf 'signer_material=signing:%s signing_file:%s verifying:%s verifying_file:%s\n' \
   "${HSM_RUN_CAPABILITY_SIGNING_KEY:+present}" \
   "${HSM_RUN_CAPABILITY_SIGNING_KEY_FILE:+present}" \
@@ -218,6 +275,7 @@ cat >"$TEST_TMP/bin/codex" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 if [[ "${1:-}" == "--help" ]]; then
+  sleep "${COMPANY_OS_TEST_CODEX_HELP_DELAY_SECONDS:-0}"
   if [[ "${COMPANY_OS_TEST_CODEX_NO_HOOK_BYPASS:-0}" != "1" ]]; then
     printf '%s\n' '--dangerously-bypass-hook-trust'
   fi
@@ -490,9 +548,25 @@ grep -q "adapter provider=absent model=absent company=absent principal=absent sc
   exit 1
 }
 grep -q "^native_guard_grant=present native_guard_signature=present native_guard_run=$run_id native_guard_state=.*company-os-native-guard.*\/state$" "$output"
+grep -q "^native_guard_workspace=$ROOT$" "$output"
 grep -q '^signer_material=signing: signing_file: verifying: verifying_file:$' "$output"
 grep -q 'provider_key=present company_token=' "$output"
-grep -q 'omp_agent=absent codex_home=absent' "$output"
+# Without a credential bridge the MCP registration stages its own private
+# agent directory, and takes it down with the run.
+mcp_only_agent="$(sed -n 's/^omp_agent=\([^ ]*\) codex_home=absent$/\1/p' "$output")"
+[[ "$mcp_only_agent" == */company-os-omp-mcp.*/agent && ! -e "$mcp_only_agent" ]] || {
+  echo "expected a torn-down OMP MCP agent directory, got: ${mcp_only_agent:-absent}" >&2
+  exit 1
+}
+grep -q '^omp_mcp=ok$' "$output"
+# OMP (a Bun executable) autoloads `.env` from its working directory into the
+# environment it hands every MCP server; the governed run starts from the
+# bridge's private launch directory, never the workspace.
+grep -q "^omp_pwd=.*/company-os-omp-mcp\.[A-Za-z0-9]*/launch$" "$output" || {
+  echo 'expected OMP to launch from the private MCP bridge launch directory:' >&2
+  grep '^omp_pwd=' "$output" >&2
+  exit 1
+}
 [[ ! -e "$TEST_TMP/should-not-run" ]]
 
 # Capture one valid test grant so the real broker can be challenged directly.
@@ -755,6 +829,14 @@ env -i \
 [[ -e "$TEST_TMP/bin/import-seen" ]]
 bridge_agent="$(sed -n 's/^omp_agent=\([^ ]*\) .*/\1/p' "$bridge_output")"
 [[ -n "$bridge_agent" && "$bridge_agent" != absent && ! -e "$bridge_agent" ]]
+# The Codex credential bridge staged the private agent directory; the MCP
+# registration must sit beside it, valid, and be gone with the bridge.
+grep -q '^omp_mcp=ok$' "$bridge_output"
+grep -q "^omp_pwd=.*/company-os-omp-codex\.[A-Za-z0-9]*/launch$" "$bridge_output" || {
+  echo 'expected OMP to launch from the Codex bridge launch directory:' >&2
+  grep '^omp_pwd=' "$bridge_output" >&2
+  exit 1
+}
 grep -q 'codex_home=absent' "$bridge_output"
 grep -q "company_auth_home=$TEST_TMP/home/.hsmii" "$bridge_output"
 grep -q 'provider_key= company_token=' "$bridge_output"
@@ -899,6 +981,7 @@ env -i \
   "COMPANY_OS_BROKER_ENV_FILE=$TEST_TMP/provider.env" \
   "COMPANY_OS_BROKER_CODEX_ACP_EXECUTABLE=$TEST_TMP/bin/codex-acp" \
   "COMPANY_OS_BROKER_CODEX_EXECUTABLE=$TEST_TMP/bin/codex" \
+  'COMPANY_OS_TEST_CODEX_HELP_DELAY_SECONDS=6' \
   'COMPANY_OS_BROKER_PROVIDER=codex' \
   "COMPANY_OS_BROKER_COMPANY_ID=$company_id" \
   'COMPANY_OS_BROKER_PRINCIPAL=test-owner' \

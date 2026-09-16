@@ -706,10 +706,16 @@ async fn decide_approval(
     let decision_binding = verify_decision_envelope(&body, &row.request_payload.0, &decision)?;
     if row.status != "pending" {
         if let Some(receipt) = row.request_payload.0.get("decision_receipt") {
-            if receipt.get("idempotency_key").and_then(Value::as_str)
-                == body.idempotency_key.as_deref()
-                && receipt.get("decision").and_then(Value::as_str) == Some(decision.as_str())
-            {
+            let same_idempotency_key = body.idempotency_key.as_deref().is_some_and(|key| {
+                receipt.get("idempotency_key").and_then(Value::as_str) == Some(key)
+            });
+            let same_payload = receipt.get("decision").and_then(Value::as_str)
+                == Some(decision.as_str())
+                && receipt.get("decided_by").and_then(Value::as_str) == Some(actor.as_str())
+                && receipt.get("reason") == Some(&json!(reason.clone()))
+                && receipt.get("decision_binding")
+                    == Some(&decision_binding.clone().unwrap_or(Value::Null));
+            if same_idempotency_key && same_payload {
                 return Ok(Json(json!({
                     "schema": FRAME_SCHEMA,
                     "approval_request_id": approval_id,
@@ -717,6 +723,13 @@ async fn decide_approval(
                     "receipt": receipt,
                     "idempotent_replay": true,
                     "governance": governance,
+                })));
+            }
+            if same_idempotency_key {
+                return Err(conflict(json!({
+                    "error": "workflow approval idempotency key was reused with a different payload",
+                    "code": "workflow_approval_idempotency_conflict",
+                    "status": row.status,
                 })));
             }
         }
@@ -920,22 +933,6 @@ fn verify_decision_envelope(
         return Err(invalid(
             "stored envelope failed canonical digest verification",
         ));
-    }
-    let legacy_transport = body.subject_digest.is_none()
-        && body.presentation_digest.is_none()
-        && body.request_digest.is_none()
-        && body.presentation_revision.is_none()
-        && body.source_channel.is_none()
-        && body.idempotency_key.is_none();
-    if legacy_transport {
-        return Ok(Some(json!({
-            "subject_digest": stored_subject,
-            "presentation_digest": stored_presentation,
-            "request_digest": stored_request,
-            "presentation_revision": envelope.get("presentation_revision"),
-            "source_channel": "company_os_api",
-            "legacy_transport": true,
-        })));
     }
     if body.subject_digest.as_deref() != Some(stored_subject)
         || body.presentation_digest.as_deref() != Some(stored_presentation)

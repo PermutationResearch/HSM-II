@@ -175,6 +175,9 @@ export function useTraceRouterCalibration(
         const body = await response.json().catch(() => ({}));
         throw new Error(String(body?.error ?? `Calibration report failed (${response.status})`));
       }
+      // SAFETY: the calibration endpoint is Company OS-owned and returns its
+      // report contract as JSON; a non-OK status was already turned into an
+      // error above, so only the endpoint's own success shape reaches here.
       return (await response.json()) as TraceRouterCalibrationReport;
     },
   });

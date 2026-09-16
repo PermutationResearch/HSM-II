@@ -170,6 +170,7 @@ COPY company-files ./company-files
 COPY agent_tools ./agent_tools
 COPY migrations ./migrations
 COPY infrastructure/docker/postgres-init ./infrastructure/docker/postgres-init
+COPY services/company-os-credential-gateway ./services/company-os-credential-gateway
 
 RUN mkdir -p /app/data /app/logs && chown -R hsm:hsm /app
 RUN chmod 0555 /usr/local/bin/company-os-entrypoint

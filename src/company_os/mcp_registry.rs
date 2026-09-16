@@ -30,9 +30,8 @@
 
 use std::{
     collections::HashMap,
-    net::{IpAddr, SocketAddr},
     sync::{Arc, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -185,11 +184,24 @@ pub(crate) async fn connector_catalog_rows(
     pool: &sqlx::PgPool,
     company_id: Uuid,
 ) -> Result<Vec<McpConnectorRow>, sqlx::Error> {
+    Ok(effective_connector_rows(pool, company_id)
+        .await?
+        .into_iter()
+        .filter(|row| row.status == "available")
+        .collect())
+}
+
+/// Resolve company overrides before applying availability. Callers augmenting
+/// built-ins also need the disabled rows, or they could re-add a disabled app.
+pub(crate) async fn effective_connector_rows(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+) -> Result<Vec<McpConnectorRow>, sqlx::Error> {
     sqlx::query_as::<_, McpConnectorRow>(&format!(
-        "SELECT {CONNECTOR_COLUMNS}
+        "SELECT * FROM (SELECT DISTINCT ON (connector_key) {CONNECTOR_COLUMNS}
            FROM company_mcp_connectors
           WHERE (company_id IS NULL OR company_id = $1)
-            AND status = 'available'
+          ORDER BY connector_key, (company_id IS NOT NULL) DESC) effective
           ORDER BY builtin DESC, lower(label)"
     ))
     .bind(company_id)
@@ -261,162 +273,33 @@ fn public_tool(row: &McpConnectorToolRow) -> Value {
 /// URL-embedded credentials — a password in a URL is a secret in a place that
 /// logs it.
 fn validate_registry_endpoint(endpoint: &str) -> Result<(), String> {
-    validate_registry_endpoint_with_policy(endpoint, &EndpointPolicy::from_env()).map(|_| ())
+    crate::tools::security::validate_endpoint(endpoint, &registry_endpoint_profile()).map(|_| ())
 }
 
-#[derive(Debug, Clone, Default)]
-struct EndpointPolicy {
-    allowed_origins: Vec<String>,
-    allow_private: bool,
-    allow_insecure_http: bool,
-}
-
-impl EndpointPolicy {
-    fn from_env() -> Self {
-        let allowed_origins = std::env::var("HSM_MCP_HTTP_ALLOWED_ORIGINS")
-            .ok()
-            .into_iter()
-            .flat_map(|value| {
-                value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        Self {
-            allowed_origins,
-            allow_private: std::env::var("HSM_MCP_ALLOW_PRIVATE_ENDPOINTS").as_deref() == Ok("1"),
-            allow_insecure_http: std::env::var("HSM_MCP_ALLOW_INSECURE_HTTP").as_deref() == Ok("1"),
-        }
-    }
-}
-
-fn canonical_origin(parsed: &url::Url) -> Result<String, String> {
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "MCP endpoint must have a host".to_string())?;
-    let port = parsed
-        .port_or_known_default()
-        .ok_or_else(|| "MCP endpoint has no usable port".to_string())?;
-    let default_port =
-        (parsed.scheme() == "https" && port == 443) || (parsed.scheme() == "http" && port == 80);
-    Ok(if default_port {
-        format!("{}://{}", parsed.scheme(), host.to_ascii_lowercase())
-    } else {
-        format!("{}://{}:{port}", parsed.scheme(), host.to_ascii_lowercase())
-    })
-}
-
-fn blocked_endpoint_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || a == 0
-                || (a == 100 && (64..=127).contains(&b))
-                || (a == 192 && b == 0 && c == 0)
-                || (a == 198 && matches!(b, 18 | 19))
-                || a >= 240
-        }
-        IpAddr::V6(ip) => {
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || (ip.segments()[0] & 0xfe00) == 0xfc00
-                || (ip.segments()[0] & 0xffc0) == 0xfe80
-                || ip
-                    .to_ipv4_mapped()
-                    .is_some_and(|mapped| blocked_endpoint_ip(mapped.into()))
-        }
-    }
-}
-
-fn validate_registry_endpoint_with_policy(
-    endpoint: &str,
-    policy: &EndpointPolicy,
-) -> Result<url::Url, String> {
-    let parsed =
-        url::Url::parse(endpoint).map_err(|error| format!("invalid MCP endpoint: {error}"))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("MCP endpoint must use http or https".to_string());
-    }
-    if parsed.host_str().is_none() || !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("MCP endpoint must have a host and no URL credentials".to_string());
-    }
-    if parsed.scheme() == "http" && !policy.allow_insecure_http {
-        return Err(
-            "remote MCP endpoints must use HTTPS; managed policy can explicitly allow HTTP"
-                .to_string(),
-        );
-    }
-    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-    if !policy.allow_private
-        && (host == "localhost"
-            || host.ends_with(".localhost")
-            || host.ends_with(".local")
-            || host.ends_with(".internal")
-            || host.ends_with(".home.arpa")
-            || host.parse::<IpAddr>().ok().is_some_and(blocked_endpoint_ip))
-    {
-        return Err(
-            "MCP endpoint resolves to a private, loopback, or link-local destination".to_string(),
-        );
-    }
-    if !policy.allowed_origins.is_empty() {
-        let origin = canonical_origin(&parsed)?;
-        let allowed = policy.allowed_origins.iter().any(|candidate| {
-            url::Url::parse(candidate)
-                .ok()
-                .and_then(|url| canonical_origin(&url).ok())
-                .as_deref()
-                == Some(origin.as_str())
-        });
-        if !allowed {
-            return Err(format!(
-                "MCP endpoint origin `{origin}` is not in HSM_MCP_HTTP_ALLOWED_ORIGINS"
-            ));
-        }
-    }
-    Ok(parsed)
-}
-
-struct EndpointResolution {
-    hostname: String,
-    addresses: Vec<SocketAddr>,
-}
-
-async fn enforce_registry_endpoint_policy(endpoint: &str) -> Result<EndpointResolution, String> {
-    let policy = EndpointPolicy::from_env();
-    let parsed = validate_registry_endpoint_with_policy(endpoint, &policy)?;
-    let host = parsed.host_str().unwrap_or_default();
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|error| format!("MCP endpoint DNS lookup failed: {error}"))?
+fn registry_endpoint_profile() -> crate::tools::security::OutboundTrustProfile {
+    let allowed_origins = std::env::var("HSM_MCP_HTTP_ALLOWED_ORIGINS")
+        .ok()
+        .into_iter()
+        .flat_map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
         .collect();
-    if addresses.is_empty() {
-        return Err("MCP endpoint DNS lookup returned no addresses".to_string());
+    crate::tools::security::OutboundTrustProfile::RegisteredMcp {
+        allowed_origins,
+        allow_private: std::env::var("HSM_MCP_ALLOW_PRIVATE_ENDPOINTS").as_deref() == Ok("1"),
+        allow_insecure_http: std::env::var("HSM_MCP_ALLOW_INSECURE_HTTP").as_deref() == Ok("1"),
     }
-    if !policy.allow_private
-        && addresses
-            .iter()
-            .any(|address| blocked_endpoint_ip(address.ip()))
-    {
-        return Err(
-            "MCP endpoint DNS resolved to a private, loopback, or link-local destination"
-                .to_string(),
-        );
-    }
-    Ok(EndpointResolution {
-        hostname: host.to_string(),
-        addresses,
-    })
+}
+
+async fn enforce_registry_endpoint_policy(
+    endpoint: &str,
+) -> Result<crate::tools::security::VettedEndpoint, String> {
+    crate::tools::security::vet_endpoint(endpoint, &registry_endpoint_profile()).await
 }
 
 /// One tool as the registry records it, whichever transport produced it.
@@ -435,13 +318,113 @@ struct RegistrySession {
     caller: Arc<dyn McpToolCaller>,
 }
 
+const REGISTRY_SESSION_MAX_ENTRIES: usize = 64;
+const REGISTRY_SESSION_TTL: Duration = Duration::from_secs(15 * 60);
+const REGISTRY_SESSION_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+
+struct CachedRegistrySession {
+    session: RegistrySession,
+    last_used: Instant,
+}
+
+struct RegistrySessionCache {
+    entries: HashMap<RegistrySessionKey, CachedRegistrySession>,
+    last_sweep: Instant,
+}
+
+impl RegistrySessionCache {
+    fn new(now: Instant) -> Self {
+        Self {
+            entries: HashMap::new(),
+            last_sweep: now,
+        }
+    }
+
+    fn sweep_if_due(&mut self, now: Instant) {
+        if now.duration_since(self.last_sweep) < REGISTRY_SESSION_SWEEP_INTERVAL {
+            return;
+        }
+        self.entries
+            .retain(|_, entry| now.duration_since(entry.last_used) <= REGISTRY_SESSION_TTL);
+        self.last_sweep = now;
+    }
+
+    fn get(
+        &mut self,
+        key: RegistrySessionKey,
+        source_digest: &str,
+        now: Instant,
+    ) -> Option<RegistrySession> {
+        self.sweep_if_due(now);
+        let expired = self
+            .entries
+            .get(&key)
+            .is_some_and(|entry| now.duration_since(entry.last_used) > REGISTRY_SESSION_TTL);
+        if expired {
+            self.entries.remove(&key);
+            return None;
+        }
+        let entry = self.entries.get_mut(&key)?;
+        if entry.session.source_digest != source_digest {
+            self.entries.remove(&key);
+            return None;
+        }
+        entry.last_used = now;
+        Some(entry.session.clone())
+    }
+
+    fn insert(&mut self, key: RegistrySessionKey, session: RegistrySession, now: Instant) {
+        self.sweep_if_due(now);
+        if self.entries.len() >= REGISTRY_SESSION_MAX_ENTRIES && !self.entries.contains_key(&key) {
+            if let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(entry_key, _)| *entry_key)
+            {
+                self.entries.remove(&oldest_key);
+            }
+        }
+        self.entries.insert(
+            key,
+            CachedRegistrySession {
+                session,
+                last_used: now,
+            },
+        );
+    }
+
+    fn remove(&mut self, key: &RegistrySessionKey) {
+        self.entries.remove(key);
+    }
+}
+
 type RegistrySessionKey = (Uuid, Uuid);
 
-fn registry_sessions() -> &'static tokio::sync::Mutex<HashMap<RegistrySessionKey, RegistrySession>>
-{
-    static SESSIONS: OnceLock<tokio::sync::Mutex<HashMap<RegistrySessionKey, RegistrySession>>> =
-        OnceLock::new();
-    SESSIONS.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+fn registry_sessions() -> &'static tokio::sync::Mutex<RegistrySessionCache> {
+    static SESSIONS: OnceLock<tokio::sync::Mutex<RegistrySessionCache>> = OnceLock::new();
+    SESSIONS.get_or_init(|| tokio::sync::Mutex::new(RegistrySessionCache::new(Instant::now())))
+}
+
+async fn cached_registry_session(
+    key: RegistrySessionKey,
+    source_digest: &str,
+) -> Option<RegistrySession> {
+    registry_sessions()
+        .lock()
+        .await
+        .get(key, source_digest, Instant::now())
+}
+
+async fn cache_registry_session(key: RegistrySessionKey, session: RegistrySession) {
+    registry_sessions()
+        .lock()
+        .await
+        .insert(key, session, Instant::now());
+}
+
+async fn remove_registry_session(key: &RegistrySessionKey) {
+    registry_sessions().lock().await.remove(key);
 }
 
 fn source_descriptor_digest(
@@ -571,10 +554,8 @@ async fn open_registry_session(
         .map_err(|error| bad_request(&error))?
         .to_owned();
     let key = (company_id, connector.id);
-    if let Some(session) = registry_sessions().lock().await.get(&key).cloned() {
-        if session.source_digest == source_digest {
-            return Ok(session);
-        }
+    if let Some(session) = cached_registry_session(key, &source_digest).await {
+        return Ok(session);
     }
     let resolution = match connector.endpoint_url.as_deref() {
         Some(endpoint) => Some(
@@ -613,10 +594,7 @@ async fn open_registry_session(
                     tools,
                     caller,
                 };
-                registry_sessions()
-                    .lock()
-                    .await
-                    .insert(key, session.clone());
+                cache_registry_session(key, session.clone()).await;
                 return Ok(session);
             }
             Err(error) => failures.push(format!("{version}: {error}")),
@@ -659,6 +637,63 @@ fn resolve_credential_reference(reference: &str) -> Result<String, (StatusCode, 
         ));
     }
     Ok(value)
+}
+
+async fn de_trust_registry_connector_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    connector_id: Uuid,
+    actor: &str,
+    governance: &Value,
+    failure_kind: &str,
+    error: &str,
+    auth_failed: bool,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let safe_error: String = super::work_package_governance::redact_secret_text(error)
+        .chars()
+        .take(512)
+        .collect();
+    sqlx::query(
+        "UPDATE company_mcp_connectors
+            SET trust_state='untrusted', trusted_by=NULL, trusted_at=NULL,
+                auth_state=CASE WHEN $4 THEN 'error' ELSE auth_state END,
+                connection_state='error', connected_at=NULL,
+                last_connection_error=$3, updated_at=now()
+          WHERE company_id=$1 AND id=$2",
+    )
+    .bind(company_id)
+    .bind(connector_id)
+    .bind(&safe_error)
+    .bind(auth_failed)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| db_err("mcp connector failure", e))?;
+    if let Err(receipt_error) = super::tool_catalog::record_governed_receipt_tx(
+        tx,
+        company_id,
+        actor,
+        "authored_mcp_connector_de_trusted",
+        "mcp_connector",
+        &connector_id.to_string(),
+        json!({
+            "failure_kind": failure_kind,
+            "trust_state": "untrusted",
+            "auth_state": auth_failed.then_some("error"),
+            "connection_state": "error",
+            "error": safe_error,
+        }),
+        governance,
+    )
+    .await
+    {
+        tracing::warn!(
+            company_id = %company_id,
+            connector_id = %connector_id,
+            error = ?receipt_error,
+            "MCP de-trust receipt could not be recorded"
+        );
+    }
+    Ok(())
 }
 
 fn normalized_key(raw: &str) -> String {
@@ -1013,15 +1048,7 @@ async fn add_registry_connector(
         .filter(|value| !value.is_empty())
         .map(str::to_string);
     if let Some(ref reference) = credential_ref {
-        if !reference
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-            || reference.chars().next().is_some_and(|c| c.is_ascii_digit())
-        {
-            return Err(bad_request(
-                "credential_ref must name an environment variable, not carry a secret value",
-            ));
-        }
+        validate_env_ref_name(reference).map_err(|error| bad_request(&error))?;
     }
     let executor_namespace = body
         .executor_namespace
@@ -1046,7 +1073,7 @@ async fn add_registry_connector(
         Some(_) => {
             return Err(bad_request(
                 "auth_header is only valid for api_key authentication",
-            ))
+            ));
         }
         None if auth_mode == "api_key" => Some("X-API-Key".to_string()),
         None => None,
@@ -1186,6 +1213,9 @@ async fn patch_registry_connector(
     if let Some(ref endpoint) = body.endpoint_url {
         validate_registry_endpoint(endpoint.trim()).map_err(|error| bad_request(&error))?;
     }
+    if let Some(ref credential_ref) = body.credential_ref {
+        validate_env_ref_name(credential_ref.trim()).map_err(|error| bad_request(&error))?;
+    }
     if let Some(ref status) = body.status {
         if !matches!(status.trim(), "available" | "disabled") {
             return Err(bad_request("status must be available or disabled"));
@@ -1222,11 +1252,12 @@ async fn patch_registry_connector(
                         concat_ws(E'\\n', connector_key, transport, $4,
                                   COALESCE(command, ''), array_to_string(args, E'\\n')),
                         'sha256'), 'hex') END,
-                trust_state    = CASE WHEN $4 IS NULL THEN trust_state ELSE 'untrusted' END,
-                trusted_by     = CASE WHEN $4 IS NULL THEN trusted_by ELSE NULL END,
-                trusted_at     = CASE WHEN $4 IS NULL THEN trusted_at ELSE NULL END,
-                connection_state = CASE WHEN $4 IS NULL THEN connection_state ELSE 'installed' END,
-                connected_at   = CASE WHEN $4 IS NULL THEN connected_at ELSE NULL END,
+                trust_state    = CASE WHEN $4 IS NULL AND $5 IS NULL THEN trust_state ELSE 'untrusted' END,
+                trusted_by     = CASE WHEN $4 IS NULL AND $5 IS NULL THEN trusted_by ELSE NULL END,
+                trusted_at     = CASE WHEN $4 IS NULL AND $5 IS NULL THEN trusted_at ELSE NULL END,
+                connection_state = CASE WHEN $4 IS NULL AND $5 IS NULL THEN connection_state ELSE 'installed' END,
+                connected_at   = CASE WHEN $4 IS NULL AND $5 IS NULL THEN connected_at ELSE NULL END,
+                last_connection_error = CASE WHEN $4 IS NULL AND $5 IS NULL THEN last_connection_error ELSE NULL END,
                 updated_at     = now()
           WHERE company_id = $1 AND connector_key = $2
         RETURNING {CONNECTOR_COLUMNS}"
@@ -1321,10 +1352,7 @@ async fn delete_registry_connector(
     .await?;
     tx.commit().await.map_err(|e| db_err("mcp registry", e))?;
 
-    registry_sessions()
-        .lock()
-        .await
-        .remove(&(company_id, deleted));
+    remove_registry_session(&(company_id, deleted)).await;
 
     Ok(Json(json!({ "removed": connector_key })))
 }
@@ -1396,10 +1424,7 @@ async fn trust_registry_connector(
     )
     .await?;
     tx.commit().await.map_err(|e| db_err("mcp trust", e))?;
-    registry_sessions()
-        .lock()
-        .await
-        .remove(&(company_id, row.id));
+    remove_registry_session(&(company_id, row.id)).await;
     Ok(Json(json!({"connector":public_connector(&row)})))
 }
 
@@ -1451,11 +1476,48 @@ async fn authenticate_registry_connector(
     let (auth_state, requires_browser) = match row.auth_mode.as_str() {
         "none" => ("not_required", false),
         "bearer" | "api_key" => {
-            let reference = row
-                .credential_ref
-                .as_deref()
-                .ok_or_else(|| bad_request("connector has no credential reference"))?;
-            drop(resolve_credential_reference(reference)?);
+            let Some(reference) = row.credential_ref.as_deref() else {
+                de_trust_registry_connector_tx(
+                    &mut tx,
+                    company_id,
+                    row.id,
+                    &actor,
+                    &governance,
+                    "credential_reference_missing",
+                    "authenticated connector has no credential reference",
+                    true,
+                )
+                .await?;
+                tx.commit()
+                    .await
+                    .map_err(|e| db_err("mcp authenticate", e))?;
+                return Err(bad_request(
+                    "connector has no credential reference; connector was de-trusted",
+                ));
+            };
+            if resolve_credential_reference(reference).is_err() {
+                de_trust_registry_connector_tx(
+                    &mut tx,
+                    company_id,
+                    row.id,
+                    &actor,
+                    &governance,
+                    "credential_resolution",
+                    &format!("credential reference `{reference}` could not be resolved"),
+                    true,
+                )
+                .await?;
+                tx.commit()
+                    .await
+                    .map_err(|e| db_err("mcp authenticate", e))?;
+                return Err((
+                    StatusCode::FAILED_DEPENDENCY,
+                    Json(json!({
+                        "error": "connector credential is unavailable; connector was de-trusted",
+                        "reason_code": "mcp_credential_unavailable",
+                    })),
+                ));
+            }
             ("ready", false)
         }
         "oauth2" if row.executor_namespace.is_some() => ("external", true),
@@ -1465,7 +1527,7 @@ async fn authenticate_registry_connector(
                 Json(
                     json!({"error":"OAuth connector has no Executor namespace","reason_code":"mcp_oauth_adapter_unavailable"}),
                 ),
-            ))
+            ));
         }
         _ => return Err(bad_request("unsupported connector authentication mode")),
     };
@@ -1519,7 +1581,7 @@ async fn connect_registry_connector(
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
-    let (actor, _) = super::tool_catalog::require_governed_principal_tx(
+    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
         &mut tx,
         company_id,
         &headers,
@@ -1540,7 +1602,35 @@ async fn connect_registry_connector(
 
     let session = match open_registry_session(company_id, &connector).await {
         Ok(session) => session,
-        Err(error) => return Err(error),
+        Err(error) => {
+            let mut failure_tx = pool
+                .begin()
+                .await
+                .map_err(|e| db_err("mcp connect failure", e))?;
+            super::http_api::lock_mutation_authority_tx(
+                &mut failure_tx,
+                company_id,
+                super::work_package_governance::SCOPE_CONNECTORS,
+            )
+            .await?;
+            de_trust_registry_connector_tx(
+                &mut failure_tx,
+                company_id,
+                connector.id,
+                &actor,
+                &governance,
+                "connection",
+                "MCP connection failed for every supported protocol revision",
+                false,
+            )
+            .await?;
+            failure_tx
+                .commit()
+                .await
+                .map_err(|e| db_err("mcp connect failure", e))?;
+            remove_registry_session(&(company_id, connector.id)).await;
+            return Err(error);
+        }
     };
 
     let mut tx = pool.begin().await.map_err(|e| db_err("mcp connect", e))?;
@@ -1618,7 +1708,7 @@ async fn discover_registry_tools(
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
-    let (actor, _) = super::tool_catalog::require_governed_principal_tx(
+    let (actor, admission_governance) = super::tool_catalog::require_governed_principal_tx(
         &mut tx,
         company_id,
         &headers,
@@ -1651,7 +1741,38 @@ async fn discover_registry_tools(
             })),
         ));
     }
-    let session = open_registry_session(company_id, &connector).await?;
+    let session = match open_registry_session(company_id, &connector).await {
+        Ok(session) => session,
+        Err(error) => {
+            let mut failure_tx = pool
+                .begin()
+                .await
+                .map_err(|e| db_err("mcp discovery failure", e))?;
+            super::http_api::lock_mutation_authority_tx(
+                &mut failure_tx,
+                company_id,
+                super::work_package_governance::SCOPE_CONNECTORS,
+            )
+            .await?;
+            de_trust_registry_connector_tx(
+                &mut failure_tx,
+                company_id,
+                connector.id,
+                &actor,
+                &admission_governance,
+                "discovery_connection",
+                "MCP discovery connection failed for every supported protocol revision",
+                false,
+            )
+            .await?;
+            failure_tx
+                .commit()
+                .await
+                .map_err(|e| db_err("mcp discovery failure", e))?;
+            remove_registry_session(&(company_id, connector.id)).await;
+            return Err(error);
+        }
+    };
     let discovered: Vec<DiscoveredTool> = session
         .tools
         .iter()
@@ -1991,103 +2112,6 @@ pub(crate) async fn refuse_unpromoted_tool(
     })
 }
 
-#[derive(Debug, Serialize, sqlx::FromRow)]
-struct RegistryExecutionRow {
-    id: Uuid,
-    company_id: Uuid,
-    tool_key: String,
-    status: String,
-    args: SqlxJson<Value>,
-    flow: SqlxJson<Value>,
-    result: Option<SqlxJson<Value>>,
-    error: Option<String>,
-    resume_token: Option<String>,
-    resumed_from: Option<Uuid>,
-    created_at: String,
-    updated_at: String,
-}
-
-async fn settle_registry_execution(
-    pool: &sqlx::PgPool,
-    prepared: &super::governed_effect::PreparedGovernedEffect,
-    request: &super::integration_executor::ExecutorRequest,
-    status: &str,
-    result: Option<Value>,
-    error: Option<&str>,
-) -> Result<Value, (StatusCode, Json<Value>)> {
-    let result = result.map(|value| super::work_package_governance::redact_value(&value));
-    if let Some(value) = result.as_ref() {
-        super::integration_executor::ensure_bounded_result(value).map_err(|message| {
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({"error":message,"code":"mcp_result_too_large"})),
-            )
-        })?;
-    }
-    let error = error.map(super::work_package_governance::redact_secret_text);
-    let settlement_state =
-        super::governed_effect::settlement_state(&prepared.effect_class, status == "success");
-    let dispatch = json!({
-        "adapter":"registry_mcp",
-        "dispatch_attempted":true,
-        "settlement_state":settlement_state,
-    });
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| db_err("registry MCP terminal", e))?;
-    let row = sqlx::query_as::<_, RegistryExecutionRow>(
-        r#"UPDATE company_tool_executions
-              SET status=$2,result=$3,error=$4,
-                  flow=jsonb_set(
-                    jsonb_set(flow,'{executor,dispatch}',$5::jsonb,true),
-                    '{governed_effect,state}',to_jsonb($6::text),true
-                  ),updated_at=now()
-            WHERE id=$1 AND company_id=$7 AND status='running'
-        RETURNING id,company_id,tool_key,status,args,flow,result,error,resume_token,
-                  resumed_from,created_at::text,updated_at::text"#,
-    )
-    .bind(prepared.execution_id)
-    .bind(status)
-    .bind(result.clone().map(SqlxJson))
-    .bind(error.as_deref())
-    .bind(SqlxJson(dispatch))
-    .bind(settlement_state)
-    .bind(prepared.company_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| db_err("registry MCP terminal", e))?
-    .ok_or_else(|| conflict("prepared registry MCP effect changed before settlement"))?;
-    super::tool_catalog::record_governed_receipt_tx(
-        &mut tx,
-        prepared.company_id,
-        &prepared.actor,
-        if status == "success" {
-            "authored_registry_mcp_tool_executed"
-        } else {
-            "authored_registry_mcp_tool_failed"
-        },
-        "tool_execution",
-        &prepared.execution_id.to_string(),
-        json!({
-            "tool_key":prepared.tool_key,
-            "status":status,
-            "settlement_state":settlement_state,
-            "executor_contract":request.schema,
-            "adapter":"registry_mcp",
-            "provider_key":request.provider_key,
-            "error":error,
-        }),
-        &prepared.governance,
-    )
-    .await?;
-    tx.commit()
-        .await
-        .map_err(|e| db_err("registry MCP terminal", e))?;
-    Ok(serde_json::to_value(row)
-        .unwrap_or_else(|_| json!({"id":prepared.execution_id,"status":status})))
-}
-
 /// Dispatch a promoted registry tool through the exact trusted connector row
 /// that produced it.  Catalog metadata names the row, but the row is re-read
 /// and source-digest fenced immediately before the external call.
@@ -2197,26 +2221,14 @@ pub(crate) async fn execute_prepared_registry_tool(
     let result = match call {
         Ok(result) => result,
         Err(message) => {
-            registry_sessions()
-                .lock()
-                .await
-                .remove(&(prepared.company_id, connector.id));
-            let execution =
-                settle_registry_execution(pool, prepared, request, "error", None, Some(&message))
-                    .await?;
-            let response = super::integration_executor::response_value(
+            remove_registry_session(&(prepared.company_id, connector.id)).await;
+            return super::integration_executor::settle_terminal(
+                pool,
+                prepared,
                 request,
-                "error",
-                None,
-                json!({"adapter":"registry_mcp","dispatch_attempted":true}),
-                Some(super::work_package_governance::redact_secret_text(&message)),
-            );
-            return Err((
-                StatusCode::BAD_GATEWAY,
-                Json(
-                    json!({"error":"registry MCP transport failed","execution":execution,"executor_response":response}),
-                ),
-            ));
+                super::integration_executor::TerminalOutcome::registry_transport_failure(message),
+            )
+            .await;
         }
     };
     let public_result = json!({
@@ -2224,39 +2236,16 @@ pub(crate) async fn execute_prepared_registry_tool(
         "structuredContent":result.structured_content,
         "isError":result.is_error,
     });
-    let status = if result.is_error { "error" } else { "success" };
-    let error = result.is_error.then_some(result.text.as_str());
-    let execution = settle_registry_execution(
+    super::integration_executor::settle_terminal(
         pool,
         prepared,
         request,
-        status,
-        Some(public_result.clone()),
-        error,
+        super::integration_executor::TerminalOutcome::registry_result(
+            public_result,
+            result.is_error.then_some(result.text),
+        ),
     )
-    .await?;
-    let response = super::integration_executor::response_value(
-        request,
-        status,
-        Some(public_result.clone()),
-        json!({"adapter":"registry_mcp","dispatch_attempted":true}),
-        error.map(super::work_package_governance::redact_secret_text),
-    );
-    if result.is_error {
-        Err((
-            StatusCode::BAD_GATEWAY,
-            Json(
-                json!({"error":"registry MCP tool reported an error","execution":execution,"result":public_result,"executor_response":response}),
-            ),
-        ))
-    } else {
-        Ok((
-            StatusCode::CREATED,
-            Json(
-                json!({"execution":execution,"result":public_result,"executor_response":response}),
-            ),
-        ))
-    }
+    .await
 }
 
 /// One published server as the directory presents it.
@@ -2447,12 +2436,11 @@ async fn fetch_directory(query: Option<&str>) -> Result<Vec<DirectoryEntry>, Str
         url.push_str(&urlencoding::encode(query));
     }
     let resolution = enforce_registry_endpoint_policy(&url).await?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(DIRECTORY_TIMEOUT_SECS))
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(&resolution.hostname, &resolution.addresses)
-        .build()
-        .map_err(|error| error.to_string())?;
+    let client = crate::tools::security::client_for_vetted_endpoint(
+        &resolution,
+        &registry_endpoint_profile(),
+        std::time::Duration::from_secs(DIRECTORY_TIMEOUT_SECS),
+    )?;
     let response = client
         .get(&url)
         .send()
@@ -2818,6 +2806,75 @@ fn not_found(message: &str) -> (StatusCode, Json<Value>) {
 mod tests {
     use super::*;
 
+    struct CacheTestCaller;
+
+    #[async_trait::async_trait]
+    impl McpToolCaller for CacheTestCaller {
+        async fn call_tool(
+            &self,
+            _remote_name: &str,
+            _arguments: serde_json::Map<String, Value>,
+        ) -> Result<hsm_agent_tools::mcp_protocol::McpToolCallResult, String> {
+            Err("cache test caller is not callable".to_string())
+        }
+    }
+
+    fn cache_test_session(source_digest: &str) -> RegistrySession {
+        RegistrySession {
+            protocol_version: REGISTRY_MCP_PROTOCOL_VERSION.to_string(),
+            source_digest: source_digest.to_string(),
+            tools: Vec::new(),
+            caller: Arc::new(CacheTestCaller),
+        }
+    }
+
+    #[test]
+    fn registry_session_cache_is_bounded_and_expires_stale_entries() {
+        let base = Instant::now();
+        let mut cache = RegistrySessionCache::new(base);
+        let first_key = (Uuid::new_v4(), Uuid::new_v4());
+        cache.insert(first_key, cache_test_session("sha256:first"), base);
+        for index in 0..(REGISTRY_SESSION_MAX_ENTRIES - 1) {
+            cache.insert(
+                (Uuid::new_v4(), Uuid::new_v4()),
+                cache_test_session("sha256:stable"),
+                base + Duration::from_secs(index as u64 + 1),
+            );
+        }
+        let extra_key = (Uuid::new_v4(), Uuid::new_v4());
+        cache.insert(
+            extra_key,
+            cache_test_session("sha256:extra"),
+            base + REGISTRY_SESSION_SWEEP_INTERVAL + Duration::from_secs(1),
+        );
+        assert_eq!(cache.entries.len(), REGISTRY_SESSION_MAX_ENTRIES);
+        assert!(cache
+            .get(
+                first_key,
+                "sha256:first",
+                base + REGISTRY_SESSION_SWEEP_INTERVAL + Duration::from_secs(1),
+            )
+            .is_none());
+
+        let stale_key = (Uuid::new_v4(), Uuid::new_v4());
+        cache.insert(stale_key, cache_test_session("sha256:stale"), base);
+        assert!(cache
+            .get(
+                stale_key,
+                "sha256:stale",
+                base + REGISTRY_SESSION_TTL + Duration::from_secs(1),
+            )
+            .is_none());
+    }
+
+    #[test]
+    fn credential_references_are_environment_names_only() {
+        assert!(validate_env_ref_name("GITHUB_TOKEN").is_ok());
+        assert!(validate_env_ref_name("1PASSWORD").is_err());
+        assert!(validate_env_ref_name("sk-live-secret-value").is_err());
+        assert!(validate_env_ref_name("TOKEN; echo leaked").is_err());
+    }
+
     #[test]
     fn endpoint_guard_refuses_url_credentials_and_foreign_schemes() {
         assert!(validate_registry_endpoint("https://mcp.example.com/mcp").is_ok());
@@ -2831,16 +2888,18 @@ mod tests {
 
     #[test]
     fn managed_endpoint_policy_can_narrow_public_origins() {
-        let policy = EndpointPolicy {
+        let policy = crate::tools::security::OutboundTrustProfile::RegisteredMcp {
             allowed_origins: vec!["https://mcp.linear.app".into()],
             allow_private: false,
             allow_insecure_http: false,
         };
         assert!(
-            validate_registry_endpoint_with_policy("https://mcp.linear.app/mcp", &policy).is_ok()
+            crate::tools::security::validate_endpoint("https://mcp.linear.app/mcp", &policy)
+                .is_ok()
         );
         assert!(
-            validate_registry_endpoint_with_policy("https://mcp.example.com/mcp", &policy).is_err()
+            crate::tools::security::validate_endpoint("https://mcp.example.com/mcp", &policy)
+                .is_err()
         );
     }
 
@@ -3055,12 +3114,37 @@ mod tests {
         let seeded = connector_catalog_rows(&pool, company_id).await.unwrap();
         assert_eq!(
             seeded.len(),
-            8,
-            "the migration seeds the eight platform built-ins"
+            9,
+            "the migrations seed the nine platform built-ins"
         );
         assert!(
             seeded.iter().all(|row| row.builtin),
             "a fresh company sees only platform rows"
+        );
+        let chrome = seeded
+            .iter()
+            .find(|row| row.connector_key == "chrome_devtools")
+            .expect("Chrome DevTools is a platform capability");
+        assert_eq!(chrome.transport, "stdio");
+        assert_eq!(chrome.command.as_deref(), Some("npx"));
+        assert!(chrome
+            .args
+            .iter()
+            .any(|arg| arg == "chrome-devtools-mcp@1.9.0"));
+        assert!(chrome.args.iter().any(|arg| arg == "--headless"));
+        assert!(chrome.args.iter().any(|arg| arg == "--isolated"));
+        let expected_source_digest = source_descriptor_digest(
+            None,
+            Some("1.9.0"),
+            "stdio",
+            None,
+            Some("npx"),
+            &chrome.args,
+        );
+        assert_eq!(
+            chrome.source_digest.as_deref(),
+            Some(expected_source_digest.as_str()),
+            "the reviewed source digest must fence the exact stdio descriptor"
         );
 
         sqlx::query(
@@ -3074,7 +3158,7 @@ mod tests {
         .unwrap();
 
         let rows = connector_catalog_rows(&pool, company_id).await.unwrap();
-        assert_eq!(rows.len(), 9, "the company's own server joins the catalog");
+        assert_eq!(rows.len(), 10, "the company's own server joins the catalog");
         let added = rows
             .iter()
             .find(|row| row.connector_key == "acme_mcp")
@@ -3093,7 +3177,7 @@ mod tests {
         .await
         .unwrap();
         let other_rows = connector_catalog_rows(&pool, other).await.unwrap();
-        assert_eq!(other_rows.len(), 8);
+        assert_eq!(other_rows.len(), 9);
     }
 
     #[sqlx::test(migrations = "./migrations")]

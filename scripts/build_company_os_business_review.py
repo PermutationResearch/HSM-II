@@ -9,13 +9,14 @@ from pathlib import Path
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.text import MSO_AUTO_SIZE, PP_ALIGN
+from pptx.presentation import Presentation as PresentationType
 from pptx.util import Pt
 
 
 KEPT_REFERENCE_SLIDES = (1, 2, 3, 4, 6, 7, 9, 12, 14)
 
 
-def delete_unselected_slides(prs: Presentation) -> None:
+def delete_unselected_slides(prs: PresentationType) -> None:
     keep = {number - 1 for number in KEPT_REFERENCE_SLIDES}
     slide_ids = prs.slides._sldIdLst  # pylint: disable=protected-access
     for index in range(len(prs.slides) - 1, -1, -1):
@@ -103,7 +104,7 @@ def set_column_list(shape, title: str, items: list[str], *, size: float = 12.0) 
 
 
 def build(reference: Path, output: Path) -> None:
-    prs = Presentation(reference)
+    prs = Presentation(str(reference))
     delete_unselected_slides(prs)
     prs.core_properties.title = "Company OS Business Review"
     prs.core_properties.subject = "Governed autonomous operations strategy review"
@@ -323,7 +324,7 @@ def build(reference: Path, output: Path) -> None:
     )
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    prs.save(output)
+    prs.save(str(output))
 
 
 def main() -> None:

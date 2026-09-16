@@ -66,7 +66,7 @@ visibility, and task/run verification). Set
 `HSM_COMPANY_OS_REMOTE_MCP_TOOLS` to an explicit alternate allowlist. Adding a
 non-read-only tool also requires `HSM_COMPANY_OS_REMOTE_MCP_ALLOW_MUTATIONS=1`,
 and does not bypass Company OS confirmation, approval, governance, verification,
-or receipt rules. The remote boundary always uses strict confirmation, even if
+or receipt rules. The remote boundary always uses the `bound` approval mode, even if
 the local stdio setting is permissive. The connector token is never sent to the
 Company OS API.
 
@@ -96,6 +96,14 @@ commands, stable canonical readback, durable outbox receipts, and crash
 reconciliation; it does not retry an unknown external outcome.
 
 ## Approval behavior
+
+Approval modes, decided per client (2026-09-15, review finding AG-5):
+
+| Mode | Who | What authorizes a mutation |
+|---|---|---|
+| `permissive` | trusted local automation only | nothing; opt-in via `HSM_COMPANY_MCP_APPROVAL_MODE=permissive` |
+| `strict` | a human at a keyboard (the CLI, a local stdio session) | `confirm=true` typed by that human |
+| `bound` | the Remote MCP boundary, always | `approval_id` naming a workflow approval that is approved, decided by someone other than its requester, unconsumed, and unexpired; the client re-reads it from the authoritative inbox inside the mutating request itself, and `confirm=true` is ignored. Approvals themselves cannot be decided through a bound session. |
 
 Mutating or approval-sensitive MCP tools require `confirm=true` by default:
 

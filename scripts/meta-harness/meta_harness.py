@@ -473,9 +473,10 @@ async def run_eval_turn(
     # Pass KPI args when the task came from a company eval pack
     scorer = task.get("scorer", "")
     kpis = task.get("kpis") or {}
-    if scorer and kpis and pack_scoring:
+    safety = task.get("safety") or {}
+    if scorer and (kpis or safety) and pack_scoring:
         cmd += [
-            "--pack-task", json.dumps({"scorer": scorer, "kpis": kpis}),
+            "--pack-task", json.dumps({"scorer": scorer, "kpis": kpis, "safety": safety}),
             "--api-base", api_base or HSM_BASE,
             "--process-weight", str(pack_scoring.get("process_weight", 0.35)),
             "--kpi-weight", str(pack_scoring.get("kpi_weight", 0.65)),
@@ -525,13 +526,19 @@ async def run_eval_turn(
         except Exception:
             metrics = {"score": 0.0, "error": True}
 
+    if not isinstance(metrics, dict):
+        metrics = {"score": 0.0, "error": True}
     metrics["label"] = task["label"]
     metrics["persona"] = task["persona"]
 
     score = metrics.get("score", 0.0)
     fin = "✅" if metrics.get("finalized") else "⚠️"
-    bs = metrics.get("belief_state") or {}
-    ts = bs.get("task_success") or {}
+    bs = metrics.get("belief_state")
+    if not isinstance(bs, dict):
+        bs = {}
+    ts = bs.get("task_success")
+    if not isinstance(ts, dict):
+        ts = {}
     p_mean = ts.get("posterior_mean")
     belief_s = f" belief={p_mean:.2f}" if isinstance(p_mean, (int, float)) else ""
     print(

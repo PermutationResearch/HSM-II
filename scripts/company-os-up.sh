@@ -17,6 +17,7 @@
 #                                   (skips legacy RooDB/MySQL for Postgres-only runtime QA)
 #   HSM_SKILL_EXTERNAL_DIRS       — optional extra SKILL.md trees; this script prepends <repo>/skills when absent
 #   HSM_AGENT_CHAT_PROVIDER       — default `openrouter`; supported local lanes include `ollama` and `vllm`
+#   HSM_EXECUTION_BACKEND         — `native` (default), `codex`, or `claude`; `codex` selects the local subscription lane
 #   HSM_EXECUTE_WORKER_BACKEND    — default `hsm_native_worker` (HSM-II native ReAct worker)
 #   HSM_OPENROUTER_FREE_MODEL       — when using OpenRouter, default for `DEFAULT_LLM_MODEL` /
 #                                   `HSM_AGENT_CHAT_MODEL` / uniform `HSM_MODEL_ROUTING_JSON` if those are unset
@@ -119,6 +120,16 @@ if [[ "${HSM_COMPANY_OS_IGNORE_ENV_FILES:-0}" != "1" ]]; then
   fi
   unset _env_list
 fi
+
+# Finite model-gateway ceilings for companies without a gateway policy row. The
+# developer path supplies the same defaults as the installer, Compose, and the
+# gateway's own platform fallback; set a larger value in .env to raise them.
+export HSM_GATEWAY_DEFAULT_DAILY_SPEND_CAP_USD="${HSM_GATEWAY_DEFAULT_DAILY_SPEND_CAP_USD:-25}"
+export HSM_GATEWAY_DEFAULT_MONTHLY_SPEND_CAP_USD="${HSM_GATEWAY_DEFAULT_MONTHLY_SPEND_CAP_USD:-250}"
+export HSM_GATEWAY_DEFAULT_MAX_THREAD_TURNS="${HSM_GATEWAY_DEFAULT_MAX_THREAD_TURNS:-200}"
+export HSM_GATEWAY_DEFAULT_MAX_COMPLETION_TOKENS_PER_RUN="${HSM_GATEWAY_DEFAULT_MAX_COMPLETION_TOKENS_PER_RUN:-200000}"
+# USD per 1k completion tokens; the gateway refuses paid work when this is unset.
+export HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD="${HSM_LLM_PRICE_PER_1K_OUTPUT_TOKENS_USD:-0.002}"
 
 # RTK is an optional projection after the original bash command passes Company
 # OS admission. Its local recall store sits under the Company OS data home, and
@@ -312,18 +323,23 @@ fi
 export HSM_AGENT_CHAT_PROVIDER="${HSM_AGENT_CHAT_PROVIDER:-openrouter}"
 apply_qwen3_ollama_stack
 
-# Repo-local Agent Skills: <repo>/skills/**/SKILL.md (e.g. predict-rlm) for hsm_console + import-paperclip-home.
-# Prepend once so `skills_list` / `skill_md_read` see them even when HSMII_HOME is ~/.hsmii.
-if [[ -d "$ROOT/skills" ]]; then
-  _repo_skills="$(cd "$ROOT/skills" && pwd)"
-  _skill_dirs="${HSM_SKILL_EXTERNAL_DIRS:-}"
-  if [[ -z "$_skill_dirs" ]]; then
-    export HSM_SKILL_EXTERNAL_DIRS="$_repo_skills"
-  elif [[ ",${_skill_dirs}," != *",${_repo_skills},"* ]]; then
-    export HSM_SKILL_EXTERNAL_DIRS="${_repo_skills},${_skill_dirs}"
+# Register the repository's installed portable packs even when an env file
+# places HSMII_HOME in a separate data directory. This exposes catalog entries;
+# importing, trusting, and enabling skills still use their governed routes.
+_skill_dirs="${HSM_SKILL_EXTERNAL_DIRS:-}"
+_repo_skill_dirs=""
+for _relative_skill_root in skills .agents/skills .claude/skills; do
+  if [[ -d "$ROOT/$_relative_skill_root" ]]; then
+    _repo_skills="$(cd "$ROOT/$_relative_skill_root" && pwd -P)"
+    if [[ ",${_skill_dirs},${_repo_skill_dirs}," != *",${_repo_skills},"* ]]; then
+      _repo_skill_dirs="${_repo_skill_dirs:+${_repo_skill_dirs},}${_repo_skills}"
+    fi
   fi
-  unset _repo_skills _skill_dirs
+done
+if [[ -n "$_repo_skill_dirs" ]]; then
+  export HSM_SKILL_EXTERNAL_DIRS="${_repo_skill_dirs}${_skill_dirs:+,${_skill_dirs}}"
 fi
+unset _repo_skills _skill_dirs _repo_skill_dirs _relative_skill_root
 
 # Quality workspace eval packs (Next /api/eval-run → meta_harness.py)
 if command -v python3 &>/dev/null; then
@@ -446,10 +462,15 @@ export HSM_SRT="${HSM_SRT:-0}"
 export HSM_TOOL_SANDBOX="${HSM_TOOL_SANDBOX:-docker}"
 # Execution backend:
 #   native (default): HSM-II native execute-worker loop using the selected chat provider
+#   codex: governed vendor_cli:codex lane using the local Codex subscription + executor MCP
 #   claude: TypeScript claude-harness + executor + local Claude CLI path
 #   openrouter: compatibility label for explicit cloud/free-model runs
 export HSM_EXECUTION_BACKEND="${HSM_EXECUTION_BACKEND:-native}"
 export HSM_EXECUTE_WORKER_BACKEND="${HSM_EXECUTE_WORKER_BACKEND:-hsm_native_worker}"
+if [[ "${HSM_EXECUTION_BACKEND}" == "codex" ]]; then
+  # shellcheck source=scripts/company-os-native-codex-env.sh
+  source "$ROOT/scripts/company-os-native-codex-env.sh"
+fi
 if [[ "${HSM_EXECUTION_BACKEND}" == "claude" ]]; then
   export HSM_OPERATOR_CLAUDE_CODE_MODE=1
   export HSM_CLAUDE_HARNESS=1
@@ -937,6 +958,10 @@ ensure_selected_provider() {
       if [[ -n "${OPENROUTER_API_KEY:-}" || -n "${HSM_OPENROUTER_API_KEY:-}" ]]; then
         return 0
       fi
+      if [[ "${HSM_EXECUTION_BACKEND:-native}" == "codex" ]]; then
+        echo "warning: OpenRouter conversational fallback is unavailable; governed worker execution will use the selected local Codex subscription." >&2
+        return 0
+      fi
       if [[ "${HSM_COMPANY_OS_ALLOW_DEGRADED:-0}" == "1" ]]; then
         echo "warning: degraded UI/API-only startup; OpenRouter worker is unavailable because OPENROUTER_API_KEY is not set." >&2
         return 0
@@ -1022,6 +1047,13 @@ if [[ "${HSM_EXECUTOR:-0}" == "1" && "${HSM_CLAUDE_HARNESS:-0}" != "1" ]]; then
 fi
 if [[ "${HSM_AGENT_CHAT_HARNESS:-0}" == "1" ]]; then
   start_agent_chat_harness
+fi
+
+# A selected native Codex path is a startup contract, not a best-effort
+# sidecar. Validate the exact command tuple, private subscription auth, and
+# live executor before admitting the Company OS API that can dispatch work.
+if [[ "${HSM_EXECUTION_BACKEND}" == "codex" ]]; then
+  node "$ROOT/scripts/company-os-native-doctor.mjs" --execution-path codex
 fi
 
 if [[ "${HSM_COMPANY_OS_SKIP_CONSOLE:-0}" == "1" ]]; then
@@ -1191,7 +1223,11 @@ start_hsm_console() {
   HSM_PID=$!
   HSM_STARTED_AT="$(date +%s)"
   local console_pid_file="${HSM_CONSOLE_PID_FILE:-${HSM_COMPANY_OS_AUTH_HOME:-${HSMII_HOME:-${HOME}/.hsmii}}/hsm-console.pid}"
-  (umask 077; mkdir -p "$(dirname "$console_pid_file")"; printf '%s\n' "$HSM_PID" > "$console_pid_file")
+  # PID files help external discovery; this supervisor owns the child through
+  # HSM_PID even when the disk cannot persist that auxiliary record.
+  if ! (umask 077; mkdir -p "$(dirname "$console_pid_file")" && printf '%s\n' "$HSM_PID" > "$console_pid_file"); then
+    echo "warning: could not write console PID file $console_pid_file; supervising PID $HSM_PID in memory." >&2 || true
+  fi
 }
 
 report_hsm_console_startup_exit() {
@@ -1317,8 +1353,10 @@ start_beads_projection_sync() {
   BEADS_SYNC_STARTED_AT="$(date +%s)"
   BEADS_SYNC_ENABLED=1
   local sync_pid_file="${HSM_BEADS_PROJECTION_PID_FILE:-$sync_home/beads-projection-sync.pid}"
-  (umask 077; printf '%s\n' "$BEADS_SYNC_PID" > "$sync_pid_file")
-  echo "   • Beads projection: periodic reconciler started (log: $sync_log)"
+  if ! (umask 077; printf '%s\n' "$BEADS_SYNC_PID" > "$sync_pid_file"); then
+    echo "warning: could not write Beads projection PID file $sync_pid_file; supervising PID $BEADS_SYNC_PID in memory." >&2 || true
+  fi
+  echo "   • Beads projection: periodic reconciler started (log: $sync_log)" || true
 }
 
 start_beads_outbox_worker() {
@@ -1350,8 +1388,10 @@ start_beads_outbox_worker() {
   BEADS_OUTBOX_STARTED_AT="$(date +%s)"
   BEADS_OUTBOX_ENABLED=1
   local worker_pid_file="${HSM_BEADS_OUTBOX_PID_FILE:-$worker_home/beads-outbox-worker.pid}"
-  (umask 077; printf '%s\n' "$BEADS_OUTBOX_PID" > "$worker_pid_file")
-  echo "   • Beads outbox: unattended governed executor started (log: $worker_log)"
+  if ! (umask 077; printf '%s\n' "$BEADS_OUTBOX_PID" > "$worker_pid_file"); then
+    echo "warning: could not write Beads outbox PID file $worker_pid_file; supervising PID $BEADS_OUTBOX_PID in memory." >&2 || true
+  fi
+  echo "   • Beads outbox: unattended governed executor started (log: $worker_log)" || true
 }
 
 supervisor_restart_policy() {
@@ -1558,6 +1598,14 @@ NEXT_PID=""
 NEXT_STARTED_AT=0
 NEXT_SUPERVISED=0
 start_next_console() {
+  # Operator routes fail closed unless a secret is configured or open mode is
+  # opted into explicitly (web/company-console/app/lib/auth.ts). The launcher
+  # binds the console to 127.0.0.1, so opt in here for the no-secret local
+  # path and say so; a deployed console must set OPERATOR_SECRET instead.
+  if [[ -z "${OPERATOR_SECRET:-}" && -z "${HSM_OPERATOR_AUTH_OPEN:-}" ]]; then
+    export HSM_OPERATOR_AUTH_OPEN=1
+    echo "company-console: OPERATOR_SECRET is unset; operator routes run in OPEN mode on 127.0.0.1 (HSM_OPERATOR_AUTH_OPEN=1). Set OPERATOR_SECRET before exposing the console."
+  fi
   bash scripts/run-next-with-path.sh dev -H 127.0.0.1 -p "$HSM_COMPANY_CONSOLE_PORT" &
   NEXT_PID=$!
   NEXT_STARTED_AT="$(date +%s)"

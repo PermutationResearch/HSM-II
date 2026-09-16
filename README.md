@@ -15,19 +15,49 @@ HSM-II is different. It's a **multi-agent operating system** built in Rust where
 
 ## Install
 
+**For you** — one command, Docker is the only prerequisite:
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/install.sh | bash
 ```
 
+**For your agent** — one command, run inside the project you work in:
+
+```bash
+npx --yes @hsm/company-os-mcp-server connect claude   # or: connect codex
+```
+
+The agent command installs the same stack if it is not there yet, then writes
+`.mcp.json` (Claude Code) or `.codex/config.toml` (Codex) with the Company OS
+MCP server and no credentials. Reload the agent and say **"start the Company
+Passport"**: it commissions your company and receives its own bounded,
+30-day credentials in private `0600` files under `~/.hsm-ii`.
+
+Any other MCP host uses the same stdio server:
+
+```json
+{ "mcpServers": { "company-os": {
+    "type": "stdio", "command": "npx",
+    "args": ["--yes", "--package", "@hsm/company-os-mcp-server", "company-os-mcp-server"],
+    "env": { "HSM_COMPANY_API_BASE": "http://127.0.0.1:3847" } } } }
+```
+
 **Docker is the only prerequisite.** Nothing compiles on your machine: this pulls the published image, generates one set of credentials for this install, provisions the five database authority lanes, applies the schema, and verifies the stack answers before it claims to be done. Then the console opens at http://127.0.0.1:3050.
 
-Run `bash install.sh --help` for `--dir`, `--image`, `--no-start`, and `--uninstall`. To check a running install at any time:
+Run `bash install.sh --help` for the option list; [docs/QUICKSTART.md](docs/QUICKSTART.md) documents every option and is contract-tested against that help output. To check a running install at any time:
 
 ```bash
 bash scripts/company-os-first-run-check.sh
 ```
 
 The default `companion` profile is host-managed: a connected Claude Code or Codex session supplies its own model, so Company OS does not request a provider key or choose a model. A provider is needed only when enabling native Company OS workers with the `full` or `dev` profile.
+
+For native agents that operate on company tasks and memory with the upstream
+provider key outside the API, use the explicit
+[secured local deployment](docs/company-os/SECURED_LOCAL_DEPLOYMENT.md).
+It adds a private OpenRouter credential gateway and refuses unsupported tools
+and execution backends. Its live release proof is separate from the companion
+installer and from the packaged-desktop release gate.
 
 **Building from source** is a separate path, for developing HSM-II rather than running it — `bash scripts/company-os-up.sh` from a checkout, which needs Rust and Node as well. See the [operator guide](docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md).
 
@@ -201,100 +231,23 @@ Every Frame phase runs through a Council before any code is written.
 
 ---
 
-## Quick Start
+## Getting Started
 
-### Prerequisites
+Onboarding has one supported entry point: the Docker companion install above.
+[docs/QUICKSTART.md](docs/QUICKSTART.md) routes you by the job you are doing,
+and a contract test keeps it in step with `install.sh --help`:
 
-- **Rust** — `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
-- **PostgreSQL** — for Company OS (the personal agent runs without it)
-- An LLM: **Ollama** (local/free), **Anthropic Claude**, or **OpenAI GPT-4**
+| Profile | Choose it when |
+|---|---|
+| [Default Docker companion](docs/QUICKSTART.md#default-docker-companion) | You want the Workspace and ledger alongside Codex or Claude |
+| [Secured local native workers](docs/QUICKSTART.md#secured-local-native-workers) | You want Company OS to execute bounded native agent work |
+| [Source development](docs/QUICKSTART.md#source-development) | You are changing Company OS itself |
 
-### Option A: Local with Ollama (no API key needed)
-
-```bash
-ollama pull llama3.2
-
-git clone https://github.com/PermutationResearch/HSM-II.git
-cd HSM-II
-cargo run --bin personal_agent -- bootstrap
-cargo run --bin personal_agent -- start
-```
-
-### Option B: Claude
-
-```bash
-git clone https://github.com/PermutationResearch/HSM-II.git
-cd HSM-II
-cargo run --bin personal_agent -- bootstrap
-export ANTHROPIC_API_KEY="sk-ant-..."
-cargo run --bin personal_agent -- start
-```
-
-### Option C: GPT-4 / OpenAI-compatible
-
-```bash
-git clone https://github.com/PermutationResearch/HSM-II.git
-cd HSM-II
-cargo run --bin personal_agent -- bootstrap
-export OPENAI_API_KEY="sk-..."
-cargo run --bin personal_agent -- start
-```
-
-The agent listens on **port 3000** (REST API) and **port 3847** (Company OS console API) by default.
-
----
-
-## Company OS Console
-
-The console API is embedded in `personal_agent`. Set `NEXT_PUBLIC_API_BASE=http://127.0.0.1:3847` to connect the web console.
-
-**Core endpoints:**
-
-| Endpoint | What it returns |
-|----------|----------------|
-| `GET /api/company/companies` | All companies with status |
-| `GET /api/company/companies/:id/ops/overview` | Full ops snapshot: goals, tasks, budgets, heartbeats, spend, audit, governance |
-| `POST /api/company/companies/:id/import-pack` | Load a company pack (triggers auto-fetch from upstream) |
-| `GET /api/company/companies/:id/tasks` | Task list with lifecycle state |
-| `POST /api/company/companies/:id/tasks/:tid/checkout` | Assign DRI and lock task for execution |
-
-The `/ops/overview` endpoint is also the **context recovery surface** — when an agent loses session state, it re-enters by calling this endpoint before doing anything else. Context lives in Postgres, not in agent memory.
-
----
-
-## Using Telegram (optional)
-
-Telegram is one way to send signals into the loop — not the main interface.
-
-1. Get a bot token from [@BotFather](https://t.me/BotFather)
-2. Start the agent with the token:
-
-```bash
-TELEGRAM_TOKEN="your-token" cargo run --bin personal_agent -- start --telegram --daemon
-```
-
-Useful bot commands once running:
-
-| Command | Effect |
-|---------|--------|
-| `/ralph <task>` | Code generation with worker-reviewer loop |
-| `/rlm <text>` | Process large documents |
-| `/model list` | Show available LLM models |
-| `/tool list` | List all 60+ available tools |
-
----
-
-## LLM Providers & Failover
-
-| Provider | Models | Key variable |
-|----------|--------|-------------|
-| **Ollama** | Any local model (Llama, Mistral, Qwen…) | `OLLAMA_HOST`, `OLLAMA_PORT` |
-| **Anthropic** | Claude 3.5 Sonnet, Claude 3 Opus | `ANTHROPIC_API_KEY` |
-| **OpenAI** | GPT-4o, GPT-4o-mini | `OPENAI_API_KEY` |
-| **OpenRouter** | Qwen3 Coder (free tier) | `OPENROUTER_API_KEY` |
-| **Any compatible** | Groq, Together, Mistral… | `OPENAI_BASE_URL` |
-
-If one provider fails, the system automatically tries the next. No single point of failure.
+The supported runtime is `hsm_console` plus the Company Console and the
+PostgreSQL ledger. The older `personal_agent` runtime, its Telegram bridge, and
+its provider environment variables are kept for research in
+[docs/LEGACY_PERSONAL_AGENT_RUNTIME.md](docs/LEGACY_PERSONAL_AGENT_RUNTIME.md);
+they are not an onboarding path and are not covered by the release gate.
 
 ---
 
@@ -498,6 +451,7 @@ See **[docs/STATICA.md](./docs/STATICA.md)** for the parity map and native route
 
 | Doc | What it covers |
 |-----|----------------|
+| [Quickstart](./docs/QUICKSTART.md) | The three supported setup profiles and what first success means |
 | [Statica](./docs/STATICA.md) | Kanban board + managed agent platform |
 | [Operating Loop](./docs/company-os/operating-loop.md) | Phase definitions, entry conditions, exit artifacts |
 | [Task Lifecycle SOP](./company-files/sop/task_lifecycle_sop.md) | API-level walkthrough of every phase |

@@ -427,6 +427,78 @@ async fn auto_dispatch_categorically_excludes_recovery_proposals(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn unattended_scheduler_waits_for_model_adoption_without_repeated_refusals(pool: PgPool) {
+    let (company_id, task_id) = seed_scheduler_task(&pool, "scheduler-awaits-model").await;
+    let runtime_pool = runtime_role_pool(&pool).await;
+    let home = tempfile::tempdir().expect("isolated worker home");
+    let state =
+        crate::console::ConsoleState::new(home.path().to_path_buf(), Some(runtime_pool.clone()));
+
+    for _ in 0..2 {
+        super::super::canonical_auto_dispatch_eligible_tasks(&runtime_pool, &state).await;
+    }
+
+    let projection: (String, i64, i64) = sqlx::query_as(
+        r#"SELECT task.state,
+                  (SELECT count(*) FROM agent_runs run
+                    WHERE run.company_id=task.company_id AND run.task_id=task.id),
+                  (SELECT count(*) FROM task_events event
+                    WHERE event.company_id=task.company_id AND event.task_id=task.id
+                      AND event.event_type='dispatch_refused')
+             FROM tasks task WHERE task.company_id=$1 AND task.id=$2"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("unconfigured task remains pending without repeated dispatch attempts");
+    assert_eq!(projection, ("open".into(), 0, 0));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unattended_scheduler_does_not_execute_governed_session_anchors(pool: PgPool) {
+    let (company_id, task_id) = seed_scheduler_task(&pool, "scheduler-session-anchor").await;
+    adopt_company_model(&pool, company_id).await;
+    sqlx::query(
+        r#"INSERT INTO governance_events
+             (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+           VALUES($1,'operator','task_created','task',$2,$3,'info','system')"#,
+    )
+    .bind(company_id)
+    .bind(task_id.to_string())
+    .bind(sqlx::types::Json(json!({
+        "schema": "company_os.governed_parent_task_created.v1",
+        "reason": "selected_run_subagent_capability",
+        "task_id": task_id,
+    })))
+    .execute(&pool)
+    .await
+    .expect("receipt the server-owned session anchor");
+    let runtime_pool = runtime_role_pool(&pool).await;
+    let home = tempfile::tempdir().expect("isolated worker home");
+    let state =
+        crate::console::ConsoleState::new(home.path().to_path_buf(), Some(runtime_pool.clone()));
+
+    super::super::canonical_auto_dispatch_eligible_tasks(&runtime_pool, &state).await;
+
+    let projection: (String, i64, i64) = sqlx::query_as(
+        r#"SELECT task.state,
+                  (SELECT count(*) FROM agent_runs run
+                    WHERE run.company_id=task.company_id AND run.task_id=task.id),
+                  (SELECT count(*) FROM task_events event
+                    WHERE event.company_id=task.company_id AND event.task_id=task.id
+                      AND event.event_type='dispatch_refused')
+             FROM tasks task WHERE task.company_id=$1 AND task.id=$2"#,
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("session anchor is not treated as autonomous work even with an adopted model");
+    assert_eq!(projection, ("open".into(), 0, 0));
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn unattended_scheduler_starts_canonical_leased_native_run_not_hsm_auto(pool: PgPool) {
     let (company_id, task_id) =
         seed_scheduler_task(&pool, "canonical-unattended-native-dispatch").await;

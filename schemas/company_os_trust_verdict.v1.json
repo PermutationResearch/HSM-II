@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsmii.local/schemas/company_os_trust_verdict.v1.json",
+  "title": "Company OS run trust verdict",
+  "description": "Keeps canonical execution settlement separate from independently evaluated outcome quality.",
+  "type": "object",
+  "required": ["schema", "execution_integrity", "outcome_quality", "recommendation"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "hsm.company_os.trust_verdict.v1" },
+    "execution_integrity": { "$ref": "#/$defs/executionAxis" },
+    "outcome_quality": { "$ref": "#/$defs/qualityAxis" },
+    "recommendation": { "type": "string", "minLength": 1 }
+  },
+  "$defs": {
+    "evidenceRef": {
+      "type": "object",
+      "required": ["kind", "id"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "type": "string", "minLength": 1 },
+        "id": { "type": "string", "minLength": 1 },
+        "event_seq": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "executionAxis": {
+      "type": "object",
+      "required": ["state", "label", "reason_codes", "evidence_refs"],
+      "additionalProperties": false,
+      "properties": {
+        "state": { "enum": ["pass", "fail", "unknown"] },
+        "label": { "type": "string", "minLength": 1 },
+        "reason_codes": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+        "evidence_refs": { "type": "array", "items": { "$ref": "#/$defs/evidenceRef" } }
+      }
+    },
+    "qualityAxis": {
+      "type": "object",
+      "required": ["state", "label", "reason_codes", "evidence_refs"],
+      "additionalProperties": false,
+      "properties": {
+        "state": { "enum": ["pass", "fail", "needs_review", "not_evaluated"] },
+        "label": { "type": "string", "minLength": 1 },
+        "reason_codes": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+        "evidence_refs": { "type": "array", "items": { "$ref": "#/$defs/evidenceRef" } }
+      }
+    }
+  }
+}

@@ -72,6 +72,39 @@ test("tenant-bound tools refuse a different company before making a request", as
   assert.equal(requests.length, 0);
 });
 
+test("trace query uses the company-scoped API boundary and never calls OpenSearch directly", async () => {
+  const { fetchImpl, requests } = mockFetch({
+    schema: "hsm.company_os.trace_query.v1",
+    rows: [{ traceId: "abc" }],
+  });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+
+  const result = await tools.company_os_trace_query({
+    statement: "source=otel-v1-apm-span-* | head 5",
+    limit: 5,
+  });
+
+  assert.deepEqual(result, {
+    schema: "hsm.company_os.trace_query.v1",
+    rows: [{ traceId: "abc" }],
+  });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, "POST");
+  assert.equal(requests[0].url, "http://company.test/api/company/companies/company-1/traces/query");
+  assert.deepEqual(requests[0].body, {
+    statement: "source=otel-v1-apm-span-* | head 5",
+    limit: 5,
+  });
+  assert.equal(requests[0].headers["x-hsm-principal-token"], "principal-secret");
+});
+
 test("tenant-bound company discovery returns only the verified company", async () => {
   const company = { id: "company-1", display_name: "Gestion Velora" };
   const { fetchImpl, requests } = mockFetch({ company });

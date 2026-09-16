@@ -1,0 +1,14 @@
+{
+  "schema": "hsm.company_os.desktop_download_manifest.v1",
+  "product": "Company OS Desktop",
+  "published": false,
+  "version": null,
+  "platform": "macos-arm64",
+  "file": null,
+  "size_bytes": null,
+  "sha256": null,
+  "built_at": null,
+  "signed": false,
+  "notarized": false,
+  "source": "external/company-os-desktop/scripts/package-macos.sh via scripts/company-os-desktop-download-artifact.sh"
+}

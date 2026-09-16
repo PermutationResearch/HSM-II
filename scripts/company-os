@@ -19,4 +19,24 @@ if [[ "${1:-}" == "registry" ]]; then
   exec cargo run --quiet -p company-os-core --bin company-os-command-registry -- "$@"
 fi
 
+# Static host checks are intentionally available without building the Rust
+# runtime, so operators can diagnose a native vendor path before admitting work.
+if [[ "${1:-}" == "doctor" ]]; then
+  shift
+  if [[ " $* " == *" --execution-path codex "* ]] \
+    && type -P node >/dev/null 2>&1 \
+    && { [[ -n "${HSM_VENDOR_CLI_CODEX_BIN:-}" ]] || type -P codex >/dev/null 2>&1; } \
+    && { [[ -n "${HSM_VENDOR_CLI_CODEX_AUTH_FILE:-}" ]] || [[ -n "${CODEX_HOME:-${HOME:-}}" ]]; }; then
+    export HSM_EXECUTION_BACKEND=codex
+    # shellcheck source=scripts/company-os-native-codex-env.sh
+    source "$ROOT/scripts/company-os-native-codex-env.sh"
+  fi
+  exec node "$ROOT/scripts/company-os-native-doctor.mjs" "$@"
+fi
+
+if [[ "${1:-}" == "external-runner" ]]; then
+  shift
+  exec node "$ROOT/scripts/company-os-external-runner.mjs" "$@"
+fi
+
 exec bash "$ROOT/scripts/company-os-agentchat.sh" "$@"

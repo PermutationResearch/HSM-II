@@ -219,9 +219,9 @@ fn connector_templates() -> Vec<ConnectorTemplate> {
             label: "GitHub",
             category: "dev",
             provider_key: "github",
-            auth_mode: "bearer",
+            auth_mode: "oauth2",
             trigger_kinds: &["webhook", "poll"],
-            native_runtime: "native_or_mcp",
+            native_runtime: "openapi_http",
             executor_namespace: None,
             notes: "Code hosting, PRs, issues, and repo automation.",
         },
@@ -230,9 +230,9 @@ fn connector_templates() -> Vec<ConnectorTemplate> {
             label: "Slack",
             category: "comms",
             provider_key: "slack",
-            auth_mode: "bearer",
+            auth_mode: "oauth2",
             trigger_kinds: &["webhook", "poll"],
-            native_runtime: "mcp_or_http",
+            native_runtime: "openapi_http",
             executor_namespace: None,
             notes: "Messaging, notifications, and incident-room automation.",
         },
@@ -241,9 +241,9 @@ fn connector_templates() -> Vec<ConnectorTemplate> {
             label: "Notion",
             category: "knowledge",
             provider_key: "notion",
-            auth_mode: "bearer",
+            auth_mode: "oauth2",
             trigger_kinds: &["poll"],
-            native_runtime: "mcp_or_http",
+            native_runtime: "openapi_http",
             executor_namespace: None,
             notes: "Docs, databases, and operational knowledge sync.",
         },
@@ -274,9 +274,9 @@ fn connector_templates() -> Vec<ConnectorTemplate> {
             label: "Stripe",
             category: "finance",
             provider_key: "stripe",
-            auth_mode: "bearer",
+            auth_mode: "oauth2",
             trigger_kinds: &["webhook"],
-            native_runtime: "http",
+            native_runtime: "openapi_http",
             executor_namespace: None,
             notes: "Billing events, subscriptions, and payment operations.",
         },
@@ -306,6 +306,35 @@ fn connector_templates() -> Vec<ConnectorTemplate> {
 }
 
 type ProviderCounts = std::collections::HashMap<String, i64>;
+
+fn discovery_templates() -> Vec<ConnectorTemplate> {
+    let mut templates = connector_templates();
+    for app in super::account_connectors::catalog_templates() {
+        let Some(spec) = app["key"]
+            .as_str()
+            .and_then(super::account_connectors::connector)
+        else {
+            continue;
+        };
+        templates.retain(|row| row.key != spec.key);
+        templates.push(ConnectorTemplate {
+            key: spec.key,
+            label: spec.display_name,
+            category: spec.category,
+            provider_key: spec.account_provider,
+            auth_mode: "oauth2",
+            trigger_kinds: &["manual"],
+            native_runtime: if super::account_connectors::tools(spec).is_empty() {
+                "executor_mcp"
+            } else {
+                "openapi_http"
+            },
+            executor_namespace: None,
+            notes: spec.notes,
+        });
+    }
+    templates
+}
 
 /// Renders the compile-time built-ins in the served catalog shape.
 ///
@@ -373,7 +402,7 @@ struct ConnectorAccountRow {
 }
 
 #[derive(Debug, Deserialize)]
-struct PutConnectorAccountBody {
+pub(super) struct PutConnectorAccountBody {
     provider: String,
     account_ref: String,
     #[serde(default)]
@@ -669,12 +698,9 @@ async fn get_connector_catalog(
         .map(|r| (r.provider_key, r.tool_count))
         .collect::<std::collections::HashMap<_, _>>();
 
-    // The catalog is rows now — `company_mcp_connectors` carries the platform
-    // built-ins plus every MCP server this company registered, so adding a
-    // connector no longer means shipping a release. `connector_templates()`
-    // survives as the fallback for a database that has not taken the registry
-    // migration yet: a stale catalog is a better answer than a blank page.
-    let registry = super::mcp_registry::connector_catalog_rows(pool, company_id).await;
+    // Resolve registry overrides first, then add reviewed account apps missing
+    // from older seeds. Disabled overrides must survive until that merge.
+    let registry = super::mcp_registry::effective_connector_rows(pool, company_id).await;
     let templates = match registry {
         Ok(rows) if !rows.is_empty() => rows
             .into_iter()
@@ -691,7 +717,8 @@ async fn get_connector_catalog(
                     "notes": row.notes,
                     "endpoint_url": row.endpoint_url,
                     "builtin": row.builtin,
-                    "scope": if row.builtin { "platform" } else { "company" },
+                    "scope": if row.company_id.is_none() { "platform" } else { "company" },
+                    "status": row.status,
                     "configured_connectors": connector_map
                         .get(&row.provider_key).copied().unwrap_or(0),
                     "linked_accounts": account_map
@@ -706,6 +733,17 @@ async fn get_connector_catalog(
         }
         Err(error) => return Err(db_err("connectors", error)),
     };
+    let templates = super::account_connectors::merge_catalog(templates)
+        .into_iter()
+        .map(|mut row| {
+            let provider = row["provider_key"].as_str().unwrap_or_default().to_string();
+            row["configured_connectors"] =
+                json!(connector_map.get(&provider).copied().unwrap_or(0));
+            row["linked_accounts"] = json!(account_map.get(&provider).copied().unwrap_or(0));
+            row["catalog_tools"] = json!(tool_map.get(&provider).copied().unwrap_or(0));
+            row
+        })
+        .collect::<Vec<_>>();
 
     Ok(Json(json!({
         "templates": templates,
@@ -746,11 +784,34 @@ async fn list_connector_accounts(
     Ok(Json(json!({ "accounts": accounts })))
 }
 
-async fn put_connector_account(
+pub(super) async fn put_connector_account(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     headers: HeaderMap,
     Json(body): Json<PutConnectorAccountBody>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    put_connector_account_inner(st, company_id, headers, body, None).await
+}
+
+/// Only the verified provider callback can atomically activate bundled account
+/// tools. Public account edits cannot request provisioning with a metadata flag.
+pub(super) async fn put_oauth_connector_account(
+    st: ConsoleState,
+    company_id: Uuid,
+    headers: HeaderMap,
+    body: PutConnectorAccountBody,
+    spec: super::account_connectors::AccountConnector,
+    access_verified: bool,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    put_connector_account_inner(st, company_id, headers, body, Some((spec, access_verified))).await
+}
+
+async fn put_connector_account_inner(
+    st: ConsoleState,
+    company_id: Uuid,
+    headers: HeaderMap,
+    body: PutConnectorAccountBody,
+    oauth: Option<(super::account_connectors::AccountConnector, bool)>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
@@ -763,13 +824,36 @@ async fn put_connector_account(
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
-    let (actor, governance) = super::tool_catalog::require_governed_principal_tx(
-        &mut tx,
-        company_id,
-        &headers,
-        "company_os:connectors",
-    )
-    .await?;
+    let (actor, governance) = if oauth.is_some() {
+        super::tool_catalog::require_governed_principal_revalidation_tx(
+            &mut tx,
+            company_id,
+            &headers,
+            "company_os:connectors",
+        )
+        .await?
+    } else {
+        super::tool_catalog::require_governed_principal_tx(
+            &mut tx,
+            company_id,
+            &headers,
+            "company_os:connectors",
+        )
+        .await?
+    };
+    if let Some((spec, _)) = oauth {
+        if super::connector_oauth::registered_service(&mut tx, company_id, spec.key)
+            .await?
+            .is_none()
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(
+                    json!({"error":"This connector was disabled or changed during sign-in. The account was not activated."}),
+                ),
+            ));
+        }
+    }
     let provider = body.provider.trim().to_ascii_lowercase();
     let account_ref = body.account_ref.trim().to_string();
     if provider.is_empty() || account_ref.is_empty() {
@@ -866,7 +950,7 @@ async fn put_connector_account(
         &account_ref,
         "refresh_token",
     );
-    if body.refresh_token.is_none() {
+    if body.refresh_token.is_none() && oauth.is_none() {
         if let Some(stored) = existing
             .as_ref()
             .and_then(|(_, refresh)| refresh.as_deref())
@@ -878,6 +962,7 @@ async fn put_connector_account(
     }
     let refresh_for_write = match refresh_trim {
         Some(value) => Some(value),
+        None if oauth.is_some() => None,
         None => existing
             .as_ref()
             .and_then(|(_, refresh)| refresh.as_deref())
@@ -914,7 +999,7 @@ async fn put_connector_account(
         ));
     }
 
-    let row = sqlx::query_as::<_, ConnectorAccountRow>(
+    let mut row = sqlx::query_as::<_, ConnectorAccountRow>(
         r#"INSERT INTO connector_accounts
               (company_id, provider, account_ref, status, config_meta, connector_key, user_ref,
                account_label, credential_provider_key, scopes, auth_state,
@@ -932,8 +1017,10 @@ async fn put_connector_account(
                   credential_provider_key = EXCLUDED.credential_provider_key,
                   scopes = EXCLUDED.scopes,
                   auth_state = CASE WHEN $16 THEN EXCLUDED.auth_state ELSE connector_accounts.auth_state END,
-                  refresh_token = COALESCE(EXCLUDED.refresh_token, connector_accounts.refresh_token),
-                  token_expires_at = COALESCE(EXCLUDED.token_expires_at, connector_accounts.token_expires_at),
+                  refresh_token = CASE WHEN $19 THEN EXCLUDED.refresh_token ELSE COALESCE(EXCLUDED.refresh_token, connector_accounts.refresh_token) END,
+                  token_refresh_claim = CASE WHEN $16 OR $18 THEN NULL ELSE connector_accounts.token_refresh_claim END,
+                  token_refresh_generation = connector_accounts.token_refresh_generation + CASE WHEN $16 OR $18 THEN 1 ELSE 0 END,
+                  token_expires_at = CASE WHEN $19 THEN EXCLUDED.token_expires_at ELSE COALESCE(EXCLUDED.token_expires_at, connector_accounts.token_expires_at) END,
                   access_token_hint = COALESCE(EXCLUDED.access_token_hint, connector_accounts.access_token_hint),
                   token_refresh_status = CASE
                     WHEN $14::text IS NULL THEN connector_accounts.token_refresh_status
@@ -971,6 +1058,8 @@ async fn put_connector_account(
     .bind(access_hint.as_deref())
     .bind(auth_state_supplied)
     .bind(config_meta_supplied)
+    .bind(has_refresh)
+    .bind(oauth.is_some())
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("connectors", e))?;
@@ -986,10 +1075,26 @@ async fn put_connector_account(
                 .map_err(|e| (StatusCode::FAILED_DEPENDENCY, Json(json!({"error":e}))))?;
         }
     }
+    let installed_tools = if let Some((spec, access_verified)) = oauth {
+        if provider != spec.account_provider || row.connector_key.as_deref() != Some(spec.key) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"OAuth account identity does not match the connector."})),
+            ));
+        }
+        let keys = super::account_connectors::install_tools_tx(&mut tx, company_id, spec).await?;
+        row.last_success_at = sqlx::query_scalar("UPDATE connector_accounts SET last_success_at=CASE WHEN $3 THEN NOW() ELSE NULL END,last_failure_at=NULL,last_error=NULL WHERE id=$1 AND company_id=$2 RETURNING last_success_at")
+            .bind(row.id).bind(company_id).bind(access_verified).fetch_one(&mut *tx).await.map_err(|e| db_err("OAuth account verification",e))?;
+        row.last_error = None;
+        row.last_failure_at = None;
+        keys
+    } else {
+        vec![]
+    };
     sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,'authored_connector_account_upserted','connector_account',$3,$4,'system')")
         .bind(company_id).bind(&actor).bind(row.id.to_string())
         .bind(SqlxJson(super::work_package_governance::with_governance(
-            json!({"provider":provider,"account_ref":account_ref}), &governance)))
+            json!({"provider":provider,"account_ref":account_ref,"installed_tools":installed_tools}), &governance)))
         .execute(&mut *tx).await.map_err(|e| db_err("connectors", e))?;
     tx.commit().await.map_err(|e| db_err("connectors", e))?;
     Ok((
@@ -1841,12 +1946,12 @@ async fn discover_connectors(
         .map(|r| (r.provider_key, (r.active_tools, r.query_matches)))
         .collect();
 
-    let template_provider_keys: std::collections::HashSet<&'static str> = connector_templates()
+    let template_provider_keys: std::collections::HashSet<&'static str> = discovery_templates()
         .iter()
         .map(|t| t.provider_key)
         .collect();
 
-    let mut matches = connector_templates()
+    let mut matches = discovery_templates()
         .into_iter()
         .filter(|t| {
             if let Some(ref category) = category_filter {

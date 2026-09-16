@@ -12,9 +12,11 @@
  *                                       cookie as HttpOnly + Secure to prevent
  *                                       XSS exfiltration)
  *
- * Open-mode: if `OPERATOR_SECRET` is not set AND NODE_ENV is not "production"
- * the check always passes so local development works with zero config. In
- * production the check fails closed when the secret is absent.
+ * Open-mode is an explicit opt-in: when `OPERATOR_SECRET` is not set the check
+ * fails closed unless `HSM_OPERATOR_AUTH_OPEN=1` is also set AND NODE_ENV is
+ * not "production". Production never opens, whatever the opt-in says. The
+ * active mode (open / closed / secret) is logged once per process so an
+ * unexpected 401 storm can be traced to configuration.
  *
  * Frontend integration note: the browser-side code must read the token and
  * attach it to every request that hits a protected route. The recommended
@@ -30,7 +32,36 @@
 
 import { timingSafeEqual } from "node:crypto";
 
-let _warnedMissingSecret = false;
+type OperatorAuthMode = "secret" | "open" | "closed";
+
+let _loggedAuthMode: OperatorAuthMode | null = null;
+
+/**
+ * Open mode requires an explicit opt-in outside production. Production is
+ * never open: an unset secret there is a misconfiguration, not a convenience.
+ */
+export function operatorAuthOpenModeEnabled(): boolean {
+  return (
+    process.env.NODE_ENV !== "production" &&
+    (process.env.HSM_OPERATOR_AUTH_OPEN ?? "").trim() === "1"
+  );
+}
+
+function logOperatorAuthModeOnce(mode: OperatorAuthMode): void {
+  if (_loggedAuthMode === mode) return;
+  _loggedAuthMode = mode;
+  if (mode === "open") {
+    console.warn(
+      "[auth] operator auth mode: OPEN — OPERATOR_SECRET is unset and HSM_OPERATOR_AUTH_OPEN=1; " +
+        "every operator route accepts every request. Local development only.",
+    );
+  } else if (mode === "closed") {
+    console.error(
+      "[auth] operator auth mode: CLOSED — OPERATOR_SECRET is not set, so all operator routes are refused. " +
+        "Set OPERATOR_SECRET=<random-secret>, or for local development only set HSM_OPERATOR_AUTH_OPEN=1.",
+    );
+  }
+}
 
 /** Constant-time string comparison to prevent timing side-channel attacks. */
 function secureCompare(a: string, b: string): boolean {
@@ -48,30 +79,21 @@ export function verifyOperatorCandidate(candidate: string): boolean {
 
 /**
  * Return true when the request carries a valid operator token, or when
- * `OPERATOR_SECRET` is unset outside of production (open/dev mode).
+ * `OPERATOR_SECRET` is unset and open mode was explicitly opted into
+ * (`HSM_OPERATOR_AUTH_OPEN=1` outside production). Otherwise fail closed.
  */
 export function verifyOperatorToken(req: Request): boolean {
   const secret = (process.env.OPERATOR_SECRET ?? "").trim();
 
   if (!secret) {
-    if (process.env.NODE_ENV === "production") {
-      // Fail closed in production — unset secret is a misconfiguration, not open mode.
-      console.error(
-        "[auth] OPERATOR_SECRET is not set in production — all operator routes are blocked. " +
-          "Set OPERATOR_SECRET=<random-secret> in the server environment.",
-      );
-      return false;
+    if (operatorAuthOpenModeEnabled()) {
+      logOperatorAuthModeOnce("open");
+      return true;
     }
-    if (!_warnedMissingSecret) {
-      _warnedMissingSecret = true;
-      console.warn(
-        "[auth] OPERATOR_SECRET is not set — operator routes are open (dev mode). " +
-          "Set OPERATOR_SECRET=<random-secret> in the server environment to enable auth.",
-      );
-    }
-    // Open mode: always pass in non-production.
-    return true;
+    logOperatorAuthModeOnce("closed");
+    return false;
   }
+  logOperatorAuthModeOnce("secret");
 
   // 1. Authorization: Bearer <secret>
   const authHeader = req.headers.get("authorization") ?? "";

@@ -606,16 +606,27 @@ impl ChatTransportConfig {
     /// silent default.
     pub fn from_env(model: impl Into<String>) -> anyhow::Result<Self> {
         let model = model.into();
+        let credential_boundary =
+            company_os_core::credential_boundary::CredentialBoundaryConfig::from_env()
+                .map_err(anyhow::Error::msg)?;
         if let Ok(api_key) = std::env::var("OPENROUTER_API_KEY") {
             let base_url = std::env::var("OPENROUTER_BASE_URL")
                 .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_owned());
-            return Ok(Self {
+            let config = Self {
                 base_url,
                 api_key: Some(api_key),
                 provider: "openrouter".to_owned(),
                 model,
                 request_timeout: Duration::from_secs(120),
-            });
+            };
+            credential_boundary
+                .validate_provider(
+                    &config.provider,
+                    &config.base_url,
+                    config.api_key.as_deref(),
+                )
+                .map_err(anyhow::Error::msg)?;
+            return Ok(config);
         }
         if let Ok(url) = std::env::var("OLLAMA_URL") {
             return Ok(Self {
@@ -636,6 +647,9 @@ impl ChatTransportConfig {
         gateway: &super::model_gateway::ActiveLlmGateway,
         binding: &super::host_model_binding::HostModelBinding,
     ) -> anyhow::Result<Self> {
+        let credential_boundary =
+            company_os_core::credential_boundary::CredentialBoundaryConfig::from_env()
+                .map_err(anyhow::Error::msg)?;
         binding.validate_for_event().map_err(anyhow::Error::msg)?;
         let provider = binding.provider.trim().to_ascii_lowercase();
         let model = binding.effective_model.clone();
@@ -645,13 +659,21 @@ impl ChatTransportConfig {
                     "admitted local model requires an OLLAMA_URL captured by the Company gateway"
                 )
             })?;
-            return Ok(Self {
+            let config = Self {
                 base_url,
                 api_key: None,
                 provider: "ollama".to_owned(),
                 model,
                 request_timeout: Duration::from_secs(120),
-            });
+            };
+            credential_boundary
+                .validate_provider(
+                    &config.provider,
+                    &config.base_url,
+                    config.api_key.as_deref(),
+                )
+                .map_err(anyhow::Error::msg)?;
+            return Ok(config);
         }
 
         let api_key = gateway
@@ -660,13 +682,21 @@ impl ChatTransportConfig {
             .ok_or_else(|| anyhow::anyhow!(
                 "admitted hosted model requires an OpenRouter credential owned by the Company gateway"
             ))?;
-        Ok(Self {
+        let config = Self {
             base_url: gateway.openrouter_base_url.clone(),
             api_key: Some(api_key),
             provider: "openrouter".to_owned(),
             model,
             request_timeout: Duration::from_secs(120),
-        })
+        };
+        credential_boundary
+            .validate_provider(
+                &config.provider,
+                &config.base_url,
+                config.api_key.as_deref(),
+            )
+            .map_err(anyhow::Error::msg)?;
+        Ok(config)
     }
 }
 

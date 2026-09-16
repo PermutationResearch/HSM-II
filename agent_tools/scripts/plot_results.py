@@ -237,8 +237,8 @@ def plot_council_effectiveness(runs: List[pd.DataFrame], output_dir: Path):
             linewidth = 1.5 if outcome == 'Reject' else 0.5
             
             ax_main.scatter(mode_data['complexity'], mode_data['urgency'],
-                          c=style['color'], marker=style['marker'],
-                          s=style['size'], alpha=alpha if outcome == 'Approve' else 0.8,
+                          c=str(style['color']), marker=str(style['marker']),
+                          s=float(style['size']), alpha=alpha if outcome == 'Approve' else 0.8,
                           edgecolors=edge, linewidths=linewidth,
                           label=label if outcome == 'Approve' or len(mode_data) > 5 else "")
     
@@ -271,8 +271,8 @@ def plot_council_effectiveness(runs: List[pd.DataFrame], output_dir: Path):
     for mode in ['Simple', 'Orchestrate', 'LLM', 'Debate']:
         mode_data = decisions[decisions['mode'] == mode]
         if len(mode_data) > 0:
-            ax_top.hist(mode_data['complexity'], bins=bins, alpha=0.5, 
-                       color=mode_styles[mode]['color'], label=mode)
+            ax_top.hist(mode_data['complexity'], bins=bins.tolist(), alpha=0.5,
+                       color=str(mode_styles[mode]['color']), label=mode)
     ax_top.set_ylabel('Count')
     ax_top.tick_params(labelbottom=False)
     ax_top.legend(loc='upper right', fontsize=8)
@@ -281,8 +281,8 @@ def plot_council_effectiveness(runs: List[pd.DataFrame], output_dir: Path):
     for mode in ['Simple', 'Orchestrate', 'LLM', 'Debate']:
         mode_data = decisions[decisions['mode'] == mode]
         if len(mode_data) > 0:
-            ax_right.hist(mode_data['urgency'], bins=bins, alpha=0.5,
-                         color=mode_styles[mode]['color'], orientation='horizontal')
+            ax_right.hist(mode_data['urgency'], bins=bins.tolist(), alpha=0.5,
+                         color=str(mode_styles[mode]['color']), orientation='horizontal')
     ax_right.set_xlabel('Count')
     ax_right.tick_params(labelleft=False)
     

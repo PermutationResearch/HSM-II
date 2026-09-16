@@ -19,7 +19,7 @@ use crate::console::ConsoleState;
 use super::next_task_display_number_tx;
 use super::no_db;
 use super::run_capability_grant::{
-    issue_run_capability_grant_from_environment, RunCapabilityGrantRequest,
+    issue_desktop_capability_grant_from_environment, RunCapabilityGrantRequest,
     SignedRunCapabilityGrant,
 };
 use super::run_status::RunStatus;
@@ -211,6 +211,10 @@ pub fn router() -> Router<ConsoleState> {
             get(get_agent_run).patch(patch_agent_run),
         )
         .route(
+            "/api/company/companies/:company_id/agent-runs/:run_id/resume",
+            post(resume_agent_run),
+        )
+        .route(
             "/api/company/companies/:company_id/agent-runs/:run_id/verify",
             get(verify_agent_run),
         )
@@ -318,6 +322,7 @@ fn sanitize_agent_run_meta_patch(meta: &Value) -> SqlxJson<Value> {
         object.remove("subagent_policy");
         object.remove("policy_version");
         object.remove("request_allow_subagents");
+        object.remove("request_desktop_control");
     }
     SqlxJson(value)
 }
@@ -420,42 +425,54 @@ async fn issue_desktop_run_capability_tx(
             )
         })?
         .as_secs() as i64;
-    let grant = issue_run_capability_grant_from_environment(RunCapabilityGrantRequest {
-        company_id,
-        run_id: row.id,
-        task_id: row.task_id,
-        principal: actor.to_owned(),
-        role: role.to_owned(),
-        provider: provider.to_owned(),
-        model: model.to_owned(),
-        workspace_roots,
-        policy_version: row
-            .meta
-            .0
-            .get("policy_version")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        guardrail_contract_digest: row
-            .meta
-            .0
-            .get("effective_guardrail_digest")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        allow_subagents: row
-            .meta
-            .0
-            .get("allow_subagents")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        budget_monthly_cents: row
-            .meta
-            .0
-            .pointer("/subagent_policy/budget_monthly_cents")
-            .and_then(Value::as_i64)
-            .and_then(|value| i32::try_from(value).ok()),
-        issued_at_unix,
-        expires_at_unix: issued_at_unix + 15 * 60,
-    })
+    let desktop_control_enabled = row
+        .meta
+        .0
+        .get("request_desktop_control")
+        .and_then(Value::as_bool)
+        == Some(true)
+        && super::desktop_control::local_adapter::local_desktop_control_authorized(
+            company_id, actor,
+        );
+    let grant = issue_desktop_capability_grant_from_environment(
+        RunCapabilityGrantRequest {
+            company_id,
+            run_id: row.id,
+            task_id: row.task_id,
+            principal: actor.to_owned(),
+            role: role.to_owned(),
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            workspace_roots,
+            policy_version: row
+                .meta
+                .0
+                .get("policy_version")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            guardrail_contract_digest: row
+                .meta
+                .0
+                .get("effective_guardrail_digest")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            allow_subagents: row
+                .meta
+                .0
+                .get("allow_subagents")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            budget_monthly_cents: row
+                .meta
+                .0
+                .pointer("/subagent_policy/budget_monthly_cents")
+                .and_then(Value::as_i64)
+                .and_then(|value| i32::try_from(value).ok()),
+            issued_at_unix,
+            expires_at_unix: issued_at_unix + 15 * 60,
+        },
+        desktop_control_enabled,
+    )
     .map_err(|error| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -666,6 +683,25 @@ struct PatchRunBody {
     meta: Option<Value>,
     #[serde(default)]
     finished_at: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ResumePhase {
+    Claim,
+    Complete,
+    Reconcile,
+}
+
+#[derive(Deserialize)]
+struct ResumeRunBody {
+    task_id: Uuid,
+    claim_id: String,
+    phase: ResumePhase,
+    #[serde(default)]
+    replacement_run_id: Option<Uuid>,
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1793,6 +1829,265 @@ async fn verify_agent_run(
     Ok(Json(redact_value(&response)))
 }
 
+async fn resume_agent_run(
+    State(st): State<ConsoleState>,
+    headers: HeaderMap,
+    Path((company_id, run_id)): Path<(Uuid, Uuid)>,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<ResumeRunBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let claim_id = body.claim_id.trim();
+    if claim_id.is_empty() || claim_id.len() > 256 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "resume claim_id is missing or too long" })),
+        ));
+    }
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": error.to_string() })),
+            )
+        })?;
+    admission.require_company(company_id)?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+    let (actor, _governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_TASKS,
+    )
+    .await?;
+
+    let Some((source_task_id, status, SqlxJson(mut meta))) =
+        sqlx::query_as::<_, (Option<Uuid>, String, SqlxJson<Value>)>(
+            "SELECT task_id,status,meta FROM agent_runs WHERE id=$1 AND company_id=$2 FOR UPDATE",
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": error.to_string() })),
+            )
+        })?
+    else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "run not found" })),
+        ));
+    };
+    if source_task_id != Some(body.task_id) {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "resume_task_binding_mismatch",
+                "run_id": run_id,
+                "requested_task_id": body.task_id,
+                "source_task_id": source_task_id,
+            })),
+        ));
+    }
+    let object = meta.as_object_mut().ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "agent run metadata is not an object" })),
+        )
+    })?;
+    let existing = object
+        .get("resume_claim")
+        .and_then(Value::as_object)
+        .cloned();
+    let existing_claim_id = existing
+        .as_ref()
+        .and_then(|claim| claim.get("claim_id"))
+        .and_then(Value::as_str);
+    if existing_claim_id.is_some_and(|existing| existing != claim_id) {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "run already has a different resume claim" })),
+        ));
+    }
+
+    let phase = match body.phase {
+        ResumePhase::Claim => {
+            if existing.is_none() && !matches!(status.as_str(), "waiting" | "error" | "deferred") {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "run is not resumable",
+                        "status": status,
+                    })),
+                ));
+            }
+            let existing_state = existing
+                .as_ref()
+                .and_then(|claim| claim.get("state"))
+                .and_then(Value::as_str);
+            if existing_state == Some("completed") || existing_state == Some("dispatching") {
+                let response = json!({
+                    "ok": true,
+                    "run_id": run_id,
+                    "task_id": body.task_id,
+                    "state": existing_state,
+                    "replacement_run_id": existing
+                        .as_ref()
+                        .and_then(|claim| claim.get("replacement_run_id")),
+                });
+                tx.commit().await.map_err(|error| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": error.to_string() })),
+                    )
+                })?;
+                return Ok(Json(response));
+            }
+            object.insert(
+                "resume_claim".into(),
+                json!({
+                    "claim_id": claim_id,
+                    "state": "dispatching",
+                    "task_id": body.task_id,
+                    "source_run_id": run_id,
+                    "claimed_by": actor,
+                    "claimed_at": chrono::Utc::now().to_rfc3339(),
+                }),
+            );
+            "claimed"
+        }
+        ResumePhase::Complete => {
+            let Some(replacement_run_id) = body.replacement_run_id else {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "replacement_run_id is required to complete resume" })),
+                ));
+            };
+            let Some(existing) = existing else {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({ "error": "resume claim is missing" })),
+                ));
+            };
+            if existing.get("state").and_then(Value::as_str) == Some("completed") {
+                let response = json!({
+                    "ok": true,
+                    "run_id": run_id,
+                    "task_id": body.task_id,
+                    "state": "completed",
+                    "replacement_run_id": existing.get("replacement_run_id"),
+                });
+                tx.commit().await.map_err(|error| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": error.to_string() })),
+                    )
+                })?;
+                return Ok(Json(response));
+            }
+            let mut claim = existing.clone();
+            claim.insert("state".into(), json!("completed"));
+            claim.insert("replacement_run_id".into(), json!(replacement_run_id));
+            claim.insert(
+                "completed_at".into(),
+                json!(chrono::Utc::now().to_rfc3339()),
+            );
+            object.insert("resume_claim".into(), Value::Object(claim));
+            object.insert("loop_state".into(), json!("resumed"));
+            object.insert("resumed_into_run_id".into(), json!(replacement_run_id));
+            object.insert("pending_approval_checkpoint".into(), Value::Null);
+            "completed"
+        }
+        ResumePhase::Reconcile => {
+            let Some(existing) = existing else {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({ "error": "resume claim is missing" })),
+                ));
+            };
+            let mut claim = existing.clone();
+            claim.insert("state".into(), json!("reconcile_required"));
+            claim.insert(
+                "reason".into(),
+                json!(body.reason.as_deref().unwrap_or("resume dispatch failed")),
+            );
+            claim.insert(
+                "reconciled_at".into(),
+                json!(chrono::Utc::now().to_rfc3339()),
+            );
+            object.insert("resume_claim".into(), Value::Object(claim));
+            "reconcile_required"
+        }
+    };
+
+    let completed = phase == "completed";
+    sqlx::query(
+        "UPDATE agent_runs SET status=CASE WHEN $3 THEN 'cancelled' ELSE status END, finished_at=CASE WHEN $3 THEN COALESCE(finished_at,NOW()) ELSE finished_at END, meta=$4 WHERE id=$1 AND company_id=$2",
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .bind(completed)
+    .bind(SqlxJson(meta.clone()))
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    sqlx::query(
+        r#"INSERT INTO governance_events
+             (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, $2, 'agent_run_resume', 'agent_run', $3, $4, 'info', 'system')"#,
+    )
+    .bind(company_id)
+    .bind(&actor)
+    .bind(run_id.to_string())
+    .bind(SqlxJson(json!({
+        "schema": "company_os.agent_run_resume.v1",
+        "run_id": run_id,
+        "task_id": body.task_id,
+        "claim_id": claim_id,
+        "phase": phase,
+        "replacement_run_id": body.replacement_run_id,
+        "reason": body.reason,
+    })))
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    tx.commit().await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({
+        "ok": true,
+        "run_id": run_id,
+        "task_id": body.task_id,
+        "state": phase,
+        "replacement_run_id": body.replacement_run_id,
+    })))
+}
+
 async fn patch_agent_run(
     State(st): State<ConsoleState>,
     Path((company_id, run_id)): Path<(Uuid, Uuid)>,
@@ -2398,6 +2693,156 @@ mod tests {
     mod pending_feedback_tests;
     mod verification_tests;
     mod worker_dispatch_lifecycle_tests;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn resume_claims_are_task_bound_and_reconcile_before_replay(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('resume-recovery-fixture','Resume recovery fixture') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'resume task','open',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,status,external_system,meta) VALUES($1,$2,'waiting','operator-chat',$3) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .bind(SqlxJson(json!({"skill":"operator-chat","loop_state":"waiting_elicitation"})))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let replacement_run_id = Uuid::new_v4();
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-resume-recovery-fixture"),
+            Some(pool.clone()),
+        );
+        let (headers, admission) = seed_admission(&pool, company_id, "resume-operator").await;
+
+        let mismatch = resume_agent_run(
+            State(state.clone()),
+            headers.clone(),
+            Path((company_id, run_id)),
+            Extension(admission.clone()),
+            Json(ResumeRunBody {
+                task_id: Uuid::new_v4(),
+                claim_id: "resume:fixture".into(),
+                phase: ResumePhase::Claim,
+                replacement_run_id: None,
+                reason: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(mismatch.0, StatusCode::CONFLICT);
+        assert_eq!(mismatch.1 .0["error"], "resume_task_binding_mismatch");
+
+        let claim = resume_agent_run(
+            State(state.clone()),
+            headers.clone(),
+            Path((company_id, run_id)),
+            Extension(admission.clone()),
+            Json(ResumeRunBody {
+                task_id,
+                claim_id: "resume:fixture".into(),
+                phase: ResumePhase::Claim,
+                replacement_run_id: None,
+                reason: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(claim["state"], "claimed");
+
+        let competing_claim = resume_agent_run(
+            State(state.clone()),
+            headers.clone(),
+            Path((company_id, run_id)),
+            Extension(admission.clone()),
+            Json(ResumeRunBody {
+                task_id,
+                claim_id: "resume:other".into(),
+                phase: ResumePhase::Claim,
+                replacement_run_id: None,
+                reason: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(competing_claim.0, StatusCode::CONFLICT);
+
+        let reconciled = resume_agent_run(
+            State(state.clone()),
+            headers.clone(),
+            Path((company_id, run_id)),
+            Extension(admission.clone()),
+            Json(ResumeRunBody {
+                task_id,
+                claim_id: "resume:fixture".into(),
+                phase: ResumePhase::Reconcile,
+                replacement_run_id: None,
+                reason: Some("worker dispatch failed".into()),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(reconciled["state"], "reconcile_required");
+
+        let replay_claim = resume_agent_run(
+            State(state.clone()),
+            headers.clone(),
+            Path((company_id, run_id)),
+            Extension(admission.clone()),
+            Json(ResumeRunBody {
+                task_id,
+                claim_id: "resume:fixture".into(),
+                phase: ResumePhase::Claim,
+                replacement_run_id: None,
+                reason: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(replay_claim["state"], "claimed");
+
+        let completed = resume_agent_run(
+            State(state),
+            headers,
+            Path((company_id, run_id)),
+            Extension(admission),
+            Json(ResumeRunBody {
+                task_id,
+                claim_id: "resume:fixture".into(),
+                phase: ResumePhase::Complete,
+                replacement_run_id: Some(replacement_run_id),
+                reason: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(completed["state"], "completed");
+        assert_eq!(completed["replacement_run_id"], json!(replacement_run_id));
+
+        let (status, meta): (String, SqlxJson<Value>) =
+            sqlx::query_as("SELECT status,meta FROM agent_runs WHERE id=$1")
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "cancelled");
+        assert_eq!(meta.0["resume_claim"]["state"], "completed");
+        assert_eq!(meta.0["resumed_into_run_id"], json!(replacement_run_id));
+    }
 
     #[test]
     fn agent_run_waiting_status_is_canonical() {

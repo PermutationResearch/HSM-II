@@ -3,6 +3,7 @@
 import { ChevronRight } from "lucide-react";
 
 import type { WorkspaceRuntimeToolEvent } from "@/app/components/console/WorkspaceAgentTranscript";
+import { operatorFacingAgentChatFailure } from "@/app/lib/agent-chat-stream-policy.mjs";
 import { cn } from "@/app/lib/utils";
 
 type CommandState = "running" | "complete" | "failed" | "waiting";
@@ -56,7 +57,7 @@ function statePresentation(state: CommandState) {
 function messageForEvent(event: WorkspaceRuntimeToolEvent): string | null {
   const message = event.message?.trim();
   if (!message || /^tool (started|result|error)$/i.test(message)) return null;
-  return message;
+  return operatorFacingAgentChatFailure(message);
 }
 
 /** Mole-style presentation for structured tool/command events in AgentChat. */

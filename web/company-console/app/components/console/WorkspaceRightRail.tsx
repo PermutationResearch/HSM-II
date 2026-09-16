@@ -14,6 +14,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { WorkspaceConversationDeleteButton } from "@/app/components/console/WorkspaceConversationDeleteButton";
 
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
@@ -3115,6 +3116,13 @@ export function WorkspaceRightRail() {
                 {activeSessionState === "running" ? `Running · ${activeToolCount} tool${activeToolCount === 1 ? "" : "s"}` : `Turn ${formatTurnOrdinal(Math.max(1, currentTurnNumber))}`}
               </span>
             ) : null}
+            <WorkspaceConversationDeleteButton
+              apiBase={apiBase}
+              taskId={activeAgentTaskId}
+              persona={chatPersona}
+              onDeleted={resetAgentSessionCache}
+              onError={setSendErr}
+            />
             <button
               type="button"
               title="Reset session"

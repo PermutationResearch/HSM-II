@@ -68,6 +68,276 @@ pub(crate) struct ExecutorResponse {
 
 pub(crate) type HttpError = (StatusCode, Json<Value>);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IntegrationAdapter {
+    ExecutorMcp,
+    RegistryMcp,
+    OpenApiHttp,
+}
+
+impl IntegrationAdapter {
+    fn result_too_large_code(self) -> &'static str {
+        match self {
+            Self::RegistryMcp => "mcp_result_too_large",
+            Self::ExecutorMcp | Self::OpenApiHttp => "executor_result_too_large",
+        }
+    }
+
+    fn terminal_label(self) -> &'static str {
+        match self {
+            Self::ExecutorMcp => "Executor MCP terminal",
+            Self::RegistryMcp => "registry MCP terminal",
+            Self::OpenApiHttp => "OpenAPI terminal",
+        }
+    }
+
+    fn conflict_message(self) -> &'static str {
+        match self {
+            Self::ExecutorMcp => "prepared Executor effect changed before settlement",
+            Self::RegistryMcp => "prepared registry MCP effect changed before settlement",
+            Self::OpenApiHttp => "prepared OpenAPI effect changed before settlement",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReceiptProfile {
+    AdapterTerminal,
+    OpenApiResponse,
+    OpenApiFailure,
+}
+
+#[derive(Clone, Debug)]
+enum PublicResponseShape {
+    StandardSuccess,
+    ExecutorFailure {
+        error: String,
+    },
+    RegistryFailure {
+        error: &'static str,
+        include_result: bool,
+    },
+    OpenApiResponse {
+        http_status: u16,
+    },
+    ErrorOnly {
+        error: String,
+    },
+    ResultTooLarge {
+        error: String,
+        code: &'static str,
+    },
+}
+
+/// Provider-neutral facts required to settle one dispatched integration.
+/// Concrete adapters translate their protocol into this closed model and do
+/// not own Company OS terminal state, receipts, or public response assembly.
+#[derive(Clone, Debug)]
+pub(crate) struct TerminalOutcome {
+    adapter: IntegrationAdapter,
+    status: &'static str,
+    result: Option<Value>,
+    error: Option<String>,
+    response_evidence: Value,
+    flow_path: &'static str,
+    flow_value: Value,
+    receipt_profile: ReceiptProfile,
+    response_status: StatusCode,
+    return_as_error: bool,
+    public_shape: PublicResponseShape,
+}
+
+impl TerminalOutcome {
+    pub(crate) fn executor_success(result: Value, http_status: u16, remote_tool: String) -> Self {
+        let evidence = json!({
+            "adapter": "executor_mcp",
+            "remote_tool": remote_tool,
+            "http_status": http_status,
+            "dispatch_attempted": true,
+        });
+        Self::adapter_terminal(
+            IntegrationAdapter::ExecutorMcp,
+            true,
+            Some(result),
+            None,
+            evidence.clone(),
+            evidence,
+            StatusCode::CREATED,
+            false,
+            PublicResponseShape::StandardSuccess,
+        )
+    }
+
+    pub(crate) fn executor_failure(
+        result: Option<Value>,
+        error: impl Into<String>,
+        http_status: Option<u16>,
+        response_evidence: Value,
+        response_status: StatusCode,
+    ) -> Self {
+        let error = error.into();
+        Self::adapter_terminal(
+            IntegrationAdapter::ExecutorMcp,
+            false,
+            result,
+            Some(error.clone()),
+            json!({
+                "adapter": "executor_mcp",
+                "http_status": http_status,
+                "dispatch_attempted": true,
+            }),
+            response_evidence,
+            response_status,
+            true,
+            PublicResponseShape::ExecutorFailure { error },
+        )
+    }
+
+    pub(crate) fn registry_transport_failure(error: impl Into<String>) -> Self {
+        let error = error.into();
+        Self::adapter_terminal(
+            IntegrationAdapter::RegistryMcp,
+            false,
+            None,
+            Some(error),
+            json!({"adapter":"registry_mcp","dispatch_attempted":true}),
+            json!({"adapter":"registry_mcp","dispatch_attempted":true}),
+            StatusCode::BAD_GATEWAY,
+            true,
+            PublicResponseShape::RegistryFailure {
+                error: "registry MCP transport failed",
+                include_result: false,
+            },
+        )
+    }
+
+    pub(crate) fn registry_result(result: Value, error: Option<String>) -> Self {
+        let succeeded = error.is_none();
+        Self::adapter_terminal(
+            IntegrationAdapter::RegistryMcp,
+            succeeded,
+            Some(result),
+            error,
+            json!({"adapter":"registry_mcp","dispatch_attempted":true}),
+            json!({"adapter":"registry_mcp","dispatch_attempted":true}),
+            if succeeded {
+                StatusCode::CREATED
+            } else {
+                StatusCode::BAD_GATEWAY
+            },
+            !succeeded,
+            if succeeded {
+                PublicResponseShape::StandardSuccess
+            } else {
+                PublicResponseShape::RegistryFailure {
+                    error: "registry MCP tool reported an error",
+                    include_result: true,
+                }
+            },
+        )
+    }
+
+    pub(crate) fn openapi_response(result: Value, http_status: u16, succeeded: bool) -> Self {
+        let error = (!succeeded).then(|| format!("HTTP {http_status}"));
+        let settlement_state = if succeeded { "committed" } else { "failed" };
+        Self {
+            adapter: IntegrationAdapter::OpenApiHttp,
+            status: if succeeded { "success" } else { "error" },
+            result: Some(result),
+            error,
+            response_evidence: json!({
+                "adapter":"openapi_http",
+                "sandbox":"outbound_http",
+                "http_status":http_status,
+                "settlement_state":settlement_state,
+            }),
+            flow_path: "{http_status}",
+            flow_value: json!(http_status),
+            receipt_profile: ReceiptProfile::OpenApiResponse,
+            response_status: if succeeded {
+                StatusCode::CREATED
+            } else {
+                StatusCode::BAD_GATEWAY
+            },
+            return_as_error: false,
+            public_shape: PublicResponseShape::OpenApiResponse { http_status },
+        }
+    }
+
+    pub(crate) fn openapi_failure(error: impl Into<String>) -> Self {
+        let error = error.into();
+        Self {
+            adapter: IntegrationAdapter::OpenApiHttp,
+            status: "error",
+            result: None,
+            error: Some(error.clone()),
+            response_evidence: json!({
+                "adapter":"openapi_http",
+                "sandbox":"outbound_http",
+                "dispatch_attempted":true,
+            }),
+            flow_path: "{governed_effect,state}",
+            flow_value: json!("failed"),
+            receipt_profile: ReceiptProfile::OpenApiFailure,
+            response_status: StatusCode::BAD_GATEWAY,
+            return_as_error: true,
+            public_shape: PublicResponseShape::ErrorOnly { error },
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn adapter_terminal(
+        adapter: IntegrationAdapter,
+        succeeded: bool,
+        result: Option<Value>,
+        error: Option<String>,
+        mut stored_evidence: Value,
+        mut response_evidence: Value,
+        response_status: StatusCode,
+        return_as_error: bool,
+        public_shape: PublicResponseShape,
+    ) -> Self {
+        let settlement_state = if succeeded { "committed" } else { "failed" };
+        if let Some(object) = stored_evidence.as_object_mut() {
+            object.insert("settlement_state".to_string(), json!(settlement_state));
+        }
+        if adapter == IntegrationAdapter::ExecutorMcp {
+            if let Some(object) = response_evidence.as_object_mut() {
+                object.insert("settlement_state".to_string(), json!(settlement_state));
+            }
+        }
+        Self {
+            adapter,
+            status: if succeeded { "success" } else { "error" },
+            result,
+            error,
+            response_evidence,
+            flow_path: "{executor,dispatch}",
+            flow_value: stored_evidence,
+            receipt_profile: ReceiptProfile::AdapterTerminal,
+            response_status,
+            return_as_error,
+            public_shape,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+struct IntegrationExecutionRow {
+    id: Uuid,
+    company_id: Uuid,
+    tool_key: String,
+    status: String,
+    args: SqlxJson<Value>,
+    flow: SqlxJson<Value>,
+    result: Option<SqlxJson<Value>>,
+    error: Option<String>,
+    resume_token: Option<String>,
+    resumed_from: Option<Uuid>,
+    created_at: String,
+    updated_at: String,
+}
+
 /// Catalog source kinds whose live calls must pass through this seam.
 pub(crate) fn is_executor_source_kind(source_kind: &str) -> bool {
     matches!(
@@ -196,6 +466,278 @@ pub(crate) fn ensure_bounded_result(value: &Value) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn enforce_terminal_result_bound(outcome: &mut TerminalOutcome, result: &mut Option<Value>) {
+    let Some(value) = result.as_ref() else {
+        return;
+    };
+    let Err(message) = ensure_bounded_result(value) else {
+        return;
+    };
+
+    let code = outcome.adapter.result_too_large_code();
+    *result = None;
+    outcome.status = "error";
+    outcome.error = Some(message.clone());
+    outcome.response_status = StatusCode::BAD_GATEWAY;
+    outcome.return_as_error = true;
+    outcome.public_shape = PublicResponseShape::ResultTooLarge {
+        error: message,
+        code,
+    };
+    if outcome.adapter == IntegrationAdapter::OpenApiHttp {
+        outcome.flow_path = "{governed_effect,state}";
+        outcome.flow_value = json!("failed");
+        outcome.receipt_profile = ReceiptProfile::OpenApiFailure;
+    }
+}
+
+/// Settle a dispatched integration through the single Company OS terminal
+/// seam. Adapter-specific protocol facts enter as a closed `TerminalOutcome`;
+/// state fencing, redaction, result bounds, receipts, and public response
+/// assembly stay local to this module.
+pub(crate) async fn settle_terminal(
+    pool: &sqlx::PgPool,
+    prepared: &PreparedGovernedEffect,
+    request: &ExecutorRequest,
+    mut outcome: TerminalOutcome,
+) -> Result<(StatusCode, Json<Value>), HttpError> {
+    let mut result = outcome
+        .result
+        .take()
+        .map(|value| super::work_package_governance::redact_value(&value));
+    enforce_terminal_result_bound(&mut outcome, &mut result);
+    let error = outcome
+        .error
+        .take()
+        .map(|message| super::work_package_governance::redact_secret_text(&message));
+    let succeeded = outcome.status == "success";
+    let settlement_state =
+        super::governed_effect::settlement_state(&prepared.effect_class, succeeded);
+    set_json_field(
+        &mut outcome.flow_value,
+        "settlement_state",
+        json!(settlement_state),
+    );
+    if outcome.flow_path == "{governed_effect,state}" {
+        outcome.flow_value = json!(settlement_state);
+    }
+    if matches!(
+        outcome.adapter,
+        IntegrationAdapter::ExecutorMcp | IntegrationAdapter::OpenApiHttp
+    ) {
+        set_json_field(
+            &mut outcome.response_evidence,
+            "settlement_state",
+            json!(settlement_state),
+        );
+    }
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| super::db_err(outcome.adapter.terminal_label(), error))?;
+    let execution = sqlx::query_as::<_, IntegrationExecutionRow>(
+        r#"UPDATE company_tool_executions
+              SET status=$2, result=$3, error=$4,
+                  flow=jsonb_set(
+                      jsonb_set(flow,$5::text[],$6::jsonb,true),
+                      '{governed_effect,state}',to_jsonb($7::text),true
+                  ), updated_at=NOW()
+            WHERE id=$1 AND company_id=$8 AND status='running'
+            RETURNING id, company_id, tool_key, status, args, flow, result, error,
+                      resume_token, resumed_from, created_at::text, updated_at::text"#,
+    )
+    .bind(prepared.execution_id)
+    .bind(outcome.status)
+    .bind(result.clone().map(SqlxJson))
+    .bind(error.clone())
+    .bind(outcome.flow_path)
+    .bind(SqlxJson(outcome.flow_value.clone()))
+    .bind(settlement_state)
+    .bind(prepared.company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| super::db_err(outcome.adapter.terminal_label(), error))?
+    .ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({"error":outcome.adapter.conflict_message()})),
+        )
+    })?;
+
+    let (receipt_action, receipt_evidence) = receipt_contract(
+        prepared,
+        request,
+        &outcome,
+        error.as_deref(),
+        settlement_state,
+    );
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        prepared.company_id,
+        &prepared.actor,
+        receipt_action,
+        "tool_execution",
+        &prepared.execution_id.to_string(),
+        receipt_evidence,
+        &prepared.governance,
+    )
+    .await?;
+    tx.commit().await.map_err(|error| {
+        super::db_err(
+            &format!("{} commit", outcome.adapter.terminal_label()),
+            error,
+        )
+    })?;
+
+    let execution = serde_json::to_value(execution).unwrap_or_else(|_| {
+        json!({
+            "id": prepared.execution_id,
+            "company_id": prepared.company_id,
+            "tool_key": prepared.tool_key,
+            "status": outcome.status,
+            "error": error,
+        })
+    });
+    let executor_response = response_value(
+        request,
+        outcome.status,
+        result.clone(),
+        outcome.response_evidence.clone(),
+        error.clone(),
+    );
+    let body =
+        public_terminal_response(&outcome.public_shape, execution, result, executor_response);
+    let response = (outcome.response_status, Json(body));
+    if outcome.return_as_error {
+        Err(response)
+    } else {
+        Ok(response)
+    }
+}
+
+fn set_json_field(value: &mut Value, key: &str, field: Value) {
+    if let Some(object) = value.as_object_mut() {
+        object.insert(key.to_string(), field);
+    }
+}
+
+fn receipt_contract(
+    prepared: &PreparedGovernedEffect,
+    request: &ExecutorRequest,
+    outcome: &TerminalOutcome,
+    error: Option<&str>,
+    settlement_state: &str,
+) -> (&'static str, Value) {
+    match outcome.receipt_profile {
+        ReceiptProfile::AdapterTerminal if outcome.adapter == IntegrationAdapter::ExecutorMcp => (
+            if outcome.status == "success" {
+                "authored_executor_mcp_tool_executed"
+            } else {
+                "authored_executor_mcp_tool_failed"
+            },
+            json!({
+                "tool_key":prepared.tool_key,
+                "status":outcome.status,
+                "settlement_state":settlement_state,
+                "executor_contract":request.schema,
+                "executor_adapter":request.adapter,
+                "provider_key":request.provider_key,
+                "error":error,
+            }),
+        ),
+        ReceiptProfile::AdapterTerminal => (
+            if outcome.status == "success" {
+                "authored_registry_mcp_tool_executed"
+            } else {
+                "authored_registry_mcp_tool_failed"
+            },
+            json!({
+                "tool_key":prepared.tool_key,
+                "status":outcome.status,
+                "settlement_state":settlement_state,
+                "executor_contract":request.schema,
+                "adapter":"registry_mcp",
+                "provider_key":request.provider_key,
+                "error":error,
+            }),
+        ),
+        ReceiptProfile::OpenApiResponse => (
+            "authored_openapi_tool_executed",
+            json!({
+                "tool_key":prepared.tool_key,
+                "status":outcome.status,
+                "settlement_state":settlement_state,
+                "executor_contract":request.schema,
+                "executor_adapter":request.adapter,
+                "provider_key":request.provider_key,
+            }),
+        ),
+        ReceiptProfile::OpenApiFailure => (
+            "authored_openapi_tool_failed",
+            json!({
+                "tool_key":prepared.tool_key,
+                "error":error,
+                "settlement_state":settlement_state,
+            }),
+        ),
+    }
+}
+
+fn public_terminal_response(
+    shape: &PublicResponseShape,
+    execution: Value,
+    result: Option<Value>,
+    executor_response: Value,
+) -> Value {
+    match shape {
+        PublicResponseShape::StandardSuccess => json!({
+            "execution":execution,
+            "result":result,
+            "executor_response":executor_response,
+        }),
+        PublicResponseShape::ExecutorFailure { error } => json!({
+            "error":super::work_package_governance::redact_secret_text(error),
+            "execution":execution,
+            "result":result,
+            "executor_response":executor_response,
+        }),
+        PublicResponseShape::RegistryFailure {
+            error,
+            include_result,
+        } => {
+            if *include_result {
+                json!({
+                    "error":error,
+                    "execution":execution,
+                    "result":result,
+                    "executor_response":executor_response,
+                })
+            } else {
+                json!({
+                    "error":error,
+                    "execution":execution,
+                    "executor_response":executor_response,
+                })
+            }
+        }
+        PublicResponseShape::OpenApiResponse { http_status } => json!({
+            "execution":execution,
+            "result":result,
+            "sandbox":"outbound_http",
+            "http_status":http_status,
+            "executor_response":executor_response,
+        }),
+        PublicResponseShape::ErrorOnly { error } => {
+            json!({"error":super::work_package_governance::redact_secret_text(error)})
+        }
+        PublicResponseShape::ResultTooLarge { error, code } => json!({
+            "error":super::work_package_governance::redact_secret_text(error),
+            "code":code,
+        }),
+    }
 }
 
 /// Govern and dispatch a catalog-backed integration call through one seam.
@@ -442,6 +984,59 @@ pub(crate) async fn reject_prepared_effect(
     Ok(())
 }
 
+/// Preserve the historical OpenAPI pre-dispatch refusal evidence while
+/// keeping its terminal state and receipt ownership in this module.
+pub(crate) async fn reject_prepared_openapi_effect(
+    pool: &sqlx::PgPool,
+    prepared: &PreparedGovernedEffect,
+    message: &str,
+) -> Result<(), HttpError> {
+    let message = super::work_package_governance::redact_secret_text(message);
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| super::db_err("OpenAPI prepared-effect rejection", error))?;
+    let updated = sqlx::query(
+        r#"UPDATE company_tool_executions
+              SET status='error',error=$2,
+                  flow=jsonb_set(flow,'{governed_effect,state}',to_jsonb('failed'::text),true),
+                  updated_at=NOW()
+            WHERE id=$1 AND company_id=$3 AND status='running'"#,
+    )
+    .bind(prepared.execution_id)
+    .bind(&message)
+    .bind(prepared.company_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| super::db_err("OpenAPI prepared-effect rejection", error))?;
+    if updated.rows_affected() != 1 {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"prepared OpenAPI effect changed before rejection settlement"})),
+        ));
+    }
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        prepared.company_id,
+        &prepared.actor,
+        "authored_tool_effect_rejected",
+        "tool_execution",
+        &prepared.execution_id.to_string(),
+        json!({
+            "tool_key":prepared.tool_key,
+            "settlement_state":"failed",
+            "dispatch_attempted":false,
+            "reason":message,
+        }),
+        &prepared.governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| super::db_err("OpenAPI prepared-effect rejection commit", error))?;
+    Ok(())
+}
+
 fn meta_string(meta: &Value, keys: &[&str]) -> Option<String> {
     keys.iter()
         .filter_map(|key| meta.get(*key).and_then(Value::as_str))
@@ -538,6 +1133,32 @@ mod tests {
     }
 
     #[test]
+    fn oversized_result_becomes_a_terminal_failure_contract() {
+        let mut outcome = TerminalOutcome::registry_result(
+            json!({ "body": "x".repeat(MAX_EXECUTOR_RESULT_BYTES) }),
+            None,
+        );
+        let mut result = outcome.result.take();
+
+        enforce_terminal_result_bound(&mut outcome, &mut result);
+
+        assert!(result.is_none());
+        assert_eq!(outcome.status, "error");
+        assert_eq!(outcome.receipt_profile, ReceiptProfile::AdapterTerminal);
+        assert_eq!(outcome.response_status, StatusCode::BAD_GATEWAY);
+        assert!(outcome.return_as_error);
+        assert_eq!(
+            public_terminal_response(
+                &outcome.public_shape,
+                json!({"id":"execution-1"}),
+                result,
+                json!({}),
+            )["code"],
+            "mcp_result_too_large"
+        );
+    }
+
+    #[test]
     fn only_supported_external_sources_enter_the_executor_lane() {
         assert!(is_executor_source_kind("openapi_http"));
         assert!(is_executor_source_kind("executor_mcp"));
@@ -545,5 +1166,115 @@ mod tests {
         assert!(!is_executor_source_kind("custom"));
         assert_eq!(effect_hint_for_source("openapi_http"), "openapi_auto");
         assert_eq!(effect_hint_for_source("executor_mcp"), "external_mutation");
+    }
+
+    #[test]
+    fn terminal_contract_matrix_preserves_adapter_codes_and_receipt_actions() {
+        let prepared = prepared(json!({
+            "source_kind":"executor_mcp",
+            "provider_key":"stripe",
+        }));
+        let request = build_request(&prepared, &json!({}), &json!({}), "executor_mcp");
+        let cases = [
+            (
+                TerminalOutcome::executor_success(json!({"ok":true}), 200, "charge".into()),
+                "authored_executor_mcp_tool_executed",
+                "committed",
+            ),
+            (
+                TerminalOutcome::executor_failure(
+                    None,
+                    "transport failed",
+                    None,
+                    json!({"adapter":"executor_mcp"}),
+                    StatusCode::BAD_GATEWAY,
+                ),
+                "authored_executor_mcp_tool_failed",
+                "reconcile_required",
+            ),
+            (
+                TerminalOutcome::registry_result(json!({"ok":true}), None),
+                "authored_registry_mcp_tool_executed",
+                "committed",
+            ),
+            (
+                TerminalOutcome::registry_transport_failure("transport failed"),
+                "authored_registry_mcp_tool_failed",
+                "reconcile_required",
+            ),
+            (
+                TerminalOutcome::openapi_response(json!({"ok":false}), 429, false),
+                "authored_openapi_tool_executed",
+                "reconcile_required",
+            ),
+            (
+                TerminalOutcome::openapi_failure("HTTP call failed"),
+                "authored_openapi_tool_failed",
+                "reconcile_required",
+            ),
+        ];
+
+        for (outcome, expected_action, expected_state) in cases {
+            let state = super::super::governed_effect::settlement_state(
+                &prepared.effect_class,
+                outcome.status == "success",
+            );
+            let (action, evidence) = receipt_contract(
+                &prepared,
+                &request,
+                &outcome,
+                outcome.error.as_deref(),
+                state,
+            );
+            assert_eq!(action, expected_action);
+            assert_eq!(state, expected_state);
+            assert_eq!(evidence["settlement_state"], expected_state);
+        }
+        assert_eq!(
+            IntegrationAdapter::ExecutorMcp.result_too_large_code(),
+            "executor_result_too_large"
+        );
+        assert_eq!(
+            IntegrationAdapter::RegistryMcp.result_too_large_code(),
+            "mcp_result_too_large"
+        );
+    }
+
+    #[test]
+    fn public_terminal_shapes_preserve_adapter_specific_wire_contracts() {
+        let execution = json!({"id":"execution-1"});
+        let result = json!({"ok":true});
+        let executor_response = json!({"schema":EXECUTOR_RESPONSE_SCHEMA});
+
+        let standard = public_terminal_response(
+            &PublicResponseShape::StandardSuccess,
+            execution.clone(),
+            Some(result.clone()),
+            executor_response.clone(),
+        );
+        assert_eq!(standard["execution"], execution);
+        assert_eq!(standard["result"], result);
+        assert!(standard.get("sandbox").is_none());
+
+        let openapi = public_terminal_response(
+            &PublicResponseShape::OpenApiResponse { http_status: 201 },
+            execution.clone(),
+            Some(result.clone()),
+            executor_response.clone(),
+        );
+        assert_eq!(openapi["sandbox"], "outbound_http");
+        assert_eq!(openapi["http_status"], 201);
+
+        let registry_transport = public_terminal_response(
+            &PublicResponseShape::RegistryFailure {
+                error: "registry MCP transport failed",
+                include_result: false,
+            },
+            execution,
+            None,
+            executor_response,
+        );
+        assert_eq!(registry_transport["error"], "registry MCP transport failed");
+        assert!(registry_transport.get("result").is_none());
     }
 }

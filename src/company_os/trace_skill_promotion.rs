@@ -553,8 +553,8 @@ async fn re_run_trace_skill_promotion(
     let worker_body = super::ExecuteTaskWorkerBody {
         actor: Some(actor.clone()),
         prompt: None,
-        skill_slug,
         prepared_knowledge: None,
+        skill_slug,
         ralph_iterations: None,
         risk_level: None,
         backend: None,

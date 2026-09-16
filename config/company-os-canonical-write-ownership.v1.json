@@ -1,0 +1,101 @@
+{
+  "schema": "hsm.company_os.canonical_write_ownership.v1",
+  "scope": "canonical-turn-v1",
+  "unmapped_policy": "fail",
+  "ownership_classes": [
+    "rust_authoritative",
+    "sql_authoritative",
+    "split_with_explicit_boundary",
+    "derived_projection"
+  ],
+  "objects": [
+    {
+      "table": "tasks",
+      "ownership": "split_with_explicit_boundary",
+      "rust_authority": ["src/company_os/http_tasks.rs", "src/company_os/http_worker.rs", "crates/company-os-core/src/task_admission.rs"],
+      "sql_authority": ["migrations/20250401120000__company_os.sql", "migrations/20260726020000__linked_task_terminal_settlement_guard.sql", "migrations/20260809110000__task_metadata_event_sourcing.sql"],
+      "sql_mechanisms": ["constraints", "terminal-settlement-triggers", "event-sourcing-triggers"],
+      "derived": false
+    },
+    {
+      "table": "agent_runs_stored",
+      "ownership": "split_with_explicit_boundary",
+      "rust_authority": ["src/company_os/http_worker.rs", "src/company_os/agent_runs/"],
+      "sql_authority": ["migrations/20260809164000__run_lifecycle_event_sourcing.sql", "migrations/20260729235940__worker_dispatch_lifecycle_authority.sql", "migrations/20260821010000__host_model_binding_receipts.sql"],
+      "sql_mechanisms": ["lifecycle-projection-triggers", "dispatch-observational-trigger", "immutable-binding-trigger"],
+      "derived": false
+    },
+    {
+      "table": "run_execution_events",
+      "ownership": "split_with_explicit_boundary",
+      "rust_authority": ["src/company_os/run_execution_events.rs", "src/company_os/http_worker.rs"],
+      "sql_authority": ["migrations/20260526120000__run_execution_events.sql", "migrations/20260713220000__parent_owned_event_sequences.sql"],
+      "sql_mechanisms": ["sequence-trigger", "append-only-event-contract"],
+      "derived": false
+    },
+    {
+      "table": "company_run_lifecycle_events",
+      "ownership": "rust_authoritative",
+      "rust_authority": ["src/company_os/agent_runs/", "src/company_os/http_worker.rs"],
+      "sql_authority": ["migrations/20260809164000__run_lifecycle_event_sourcing.sql"],
+      "sql_mechanisms": ["append-only-projection-guards"],
+      "derived": false
+    },
+    {
+      "table": "company_command_execution_receipts",
+      "ownership": "rust_authoritative",
+      "rust_authority": ["crates/company-os-core/src/command_ledger.rs"],
+      "sql_authority": ["migrations/20260904010000__company_command_execution_ledger.sql"],
+      "sql_mechanisms": ["immutable-trigger", "check-constraints"],
+      "derived": false
+    },
+    {
+      "table": "company_approval_requests",
+      "ownership": "rust_authoritative",
+      "rust_authority": ["crates/company-os-core/src/command_ledger.rs", "src/company_os/http_ops.rs"],
+      "sql_authority": ["migrations/20260417100000__company_autonomy_scheduler_approval_kpi.sql"],
+      "sql_mechanisms": ["tenant-foreign-keys", "approval-state-columns"],
+      "derived": false
+    },
+    {
+      "table": "company_tool_executions",
+      "ownership": "split_with_explicit_boundary",
+      "rust_authority": ["src/company_os/tool_catalog.rs"],
+      "sql_authority": ["migrations/20260415101500__company_tool_catalog.sql", "migrations/20260809180000__tool_execution_event_sourcing.sql"],
+      "sql_mechanisms": ["event-sourcing-triggers", "provenance-trigger", "append-only-event-contract"],
+      "derived": false
+    },
+    {
+      "table": "company_memory_entries",
+      "ownership": "rust_authoritative",
+      "rust_authority": ["src/company_os/memory_arbitrator.rs", "src/company_os/context_map_promotion.rs"],
+      "sql_authority": ["migrations/20260406120000__company_shared_memory.sql"],
+      "sql_mechanisms": ["tenant-foreign-keys", "content-integrity-constraints"],
+      "derived": false
+    },
+    {
+      "table": "company_memory_admission_receipts",
+      "ownership": "split_with_explicit_boundary",
+      "rust_authority": ["src/company_os/memory_arbitrator.rs"],
+      "sql_authority": ["migrations/20260803124500__memory_admission_receipts.sql"],
+      "sql_mechanisms": ["append-only-trigger", "provenance-constraints"],
+      "derived": false
+    },
+    {
+      "table": "company_blob_artifacts",
+      "ownership": "rust_authoritative",
+      "rust_authority": ["src/company_os/blob_artifacts.rs", "src/company_os/agent_transport_adapter.rs"],
+      "sql_authority": ["migrations/20260525150000__company_blob_artifacts.sql"],
+      "sql_mechanisms": ["tenant-foreign-keys", "content-metadata-constraints"],
+      "derived": false
+    },
+    {
+      "table": "company_recovery_execution_outbox",
+      "ownership": "split_with_explicit_boundary",
+      "rust_authority": ["src/company_os/replanner.rs", "src/company_os/http_tasks.rs"],
+      "sql_authority": ["migrations/20260730120000__recovery_execution_outbox.sql"],
+      "sql_mechanisms": ["identity-trigger", "terminal-receipt-trigger"],
+      "derived": false
+    }
+  ]
+}

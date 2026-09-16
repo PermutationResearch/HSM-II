@@ -1,16 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
-import { parseRunLoopState } from "@/app/lib/runtime-contract";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { isRecordValue, isStringValue, type JsonValue } from "@/app/lib/json-value";
+import { companyOsServerFetch } from "@/app/lib/company-os-server-auth";
 
 import {
   dispatchSkillToWorker,
-  patchRunLoopState,
   resolveAgentForPersona,
   UPSTREAM,
   upsertThreadSessionState,
   workerLoopStateForStatus,
 } from "@/app/lib/agent-chat-server";
+
+const fetch = companyOsServerFetch;
 
 type ResumeCheckpoint = {
   tool_name?: string;
@@ -65,127 +66,199 @@ export async function POST(req: NextRequest) {
   const rawRun = await runRes.json().catch(() => null);
   const runJson = isRecordValue(rawRun) ? rawRun : {};
   const run = isRecordValue(runJson.run) ? runJson.run : {};
+  const sourceTaskId = isStringValue(run.task_id) ? run.task_id.trim() : "";
+  if (sourceTaskId !== taskId) {
+    return NextResponse.json(
+      {
+        error: "resume_task_binding_mismatch",
+        run_id: runId,
+        requested_task_id: taskId,
+        source_task_id: sourceTaskId || null,
+      },
+      { status: 409 },
+    );
+  }
   const meta = isRecordValue(run.meta) ? run.meta : {};
-  const fromLoopState = parseRunLoopState(meta.loop_state) ?? "paused_approval";
   const checkpoint = parseResumeCheckpoint(meta.pending_approval_checkpoint);
   const warnings: string[] = [];
 
-  if (checkpoint?.approval_key) {
-    await fetchExpectOk(`${UPSTREAM}/api/approvals/decide`, {
+  const resumeClaim = await fetch(
+    `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}/resume`,
+    {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        key: checkpoint.approval_key,
-        outcome: "allow",
-        actor: "operator_resume",
+        task_id: taskId,
+        claim_id: `resume:${runId}`,
+        phase: "claim",
       }),
-    }, "approval resume");
+    },
+  );
+  if (!resumeClaim.ok) {
+    const detail = await resumeClaim.text().catch(() => "");
+    return NextResponse.json(
+      { error: detail || `resume claim failed with ${resumeClaim.status}` },
+      { status: resumeClaim.status >= 400 && resumeClaim.status < 500 ? resumeClaim.status : 502 },
+    );
   }
-  if (checkpoint?.execution_id) {
-    await fetchExpectOk(
-      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tools/executions/${encodeURIComponent(checkpoint.execution_id)}/resume`,
+  const claimPayload = await resumeClaim.json().catch(() => null);
+  const claimJson = isRecordValue(claimPayload) ? claimPayload : null;
+  if (claimJson) {
+    const claimState = isStringValue(claimJson.state) ? claimJson.state : "";
+    const claimedReplacement = isStringValue(claimJson.replacement_run_id)
+      ? claimJson.replacement_run_id
+      : "";
+    if (claimState === "completed" && claimedReplacement) {
+      return NextResponse.json({
+        ok: true,
+        resumed_from_run_id: runId,
+        run_id: claimedReplacement,
+        status: "reused",
+        execution_mode: "pending",
+        execution_verified: false,
+        finalized: true,
+        warnings: [],
+      });
+    }
+    if (claimState === "dispatching") {
+      return NextResponse.json(
+        { error: "resume already claimed; reconcile the in-flight replacement before retrying" },
+        { status: 409 },
+      );
+    }
+  }
+
+  try {
+    if (checkpoint?.approval_key) {
+      await fetchExpectOk(`${UPSTREAM}/api/approvals/decide`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          key: checkpoint.approval_key,
+          outcome: "allow",
+          actor: "operator_resume",
+        }),
+      }, "approval resume");
+    }
+    if (checkpoint?.execution_id) {
+      await fetchExpectOk(
+        `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tools/executions/${encodeURIComponent(checkpoint.execution_id)}/resume`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ actor: "operator_resume" }),
+        },
+        "tool execution resume",
+      );
+    }
+
+    const { allKnownSlugs } = await resolveAgentForPersona(companyId, persona);
+    const skillRaw = isStringValue(meta.skill) ? meta.skill : "operator-chat";
+    const skill =
+      allKnownSlugs.includes(skillRaw) || skillRaw === "operator-chat" ? skillRaw : "operator-chat";
+
+    const replayInstruction = checkpoint
+      ? `Resume blocked tool action ${checkpoint.tool_name ?? "tool"} (${checkpoint.call_id ?? "n/a"}) and continue.`
+      : "Resume paused run and continue.";
+    await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ actor: "operator", text: replayInstruction }),
+    }).catch((error) => {
+      const warning = warningMessage("resume note write failed", error instanceof Error ? error : String(error));
+      console.warn(`[agent-runs/resume] ${warning}`);
+      warnings.push(warning);
+    });
+
+    const result = await dispatchSkillToWorker({
+      companyId,
+      taskId,
+      persona,
+      skillSlug: skill,
+      externalSystem: "worker-dispatch-resume",
+      persistAgentNote: true,
+      waitForTelemetryMs: 120_000,
+      requireWorkerEvidence: true,
+      runSummary: `Resumed run ${runId}: ${replayInstruction}`,
+      extraMeta: {
+        resumed_from_run_id: runId,
+        resume_checkpoint: checkpoint ?? null,
+        loop_state: "running",
+        execution_mode: "pending",
+      },
+    });
+    if (!result.ok) {
+      throw new Error(result.error);
+    }
+
+    const finalize = await fetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}/resume`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ actor: "operator_resume" }),
+        body: JSON.stringify({
+          task_id: taskId,
+          claim_id: `resume:${runId}`,
+          phase: "complete",
+          replacement_run_id: result.runId,
+        }),
       },
-      "tool execution resume",
+    );
+    if (!finalize.ok) {
+      throw new Error(`resume finalize failed with ${finalize.status}; replacement=${result.runId ?? "unknown"}`);
+    }
+
+    await upsertThreadSessionState({
+      companyId,
+      persona,
+      taskId,
+      runId: result.runId ?? undefined,
+      state: {
+        mode: "resume",
+        resumed_from: runId,
+        loop_state: workerLoopStateForStatus(result.status),
+      },
+    }).catch((error) => {
+      const warning = warningMessage(
+        "resume thread session sync failed after finalize",
+        error instanceof Error ? error : String(error),
+      );
+      console.warn(`[agent-runs/resume] ${warning}`);
+      warnings.push(warning);
+    });
+
+    return NextResponse.json({
+      ok: true,
+      resumed_from_run_id: runId,
+      run_id: result.runId,
+      status: result.status,
+      execution_mode: result.executionMode,
+      execution_verified: result.executionVerified,
+      finalized: result.finalized,
+      warnings,
+    });
+  } catch (error) {
+    const reconcile = await fetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}/resume`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          task_id: taskId,
+          claim_id: `resume:${runId}`,
+          phase: "reconcile",
+          reason: error instanceof Error ? error.message : String(error),
+        }),
+      },
+    );
+    const detail = error instanceof Error ? error.message : String(error);
+    return NextResponse.json(
+      {
+        error: detail,
+        reconcile_required: !reconcile.ok,
+        reconcile_status: reconcile.status,
+      },
+      { status: 502 },
     );
   }
-
-  const { allKnownSlugs } = await resolveAgentForPersona(companyId, persona);
-  const skillRaw = isStringValue(meta.skill) ? meta.skill : "operator-chat";
-  const skill =
-    allKnownSlugs.includes(skillRaw) || skillRaw === "operator-chat" ? skillRaw : "operator-chat";
-
-  const replayInstruction = checkpoint
-    ? `Resume blocked tool action ${checkpoint.tool_name ?? "tool"} (${checkpoint.call_id ?? "n/a"}) and continue.`
-    : "Resume paused run and continue.";
-  await fetch(`${UPSTREAM}/api/company/tasks/${encodeURIComponent(taskId)}/stigmergic-note`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ actor: "operator", text: replayInstruction }),
-  }).catch((error) => {
-    const warning = warningMessage("resume note write failed", error instanceof Error ? error : String(error));
-    console.warn(`[agent-runs/resume] ${warning}`);
-    warnings.push(warning);
-  });
-
-  const result = await dispatchSkillToWorker({
-    companyId,
-    taskId,
-    persona,
-    skillSlug: skill,
-    externalSystem: "worker-dispatch-resume",
-    persistAgentNote: true,
-    waitForTelemetryMs: 120_000,
-    requireWorkerEvidence: true,
-    runSummary: `Resumed run ${runId}: ${replayInstruction}`,
-    extraMeta: {
-      resumed_from_run_id: runId,
-      resume_checkpoint: checkpoint ?? null,
-      loop_state: "running",
-      execution_mode: "pending",
-    },
-  });
-  if (!result.ok) {
-    return NextResponse.json({ error: result.error, run_id: result.runId ?? undefined }, { status: result.httpStatus });
-  }
-
-  await patchRunLoopState({
-    companyId,
-    runId,
-    currentMeta: meta,
-    from: fromLoopState === "paused_auth" ? "paused_auth" : "paused_approval",
-    to: "resumed",
-    extraMeta: { resumed_into_run_id: result.runId, pending_approval_checkpoint: null },
-  }).catch((error) => {
-    const warning = warningMessage("run loop state patch failed", error instanceof Error ? error : String(error));
-    console.warn(`[agent-runs/resume] ${warning}`);
-    warnings.push(warning);
-    return false;
-  });
-
-  await fetch(`${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/agent-runs/${encodeURIComponent(runId)}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      status: "cancelled",
-      summary: `Paused run resumed as ${result.runId}.`,
-      finished_at: true,
-      meta: {
-        ...meta,
-        loop_state: "resumed",
-        resumed_into_run_id: result.runId,
-        pending_approval_checkpoint: null,
-      },
-    }),
-  }).catch((error) => {
-    const warning = warningMessage("resume source run patch failed", error instanceof Error ? error : String(error));
-    console.warn(`[agent-runs/resume] ${warning}`);
-    warnings.push(warning);
-  });
-
-  await upsertThreadSessionState({
-    companyId,
-    persona,
-    taskId,
-    runId: result.runId ?? undefined,
-    state: {
-      mode: "resume",
-      resumed_from: runId,
-      loop_state: workerLoopStateForStatus(result.status),
-    },
-  });
-
-  return NextResponse.json({
-    ok: true,
-    resumed_from_run_id: runId,
-    run_id: result.runId,
-    status: result.status,
-    execution_mode: result.executionMode,
-    execution_verified: result.executionVerified,
-    finalized: result.finalized,
-    warnings,
-  });
 }

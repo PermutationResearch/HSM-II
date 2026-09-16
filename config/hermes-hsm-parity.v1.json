@@ -36,7 +36,8 @@
       "domain": "providers",
       "status": "integration_proven",
       "implementation_refs": ["src/company_os/vendor_cli_lane.rs", "services/vendor-cli-shim/src/index.ts"],
-      "proof_refs": ["services/vendor-cli-shim/src/shim.test.ts", "docs/company-os/proofs/hsm-adapter-lifecycle.v1.json"],
+      "proof_refs": ["services/vendor-cli-shim/src/shim.test.ts"],
+      "source_check_refs": ["docs/company-os/proofs/hsm-adapter-lifecycle.v1.json"],
       "blockers": ["Live credentialed provider runs are not part of deterministic CI"]
     },
     {
@@ -76,7 +77,8 @@
       "domain": "browser",
       "status": "unit_proven",
       "implementation_refs": ["src/tools/browser_tools.rs", "src/company_os/adapter_protocol.rs"],
-      "proof_refs": ["src/tools/browser_tools.rs", "docs/company-os/proofs/hsm-adapter-lifecycle.v1.json"],
+      "proof_refs": ["src/tools/browser_tools.rs"],
+      "source_check_refs": ["docs/company-os/proofs/hsm-adapter-lifecycle.v1.json"],
       "blockers": ["No company/run-isolated browser lifecycle E2E", "Screenshot evidence is inline rather than a durable Company OS artifact"]
     },
     {

@@ -526,7 +526,9 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
-    async fn agent_chat_start_receipt_is_atomic_secret_safe_and_terminal(sqlx_pool: sqlx::PgPool) {
+    async fn should_join_every_agentchat_terminal_event_to_one_durable_run(
+        sqlx_pool: sqlx::PgPool,
+    ) {
         let company_id: uuid::Uuid = sqlx::query_scalar(
             "INSERT INTO companies(slug,display_name) VALUES($1,'Prompt Receipt Co') RETURNING id",
         )
@@ -593,6 +595,18 @@ mod tests {
         .unwrap();
         assert_eq!(settled_status, "success");
         assert!(finished);
+
+        let run_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND external_system='operator-chat'",
+        )
+        .bind(company_id)
+        .fetch_one(&sqlx_pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            run_count, 1,
+            "all terminal outcomes must join the admitted chat run"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

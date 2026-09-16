@@ -80,16 +80,27 @@ export function createAgentChatTurnRunner(implementation: AgentChatTurnImplement
     let terminal: AgentChatTurnResult = { state: "incomplete" };
     const trackTerminal = async (line: NdjsonLine): Promise<void> => {
       const event = parseTurnEvent(line);
-      if (terminal.state === "incomplete" && event.type === "done") {
-        terminal = { state: "done", event: doneEvent(event) };
-      }
-      if (terminal.state === "incomplete" && event.type === "error") {
-        terminal = { state: "error", event: errorEvent(event) };
+      if (event.type === "done" || event.type === "error") {
+        if (terminal.state !== "incomplete") return;
+        terminal = event.type === "done"
+          ? { state: "done", event: doneEvent(event) }
+          : { state: "error", event: errorEvent(event) };
       }
       await emit(event);
     };
 
-    await implementation(request, trackTerminal);
+    try {
+      await implementation(request, trackTerminal);
+    } catch (error) {
+      if (terminal.state === "incomplete") {
+        const event = errorEvent({
+          type: "error",
+          message: error instanceof Error ? error.message : String(error),
+        });
+        terminal = { state: "error", event };
+        await emit(event);
+      }
+    }
     return terminal;
   };
 }

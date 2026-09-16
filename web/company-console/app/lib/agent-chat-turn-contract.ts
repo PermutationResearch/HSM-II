@@ -20,6 +20,10 @@ export type AgentChatTurnRequest = {
   hostModelBinding?: HostModelBinding;
   cookieHeader?: string | null;
   powerMode?: PowerModeState | null;
+  /** Server-only cancellation signal owned by the incoming request. */
+  signal?: AbortSignal;
+  /** Client replay key (body `idempotency_key`); see agent-chat-turn-idempotency.ts. */
+  idempotencyKey?: string;
 };
 
 export type AgentChatTurnEventType =

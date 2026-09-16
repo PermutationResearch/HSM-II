@@ -1,0 +1,81 @@
+{
+  "schema": "hsm.company_os.canonical_authority_matrix.v1",
+  "product": "company-os-v1",
+  "contract_classes": [
+    "authoritative",
+    "generated",
+    "adapter"
+  ],
+  "rows": [
+    {
+      "id": "transport-authentication",
+      "concern": "authn",
+      "authority": "src/company_os/http_ops.rs",
+      "contract_class": "authoritative",
+      "adapters": ["web/company-console/app/api/company/[[...path]]/route.ts"]
+    },
+    {
+      "id": "principal-authorization",
+      "concern": "authz",
+      "authority": "src/company_os/http_ops.rs",
+      "contract_class": "authoritative",
+      "adapters": ["web/company-console/app/lib/company-os-server-auth.ts"]
+    },
+    {
+      "id": "tenant-binding",
+      "concern": "tenant",
+      "authority": "crates/company-os-core/src/database.rs",
+      "contract_class": "authoritative",
+      "adapters": ["web/company-console/app/api/company/[[...path]]/route.ts"]
+    },
+    {
+      "id": "task-admission",
+      "concern": "admission",
+      "authority": "crates/company-os-core/src/task_admission.rs",
+      "contract_class": "authoritative",
+      "adapters": ["src/company_os/http_worker.rs"]
+    },
+    {
+      "id": "approval-binding",
+      "concern": "approval",
+      "authority": "crates/company-os-core/src/command_ledger.rs",
+      "contract_class": "authoritative",
+      "adapters": ["src/company_os/http_ops.rs", "company-os-sdk/python/company_os_sdk/client.py"]
+    },
+    {
+      "id": "credential-resolution",
+      "concern": "credentials",
+      "authority": "src/company_os/credential_service.rs",
+      "contract_class": "authoritative",
+      "adapters": ["src/company_os/integration_executor.rs"]
+    },
+    {
+      "id": "outbound-network-trust",
+      "concern": "network",
+      "authority": "src/tools/security.rs",
+      "contract_class": "authoritative",
+      "adapters": ["src/company_os/openapi_connector.rs", "src/company_os/mcp_registry.rs"]
+    },
+    {
+      "id": "agent-turn-runtime",
+      "concern": "runtime",
+      "authority": "crates/hsm-agent-core/src/agent.rs",
+      "contract_class": "authoritative",
+      "adapters": ["crates/hsm-agent-runtime/src/lib.rs", "src/company_os/agent_transport_adapter.rs"]
+    },
+    {
+      "id": "governed-receipt",
+      "concern": "receipt",
+      "authority": "crates/company-os-core/src/command_ledger.rs",
+      "contract_class": "authoritative",
+      "adapters": ["src/company_os/tool_catalog.rs", "src/company_os/http_worker.rs"]
+    },
+    {
+      "id": "terminal-recovery",
+      "concern": "recovery",
+      "authority": "src/company_os/http_worker.rs",
+      "contract_class": "authoritative",
+      "adapters": ["web/company-console/app/api/agent-chat-reply/stream/route.ts"]
+    }
+  ]
+}

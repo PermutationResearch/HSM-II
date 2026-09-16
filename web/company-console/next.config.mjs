@@ -60,6 +60,13 @@ const beadsViewerFrameHeaders = [
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // Defence in depth: no next/image usage exists in app/ (confirmed by grep), and the
+  // Image Optimization API has shipped unauthenticated RCE advisories (e.g. AVIF handling,
+  // GHSA-2xp9-vwfh-vxw4). Disabling optimization removes /_next/image as an attack surface
+  // even though nothing currently calls it.
+  images: {
+    unoptimized: true,
+  },
   env: {
     NEXT_PUBLIC_HSM_COMPANY_CONSOLE_PORT:
       process.env.NEXT_PUBLIC_HSM_COMPANY_CONSOLE_PORT ??

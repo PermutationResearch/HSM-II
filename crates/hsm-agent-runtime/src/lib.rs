@@ -311,6 +311,27 @@ struct ActiveExecution {
     last_seq: u64,
 }
 
+impl ActiveExecution {
+    fn observe(&mut self, event: &AgentEvent) {
+        self.last_seq = event.seq;
+        if event.kind.is_terminal() {
+            self.terminal = Some(event.kind);
+        }
+    }
+}
+
+fn terminal_kind(
+    active: Option<&ActiveExecution>,
+    execution: ExecutionId,
+) -> Result<AgentEventKind, ExecutorError> {
+    let active = active
+        .filter(|active| active.id == execution)
+        .ok_or(ExecutorError::UnknownExecution(execution))?;
+    active
+        .terminal
+        .ok_or(ExecutorError::NotTerminal { execution })
+}
+
 impl RuntimeSession {
     pub fn new<E: TurnExecutor>(
         surface: RuntimeSurface,
@@ -492,10 +513,7 @@ impl Executor for RuntimeSession {
                     last_seq,
                 })?;
             if let Some(active) = self.active_execution.as_mut() {
-                active.last_seq = event.seq;
-                if event.kind.is_terminal() {
-                    active.terminal = Some(event.kind);
-                }
+                active.observe(&event);
             }
             Ok(ExecutionObservation::Event(event))
         })
@@ -537,22 +555,7 @@ impl Executor for RuntimeSession {
         execution: ExecutionId,
     ) -> ExecutorFuture<'_, Result<RuntimeTerminal, ExecutorError>> {
         Box::pin(async move {
-            let terminal = self
-                .active_execution
-                .as_ref()
-                .filter(|active| active.id == execution)
-                .and_then(|active| active.terminal)
-                .ok_or_else(|| {
-                    if self
-                        .active_execution
-                        .as_ref()
-                        .is_some_and(|active| active.id == execution)
-                    {
-                        ExecutorError::NotTerminal { execution }
-                    } else {
-                        ExecutorError::UnknownExecution(execution)
-                    }
-                })?;
+            let terminal = terminal_kind(self.active_execution.as_ref(), execution)?;
             let result = self
                 .active_execution
                 .as_mut()

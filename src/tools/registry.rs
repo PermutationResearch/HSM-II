@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use tokio::time::{sleep, Duration, Instant};
 use tracing::{debug, info, warn};
 
+use company_os_core::credential_boundary::CredentialBoundaryConfig;
 use company_os_core::deployment_profile::CompanyOsDeploymentProfile;
 use hsm_agent_tools::{ToolPolicyDecision, ToolPolicyDisposition};
 
@@ -26,6 +27,9 @@ pub struct ToolRegistry {
     /// Immutable model-facing deployment profile. `None` means invalid configuration and denies
     /// discovery and execution rather than silently restoring Operational authority.
     model_tool_profile: Option<CompanyOsDeploymentProfile>,
+    /// Immutable credential boundary snapshot. Invalid enabled configuration
+    /// denies model discovery and execution rather than falling back.
+    credential_boundary: Option<CredentialBoundaryConfig>,
     /// Tool execution timeout
     timeout: Duration,
     /// Borrowable usage snapshot retained for API compatibility.
@@ -928,6 +932,14 @@ fn bounded_company_os_result_projection(value: Option<&Value>) -> Option<Value> 
     (bytes.len() <= 256 * 1024).then(|| value.clone())
 }
 
+/// Preserve the one refusal marker needed by the native receipt monitor while
+/// keeping arbitrary tool metadata out of the live completion stream.
+fn bounded_credential_boundary_projection(value: Option<&Value>) -> Option<Value> {
+    let object = value?.as_object()?;
+    (object.get("reason_code").and_then(Value::as_str) == Some("credential_boundary_tool_denied"))
+        .then(|| json!({"reason_code": "credential_boundary_tool_denied"}))
+}
+
 fn redacted_tool_parameters(tool_name: &str, parameters: &Value) -> Value {
     let mut redacted = redact_telemetry_value(parameters);
     if tool_name.eq_ignore_ascii_case("env") && parameters.get("set").is_some_and(Value::is_object)
@@ -1646,6 +1658,7 @@ impl ToolRegistry {
         Self {
             tools: HashMap::new(),
             model_tool_profile: CompanyOsDeploymentProfile::from_environment().ok(),
+            credential_boundary: CredentialBoundaryConfig::from_env().ok(),
             timeout: Duration::from_secs(60),
             stats: HashMap::new(),
             gate: HarnessPolicyGate::new(permissions),
@@ -1674,6 +1687,7 @@ impl ToolRegistry {
         Self {
             tools: self.tools.clone(),
             model_tool_profile: self.model_tool_profile,
+            credential_boundary: self.credential_boundary.clone(),
             timeout: self.timeout,
             stats: self.stats.clone(),
             gate: self.gate.clone(),
@@ -2410,7 +2424,7 @@ impl ToolRegistry {
 
     /// Execute a single tool call through the canonical policy, checkpoint, and deadline path.
     pub async fn execute(&mut self, call: ToolCall) -> ToolCallResult {
-        if !self.model_tool_permitted(&call.name) {
+        if !self.model_profile_permitted(&call.name) {
             return ToolCallResult {
                 call,
                 output: ToolOutput::error(
@@ -2420,22 +2434,44 @@ impl ToolRegistry {
                 timestamp: chrono::Utc::now(),
             };
         }
-        if let Err(error) = crate::company_os::model_gateway::charge_active_run_budget(
-            company_os_core::guardrail_contract::BudgetDimension::ToolCalls,
-            1,
-            format!("tool-call:{}", call.call_id),
-            "tool_registry",
-        )
-        .await
-        {
-            return ToolCallResult {
-                call,
-                output: ToolOutput::error(format!(
-                    "sealed run tool budget refused execution: {error}"
-                )),
-                duration_ms: 0,
-                timestamp: chrono::Utc::now(),
-            };
+        // The admitted run contract's tool policy is authority, not a display
+        // projection: inside a gateway scope a tool the contract does not
+        // allow is refused before any budget is charged (review finding AG-4).
+        if let Some(gateway) = crate::company_os::model_gateway::peek_active() {
+            if let Some(refusal) =
+                sealed_tool_policy_refusal(&gateway.guardrail_contract.tool_policy, &call.name)
+            {
+                return ToolCallResult {
+                    call,
+                    output: ToolOutput::error(format!(
+                        "sealed run tool policy refused execution: {refusal}"
+                    )),
+                    duration_ms: 0,
+                    timestamp: chrono::Utc::now(),
+                };
+            }
+        }
+        // A boundary refusal still traverses the normal completion publication
+        // below so the native receipt monitor observes the refusal. It skips
+        // budget charging because no tool execution was admitted.
+        if self.credential_boundary_permitted(&call.name) {
+            if let Err(error) = crate::company_os::model_gateway::charge_active_run_budget(
+                company_os_core::guardrail_contract::BudgetDimension::ToolCalls,
+                1,
+                format!("tool-call:{}", call.call_id),
+                "tool_registry",
+            )
+            .await
+            {
+                return ToolCallResult {
+                    call,
+                    output: ToolOutput::error(format!(
+                        "sealed run tool budget refused execution: {error}"
+                    )),
+                    duration_ms: 0,
+                    timestamp: chrono::Utc::now(),
+                };
+            }
         }
         let telemetry_parameters = redacted_tool_parameters(&call.name, &call.parameters);
         let tool_name = call.name.clone();
@@ -2482,14 +2518,26 @@ impl ToolRegistry {
             result.output.result.len(),
         );
         completion.structured_data =
-            bounded_company_os_result_projection(result.output.data.as_ref());
+            bounded_company_os_result_projection(result.output.data.as_ref()).or_else(|| {
+                bounded_credential_boundary_projection(result.output.metadata.as_ref())
+            });
         crate::runtime_control::publish_completion(completion);
         result
     }
 
     fn model_tool_permitted(&self, tool_name: &str) -> bool {
+        self.model_profile_permitted(tool_name) && self.credential_boundary_permitted(tool_name)
+    }
+
+    fn model_profile_permitted(&self, tool_name: &str) -> bool {
         self.model_tool_profile
             .is_some_and(|profile| profile.permits_model_tool(tool_name))
+    }
+
+    fn credential_boundary_permitted(&self, tool_name: &str) -> bool {
+        self.credential_boundary
+            .as_ref()
+            .is_some_and(|boundary| boundary.permits_model_tool(tool_name))
     }
 
     async fn apply_governed_spill(
@@ -2552,6 +2600,24 @@ impl ToolRegistry {
     async fn execute_inner(&mut self, call: ToolCall) -> ToolCallResult {
         let start = Instant::now();
         let timestamp = chrono::Utc::now();
+        let boundary_denial = if self.credential_boundary.is_none() {
+            Some("credential boundary configuration is invalid".to_owned())
+        } else if self.credential_boundary_permitted(&call.name) {
+            None
+        } else {
+            Some("credential boundary denied model tool".to_owned())
+        };
+        if let Some(reason) = boundary_denial {
+            self.record_credential_boundary_refusal(&call.name, &reason)
+                .await;
+            return ToolCallResult {
+                call,
+                output: ToolOutput::error(reason)
+                    .with_metadata(json!({"reason_code": "credential_boundary_tool_denied"})),
+                duration_ms: start.elapsed().as_millis() as u64,
+                timestamp,
+            };
+        }
         if let Err(error) = super::company_os_tools::validate_company_tool_params_before_checkpoint(
             &call.name,
             &call.parameters,
@@ -3855,6 +3921,21 @@ impl ToolRegistry {
         }
     }
 
+    async fn record_credential_boundary_refusal(&self, tool_name: &str, reason: &str) {
+        let span = crate::harness::tool_execution_span(tool_name, self.harness_context.as_ref());
+        crate::harness::record_policy_result(&span, false, Some(reason));
+        if let Some(ref trail) = self.audit_trail {
+            let deadline = Instant::now() + self.timeout;
+            match tokio::time::timeout_at(deadline, trail.append_tool_denied(tool_name, reason))
+                .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => warn!("task trail append tool_denied failed: {}", error),
+                Err(_) => warn!("task trail append tool_denied exceeded whole-call deadline"),
+            }
+        }
+    }
+
     /// Structural validation for batch children; runtime policy is enforced by [`Self::execute`].
     fn preflight_tool_call(&self, call: &ToolCall) -> Option<String> {
         if super::batch_tools::BATCH_NESTING_DENY
@@ -3875,6 +3956,19 @@ impl ToolRegistry {
 
     /// Pi-codemode-style batch: parse params and run many tools in one round-trip.
     pub async fn execute_tools_batch_from_params(&mut self, params: Value) -> ToolOutput {
+        if !self.credential_boundary_permitted(super::batch_tools::EXECUTE_TOOLS_BATCH) {
+            let harness_run = self.harness_context.clone();
+            return self
+                .execute(ToolCall {
+                    name: super::batch_tools::EXECUTE_TOOLS_BATCH.to_owned(),
+                    parameters: params,
+                    call_id: "credential-boundary-batch".to_owned(),
+                    harness_run,
+                    idempotency_key: None,
+                })
+                .await
+                .output;
+        }
         self.execute_tools_batch_inner(params, None).await
     }
 
@@ -3890,6 +3984,19 @@ impl ToolRegistry {
         if cycle_id.trim().is_empty() {
             return ToolOutput::error("execute_tools_batch: blank native cycle identity");
         }
+        if !self.credential_boundary_permitted(super::batch_tools::EXECUTE_TOOLS_BATCH) {
+            let harness_run = self.harness_context.clone();
+            return self
+                .execute(ToolCall {
+                    name: super::batch_tools::EXECUTE_TOOLS_BATCH.to_owned(),
+                    parameters: params,
+                    call_id: format!("credential-boundary-batch:{cycle_id}:{turn}"),
+                    harness_run,
+                    idempotency_key: None,
+                })
+                .await
+                .output;
+        }
         self.execute_tools_batch_inner(params, Some((cycle_id.to_string(), turn)))
             .await
     }
@@ -3900,6 +4007,16 @@ impl ToolRegistry {
         native_cycle: Option<(String, u64)>,
     ) -> ToolOutput {
         use super::batch_tools::EXECUTE_TOOLS_BATCH;
+
+        if !self.credential_boundary_permitted(EXECUTE_TOOLS_BATCH) {
+            self.record_credential_boundary_refusal(
+                EXECUTE_TOOLS_BATCH,
+                "credential boundary denied dynamic tool dispatch",
+            )
+            .await;
+            return ToolOutput::error("credential boundary denied dynamic tool dispatch")
+                .with_metadata(json!({"reason_code": "credential_boundary_tool_denied"}));
+        }
 
         let calls = match params.get("calls").and_then(|v| v.as_array()) {
             Some(c) if !c.is_empty() => c.clone(),
@@ -4198,8 +4315,59 @@ impl Default for ToolRegistry {
     }
 }
 
+/// Resolve the sealed contract's disposition for one tool: an exact entry
+/// wins, then the `*` wildcard; a tool the contract says nothing about is
+/// refused. `Prompt` means a human must be asked, which an unattended
+/// execution path cannot do, so it is refused here with that reason.
+pub(crate) fn sealed_tool_policy_refusal(
+    tool_policy: &std::collections::BTreeMap<
+        String,
+        company_os_core::guardrail_contract::ToolDisposition,
+    >,
+    tool_name: &str,
+) -> Option<String> {
+    use company_os_core::guardrail_contract::ToolDisposition;
+    match tool_policy
+        .get(tool_name)
+        .or_else(|| tool_policy.get("*"))
+        .copied()
+    {
+        Some(ToolDisposition::Allow) => None,
+        Some(ToolDisposition::Prompt) => Some(format!(
+            "tool `{tool_name}` requires an attended prompt and this run cannot ask"
+        )),
+        Some(ToolDisposition::Deny) => Some(format!(
+            "tool `{tool_name}` is denied by the admitted run contract"
+        )),
+        None => Some(format!(
+            "tool `{tool_name}` has no disposition in the admitted run contract"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn sealed_tool_policy_exact_beats_wildcard_and_silence_fails_closed() {
+        use company_os_core::guardrail_contract::ToolDisposition;
+        use std::collections::BTreeMap;
+        let mut policy = BTreeMap::new();
+        policy.insert("*".to_string(), ToolDisposition::Allow);
+        policy.insert("shell".to_string(), ToolDisposition::Deny);
+        policy.insert("git_push".to_string(), ToolDisposition::Prompt);
+        assert_eq!(sealed_tool_policy_refusal(&policy, "read_file"), None);
+        assert!(sealed_tool_policy_refusal(&policy, "shell")
+            .unwrap()
+            .contains("denied"));
+        assert!(sealed_tool_policy_refusal(&policy, "git_push")
+            .unwrap()
+            .contains("attended prompt"));
+        let silent: BTreeMap<String, ToolDisposition> = BTreeMap::new();
+        assert!(sealed_tool_policy_refusal(&silent, "anything")
+            .unwrap()
+            .contains("no disposition"));
+    }
     use super::super::tool_permissions::ToolPermissionContext;
     use super::*;
     use serde_json::json;
@@ -9331,6 +9499,128 @@ mod tests {
             result.output.success,
             "git_status failed: {:?}",
             result.output.error
+        );
+    }
+
+    #[tokio::test]
+    async fn credential_boundary_denies_discovery_execution_and_records_receipt() {
+        use company_os_core::credential_boundary::{
+            CredentialBoundaryConfig, MODE_ENV, OPENROUTER_API_BASE_ENV, OPENROUTER_API_KEY_ENV,
+            OPENROUTER_BASE_URL_ENV, OPENROUTER_GATEWAY_MODE, OPENROUTER_GATEWAY_URL,
+            PROVIDER_ORDER_ENV,
+        };
+
+        let boundary = CredentialBoundaryConfig::from_lookup(|name| match name {
+            MODE_ENV => Some(OPENROUTER_GATEWAY_MODE.to_owned()),
+            OPENROUTER_API_KEY_ENV => {
+                Some("hsmgw_0123456789abcdef0123456789abcdef0123456789abcdef".to_owned())
+            }
+            OPENROUTER_BASE_URL_ENV | OPENROUTER_API_BASE_ENV => {
+                Some(OPENROUTER_GATEWAY_URL.to_owned())
+            }
+            PROVIDER_ORDER_ENV => Some("openrouter".to_owned()),
+            _ => None,
+        })
+        .expect("valid boundary fixture");
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        registry.model_tool_profile = Some(CompanyOsDeploymentProfile::Operational);
+        registry.credential_boundary = Some(boundary);
+        registry.register(Arc::new(TestTool));
+        let mut completions = crate::runtime_control::subscribe_completions();
+        assert!(!registry.has("test_tool"));
+        assert!(registry.list_tools().iter().all(|(name, _)| {
+            [
+                "company_list_tasks",
+                "company_create_task",
+                "company_update_task",
+                "company_memory_search",
+                "company_memory_append",
+                "company_task_requires_human",
+                "finalize_response",
+            ]
+            .contains(name)
+        }));
+        assert!(registry
+            .get_schemas()
+            .iter()
+            .all(|schema| { schema["function"]["name"] != "test_tool" }));
+
+        let home = tempfile::tempdir().expect("tool refusal receipt home");
+        registry.set_audit_trail(Some(crate::personal::task_trail::TaskTrail::from_home(
+            home.path(),
+        )));
+        let result = registry
+            .execute(ToolCall {
+                name: "test_tool".to_owned(),
+                parameters: json!({"input": "denied"}),
+                call_id: "credential-boundary-denied".to_owned(),
+                harness_run: None,
+                idempotency_key: None,
+            })
+            .await;
+        assert!(!result.output.success);
+        assert_eq!(
+            result.output.metadata.as_ref().expect("refusal metadata")["reason_code"],
+            "credential_boundary_tool_denied"
+        );
+        let completion = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let event = completions.recv().await.expect("completion channel open");
+                if event.call_id.as_deref() == Some("credential-boundary-denied")
+                    && event.event_type == "tool_complete"
+                {
+                    break event;
+                }
+            }
+        })
+        .await
+        .expect("credential boundary completion event");
+        assert!(!completion.success);
+        assert_eq!(
+            completion
+                .structured_data
+                .as_ref()
+                .expect("refusal projection")["reason_code"],
+            "credential_boundary_tool_denied"
+        );
+        let receipt = tokio::fs::read_to_string(home.path().join("memory/task_trail.jsonl"))
+            .await
+            .expect("credential boundary refusal receipt");
+        assert!(receipt.contains("\"kind\":\"tool_denied\""));
+        assert!(receipt.contains("credential boundary denied model tool"));
+
+        let dynamic = registry
+            .execute_tools_batch_from_params(json!({
+                "calls": [
+                    {"tool": "test_tool", "params": {"input": "one"}},
+                    {"tool": "test_tool", "params": {"input": "two"}}
+                ]
+            }))
+            .await;
+        assert!(!dynamic.success);
+        assert_eq!(
+            dynamic.metadata.as_ref().expect("batch refusal metadata")["reason_code"],
+            "credential_boundary_tool_denied"
+        );
+        let batch_completion = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let event = completions.recv().await.expect("completion channel open");
+                if event.call_id.as_deref() == Some("credential-boundary-batch")
+                    && event.event_type == "tool_complete"
+                {
+                    break event;
+                }
+            }
+        })
+        .await
+        .expect("credential boundary batch completion event");
+        assert!(!batch_completion.success);
+        assert_eq!(
+            batch_completion
+                .structured_data
+                .as_ref()
+                .expect("batch refusal projection")["reason_code"],
+            "credential_boundary_tool_denied"
         );
     }
 }

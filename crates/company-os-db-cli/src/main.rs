@@ -29,7 +29,10 @@ const DEFAULT_DATABASE_URL: &str = "postgres://hsm:hsm@127.0.0.1:55432/hsm_compa
 const DATABASE_URL_ENV: &str = "HSM_COMPANY_OS_DATABASE_URL";
 
 #[derive(Debug, Parser)]
-#[command(name = "company-os-db", about = "Company OS database backup and restore")]
+#[command(
+    name = "company-os-db",
+    about = "Company OS database backup and restore"
+)]
 struct Cli {
     #[command(subcommand)]
     command: DbCommand,
@@ -141,15 +144,12 @@ async fn backup(args: BackupArgs) -> Result<()> {
     require_tool("psql")?;
     require_tool("pg_dump")?;
 
-    let backup_file = args
-        .output
-        .or(args.positional_output)
-        .unwrap_or_else(|| {
-            PathBuf::from("backups").join(format!(
-                "hsm_company_os_{}.sql",
-                chrono::Local::now().format("%Y%m%d_%H%M%S")
-            ))
-        });
+    let backup_file = args.output.or(args.positional_output).unwrap_or_else(|| {
+        PathBuf::from("backups").join(format!(
+            "hsm_company_os_{}.sql",
+            chrono::Local::now().format("%Y%m%d_%H%M%S")
+        ))
+    });
     let roles_file = roles_path_for(&backup_file);
     let directory = backup_file
         .parent()
@@ -163,7 +163,10 @@ async fn backup(args: BackupArgs) -> Result<()> {
         .file_type()
         .is_symlink()
     {
-        bail!("backup directory must not be a symlink: {}", directory.display());
+        bail!(
+            "backup directory must not be a symlink: {}",
+            directory.display()
+        );
     }
     refuse_existing_or_symlink(&backup_file)?;
     refuse_existing_or_symlink(&roles_file)?;
@@ -220,8 +223,8 @@ async fn capture(url: &str, data_temp: &Path, roles_temp: &Path) -> Result<()> {
     }
     // A dump with no GRANT statements has lost the ACL graph the role artifact
     // exists to pair with, and would restore a cluster with no privileges.
-    let captured = fs::read_to_string(data_temp)
-        .with_context(|| format!("read {}", data_temp.display()))?;
+    let captured =
+        fs::read_to_string(data_temp).with_context(|| format!("read {}", data_temp.display()))?;
     if !captured.lines().any(|line| line.starts_with("GRANT ")) {
         bail!("data dump contains no GRANT statements");
     }
@@ -295,9 +298,7 @@ async fn restore(args: RestoreArgs) -> Result<()> {
             .await
             .context("inspect canonical roles on the restore target")?;
     if conflicts != 0 {
-        bail!(
-            "refusing conflicting preexisting roles ({conflicts} canonical names already exist)"
-        );
+        bail!("refusing conflicting preexisting roles ({conflicts} canonical names already exist)");
     }
 
     eprintln!("Restoring Company OS backup (target URL redacted)");
@@ -331,9 +332,7 @@ async fn restore(args: RestoreArgs) -> Result<()> {
         bail!("restore produced no public tables");
     }
     pool.close().await;
-    println!(
-        "Restore complete: {tables} tables; canonical roles and membership options verified"
-    );
+    println!("Restore complete: {tables} tables; canonical roles and membership options verified");
     Ok(())
 }
 
@@ -422,7 +421,10 @@ mod tests {
         write_private(&path, b"contents").expect("first write");
         let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "artifacts must not be group or world readable");
-        assert!(write_private(&path, b"again").is_err(), "create_new must refuse");
+        assert!(
+            write_private(&path, b"again").is_err(),
+            "create_new must refuse"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

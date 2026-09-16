@@ -65,6 +65,7 @@ use uuid::Uuid;
 
 use company_os_api::worker_events::{
     FrameIdentity, SequencedFrame, StreamError, TerminalOutcome, WorkerFrame,
+    WorkerPromptDeliveryReceipt,
 };
 
 use super::coding_worker_adapter::{
@@ -421,6 +422,116 @@ fn resolve_worker_command(
         .map(|v| v.split_whitespace().map(str::to_string).collect())
         .unwrap_or_default();
     Ok((canonical_cmd, args))
+}
+
+fn preflight_executable(path: &Path, label: &str) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err(format!("{label} path must be absolute"));
+    }
+    let resolved = path
+        .canonicalize()
+        .map_err(|_| format!("{label} is unavailable"))?;
+    let metadata = resolved
+        .metadata()
+        .map_err(|_| format!("{label} could not be inspected"))?;
+    if !metadata.is_file() {
+        return Err(format!("{label} must resolve to a regular file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err(format!("{label} is not executable"));
+        }
+    }
+    Ok(())
+}
+
+fn preflight_regular_file(path: &Path, label: &str) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err(format!("{label} path must be absolute"));
+    }
+    let resolved = path
+        .canonicalize()
+        .map_err(|_| format!("{label} is unavailable"))?;
+    if !resolved
+        .metadata()
+        .map_err(|_| format!("{label} could not be inspected"))?
+        .is_file()
+    {
+        return Err(format!("{label} must resolve to a regular file"));
+    }
+    Ok(())
+}
+
+/// Validate the static host dependencies of a vendor CLI before the durable
+/// task/run admission transaction. Runtime resolution repeats these checks at
+/// launch so configuration changed between preflight and spawn still fails
+/// closed; this early boundary prevents known-bad setup from creating a run
+/// that appears admitted and only then settles as an execution error.
+pub(crate) async fn preflight_vendor_cli_host(
+    provider_name: &str,
+    binding: &super::host_model_binding::HostModelBinding,
+) -> Result<(), String> {
+    let provider = VendorProvider::parse(provider_name)?;
+    provider.validate_manifest()?;
+    if !provider.is_enabled() {
+        return Err(format!("Vendor CLI provider {provider} is not enabled"));
+    }
+    binding.validate_for_event()?;
+    let expected_provider = match provider {
+        VendorProvider::ClaudeCode => "claude",
+        other => other.as_str(),
+    };
+    let zeron_provider = super::host_model_binding::is_admitted_zeron_provider(&binding.provider);
+    if binding.provider != expected_provider
+        && !(binding.source == super::host_model_binding::SOURCE_ZERON_SELECTED && zeron_provider)
+    {
+        return Err(format!(
+            "host model provider {:?} contradicts vendor provider {:?}",
+            binding.provider, expected_provider
+        ));
+    }
+
+    let get_env = |name: &str| std::env::var(name).ok();
+    let (shim, shim_args) = resolve_worker_command(get_env, VENDOR_VARS)?;
+    preflight_executable(&shim, "Vendor CLI shim")?;
+    if shim_args.len() != 1 {
+        return Err(
+            "HSM_VENDOR_CLI_ARGS must contain exactly one absolute vendor shim program path".into(),
+        );
+    }
+    preflight_regular_file(Path::new(&shim_args[0]), "Vendor CLI shim program")?;
+
+    let binary_var = provider
+        .binary_env_var()
+        .ok_or_else(|| format!("Vendor CLI provider {provider} has no binary setting"))?;
+    let binary = std::env::var(binary_var)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("{binary_var} is not configured"))?;
+    preflight_executable(Path::new(&binary), &format!("{provider} binary"))?;
+
+    if provider == VendorProvider::Codex
+        && binding.source == super::host_model_binding::SOURCE_CODEX_HOST
+        && super::vendor_cli_lane::resolve_codex_subscription_auth_file()?.is_none()
+    {
+        return Err("Codex subscription auth is not configured on this host".into());
+    }
+
+    let executor = super::vendor_cli_lane::resolve_executor_mcp()?;
+    preflight_executable(&executor.command, "Executor MCP command")?;
+    preflight_regular_file(&executor.script, "Executor MCP script")?;
+    let executor_url = url::Url::parse(&executor.url)
+        .map_err(|_| "HSM_EXECUTOR_URL is not an absolute URL".to_string())?;
+    if !matches!(executor_url.scheme(), "http" | "https") {
+        return Err("HSM_EXECUTOR_URL must use http or https".into());
+    }
+    if !super::rlm_repl::executor_reachable().await {
+        return Err("Executor health endpoint is not reachable".into());
+    }
+    Ok(())
 }
 
 /// Child environment: cleared, then baseline + operator-allowlisted names.
@@ -1865,11 +1976,11 @@ async fn run_execute_worker_vendor_cli_with_workspace(
                     Ok(Some(path)) => (Vec::new(), Some(path)),
                     Ok(None) => {
                         return error_run(
-                                format!(
-                                    "{label}: no connected company credential or configured Codex subscription auth file\n"
-                                ),
-                                "Company has no connected Codex credential or configured subscription login.",
-                            );
+                            format!(
+                                "{label}: no connected company credential or configured Codex subscription auth file\n"
+                            ),
+                            "Company has no connected Codex credential or configured subscription login.",
+                        );
                     }
                     Err(error) => {
                         return error_run(
@@ -2044,6 +2155,7 @@ struct CodingWorkerTurnExecutor {
     outcome: Arc<Mutex<Option<RlmWorkerRun>>>,
     completed_tool_calls: Arc<AtomicI32>,
     process_cleanup_confirmed: Arc<AtomicBool>,
+    persist_prompt_delivery: bool,
 }
 
 impl TurnExecutor for CodingWorkerTurnExecutor {
@@ -2078,6 +2190,7 @@ impl TurnExecutor for CodingWorkerTurnExecutor {
             Arc::clone(&self.completed_tool_calls),
             Arc::clone(&accepted_assistant_message),
             Arc::clone(&self.process_cleanup_confirmed),
+            self.persist_prompt_delivery,
         )
         .await;
         let final_message = outcome
@@ -2195,7 +2308,7 @@ async fn run_execute_worker_coding_in_workspace_with_runtime<O, C>(
     observe: O,
     cancel: C,
     use_asupersync_runtime: bool,
-    persist_asupersync_identity: bool,
+    persist_run_evidence: bool,
 ) -> RlmWorkerRun
 where
     O: FnMut(&AgentEvent) -> anyhow::Result<()>,
@@ -2208,9 +2321,6 @@ where
             "Coding worker asupersync candidate is unavailable in this build.",
         );
     }
-    #[cfg(not(feature = "asupersync-runtime"))]
-    let _ = persist_asupersync_identity;
-
     let outcome = Arc::new(Mutex::new(None));
     let completed_tool_calls = Arc::new(AtomicI32::new(0));
     let process_cleanup_confirmed = Arc::new(AtomicBool::new(false));
@@ -2232,6 +2342,9 @@ where
         outcome: Arc::clone(&outcome),
         completed_tool_calls: Arc::clone(&completed_tool_calls),
         process_cleanup_confirmed: Arc::clone(&process_cleanup_confirmed),
+        // Production entry points always enable durable evidence. The
+        // private transport-only fixtures explicitly opt out of database I/O.
+        persist_prompt_delivery: persist_run_evidence,
     };
     let session_id = format!("coding-worker:{run_id}:{dispatch_generation}");
     let mut runtime =
@@ -2279,7 +2392,7 @@ where
                 "Coding worker asupersync admission evidence failed.",
             );
         }
-        if persist_asupersync_identity {
+        if persist_run_evidence {
             if let Err(error) =
                 persist_region_replay(pool, company_id, Some(run_id), &region, "coding-worker")
                     .await
@@ -2351,7 +2464,7 @@ where
                     "Coding worker asupersync cancellation evidence failed.",
                 );
             }
-            if persist_asupersync_identity {
+            if persist_run_evidence {
                 if let Err(error) =
                     persist_region_replay(pool, company_id, Some(run_id), &region, "coding-worker")
                         .await
@@ -2391,7 +2504,7 @@ where
         };
         let report = match report {
             Ok(report) => {
-                if persist_asupersync_identity {
+                if persist_run_evidence {
                     if let Err(error) = persist_region_replay(
                         pool,
                         company_id,
@@ -2510,6 +2623,7 @@ async fn execute_coding_worker_in_workspace(
     completed_tool_calls: Arc<AtomicI32>,
     accepted_assistant_message: Arc<Mutex<Option<String>>>,
     process_cleanup_confirmed: Arc<AtomicBool>,
+    persist_prompt_delivery: bool,
 ) -> RlmWorkerRun {
     let get_env = |key: &str| std::env::var(key).ok();
     let label = lane.label().to_string();
@@ -2870,6 +2984,40 @@ async fn execute_coding_worker_in_workspace(
             stream_failure = Some("coding_worker: handshake deadline exceeded".to_string());
         }
         None => {}
+    }
+
+    // Receipt the actual transport boundary, not the earlier admitted prompt.
+    // A token handshake acknowledges the manifest, not model attention or a
+    // worker-authored digest. Only the hardened coding-worker path is covered:
+    // it cannot perform external actions before governed tool re-entry below.
+    if stream_failure.is_none() && persist_prompt_delivery && lane.vendor.is_none() {
+        let receipt = WorkerPromptDeliveryReceipt::after_verified_handshake(
+            identity.clone(),
+            prompt_for_actor,
+        );
+        let payload = json!({
+            "backend": lane.adapter,
+            "run_id": run_id,
+            "dispatch_generation": dispatch_generation,
+            "delivery": receipt,
+        });
+        let persisted = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => Err("cancelled before prompt delivery receipt completed".to_string()),
+            result = tokio::time::timeout_at(deadline, execution_log::append_for_running_dispatch(
+                pool, run_id, task_id, company_id, dispatch_generation,
+                "coding_worker_prompt_supplied", actor, payload,
+            )) => match result {
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(error)) => Err(format!("prompt delivery receipt persistence failed: {error}")),
+                Err(_) => Err("prompt delivery receipt deadline exceeded".to_string()),
+            },
+        };
+        if let Err(error) = persisted {
+            // Do not accept queued tool frames without the delivery evidence.
+            // Fall through to the shared process-group cleanup and reaping path.
+            stream_failure = Some(format!("coding_worker: {error}"));
+        }
     }
 
     // Durable-nudge drain: first tick fires immediately, so guidance parked
@@ -3234,6 +3382,58 @@ mod tests {
     use super::*;
 
     #[cfg(target_os = "macos")]
+    mod prompt_delivery_tests;
+
+    #[test]
+    fn vendor_mcp_v2_reader_retains_typed_uncertainty() {
+        let record: VendorMcpEvidence = serde_json::from_value(json!({
+            "schema": "hsm.vendor_mcp_evidence.v2",
+            "company_id": Uuid::new_v4(),
+            "task_id": Uuid::new_v4(),
+            "run_id": Uuid::new_v4(),
+            "attempt_id": Uuid::new_v4(),
+            "mcp_tool": "execute",
+            "status": "error",
+            "execution_id": "exec-v2",
+            "execution_evidence": {
+                "schema": "hsm.executor_execution_evidence.v2",
+                "outcome": {"status": "unknown"},
+                "cleanup": "confirmed",
+                "phase": "finished"
+            },
+            "tool_results": [{
+                "tool": "company_update_task",
+                "source": "company_os",
+                "outcome": {"status": "succeeded"},
+                "cleanup": "unspecified",
+                "success": true
+            }]
+        }))
+        .unwrap();
+        assert!(vendor_mcp_evidence_requires_reconciliation(&record));
+        assert_eq!(record.tool_results[0].cleanup, CleanupStatus::Unspecified);
+
+        let unsupported = serde_json::from_value::<VendorMcpEvidence>(json!({
+            "schema": "hsm.vendor_mcp_evidence.v2",
+            "company_id": Uuid::new_v4(),
+            "task_id": Uuid::new_v4(),
+            "run_id": Uuid::new_v4(),
+            "attempt_id": Uuid::new_v4(),
+            "mcp_tool": "execute",
+            "status": "success",
+            "execution_id": "exec-v1",
+            "execution_evidence": {
+                "schema": "hsm.executor_execution_evidence.v1",
+                "outcome": {"status": "succeeded"},
+                "cleanup": "confirmed",
+                "phase": "finished"
+            },
+            "tool_results": []
+        }));
+        assert!(unsupported.is_err());
+    }
+
+    #[cfg(target_os = "macos")]
     fn compile_sandbox_probe(root: &Path) -> PathBuf {
         let source = root.join("coding-worker-sandbox-probe.c");
         let executable = root.join("coding-worker-sandbox-probe");
@@ -3426,6 +3626,59 @@ int main(void) {
         .expect("allowlisted");
         assert_eq!(cmd, std::fs::canonicalize("/bin/echo").unwrap());
         assert_eq!(args, vec!["--ndjson".to_string(), "--strict".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn vendor_cli_preflight_refuses_missing_executor_before_connectivity() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _env_lock =
+            crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
+        let keys = [
+            "HSM_VENDOR_CLI_SHIM_CMD",
+            "HSM_VENDOR_CLI_EXEC_ALLOWLIST",
+            "HSM_VENDOR_CLI_ARGS",
+            "HSM_VENDOR_CLI_CODEX_BIN",
+            "HSM_VENDOR_CLI_CODEX_AUTH_FILE",
+            "HSM_EXECUTOR_MCP_COMMAND",
+            "HSM_EXECUTOR_MCP_SCRIPT",
+            "HSM_EXECUTOR_URL",
+            "HSM_EXECUTOR_CONTROL_TOKEN",
+        ];
+        let _restore = EnvRestore::capture(&keys);
+        for key in keys {
+            std::env::remove_var(key);
+        }
+        let fixture = tempfile::tempdir().expect("preflight fixture");
+        let auth = fixture.path().join("auth.json");
+        let shim_program = fixture.path().join("vendor-cli-shim.js");
+        std::fs::write(&shim_program, "// fixture shim\n").expect("write shim fixture");
+        std::fs::write(
+            &auth,
+            r#"{"tokens":{"access_token":"fixture-subscription-token"}}"#,
+        )
+        .expect("write auth fixture");
+        std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o600))
+            .expect("secure auth fixture");
+        std::env::set_var("HSM_VENDOR_CLI_SHIM_CMD", "/bin/sh");
+        std::env::set_var("HSM_VENDOR_CLI_EXEC_ALLOWLIST", "/bin/sh");
+        std::env::set_var("HSM_VENDOR_CLI_ARGS", &shim_program);
+        std::env::set_var("HSM_VENDOR_CLI_CODEX_BIN", "/bin/sh");
+        std::env::set_var("HSM_VENDOR_CLI_CODEX_AUTH_FILE", &auth);
+        let binding = super::super::host_model_binding::HostModelBinding::host_selected(
+            super::super::host_model_binding::SOURCE_CODEX_HOST,
+            "codex",
+            "gpt-5.6-sol",
+            "sha256:fixture-host-session",
+        )
+        .expect("host binding");
+
+        let error = preflight_vendor_cli_host("codex", &binding)
+            .await
+            .expect_err("missing executor must refuse preflight");
+
+        assert!(error.contains("HSM_EXECUTOR_MCP_COMMAND"), "{error}");
     }
 
     #[test]
@@ -4358,6 +4611,7 @@ extract company_id; company_id=$extracted
 extract task_id; task_id=$extracted
 extract run_id; run_id=$extracted
 extract attempt_id; attempt_id=$extracted
+if [ "$WORKER_FIXTURE_MODE" = "bad_handshake" ]; then token=wrong-token; fi
 printf '{"type":"handshake","run_token":"%s"}\n' "$token"
 case "$WORKER_FIXTURE_MODE" in
   terminal)
@@ -4510,7 +4764,7 @@ esac
             ),
         ] {
             std::env::set_var("WORKER_FIXTURE_MODE", mode);
-            let result = run_execute_worker_coding_in_workspace(
+            let result = run_execute_worker_coding_in_workspace_with_runtime(
                 &pool,
                 task_id,
                 company_id,
@@ -4522,6 +4776,10 @@ esac
                 workspace_root.to_string_lossy().into_owned(),
                 WorkerLane::Lite,
                 LaneConfig::hardened().with_host_model_binding(Some(test_host_model_binding())),
+                |_| Ok(()),
+                std::future::pending(),
+                false,
+                false,
             )
             .await;
             assert_eq!(result.run_status, "error", "mode={mode}");
@@ -4644,7 +4902,7 @@ esac
             },
             std::future::pending(),
             false,
-            false,
+            true,
         )
         .await;
 
@@ -4675,6 +4933,29 @@ esac
         assert_eq!(receipts[0]["dispatch_generation"], generation.to_string());
         assert_eq!(receipts[0]["tool_call_id"], "fixture-channel");
         assert_eq!(receipts[0]["tool"], "agent_channel");
+        let delivery: Value = sqlx::query_scalar(
+            "SELECT payload FROM task_events WHERE task_id=$1 AND event_type='coding_worker_prompt_supplied'",
+        ).bind(task_id).fetch_one(&pool).await.unwrap();
+        let expected = WorkerPromptDeliveryReceipt::after_verified_handshake(
+            FrameIdentity {
+                company_id,
+                task_id: Some(task_id),
+                run_id,
+                attempt_id: generation,
+            },
+            "send the governed channel fixture",
+        );
+        assert_eq!(
+            delivery["delivery"],
+            serde_json::to_value(expected).unwrap()
+        );
+        let kinds: Vec<String> = sqlx::query_scalar(
+            "SELECT event_type FROM task_events WHERE task_id=$1 AND event_type IN ('coding_worker_prompt_supplied','coding_worker_tool') ORDER BY seq",
+        ).bind(task_id).fetch_all(&pool).await.unwrap();
+        assert_eq!(
+            kinds,
+            vec!["coding_worker_prompt_supplied", "coding_worker_tool"]
+        );
         let stored_sender: String = sqlx::query_scalar(
             "SELECT sender FROM agent_channel_messages WHERE company_id=$1 AND idempotency_key='coding-worker-channel-fixture'",
         )

@@ -237,7 +237,7 @@ export class CompanyOsDesktopClient {
       "POST",
       {
         schema: DESKTOP_OBSERVE_SCHEMA,
-        idempotency_key: parsedInput.idempotency_key,
+        ...parsedInput,
       },
     );
     const parsed = ObserveResponseSchema.parse(result);

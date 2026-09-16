@@ -94,10 +94,38 @@
         "direction": { "type": "string", "enum": ["higher_is_better", "lower_is_better", "descriptive"] }
       }
     },
+    "reviewRubric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "passing_score_pct", "dimensions", "critical_failure_rules"],
+      "properties": {
+        "version": { "type": "string", "minLength": 1 },
+        "passing_score_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "dimensions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "weight", "description"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "weight": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+              "description": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "critical_failure_rules": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "definition": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "schema", "id", "version", "company", "workflow", "arms", "metrics", "cases", "trace_steps"],
+      "required": ["kind", "schema", "id", "version", "company", "workflow", "promise", "review_rubric", "arms", "metrics", "case_contract", "cases", "trace_steps"],
       "properties": {
         "kind": { "const": "definition" },
         "schema": { "const": "hsm.company_os.gestion_velora_lighthouse.v1" },
@@ -124,6 +152,7 @@
           }
         },
         "promise": { "type": "string", "minLength": 1 },
+        "review_rubric": { "$ref": "#/$defs/reviewRubric" },
         "case_contract": {
           "type": "object",
           "additionalProperties": false,
@@ -215,16 +244,85 @@
         "evidence_ref": { "$ref": "#/$defs/evidenceRef" }
       }
     },
+    "outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["execution_status", "deliverable_status", "review_status", "distribution_status"],
+      "properties": {
+        "execution_status": {
+          "enum": ["not_started", "running", "succeeded", "failed", "unresolved"]
+        },
+        "deliverable_status": {
+          "enum": ["not_produced", "draft_ready", "accepted", "rejected"]
+        },
+        "review_status": {
+          "enum": ["not_started", "pending", "passed", "failed"]
+        },
+        "distribution_status": {
+          "enum": ["not_applicable", "not_started", "pending", "sent", "failed", "unresolved"]
+        }
+      }
+    },
+    "operatorEffort": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["setup_seconds", "supervision_seconds", "correction_seconds", "recovery_seconds", "review_seconds", "evidence_ref"],
+      "properties": {
+        "setup_seconds": { "type": "number", "minimum": 0 },
+        "supervision_seconds": { "type": "number", "minimum": 0 },
+        "correction_seconds": { "type": "number", "minimum": 0 },
+        "recovery_seconds": { "type": "number", "minimum": 0 },
+        "review_seconds": { "type": "number", "minimum": 0 },
+        "evidence_ref": { "$ref": "#/$defs/evidenceRef" }
+      }
+    },
+    "independentReview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "blinded_to_arm", "reviewer_id", "rubric_digest", "evidence_ref", "dimension_scores", "critical_failures", "correctness_pct"],
+      "properties": {
+        "status": { "const": "completed" },
+        "blinded_to_arm": { "const": true },
+        "reviewer_id": { "type": "string", "minLength": 1 },
+        "rubric_digest": { "type": "string", "minLength": 1 },
+        "evidence_ref": { "$ref": "#/$defs/evidenceRef" },
+        "dimension_scores": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["dimension_id", "score_pct"],
+            "properties": {
+              "dimension_id": { "type": "string", "minLength": 1 },
+              "score_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+              "notes": { "type": "string" }
+            }
+          }
+        },
+        "critical_failures": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "correctness_pct": { "type": "number", "minimum": 0, "maximum": 100 }
+      }
+    },
     "result": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "schema", "lighthouse_id", "case_id", "arm", "run_id", "input_ref", "input_digest", "task_brief_digest", "review_rubric_digest", "reviewer_id", "evidence", "measurements"],
+      "required": ["kind", "schema", "lighthouse_id", "case_id", "arm", "execution_mode", "outcome", "operator_effort", "independent_review", "run_id", "input_ref", "input_digest", "task_brief_digest", "review_rubric_digest", "reviewer_id", "evidence", "measurements"],
       "properties": {
         "kind": { "const": "result" },
         "schema": { "const": "hsm.company_os.gestion_velora_lighthouse.v1" },
         "lighthouse_id": { "const": "gestion-velora-board-minutes" },
         "case_id": { "type": "string", "pattern": "^board_minutes_[0-9]{2}$" },
         "arm": { "enum": ["manual", "model_only", "company_os"] },
+        "execution_mode": {
+          "enum": ["manual", "model_only_cli", "company_os_attended_external_runner", "company_os_native_codex"]
+        },
+        "outcome": { "$ref": "#/$defs/outcome" },
+        "operator_effort": { "$ref": "#/$defs/operatorEffort" },
+        "independent_review": { "$ref": "#/$defs/independentReview" },
         "provider": { "type": "string", "minLength": 1 },
         "run_id": { "type": "string", "minLength": 1 },
         "input_ref": { "type": "string", "minLength": 1 },

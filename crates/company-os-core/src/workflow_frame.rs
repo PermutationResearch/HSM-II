@@ -456,6 +456,7 @@ pub enum LoopDecision<'a> {
     HardStop(CompositionHardStop),
 }
 
+#[allow(clippy::excessive_nesting, reason = "loop scheduling decision table")]
 pub fn next_loop_decision<'a>(
     children: &'a [PlannedWorkflowNode],
     latest_status_by_node: &BTreeMap<String, WorkflowFrameStatus>,

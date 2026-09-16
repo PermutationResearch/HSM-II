@@ -13,6 +13,8 @@ use crate::console::ConsoleState;
 
 use super::db_err;
 use super::no_db;
+
+mod reconciliation;
 use super::verify_company;
 
 pub(crate) async fn require_governed_principal(
@@ -330,6 +332,10 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/tools/executions/:execution_id/resume",
             post(resume_execution),
+        )
+        .route(
+            "/api/company/companies/:company_id/tools/executions/:execution_id/reconcile",
+            post(reconciliation::reconcile_execution),
         )
 }
 
@@ -949,6 +955,76 @@ struct DiscoverBody {
     limit: Option<i64>,
 }
 
+fn tool_discovery_score(
+    query: &str,
+    tool_key: &str,
+    display_name: &str,
+    description: Option<&str>,
+) -> i32 {
+    fn tokens(value: &str) -> std::collections::HashSet<String> {
+        const STOP_WORDS: &[&str] = &[
+            "and", "for", "from", "find", "get", "latest", "locate", "the", "this", "with",
+        ];
+
+        value
+            .split(|character: char| !character.is_ascii_alphanumeric())
+            .filter(|token| token.len() >= 3 && !STOP_WORDS.contains(token))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    let query = query.trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return 1;
+    }
+
+    let key = tool_key.to_ascii_lowercase();
+    let name = display_name.to_ascii_lowercase();
+    let description = description.unwrap_or_default().to_ascii_lowercase();
+    let query_tokens = tokens(&query);
+    let key_tokens = tokens(&key);
+    let name_tokens = tokens(&name);
+    let description_tokens = tokens(&description);
+
+    let mut score = 0;
+    if key.contains(&query) {
+        score += 8;
+    }
+    if name.contains(&query) {
+        score += 6;
+    }
+    if description.contains(&query) {
+        score += 3;
+    }
+
+    for token in &query_tokens {
+        if key_tokens.contains(token) {
+            score += 4;
+        }
+        if name_tokens.contains(token) {
+            score += 3;
+        }
+        if description_tokens.contains(token) {
+            score += 1;
+        }
+    }
+
+    const MAIL_ALIASES: &[&str] = &["email", "mail", "microsoft", "m365", "office365", "outlook"];
+    let query_is_about_mail = MAIL_ALIASES
+        .iter()
+        .any(|alias| query_tokens.contains(*alias));
+    let tool_is_about_mail = MAIL_ALIASES.iter().any(|alias| {
+        key_tokens.contains(*alias)
+            || name_tokens.contains(*alias)
+            || description_tokens.contains(*alias)
+    });
+    if query_is_about_mail && tool_is_about_mail {
+        score += 10;
+    }
+
+    score
+}
+
 async fn discover_tools(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
@@ -960,7 +1036,6 @@ async fn discover_tools(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let q = body.query.trim().to_ascii_lowercase();
     let limit = body.limit.unwrap_or(8).clamp(1, 40) as usize;
 
     let mut tx = pool.begin().await.map_err(|error| {
@@ -1002,24 +1077,15 @@ async fn discover_tools(
     let mut scored: Vec<(i32, &ToolCatalogRow)> = rows
         .iter()
         .map(|r| {
-            let mut score = 0;
-            let key = r.tool_key.to_ascii_lowercase();
-            let name = r.display_name.to_ascii_lowercase();
-            let desc = r.description.as_deref().unwrap_or("").to_ascii_lowercase();
-            if q.is_empty() {
-                score = 1;
-            } else {
-                if key.contains(&q) {
-                    score += 8;
-                }
-                if name.contains(&q) {
-                    score += 6;
-                }
-                if desc.contains(&q) {
-                    score += 3;
-                }
-            }
-            (score, r)
+            (
+                tool_discovery_score(
+                    &body.query,
+                    &r.tool_key,
+                    &r.display_name,
+                    r.description.as_deref(),
+                ),
+                r,
+            )
         })
         .filter(|(s, _)| *s > 0)
         .collect();
@@ -2188,6 +2254,29 @@ async fn seed_builtin_tools(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn natural_outlook_queries_discover_the_managed_mail_tools() {
+        let score = tool_discovery_score(
+            "find francine dery's current outlook thread",
+            "company_accounts.outlook_list_messages",
+            "Search Outlook messages",
+            Some("Search the selected Microsoft mailbox"),
+        );
+        assert!(
+            score > 0,
+            "multiword Outlook requests must find the mail tool"
+        );
+        assert_eq!(
+            tool_discovery_score(
+                "find francine dery's current outlook thread",
+                "stripe.create_refund",
+                "Create refund",
+                Some("Refund a payment"),
+            ),
+            0,
+        );
+    }
 
     #[test]
     fn graphql_tool_sources_are_rejected_before_they_can_be_advertised() {

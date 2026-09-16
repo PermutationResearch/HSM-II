@@ -274,3 +274,13 @@ docs/e2e-snapshots/
 # Database dumps written by scripts/company_os_backup.sh. A full dump of a
 # working Company OS measures ~1.8 GB; nothing in here belongs in git.
 backups/
+
+# Published desktop build served by the marketing site (manifest.json stays tracked)
+/web_interface/downloads/*.dmg
+/web_interface/downloads/*.tar.gz
+
+# Unrelated working trees that live inside this checkout but are not Company OS
+# product inputs: the release digest treats untracked files as a dirty tree.
+/website-clones/
+/.codex-worktrees/
+/life/

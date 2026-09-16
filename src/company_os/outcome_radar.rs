@@ -178,8 +178,7 @@ struct GapSourceRow {
 
 const CONNECTOR_COLUMNS: &str = "id, connector_key, label, status, last_error, last_success_at::text AS last_success_at, last_failure_at::text AS last_failure_at, updated_at::text AS updated_at";
 const CONNECTOR_UNHEALTHY: &str = "(status IN ('error','degraded') OR (last_failure_at IS NOT NULL AND (last_success_at IS NULL OR last_failure_at > last_success_at)))";
-const SOURCE_COLUMNS: &str =
-    "id, source_kind, name, status, last_sync_at::text AS last_sync_at, updated_at::text AS updated_at";
+const SOURCE_COLUMNS: &str = "id, source_kind, name, status, last_sync_at::text AS last_sync_at, updated_at::text AS updated_at";
 const SOURCE_STALE: &str = "(status IN ('degraded','error') OR (sync_mode <> 'manual' AND (last_sync_at IS NULL OR last_sync_at < now() - interval '7 days')))";
 const MAIL_COLUMNS: &str =
     "id, mailbox, from_address, subject, status, created_at::text AS created_at";
@@ -533,10 +532,7 @@ fn navigator_opportunity(row: NavigatorSourceRow) -> Opportunity {
             .as_str()
             .map(str::to_owned)
             .or_else(|| Some("operator".into())),
-        priority: preview["priority"]
-            .as_i64()
-            .map(|p| p as i32)
-            .unwrap_or(65),
+        priority: preview["priority"].as_i64().map(|p| p as i32).unwrap_or(65),
         next_action:
             "Accept to execute: one canonical task, receipted and deduplicated by the action digest"
                 .into(),

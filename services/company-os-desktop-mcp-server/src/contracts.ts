@@ -47,6 +47,7 @@ const Postcondition = JsonValueSchema.superRefine((value, context) => {
 
 export const ObserveInputSchema = z.object({
   idempotency_key: PrintableKey,
+  target_bundle_id: z.string().min(3).max(255).regex(/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/).optional(),
 }).strict();
 
 const DesktopOperation = z.enum([

@@ -15,7 +15,7 @@ For mutations or external effects, complete every phase:
 2. Understand — inspect relevant context, current state, durable memory, task events, and run events.
 3. Govern — call the applicable HITL/policy surface and pause when it requires human review.
 4. Simulate — discover then describe catalog tools and call them with dry_run=true first; for direct mutations without dry-run support, present a bounded change and read current state.
-5. Authorize — use confirm=true only after explicit operator approval when strict policy requires it. Never treat the assistant's own proposal as approval.
+5. Authorize — use confirm=true only after explicit operator approval when strict policy requires it. Under the remote (bound) policy confirm=true is ignored: pass approval_id naming a workflow approval a human already decided, and the client verifies it against the inbox before any mutation is sent. Never treat the assistant's own proposal as approval.
 6. Execute — use bounded inputs and stable idempotency keys when supported.
 7. Verify — independently re-read the affected state or immutable events; a successful call response alone is insufficient.
 8. Record — call company_os_append_task_evidence with the outcome and independent readback evidence; append durable memory only for approved reusable facts.

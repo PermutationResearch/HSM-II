@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/company_os_override_research_scope.v1.json",
+  "title": "Company OS Override Research Scope v1",
+  "description": "A policy-owner-declared, bounded scope for read-only mining of stable Decision Story exports. It grants no evaluation, policy, promotion, or execution authority.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "decision_family_ref",
+    "decision_key_prefix",
+    "target_policy_ref",
+    "policy_owner_ref",
+    "minimum_supporting_overrides",
+    "max_candidates"
+  ],
+  "properties": {
+    "schema": {
+      "const": "hsm.company_os.override_research_scope.v1"
+    },
+    "decision_family_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "decision_key_prefix": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "target_policy_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "policy_owner_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "minimum_supporting_overrides": {
+      "type": "integer",
+      "minimum": 2,
+      "description": "A single override is an anecdote, not a research candidate."
+    },
+    "max_candidates": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+    }
+  }
+}

@@ -2,6 +2,42 @@
 
 Company OS is the governed organizational operating context: it keeps operational truth, advice, authority, and recovery evidence distinct while connecting them through one company-scoped world model.
 
+## Decisions and learning
+
+**Decision episode**:
+An evidence-bound history of one consequential choice, including what was known, recommended, decided, executed, settled, and later observed.
+_Avoid_: Agent task, recommendation record
+
+**Improvement episode**:
+An evidence-bound attempt to turn a mature decision outcome and an inert learning proposal into an evaluated, externally promoted, inherited, and later observed change. It grants no promotion authority.
+_Avoid_: Self-improvement run, automatic learning
+
+**Observed successor**:
+A later operating state shown by canonical evidence to have inherited a promoted change and produced measurable post-promotion behavior.
+_Avoid_: Improved agent, successful promotion
+
+**Qualified decision learning**:
+An independently evaluated, promoted policy delta with matching observed-successor evidence that may be supplied to a later recommendation with immutable attribution. It grants no policy or execution authority.
+_Avoid_: Learned policy, automatic improvement
+
+## Execution and integrations
+
+**Governed integration execution**:
+A Company OS action that binds a catalogued capability, acting principal, authorized effect, external outcome, and durable receipt into one execution lifecycle.
+_Avoid_: Connector call, tool invocation
+
+**Provider broker**:
+The Company OS authority that admits a provider run, isolates its credentials, selects its provider path, and preserves the run's governed protocol contract.
+_Avoid_: Provider launcher, provider script
+
+**MCP tool contract**:
+The canonical Company OS declaration of an MCP tool's identity, behavior, inputs, authority posture, and result envelope.
+_Avoid_: Tool registration, MCP schema
+
+**Outbound trust**:
+An evidence-bound Company OS decision that an external endpoint is eligible for a particular integration path under its declared network policy.
+_Avoid_: URL validation, SSRF check
+
 ## Resilience intelligence
 
 **Resilience snapshot**:

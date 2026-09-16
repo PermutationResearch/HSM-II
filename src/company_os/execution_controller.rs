@@ -438,6 +438,11 @@ impl HarnessTerminalAdmission {
             .get("event_type")
             .and_then(Value::as_str)
             .unwrap_or("harness_event");
+        if company_os_api::worker_events::is_host_only_execution_event(event_type) {
+            anyhow::bail!(
+                "host_only_execution_event: harness cannot attest worker prompt delivery"
+            );
+        }
         let is_terminal = matches!(event_type, "background_completion" | "ax_turn_complete");
         if !is_terminal {
             return Ok(());
@@ -1317,8 +1322,8 @@ async fn post_controlled_execute(
             let worker_body = super::ExecuteTaskWorkerBody {
                 actor: body.actor,
                 prompt: body.prompt,
-                skill_slug: body.skill_slug,
                 prepared_knowledge: None,
+                skill_slug: body.skill_slug,
                 ralph_iterations: body.ralph_iterations,
                 risk_level: body.risk_level,
                 backend: Some(HSM_NATIVE_WORKER_ID.to_string()),
@@ -1344,8 +1349,8 @@ async fn post_controlled_execute(
             let worker_body = super::ExecuteTaskWorkerBody {
                 actor: body.actor,
                 prompt: body.prompt,
-                skill_slug: body.skill_slug,
                 prepared_knowledge: None,
+                skill_slug: body.skill_slug,
                 ralph_iterations: body.ralph_iterations,
                 risk_level: body.risk_level,
                 backend: Some("rlm_repl".to_string()),
@@ -4188,6 +4193,15 @@ not-json
             }))
             .unwrap();
         admission.finish().expect("/run terminal is valid");
+    }
+
+    #[test]
+    fn harness_frames_cannot_impersonate_host_prompt_delivery() {
+        let mut admission = HarnessTerminalAdmission::new("claude_harness").unwrap();
+        let error = admission
+            .observe(&json!({"event_type":"coding_worker_prompt_supplied"}))
+            .unwrap_err();
+        assert!(error.to_string().contains("host_only_execution_event"));
     }
 
     #[test]

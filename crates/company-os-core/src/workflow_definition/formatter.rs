@@ -91,6 +91,9 @@ fn policy(out: &mut String, value: &NodeExecutionPolicy) {
     if let Some(value) = &value.fallback {
         attr(out, "fallback", value);
     }
+    if let Some(value) = &value.handbook_knowledge {
+        attr(out, "handbookKnowledge", value);
+    }
 }
 
 fn policy_list(out: &mut String, name: &str, values: &[String]) {

@@ -2,6 +2,7 @@ import { extractAnthropicStreamTextEffect } from "@/app/lib/claude-stream-shape"
 import type { ContextWindowUsage } from "@/app/lib/hsm-api-types";
 import { isNumberValue, isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 import type { NotebookSource } from "@/app/lib/notebook-sources";
+import { operatorFacingAgentChatFailure } from "@/app/lib/agent-chat-stream-policy.mjs";
 
 export type AgentChatReplyState = {
   ok: boolean;
@@ -69,7 +70,9 @@ export function reduceAgentChatStreamEvent(
         ...state,
         reply: {
           ok: false,
-          error: isStringValue(event.message) ? event.message : "Stream error",
+          error: isStringValue(event.message)
+            ? operatorFacingAgentChatFailure(event.message)
+            : "Stream error",
           run_id: isStringValue(event.run_id) ? event.run_id : undefined,
         },
       },

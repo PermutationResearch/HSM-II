@@ -1,0 +1,33 @@
+{
+  "schema": "hsm.company_os.service_objectives.v1",
+  "as_of": "2026-09-15",
+  "status": "adopted_default",
+  "release_authority": "none",
+  "decision_record": "docs/adr/0003-service-objectives-and-operational-owners.md",
+  "applies_to": "attended browser-Console private Alpha on dedicated infrastructure",
+  "measurement_window_days": 30,
+  "objectives": [
+    { "id": "api_availability", "sli": "successful /api/company/health probes from the Console host, 30s interval", "target": 99.5, "unit": "percent", "error_budget_minutes_per_30d": 216, "source": "health probe log" },
+    { "id": "api_read_latency_p95", "sli": "server-side latency of authenticated GET /api/company/* reads", "target": 500, "unit": "ms", "percentile": 95, "source": "http_ops request receipts" },
+    { "id": "api_read_latency_p99", "sli": "server-side latency of authenticated GET /api/company/* reads", "target": 2000, "unit": "ms", "percentile": 99, "source": "http_ops request receipts" },
+    { "id": "mutation_latency_p95", "sli": "server-side latency of admitted mutations excluding provider time", "target": 1500, "unit": "ms", "percentile": 95, "source": "http_ops request receipts" },
+    { "id": "mutation_error_rate", "sli": "5xx responses on admitted mutations divided by admitted mutations", "target": 0.5, "unit": "percent_max", "source": "http_ops request receipts" },
+    { "id": "run_settlement_freshness", "sli": "age of the oldest run in a non-terminal state without a heartbeat", "target": 15, "unit": "minutes_max", "source": "agent_runs_stored lease and heartbeat columns" },
+    { "id": "ledger_projection_drift", "sli": "runs or companies whose projection disagrees with their event ledger", "target": 0, "unit": "count_max", "source": "projection drift checks" },
+    { "id": "database_rpo", "sli": "maximum committed-data loss on restore", "target": 5, "unit": "minutes_max", "source": "docs/company-os/POSTGRES_PITR_PLAN.md" },
+    { "id": "database_rto_read_only", "sli": "time to verified read-only recovery", "target": 60, "unit": "minutes_max", "source": "docs/company-os/POSTGRES_PITR_PLAN.md" },
+    { "id": "database_rto_write", "sli": "time to controlled write cutover", "target": 90, "unit": "minutes_max", "source": "docs/company-os/POSTGRES_PITR_PLAN.md" }
+  ],
+  "burn_policy": [
+    { "window": "1h", "burn_rate": 14.4, "action": "page primary; enable company global safe mode if mutations are failing" },
+    { "window": "6h", "burn_rate": 6.0, "action": "page primary; stop new unattended work" },
+    { "window": "3d", "burn_rate": 1.0, "action": "ticket to primary; no new cohort widening until budget recovers" }
+  ],
+  "instrumentation_status": {
+    "api_availability": "health endpoint exists; probe log not yet retained",
+    "latency_and_error_rate": "request receipts exist; percentile aggregation and dashboard not built",
+    "run_settlement_freshness": "heartbeat columns exist; alert not wired",
+    "ledger_projection_drift": "drift checks exist as migrations and tests; scheduled check not wired",
+    "paging": "no pager integration; the primary is reached by phone"
+  }
+}

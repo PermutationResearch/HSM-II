@@ -34,6 +34,10 @@ const MCP_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const MCP_CALL_TIMEOUT: Duration = Duration::from_secs(300);
 const MCP_MAX_TOOLS: usize = 40;
 
+#[cfg(all(test, unix))]
+#[path = "mcp_bridge/desktop_tests.rs"]
+mod desktop_tests;
+
 #[derive(Debug, thiserror::Error)]
 pub enum McpBridgeError {
     #[error("MCP bridge is not configured: {0}")]
@@ -54,9 +58,13 @@ struct McpConnection {
 }
 
 impl McpConnection {
-    async fn connect(executable: &str) -> Result<(Self, Vec<McpDiscoveredTool>), McpBridgeError> {
+    async fn connect(
+        executable: &str,
+        surface: &str,
+    ) -> Result<(Self, Vec<McpDiscoveredTool>), McpBridgeError> {
         let mut child = Command::new(executable)
             .arg("--mcp")
+            .env("COMPANY_OS_BROKER_MCP_SURFACE", surface)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::inherit())
@@ -147,7 +155,11 @@ impl McpConnection {
             .session
             .accept_tool_call(&response)
             .map_err(protocol_error)?;
-        let text = if result.text.is_empty() {
+        let has_image = result
+            .content
+            .iter()
+            .any(|item| item.get("type").and_then(Value::as_str) == Some("image"));
+        let mut text = if result.text.is_empty() {
             result
                 .structured_content
                 .map(|value| value.to_string())
@@ -155,6 +167,9 @@ impl McpConnection {
         } else {
             result.text
         };
+        if has_image {
+            text.push_str("\n\nScreenshot unavailable: this provider bridge supplies accessibility text only. Use semantic element IDs and keyboard actions; do not guess screen coordinates from an image you cannot see.");
+        }
         Ok((text, result.is_error))
     }
 
@@ -166,6 +181,10 @@ impl McpConnection {
         Ok(())
     }
 
+    #[allow(
+        clippy::excessive_nesting,
+        reason = "line-delimited MCP response parser"
+    )]
     async fn read_response(
         &mut self,
         expected_id: u64,
@@ -215,13 +234,13 @@ fn protocol_error(error: McpProtocolError) -> McpBridgeError {
 
 #[derive(Clone)]
 struct McpToolSpec {
+    bridge: Arc<Mutex<McpConnection>>,
     name: String,
     definition: ToolDefinition,
 }
 
 #[derive(Clone)]
 pub(crate) struct McpToolCatalog {
-    bridge: Arc<Mutex<McpConnection>>,
     tools: Arc<Vec<McpToolSpec>>,
 }
 
@@ -245,34 +264,71 @@ impl McpToolCatalog {
         let allowlist = parse_allowlist(&std::env::var("HSM_ACP_MCP_TOOLS").map_err(|_| {
             McpBridgeError::Configuration("HSM_ACP_MCP_TOOLS is required".to_owned())
         })?)?;
-        let (connection, discovered) = McpConnection::connect(&executable).await?;
-        let allowed = allowlist.iter().collect::<HashSet<_>>();
+        Self::connect(&executable, &allowlist).await.map(Some)
+    }
+
+    #[allow(
+        clippy::excessive_nesting,
+        reason = "MCP discovery and allowlist validation"
+    )]
+    async fn connect(executable: &str, allowlist: &[String]) -> Result<Self, McpBridgeError> {
+        let desktop_count = allowlist
+            .iter()
+            .filter(|name| is_desktop_tool(name))
+            .count();
+        if desktop_count == 1 {
+            return Err(McpBridgeError::Configuration(
+                "Desktop control requires both signed desktop tools".into(),
+            ));
+        }
         let mut specs = Vec::new();
-        for tool in discovered {
-            if !allowed.contains(&tool.name) {
+        for (surface, desktop) in [("company", false), ("desktop", true)] {
+            let allowed = allowlist
+                .iter()
+                .filter(|name| is_desktop_tool(name) == desktop)
+                .collect::<HashSet<_>>();
+            if allowed.is_empty() {
                 continue;
             }
-            specs.push(McpToolSpec {
-                name: tool.name.clone(),
-                definition: tool_definition(&tool),
-            });
+            let (connection, discovered) = McpConnection::connect(executable, surface).await?;
+            let bridge = Arc::new(Mutex::new(connection));
+            let mut found = HashSet::new();
+            for tool in discovered {
+                if !allowed.contains(&tool.name) {
+                    continue;
+                }
+                if !found.insert(tool.name.clone()) {
+                    return Err(McpBridgeError::Configuration(
+                        "MCP surface advertised duplicate tool names".into(),
+                    ));
+                }
+                specs.push(McpToolSpec {
+                    bridge: Arc::clone(&bridge),
+                    name: tool.name.clone(),
+                    definition: tool_definition(&tool),
+                });
+            }
+            if found.is_empty() || (desktop && found.len() != 2) {
+                return Err(McpBridgeError::Configuration(format!(
+                    "Company OS {surface} MCP broker did not advertise its admitted tools"
+                )));
+            }
         }
         if specs.is_empty() {
             return Err(McpBridgeError::Configuration(
-                "Company OS MCP broker advertised no tools in the admitted allowlist".to_owned(),
+                "Company OS MCP broker advertised no tools in the admitted allowlist".into(),
             ));
         }
-        Ok(Some(Self {
-            bridge: Arc::new(Mutex::new(connection)),
+        Ok(Self {
             tools: Arc::new(specs),
-        }))
+        })
     }
 
     pub(crate) fn build_tools(&self) -> Result<Tools, McpBridgeError> {
         let mut builder = Tools::builder();
         for spec in self.tools.iter().cloned() {
             builder = builder.tool(McpTool {
-                bridge: Arc::clone(&self.bridge),
+                bridge: Arc::clone(&spec.bridge),
                 spec,
             });
         }
@@ -280,6 +336,13 @@ impl McpToolCatalog {
             .build()
             .map_err(|error| McpBridgeError::Configuration(error.to_string()))
     }
+}
+
+pub(crate) fn is_desktop_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "company_os_desktop_observe" | "company_os_desktop_computer"
+    )
 }
 
 fn parse_allowlist(raw: &str) -> Result<Vec<String>, McpBridgeError> {

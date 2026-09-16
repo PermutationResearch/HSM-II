@@ -1035,9 +1035,17 @@ async fn evaluate_candidate_effect(
     match prepared {
         Some(candidate_effect::PreparedCandidateEffect::Plan(plan)) => {
             let minimum_delta = candidate_effect::configured_minimum_delta();
-            match crate::llm::LlmClient::new() {
+            // Keep failure/backoff state across proposals and scheduler ticks.
+            // A new client per proposal resets an open provider circuit. Failed
+            // initialization is not cached, so configuration can be repaired.
+            static CLIENT: tokio::sync::OnceCell<crate::llm::LlmClient> =
+                tokio::sync::OnceCell::const_new();
+            match CLIENT
+                .get_or_try_init(|| async { crate::llm::LlmClient::new() })
+                .await
+            {
                 Ok(client) => {
-                    Ok(candidate_effect::execute_shadow_plan(&plan, &client, minimum_delta).await)
+                    Ok(candidate_effect::execute_shadow_plan(&plan, client, minimum_delta).await)
                 }
                 Err(error) => Ok(candidate_effect::execution_unavailable_report(
                     &plan,

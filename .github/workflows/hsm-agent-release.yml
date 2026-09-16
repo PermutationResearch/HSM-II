@@ -23,7 +23,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           ref: ${{ env.RELEASE_TAG }}
@@ -64,13 +64,13 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       PLATFORM: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare.outputs.tag }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: hsm-agent-${{ matrix.target }}
       - name: Build canonical-minimal binary
@@ -84,7 +84,7 @@ jobs:
           install -m 0755 "$BINARY" stage/hsm_agent
           ARCHIVE="hsm_agent-${VERSION}-${PLATFORM}.tar.gz"
           tar -czf "dist/$ARCHIVE" -C stage hsm_agent
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: hsm-agent-${{ matrix.platform }}
           path: dist/hsm_agent-*.tar.gz
@@ -103,10 +103,10 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       PLATFORM: linux-x86_64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.RELEASE_TAG }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: hsm-agent-*
           path: dist
@@ -129,7 +129,7 @@ jobs:
           "$PREFIX/bin/hsm_agent" --help
       - name: Attest archive checksums
         id: provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-checksums: dist/SHA256SUMS
       - name: Include provenance bundle with release assets

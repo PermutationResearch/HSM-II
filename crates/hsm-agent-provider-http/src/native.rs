@@ -30,6 +30,7 @@ impl ReqwestTransport {
 }
 
 impl StreamingHttpTransport for ReqwestTransport {
+    #[allow(clippy::excessive_nesting, reason = "native HTTP dispatch boundary")]
     fn dispatch(&self, request: HttpRequest) -> HttpDispatchFuture {
         let client = self.client.clone();
         Box::pin(async move {

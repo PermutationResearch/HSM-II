@@ -31,16 +31,24 @@ type RemoteMcpSession = {
   runtime: CompanyOsMcpServer;
   transport: StreamableHTTPServerTransport;
   initializedAt: string;
+  lastActivityAt: number;
+  sessionId?: string;
 };
 
 export type RecordRemoteMcpRefusal = (
   observation: RemoteMcpRefusalObservation,
 ) => void | Promise<void>;
 
+export type RecordRemoteMcpRefusalFailure = (
+  observation: RemoteMcpRefusalObservation,
+  error: unknown,
+) => void;
+
 export type CompanyOsRemoteMcpHttpServer = {
   httpServer: NodeHttpServer;
   config: CompanyOsRemoteMcpConfig;
   sessions: Map<string, RemoteMcpSession>;
+  refusalReceiptFailures: () => number;
   close: () => Promise<void>;
 };
 
@@ -50,8 +58,10 @@ export type CompanyOsRemoteMcpHttpServerOptions = {
   createRuntime?: (config: CompanyOsRemoteMcpConfig) => CompanyOsMcpServer;
   /** Skip auth-file loading when a fully-resolved config is supplied by a caller. */
   loadAuthFiles?: boolean;
-  /** Override the fire-and-forget refusal receipt sink in tests or an embedding host. */
+  /** Override the asynchronous refusal receipt sink in tests or an embedding host. */
   recordRefusal?: RecordRemoteMcpRefusal;
+  /** Observe receipt failures; refusal responses remain authoritative and fail open. */
+  onRefusalReceiptFailure?: RecordRemoteMcpRefusalFailure;
 };
 
 class RemoteMcpHttpError extends Error {
@@ -268,7 +278,7 @@ function createDefaultRefusalRecorder(config: CompanyOsRemoteMcpConfig): RecordR
     principalCompanyId: config.principalCompanyId,
     defaultCompanyId: config.companyId,
     actor: config.actor,
-    approvalMode: "strict",
+    approvalMode: "bound",
   });
   return async (observation) => {
     await client.recordRemoteMcpRefusal(observation);
@@ -309,6 +319,8 @@ export function createCompanyOsRemoteMcpHttpServer(
   }
   const sessions = new Map<string, RemoteMcpSession>();
   const requestWindows = new Map<string, { startedAt: number; count: number; refusalRecorded: boolean }>();
+  let pendingSessions = 0;
+  let refusalReceiptFailureCount = 0;
   const createRuntime = options.createRuntime ?? createDefaultRuntime;
   const recordRefusal = options.recordRefusal ?? createDefaultRefusalRecorder(config);
   const allowedHosts = defaultAllowedHosts(config);
@@ -326,6 +338,8 @@ export function createCompanyOsRemoteMcpHttpServer(
       allowedOrigins: config.allowedOrigins.length > 0 ? config.allowedOrigins : undefined,
       enableDnsRebindingProtection: allowedHosts.length > 0 || config.allowedOrigins.length > 0,
       onsessioninitialized: (sessionId) => {
+        session.sessionId = sessionId;
+        session.lastActivityAt = Date.now();
         sessions.set(sessionId, session);
       },
     });
@@ -336,6 +350,23 @@ export function createCompanyOsRemoteMcpHttpServer(
     return transport;
   };
 
+  const closeSession = async (sessionId: string, session: RemoteMcpSession): Promise<void> => {
+    if (sessions.get(sessionId) === session) sessions.delete(sessionId);
+    await Promise.allSettled([session.runtime.server.close(), session.transport.close()]);
+  };
+
+  const sweepIdleSessions = async (): Promise<void> => {
+    const cutoff = Date.now() - config.sessionIdleTtlMs;
+    const idle = [...sessions.entries()].filter(([, session]) => session.lastActivityAt <= cutoff);
+    await Promise.all(idle.map(([sessionId, session]) => closeSession(sessionId, session)));
+  };
+
+  const evictExpiredRateLimitWindows = (now: number): void => {
+    for (const [key, window] of requestWindows) {
+      if (now - window.startedAt >= 60_000) requestWindows.delete(key);
+    }
+  };
+
   const recordAuthenticatedRefusal = (code: string, status: number, toolName?: string): void => {
     const observation = {
       companyId: config.companyId,
@@ -344,14 +375,31 @@ export function createCompanyOsRemoteMcpHttpServer(
       status,
       toolName,
     } satisfies RemoteMcpRefusalObservation;
-    try {
-      void Promise.resolve(recordRefusal(observation)).catch(() => {
-        console.error("[company-os-mcp-http] refusal receipt append failed");
+    const handleFailure = (error: unknown): void => {
+      refusalReceiptFailureCount += 1;
+      try {
+        options.onRefusalReceiptFailure?.(observation, error);
+      } catch (callbackError) {
+        console.error("[company-os-mcp-http] refusal receipt failure observer failed", callbackError);
+      }
+      console.error("[company-os-mcp-http] refusal receipt append failed", {
+        code: observation.code,
+        requestId: observation.requestId,
+        error,
       });
-    } catch {
-      console.error("[company-os-mcp-http] refusal receipt append failed");
+    };
+    try {
+      void Promise.resolve(recordRefusal(observation)).catch(handleFailure);
+    } catch (error) {
+      handleFailure(error);
     }
   };
+
+  const sessionSweepInterval = setInterval(
+    () => void sweepIdleSessions(),
+    Math.min(Math.max(Math.floor(config.sessionIdleTtlMs / 4), 1_000), 60_000),
+  );
+  sessionSweepInterval.unref?.();
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const requestPath = (req.url ?? "/").split("?", 1)[0] || "/";
@@ -381,6 +429,11 @@ export function createCompanyOsRemoteMcpHttpServer(
 
     const now = Date.now();
     const key = rateLimitKey(req);
+    evictExpiredRateLimitWindows(now);
+    if (!requestWindows.has(key) && requestWindows.size >= config.maxRateLimitKeys) {
+      const oldestKey = requestWindows.keys().next().value;
+      if (oldestKey !== undefined) requestWindows.delete(oldestKey);
+    }
     const window = requestWindows.get(key);
     if (!window || now - window.startedAt >= 60_000) {
       requestWindows.set(key, { startedAt: now, count: 1, refusalRecorded: false });
@@ -410,13 +463,14 @@ export function createCompanyOsRemoteMcpHttpServer(
 
         if (requestSessionId) {
           const session = sessions.get(requestSessionId);
-          if (!session) {
-            recordAuthenticatedRefusal("remote_mcp_session_not_found", 404, requestToolName);
-            writeMcpError(res, 404, "MCP session was not found");
-            return;
-          }
-          await session.transport.handleRequest(req, res, body);
+        if (!session) {
+          recordAuthenticatedRefusal("remote_mcp_session_not_found", 404, requestToolName);
+          writeMcpError(res, 404, "MCP session was not found");
           return;
+        }
+        session.lastActivityAt = Date.now();
+        await session.transport.handleRequest(req, res, body);
+        return;
         }
 
         if (!isInitializeRequest(body)) {
@@ -425,19 +479,30 @@ export function createCompanyOsRemoteMcpHttpServer(
           return;
         }
 
-        const runtime = createRuntime(config);
-        const session = {
-          runtime,
-          transport: undefined as unknown as StreamableHTTPServerTransport,
-          initializedAt: new Date().toISOString(),
-        } satisfies RemoteMcpSession;
-        session.transport = newTransport(session);
+        if (sessions.size + pendingSessions >= config.maxSessions) {
+          recordAuthenticatedRefusal("remote_mcp_session_capacity", 503, requestToolName);
+          writeMcpError(res, 503, "MCP session capacity is temporarily exhausted");
+          return;
+        }
+        pendingSessions += 1;
+        let runtime: CompanyOsMcpServer | undefined;
+        let session: RemoteMcpSession | undefined;
         try {
+          runtime = createRuntime(config);
+          session = {
+            runtime,
+            transport: undefined as unknown as StreamableHTTPServerTransport,
+            initializedAt: new Date().toISOString(),
+            lastActivityAt: Date.now(),
+          };
+          session.transport = newTransport(session);
           await runtime.server.connect(session.transport);
           await session.transport.handleRequest(req, res, body);
-        } catch (error) {
-          await runtime.server.close().catch(() => {});
-          throw error;
+        } finally {
+          pendingSessions -= 1;
+          if (runtime && session && (!session.sessionId || sessions.get(session.sessionId) !== session)) {
+            await Promise.allSettled([runtime.server.close(), session.transport.close()]);
+          }
         }
         return;
       }
@@ -454,6 +519,7 @@ export function createCompanyOsRemoteMcpHttpServer(
           writeMcpError(res, 404, "MCP session was not found");
           return;
         }
+        session.lastActivityAt = Date.now();
         await session.transport.handleRequest(req, res);
         return;
       }
@@ -481,6 +547,7 @@ export function createCompanyOsRemoteMcpHttpServer(
   const close = (): Promise<void> => {
     if (closePromise) return closePromise;
     closePromise = (async () => {
+      clearInterval(sessionSweepInterval);
       await Promise.allSettled([...sessions.values()].map((session) => session.runtime.server.close()));
       sessions.clear();
       requestWindows.clear();
@@ -498,7 +565,13 @@ export function createCompanyOsRemoteMcpHttpServer(
     return closePromise;
   };
 
-  return { httpServer, config, sessions, close };
+  return {
+    httpServer,
+    config,
+    sessions,
+    refusalReceiptFailures: () => refusalReceiptFailureCount,
+    close,
+  };
 }
 
 export async function startCompanyOsRemoteMcpHttpServer(

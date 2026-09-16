@@ -1,0 +1,9 @@
+{
+  "schema": "hsm.company_os.override_research_scope.v1",
+  "decision_family_ref": "decision-family:constrained-capacity-allocation",
+  "decision_key_prefix": "capacity:",
+  "target_policy_ref": "policy:capacity-allocation-v1",
+  "policy_owner_ref": "person:capacity-policy-owner",
+  "minimum_supporting_overrides": 2,
+  "max_candidates": 10
+}

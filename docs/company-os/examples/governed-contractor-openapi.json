@@ -1,0 +1,48 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Synthetic governed contractor sink",
+    "version": "1.0.0",
+    "description": "Loopback-only qualification fixture. Never configure this descriptor for a real contractor."
+  },
+  "servers": [{ "url": "http://127.0.0.1:{port}", "variables": { "port": { "default": "0" } } }],
+  "paths": {
+    "/assignments": {
+      "post": {
+        "operationId": "createSyntheticAssignment",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["operation_id", "idempotency_key", "contractor_id", "work_order"],
+                "properties": {
+                  "operation_id": { "type": "string" },
+                  "idempotency_key": { "type": "string" },
+                  "contractor_id": { "type": "string" },
+                  "work_order": { "type": "object" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Durably accepted" },
+          "200": { "description": "Identical operation replay" },
+          "409": { "description": "Conflicting idempotency reuse" }
+        }
+      }
+    },
+    "/assignments/{operation_id}": {
+      "get": {
+        "operationId": "getSyntheticAssignment",
+        "parameters": [{ "name": "operation_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Authoritative assignment observation" },
+          "404": { "description": "Assignment absent" }
+        }
+      }
+    }
+  }
+}

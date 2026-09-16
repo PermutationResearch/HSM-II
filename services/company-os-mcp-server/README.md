@@ -39,9 +39,15 @@ binding files under `HSMII_HOME` (default `~/.hsm-ii`). Credentials are never
 written to `.mcp.json`, `.codex/config.toml`, command arguments, or MCP results.
 
 It exposes Company OS tasks, memory, tool catalog workflows, run events,
-approval/HITL endpoints, and the Gestion Velora customer-intake/email handoff as
-MCP tools. Mutating or approval-sensitive tools require `confirm=true` by
-default.
+tenant-scoped trace queries, approval/HITL endpoints, and the Gestion Velora
+customer-intake/email handoff as MCP tools. Mutating or approval-sensitive tools
+require `confirm=true` by default.
+
+`company_os_trace_query` is the read-only fleet-debugging seam. Ask for bounded
+rows from `otel-v1-apm-span-*`, then pass a returned run id to `company_os_why`
+or `company_os_timeline` for the authoritative ledger explanation. The MCP
+server calls the Company OS API rather than OpenSearch, so company scoping stays
+server-owned.
 
 The MCP initialization response also publishes the mandatory operator contract:
 identify → understand → govern → simulate → authorize → execute → verify →
@@ -187,8 +193,8 @@ The default remote allowlist is read-only:
 company_os_health, company_os_list_companies, company_os_get_company,
 company_os_get_document_profile, company_os_dashboard, company_os_list_tasks,
 company_os_get_task, company_os_list_agent_runs, company_os_run_story,
-company_os_search_memory, company_os_list_approvals, company_os_show_approval,
-company_os_verify_task, company_os_verify_run
+company_os_trace_query, company_os_search_memory, company_os_list_approvals,
+company_os_show_approval, company_os_verify_task, company_os_verify_run
 ```
 
 Override it explicitly with `HSM_COMPANY_OS_REMOTE_MCP_TOOLS`. Any tool outside
@@ -256,7 +262,9 @@ are navigation only and grant no authority.
 - `HSM_COMPANY_PRINCIPAL_COMPANY_ID`: optional explicit company binding for the principal credential; defaults to `HSM_COMPANY_ID`.
 - `OUROBOROS_ACTOR_ID` or `HSM_COMPANY_TASK_ACTOR`: actor recorded for approval and HITL calls.
 - `HSM_COMPANY_MCP_APPROVAL_MODE`: `strict` by default. Set `permissive` only for trusted local automation.
-- `HSM_AI_CORPUS_INDEX`: optional absolute mode-0600 private Codex/Claude corpus index. A durable operator location is `$HOME/.hsmii/private-corpus/<name>.sqlite3`; expand it to an absolute path before launch. When absent, `company_os_private_corpus_search` reports `available=false`.
+- `HSM_AI_CORPUS_INDEX`: optional owner-only private Codex/Claude corpus index with local conversation vectors (mode 0600 preferred; 0400/0500/0700 are accepted when a mounted volume forces owner bits). Group/other access is always rejected. When absent, `company_os_private_corpus_search` reports `available=false`; private recall defaults to semantic-only retrieval and fails rather than silently claiming a lexical fallback is semantic.
+- `HSM_AI_CORPUS_SHA256`: mandatory exact SHA-256 when an index is configured. Search fails closed if the current index digest differs.
+- `HSM_AI_CORPUS_BINDING_FILE`: optional absolute path to a mode-0600 binding file containing only `HSM_AI_CORPUS_INDEX=<absolute path>` and `HSM_AI_CORPUS_SHA256=<64 hex characters>`. The repository launcher reads `$HSM_COMPANY_OS_AUTH_HOME/private-corpus/active.env` by default when neither corpus variable is already set; it parses only those two named values and never sources the file.
 - `HSM_AI_CORPUS_SEARCH_SCRIPT`: optional absolute path to the fixed local search adapter for packaged layouts.
 - `HSM_AI_CORPUS_PYTHON`: optional Python executable used with the fixed argument-only search adapter; defaults to `python3`.
 
@@ -423,3 +431,15 @@ Company OS enforces discover -> describe -> call for catalog tools:
 3. `company_os_call_tool`
 
 `company_os_call_tool` defaults to `dry_run=true`; non-dry-run calls require `confirm=true` in strict mode.
+
+## Remote HTTP MCP bounds and refusal receipts
+
+Remote sessions are bounded by `HSM_COMPANY_OS_REMOTE_MCP_MAX_SESSIONS` and
+closed after `HSM_COMPANY_OS_REMOTE_MCP_SESSION_IDLE_TTL_MS`; request-rate
+windows are evicted after one minute and capped by
+`HSM_COMPANY_OS_REMOTE_MCP_MAX_RATE_LIMIT_KEYS`.
+
+Refusal responses are authoritative and remain fail-open when the asynchronous
+governance receipt sink is unavailable. The server increments its refusal-
+receipt failure counter, invokes the failure observer when configured, and
+emits a structured error rather than silently discarding the failure.

@@ -4,11 +4,12 @@ import { ExecutionTracePanel } from "@/app/components/console/ExecutionTracePane
 
 export default function WorkspaceTracePage() {
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       <div>
-        <h1 className="text-[22px] font-semibold tracking-tight text-white">Trust trail</h1>
-        <p className="mt-1 text-[13px] text-[#636366]">
-          See why an answer is trustworthy: evidence gathered, tools used, verification status, and durable task history.
+        <p className="pc-page-eyebrow">Observability / proof</p>
+        <h1 className="pc-page-title mt-1">Trace explorer</h1>
+        <p className="pc-page-desc">
+          Follow live agent runs as span trees, then interrogate fleet-level failure patterns from the same screen.
         </p>
       </div>
       <ExecutionTracePanel />

@@ -1,0 +1,404 @@
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
+
+use hsm_agent_transport::{
+    tower::Service, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
+    TransportError,
+};
+use serde_json::{json, Value};
+
+use crate::generic::{
+    GenericHttpConfig, GenericHttpModel, HttpCodec, HttpResponseMode, ProviderDispatchJournal,
+    ProviderStreamEvent, DEFAULT_MAX_ERROR_PREVIEW_BYTES, DEFAULT_MAX_REQUEST_BODY_BYTES,
+    DEFAULT_MAX_RESPONSE_BODY_BYTES,
+};
+
+/// Configuration for the OpenAI Responses API.
+///
+/// This is intentionally separate from [`crate::OpenAiCompatibleConfig`]. The
+/// latter remains a Chat Completions adapter for OpenAI-compatible gateways;
+/// Responses-only models such as GPT-6 Astra must opt into this wire format.
+#[derive(Clone)]
+pub struct OpenAiResponsesConfig {
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub model: String,
+    pub reasoning_effort: String,
+    pub request_timeout: Duration,
+    pub max_request_body_bytes: usize,
+    pub max_response_body_bytes: usize,
+    pub max_error_preview_bytes: usize,
+}
+
+impl OpenAiResponsesConfig {
+    #[must_use]
+    pub fn new(
+        base_url: impl Into<String>,
+        model: impl Into<String>,
+        request_timeout: Duration,
+    ) -> Self {
+        Self {
+            base_url: base_url.into(),
+            api_key: None,
+            model: model.into(),
+            reasoning_effort: "low".into(),
+            request_timeout,
+            max_request_body_bytes: DEFAULT_MAX_REQUEST_BODY_BYTES,
+            max_response_body_bytes: DEFAULT_MAX_RESPONSE_BODY_BYTES,
+            max_error_preview_bytes: DEFAULT_MAX_ERROR_PREVIEW_BYTES,
+        }
+    }
+
+    #[must_use]
+    pub fn with_api_key(mut self, api_key: Option<String>) -> Self {
+        self.api_key = api_key;
+        self
+    }
+
+    #[must_use]
+    pub fn with_reasoning_effort(mut self, reasoning_effort: impl Into<String>) -> Self {
+        self.reasoning_effort = reasoning_effort.into();
+        self
+    }
+
+    fn transport(&self) -> Result<GenericHttpConfig, TransportError> {
+        let mut config = GenericHttpConfig::new(
+            format!("{}/responses", self.base_url.trim_end_matches('/')),
+            self.request_timeout,
+        );
+        config.max_request_body_bytes = self.max_request_body_bytes;
+        config.max_response_body_bytes = self.max_response_body_bytes;
+        config.max_error_preview_bytes = self.max_error_preview_bytes;
+        if let Some(api_key) = &self.api_key {
+            config = config.with_bearer_token(api_key)?;
+        }
+        Ok(config)
+    }
+}
+
+impl std::fmt::Debug for OpenAiResponsesConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OpenAiResponsesConfig")
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("model", &self.model)
+            .field("reasoning_effort", &self.reasoning_effort)
+            .field("request_timeout", &self.request_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
+struct ResponsesCodec {
+    model: String,
+    reasoning_effort: String,
+}
+
+impl HttpCodec for ResponsesCodec {
+    fn encode(&self, attempt: &ProviderAttempt) -> Result<Vec<u8>, String> {
+        serde_json::to_vec(&json!({
+            "model": self.model,
+            "input": attempt.messages.iter().flat_map(responses_message).collect::<Vec<_>>(),
+            "tools": attempt.tools.iter().map(|tool| json!({
+                "type": "function",
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters,
+            })).collect::<Vec<_>>(),
+            "reasoning": { "effort": self.reasoning_effort },
+            "prompt_cache_options": { "ttl": "30m" },
+            "stream": true,
+            "store": false,
+        }))
+        .map_err(|error| error.to_string())
+    }
+
+    fn decode(&self, response: &[u8]) -> Result<ChatResponse, String> {
+        let parsed: Value = serde_json::from_slice(response).map_err(|error| error.to_string())?;
+        if let Some(error) = parsed.get("error") {
+            return Err(format!("provider response error: {error}"));
+        }
+        let output = parsed
+            .get("output")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "Responses payload has no output array".to_owned())?;
+        let mut message = String::new();
+        let mut tool_calls = Vec::new();
+        for item in output {
+            match item.get("type").and_then(Value::as_str) {
+                Some("message") => message.push_str(&output_text(item)),
+                Some("function_call") => tool_calls.push(parse_function_call(item)?),
+                _ => {}
+            }
+        }
+        Ok(ChatResponse {
+            message,
+            tool_calls,
+            total_tokens: parsed["usage"]["total_tokens"].as_u64(),
+            reasoning: Vec::new(),
+        })
+    }
+
+    fn response_mode(&self) -> HttpResponseMode {
+        HttpResponseMode::ServerSentEvents
+    }
+
+    fn decode_sse(
+        &self,
+        event: Option<&str>,
+        data: &str,
+    ) -> Result<Vec<ProviderStreamEvent>, String> {
+        let parsed: Value = serde_json::from_str(data).map_err(|error| error.to_string())?;
+        if let Some(error) = parsed.get("error") {
+            return Err(format!("provider stream error: {error}"));
+        }
+        let event = event
+            .or_else(|| parsed.get("type").and_then(Value::as_str))
+            .unwrap_or_default();
+        match event {
+            "response.output_text.delta" => Ok(parsed["delta"]
+                .as_str()
+                .filter(|delta| !delta.is_empty())
+                .map(|delta| vec![ProviderStreamEvent::TextDelta(delta.to_owned())])
+                .unwrap_or_default()),
+            "response.output_item.added" => {
+                let item = &parsed["item"];
+                if item["type"].as_str() != Some("function_call") {
+                    return Ok(Vec::new());
+                }
+                Ok(vec![ProviderStreamEvent::ToolCallDelta {
+                    index: parsed["output_index"].as_u64().unwrap_or(0) as usize,
+                    id: item["call_id"].as_str().map(str::to_owned),
+                    name: item["name"].as_str().map(str::to_owned),
+                    arguments: String::new(),
+                }])
+            }
+            "response.function_call_arguments.delta" => {
+                Ok(vec![ProviderStreamEvent::ToolCallDelta {
+                    index: parsed["output_index"].as_u64().unwrap_or(0) as usize,
+                    id: None,
+                    name: None,
+                    arguments: parsed["delta"].as_str().unwrap_or_default().to_owned(),
+                }])
+            }
+            "response.completed" | "response.done" => {
+                let usage = &parsed["response"]["usage"];
+                let mut events = Vec::new();
+                if usage.is_object() {
+                    events.push(ProviderStreamEvent::Usage {
+                        input_tokens: usage["input_tokens"].as_u64(),
+                        output_tokens: usage["output_tokens"].as_u64(),
+                        total_tokens: usage["total_tokens"].as_u64(),
+                    });
+                }
+                events.push(ProviderStreamEvent::Done);
+                Ok(events)
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+}
+
+fn responses_message(message: &ChatMessage) -> Vec<Value> {
+    match message.role {
+        ChatRole::Tool => vec![json!({
+            "type": "function_call_output",
+            "call_id": message.tool_call_id,
+            "output": message.content,
+        })],
+        ChatRole::Assistant if !message.tool_calls.is_empty() => {
+            let mut items = Vec::new();
+            if !message.content.is_empty() {
+                items.push(json!({
+                    "role": "assistant",
+                    "content": message.content,
+                }));
+            }
+            items.extend(message.tool_calls.iter().map(|call| {
+                json!({
+                    "type": "function_call",
+                    "call_id": call.id,
+                    "name": call.name,
+                    "arguments": call.arguments,
+                })
+            }));
+            items
+        }
+        ChatRole::System => vec![json!({
+            "role": "developer",
+            "content": message.content,
+        })],
+        ChatRole::User | ChatRole::Assistant => vec![json!({
+            "role": match message.role {
+                ChatRole::User => "user",
+                ChatRole::Assistant => "assistant",
+                _ => unreachable!(),
+            },
+            "content": message.content,
+        })],
+    }
+}
+
+fn output_text(item: &Value) -> String {
+    item["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| {
+            if part["type"].as_str() == Some("output_text") {
+                part["text"].as_str()
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn parse_function_call(item: &Value) -> Result<ProviderToolCall, String> {
+    match (
+        item["call_id"].as_str(),
+        item["name"].as_str(),
+        item["arguments"].as_str(),
+    ) {
+        (Some(id), Some(name), Some(arguments)) if !id.is_empty() && !name.is_empty() => {
+            Ok(ProviderToolCall {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                arguments: arguments.to_owned(),
+            })
+        }
+        _ => Err("provider returned a malformed Responses function call".into()),
+    }
+}
+
+#[derive(Clone)]
+pub struct OpenAiResponsesModel(GenericHttpModel<ResponsesCodec>);
+
+impl OpenAiResponsesModel {
+    pub fn new(config: OpenAiResponsesConfig) -> Result<Self, TransportError> {
+        let transport = config.transport()?;
+        Ok(Self(GenericHttpModel::new(
+            transport,
+            ResponsesCodec {
+                model: config.model,
+                reasoning_effort: config.reasoning_effort,
+            },
+        )?))
+    }
+
+    pub fn with_journal(
+        config: OpenAiResponsesConfig,
+        journal: Arc<dyn ProviderDispatchJournal>,
+    ) -> Result<Self, TransportError> {
+        let transport = config.transport()?;
+        Ok(Self(GenericHttpModel::with_journal(
+            transport,
+            ResponsesCodec {
+                model: config.model,
+                reasoning_effort: config.reasoning_effort,
+            },
+            journal,
+        )?))
+    }
+}
+
+impl Service<ProviderAttempt> for OpenAiResponsesModel {
+    type Response = ChatResponse;
+    type Error = TransportError;
+    type Future = Pin<Box<dyn Future<Output = Result<ChatResponse, TransportError>> + Send>>;
+
+    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.0.poll_ready(context)
+    }
+
+    fn call(&mut self, attempt: ProviderAttempt) -> Self::Future {
+        self.0.call(attempt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn codec() -> ResponsesCodec {
+        ResponsesCodec {
+            model: "gpt-6-astra".into(),
+            reasoning_effort: "high".into(),
+        }
+    }
+
+    #[test]
+    fn maps_system_messages_to_developer_input_and_omits_sampling_controls() {
+        let (events, _) = hsm_agent_core::EventSink::noop("test".into());
+        let request = serde_json::from_slice::<Value>(
+            &codec()
+                .encode(&ProviderAttempt {
+                    messages: vec![ChatMessage::text(ChatRole::System, "Follow the plan")],
+                    tools: Vec::new(),
+                    recovery_capability: hsm_agent_transport::RecoveryCapability::ReconcileOnly,
+                    idempotency_key: "session:1".into(),
+                    attempt: 1,
+                    max_attempts: 1,
+                    events,
+                    trace: Default::default(),
+                })
+                .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(request["model"], "gpt-6-astra");
+        assert_eq!(request["input"][0]["role"], "developer");
+        assert_eq!(request["reasoning"]["effort"], "high");
+        assert_eq!(request["prompt_cache_options"]["ttl"], "30m");
+        assert!(request.get("temperature").is_none());
+        assert!(request.get("top_p").is_none());
+    }
+
+    #[test]
+    fn decodes_responses_output_and_function_calls() {
+        let response = codec()
+            .decode(br#"{
+                "output": [
+                    {"type":"message","content":[{"type":"output_text","text":"ready"}]},
+                    {"type":"function_call","call_id":"call-1","name":"lookup","arguments":"{\"q\":\"x\"}"}
+                ],
+                "usage":{"total_tokens":12}
+            }"#)
+            .unwrap();
+
+        assert_eq!(response.message, "ready");
+        assert_eq!(response.total_tokens, Some(12));
+        assert_eq!(response.tool_calls[0].id, "call-1");
+        assert_eq!(response.tool_calls[0].arguments, r#"{"q":"x"}"#);
+    }
+
+    #[test]
+    fn decodes_text_and_function_argument_stream_events() {
+        assert_eq!(
+            codec()
+                .decode_sse(Some("response.output_text.delta"), r#"{"delta":"hel"}"#,)
+                .unwrap(),
+            vec![ProviderStreamEvent::TextDelta("hel".into())]
+        );
+        assert_eq!(
+            codec()
+                .decode_sse(
+                    Some("response.function_call_arguments.delta"),
+                    r#"{"output_index":2,"delta":"{\"q\":"}"#,
+                )
+                .unwrap(),
+            vec![ProviderStreamEvent::ToolCallDelta {
+                index: 2,
+                id: None,
+                name: None,
+                arguments: r#"{"q":"#.into(),
+            }]
+        );
+    }
+}
