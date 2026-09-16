@@ -94,8 +94,8 @@ function capabilityBaselineErrors(manifest, root) {
       }
     }
     for (const item of capability.capabilities) {
-      if (item?.status === "must-port") errors.push(`release baseline capability ${item.id} still requires a port`);
-      if (item?.status === "release-supported" && (!item.gpuixSurface || !Array.isArray(item.evidence) || !item.evidence.length)) {
+      if (item?.status === "must-prove") errors.push(`release baseline capability ${item.id} still lacks release evidence`);
+      if (item?.status === "release-supported" && (!item.shellSurface || !Array.isArray(item.evidence) || !item.evidence.length)) {
         errors.push(`release baseline capability ${item.id} lacks a surface or evidence`);
       }
     }

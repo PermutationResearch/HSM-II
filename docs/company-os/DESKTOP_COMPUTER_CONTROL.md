@@ -1,6 +1,13 @@
 # Company OS Desktop local computer control
 
-The canonical GPUiX desktop has a **Computer control** panel. It reads the
+> Shell note (ADR 0004, 2026-09-16): the GPUiX port is abandoned. The status
+> panel described below was built in that shell and does not exist in the
+> canonical Zeron `company-os-desktop` yet; the execution path, the engine
+> projection (`crates/engine/src/company_surfaces/desktop_control.rs`), the
+> `computer_control_cli.rs` entry point, the helper, and the installer steps
+> are shell-independent and remain current.
+
+The GPUiX desktop had a **Computer control** panel. It reads the
 authenticated Company OS host status, including the allowed apps, Accessibility
 permission, Screen Recording permission, and local stop state. The panel does
 not execute native input or manufacture a run grant.
@@ -74,8 +81,7 @@ transport is not part of this implementation.
 
 ### Installed app update
 
-The local installer preserves the current full desktop shell while GPUiX parity
-is in progress. To bundle the helper and enable new desktop runs, build both
+The local installer installs the canonical Zeron `company-os-desktop` shell. To bundle the helper and enable new desktop runs, build both
 Rust binaries and install with the operator identity resolved by the authenticated
 `operator/usage` API (never infer it from a display name):
 
@@ -134,7 +140,7 @@ touch "$HSM_COMPANY_DESKTOP_STOP_FILE"
 The API adapter and native helper check this file before effects. An event already
 submitted to macOS cannot be recalled. Remove the file only when deliberately
 resuming control. Existing Company OS safe mode remains an additional authority
-fence. The current GPUiX panel displays status and setup guidance; it does not
+fence. The former GPUiX panel displayed status and setup guidance; it did not
 offer a permission-grant, enable, or stop mutation button.
 
 ## First end-to-end check
@@ -177,7 +183,7 @@ automatic retry.
   its actual subprocess health probe reached the Swift helper.
 - Signed-grant tests passed, including default denial and non-inheritance by all
   supported child roles.
-- The GPUiX panel passed typecheck, focused tests, and a native fixture smoke.
+- The (since abandoned) GPUiX panel passed typecheck, focused tests, and a native fixture smoke.
 - The OpenRouter two-process bridge passed four focused external-process fixture
   tests, including the text-only image warning.
 - Full Company OS library and `hsm_console` binary `cargo check` passed after
@@ -216,5 +222,5 @@ Accessibility and Screen Recording **false**; installation had not occurred.
 The governed TextEdit action test and provider-driven chat proof remain **not
 run**, blocked by the macOS permissions. No native input or app screenshot was
 captured during this rollout. Full root unit-test linking was not attempted on
-this low-disk host. The GPUiX Computer control panel remains in the canonical
-migration UI; this local update preserves the existing full desktop shell.
+this low-disk host. The Computer control panel has no Zeron equivalent yet;
+this local update preserves the existing full desktop shell.

@@ -17,7 +17,7 @@ test("the proof report maps every canonical capability to all four audiences", (
 
   assert.equal(report.schema, "hsm.company_os.capability_proof_report.v1");
   assert.deepEqual(report.audiences.map((audience) => audience.id), AUDIENCE_IDS);
-  assert.equal(report.capabilities.length, 16);
+  assert.equal(report.capabilities.length, 17);
   assert.deepEqual(
     report.capabilities.map((capability) => capability.id),
     [
@@ -30,6 +30,7 @@ test("the proof report maps every canonical capability to all four audiences", (
       "agent-run-stream",
       "approvals",
       "evidence-receipts",
+      "trace-observability",
       "memory",
       "recovery",
       "update-uninstall",
@@ -52,7 +53,7 @@ test("future claims remain proposed and carry cross-vertical proof experiments",
   });
 
   assert.equal(report.proposed_capabilities.length, 10);
-  assert.equal(report.counts.audience_scenarios, 104);
+  assert.equal(report.counts.audience_scenarios, 108);
   assert.deepEqual(
     report.proposed_capabilities.map((capability) => capability.id),
     [
@@ -101,7 +102,7 @@ test("the confirmed CLI prints a buyer-readable proof ledger without overclaimin
 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^# Company OS Capability Proof Ledger/m);
-  assert.match(result.stdout, /104 audience-specific scenarios/);
+  assert.match(result.stdout, /108 audience-specific scenarios/);
   assert.match(result.stdout, /Declared paths and test contracts are not executed or passing evidence/);
   assert.match(result.stdout, /## Proposed Capabilities/);
   assert.match(result.stdout, /Natural-language policies compiled into executable permissions/);
@@ -138,7 +139,7 @@ test("the CLI writes equivalent machine-readable and buyer-readable artifacts", 
     assert.equal(result.status, 0, result.stderr);
     const report = JSON.parse(readFileSync(jsonPath, "utf8"));
     assert.equal(report.schema, "hsm.company_os.capability_proof_report.v1");
-    assert.equal(report.counts.audience_scenarios, 104);
+    assert.equal(report.counts.audience_scenarios, 108);
     assert.match(readFileSync(markdownPath, "utf8"), /# Company OS Capability Proof Ledger/);
   } finally {
     rmSync(directory, { recursive: true, force: true });

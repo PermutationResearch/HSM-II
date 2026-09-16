@@ -58,15 +58,15 @@ Company OS also does not mean that AI may run a company without supervision. Acc
 
 ## Choose the right front door
 
-Company OS currently has several operator surfaces. GPUiX is the selected sole
-customer shell, but its self-serve release gates are not complete. The other
-surfaces remain internal, development, or migration references.
+Company OS currently has several operator surfaces. The Zeron-based
+`company-os-desktop` app is the only customer shell (ADR 0004), but its
+packaged self-serve release gates are not complete. The other surfaces remain
+internal or development references.
 
 | Surface | Best for | What you do there |
 | --- | --- | --- |
-| **Company OS Desktop (GPUiX)** | Future nontechnical customer front door; release blocked today | Install, complete guided company/identity/model setup, run work, recover, update, and uninstall without technical tooling. |
+| **Company OS Desktop** (`company-os-desktop`, Zeron-based) | Nontechnical customer front door; packaged release blocked today | Install, complete guided company/identity/model setup, run work, recover, update, and uninstall without technical tooling. |
 | **Company Console** in a browser | Internal operators and capability/API reference during migration | Create or select a company, describe work, review tasks, results, approvals, memory, costs, and system health. |
-| **Raw-GPUI desktop preview** | Engineering migration reference | Exercise existing project/session behavior while it is ported or deliberately excluded. |
 | **API and command-line tools** | Administrators, developers, and automations | Start services, integrate other systems, diagnose the runtime, and automate governed workflows. |
 
 The repository also contains an Electron shell under `web/company-console-desktop`.

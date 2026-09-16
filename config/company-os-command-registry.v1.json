@@ -2137,9 +2137,9 @@
       }
     },
     {
-      "id": "script:scripts/company-os-gpuix-capability-gate.mjs",
+      "id": "script:scripts/company-os-desktop-capability-gate.mjs",
       "version": "1.0.0",
-      "path": "scripts/company-os-gpuix-capability-gate.mjs",
+      "path": "scripts/company-os-desktop-capability-gate.mjs",
       "capability": "governance-admission",
       "classification": "public-command",
       "owner": "company-os-core",

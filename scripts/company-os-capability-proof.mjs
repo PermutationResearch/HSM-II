@@ -147,7 +147,7 @@ export function buildCapabilityProofReport({
       label: capability.label,
       declared_status: capability.status,
       release_baseline: releaseBaseline,
-      surface: capability.gpuixSurface,
+      surface: capability.shellSurface,
       source: capability.source,
       audience_scenarios: mappingById.get(capability.id).audienceScenarios,
       projection: projection ? {

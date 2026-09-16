@@ -8,12 +8,13 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const manifestPath = path.join(root, "docs/company-os/supported-capabilities.json");
 const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
 
-const allowed = new Set(["release-supported", "must-port", "preview", "developer-only"]);
+const allowed = new Set(["release-supported", "must-prove", "preview", "developer-only"]);
 const ids = new Set();
 const errors = [];
 
 if (manifest.schemaVersion !== 1) errors.push("schemaVersion must be 1");
-if (manifest.canonicalShell !== "gpuix") errors.push("canonicalShell must be gpuix");
+// ADR 0004: the Zeron-based company-os-desktop is the only customer shell.
+if (manifest.canonicalShell !== "zeron") errors.push("canonicalShell must be zeron");
 if (!Array.isArray(manifest.capabilities) || manifest.capabilities.length === 0) {
   errors.push("capabilities must be a non-empty array");
 }
@@ -23,11 +24,11 @@ for (const capability of manifest.capabilities ?? []) {
   if (ids.has(capability.id)) errors.push(`duplicate capability id: ${capability.id}`);
   ids.add(capability.id);
   if (!allowed.has(capability.status)) errors.push(`${capability.id}: invalid status ${capability.status}`);
-  if (capability.status === "release-supported" && (!capability.gpuixSurface || capability.evidence.length === 0)) {
-    errors.push(`${capability.id}: release-supported requires a GPUiX surface and evidence`);
+  if (capability.status === "release-supported" && (!capability.shellSurface || capability.evidence.length === 0)) {
+    errors.push(`${capability.id}: release-supported requires a Zeron shell surface and evidence`);
   }
-  if (capability.status === "developer-only" && capability.gpuixSurface) {
-    errors.push(`${capability.id}: developer-only capability must not have a production GPUiX surface`);
+  if (capability.status === "developer-only" && capability.shellSurface) {
+    errors.push(`${capability.id}: developer-only capability must not have a production shell surface`);
   }
 }
 
@@ -41,7 +42,7 @@ if (process.argv.includes("--validate-only")) {
   process.exit(0);
 }
 
-const blocking = manifest.capabilities.filter((capability) => capability.status === "must-port");
+const blocking = manifest.capabilities.filter((capability) => capability.status === "must-prove");
 const result = {
   ok: blocking.length === 0 && manifest.releaseGate === "ready",
   releaseGate: manifest.releaseGate,

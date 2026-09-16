@@ -6,7 +6,7 @@ This document labels the **supported product spine** vs legacy/research surfaces
 
 | Layer | Path |
 |-------|------|
-| Customer desktop | `external/company-os-desktop/apps/gpuix/` (GPUiX; release program in progress) |
+| Customer desktop | `external/company-os-desktop/apps/zeron/` → `company-os-desktop` binary (Zeron-based native GPUI shell, [ADR 0004](../adr/0004-zeron-desktop-is-canonical.md); packaged release still gated) |
 | HTTP API | `src/bin/hsm_console.rs` → `src/company_os/` |
 | Database | `migrations/` (Postgres via `HSM_COMPANY_OS_DATABASE_URL`) |
 | Internal/admin web UI | `web/company-console/` |
@@ -80,7 +80,7 @@ re-exports it, so the dependency points experiment → ledger.
 | Eval harness refiner steps marked “not implemented” | Research — `docs/company-os/continual-harness-implementation-plan.md` |
 | Binary upload in company-console | Not implemented — `AgentWorkspacePanel.tsx` |
 | `web/company-console-desktop/` | Non-canonical Electron development shell; never a customer fallback |
-| `external/company-os-desktop/crates/ui/` | Raw-GPUI migration donor; retire after GPUiX parity |
+| `external/company-os-desktop/apps/gpuix/` | Abandoned GPUiX port (ADR 0004); not a product surface, may be removed |
 
 The desktop decision and fail-closed release inventory live in
 [ADR 0001](adr/0001-canonical-self-serve-desktop.md) and

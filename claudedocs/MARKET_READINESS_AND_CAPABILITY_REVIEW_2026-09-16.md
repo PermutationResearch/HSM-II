@@ -131,14 +131,14 @@ Trois lanes distinctes :
 
 ### 3.7 Zeron / Company OS Desktop — ce que ça permet
 
-`external/company-os-desktop/` (fork MIT de `zeronsh/comet`, privé, 0.2.1, ~70 fichiers sales non commités dans le fork). Shell canonique client : `apps/gpuix/`.
+`external/company-os-desktop/` (fork MIT de `zeronsh/comet`, privé, 0.2.1). **Correction 2026-09-16 (ADR 0004)** : le Company OS Desktop est le binaire natif `company-os-desktop` construit depuis `apps/zeron` — celui que `package-macos.sh` et l'installeur livrent. `apps/gpuix/` était un portage React-via-GPUI déclaré « canonique » par ADR 0001 sans jamais avoir eu de commit ; il est abandonné et exclu de tout claim.
 
 Ce qu'il fait :
 - **Pas de mode provider direct** : Claude Code, Codex, Pi, Oh My Pi, OpenRouter ne sont sélectionnables que via le **broker de provider Company OS** ; un adaptateur sans broker gouverné n'est pas enregistré.
 - **Passport** : commission d'une compagnie (identité, autorité, change-set confirmé).
 - **Connectors → Accounts** (`DESKTOP_CONNECTOR_SIGN_IN.md`) : OAuth PKCE vers Outlook/Gmail… dans le navigateur système ; Company OS possède state, échange de code, credentials chiffrés, refresh, reçus ; les tokens ne passent jamais dans l'UI ni les arguments d'outils.
 - **Computer control** (`DESKTOP_COMPUTER_CONTROL.md`, macOS 14+) : run admis → processus MCP `company-os-desktop` séparé → routes observe/computer → helper macOS épinglé (Accessibility + ScreenCaptureKit) : inspecter les apps autorisées, capturer une fenêtre, focus, clic, frappe, scroll, raccourcis ; **pas de lancement d'app** ; reçu de règlement à la fin.
-- Ledger de capacités `docs/company-os/supported-capabilities.json` (asOf 2026-09-05) : **17 capacités, 13 `must-port`** (bootstrap, create/connect, activation principal, adoption modèle, proof task, workspace, run stream, approvals, receipts, traces, mémoire, recovery, update/uninstall), 2 preview, 2 developer-only ; **`releaseGate: "blocked"`**.
+- Ledger de capacités `docs/company-os/supported-capabilities.json` (asOf 2026-09-16) : **17 capacités, 13 `must-prove`** (présentes dans le Zeron ou la Console, pas encore évidencées pour le candidat), 2 preview, 2 developer-only ; **`releaseGate: "blocked"`**. L'ancien statut `must-port` (« bloque jusqu'au portage vers GPUiX ») est retiré : ce n'était pas un manque de capacité, c'était un portage vers le mauvais shell.
 
 Distribution : `install-company-os-desktop-app.sh` installe depuis un build local (`target/debug/company-os-desktop` + `hsm_console` + RTK optionnel) dans `~/Applications/Company OS.app` ; `package-macos.sh` signe ad hoc sauf `CODESIGN_IDENTITY` — **pas de Developer ID, pas de notarisation**, manifest `published:false`, page download dit « Preview build not yet published ».
 
@@ -292,3 +292,19 @@ Deux passes dans le worktree du candidat, conservées sous `runs/market-readines
 **16 / 20 PASS** (contre 6 / 20 à 13:44). Les 4 FAIL restants sont tous hors de portée d'un agent : trois évidences que seul un humain peut produire légitimement, et une mutation de ledger (adoption de modèle) que la session n'était pas autorisée à exécuter.
 
 Non exécuté : `cargo test` (disque), passe 2 complète (disque). Tests unitaires Rust des fixes AG-1..6 et B-0x : toujours jamais exécutés.
+
+---
+
+## 9. Correction de cap : le desktop, c'est le Zeron (2026-09-16, 20:15 EDT)
+
+Décision du fondateur : « le portage vers GPUiX, non ; le Company OS Desktop, c'est le Zeron. » Faits qui la fondent : `package-macos.sh` construit `cargo build --release -p company-os-desktop` (= `apps/zeron`), l'installeur livre ce binaire, et `apps/gpuix` n'avait aucun commit propre avant le gel d'hier. Les 13 capacités « must-port » avaient toutes `source = company-console` ou `raw-gpui` : elles existaient déjà ; seul le portage vers GPUiX les bloquait.
+
+Landé :
+- [docs/adr/0004-zeron-desktop-is-canonical.md](../docs/adr/0004-zeron-desktop-is-canonical.md) (supersède ADR 0001 ; ADR 0002 inchangé sauf sa mention de GPUiX).
+- `supported-capabilities.json` : `canonicalShell: zeron`, `gpuixSurface` → `shellSurface` (vues Zeron réelles de `crates/ui/src/…`, ou `null` quand aucune surface native n'est vérifiée : create/connect, activation principal, proof task, mémoire), `must-port` → `must-prove`. Rien n'est promu `release-supported`.
+- Consommateurs : `scripts/company-os-desktop-capability-gate.mjs` (renommé), `company-os-maturity-report.mjs`, `company-os-capability-proof.mjs`, registre de commandes ; inventaire de projection (`runtime-bootstrap` pointe sur `apps/zeron/src/{main,daemon}.rs` + `crates/rpc`) ; manifeste de maturité (source_paths → ADR 0004).
+- Docs : CANONICAL_PRODUCT_PATH, START_HERE, RELEASE_CANDIDATE_V1, DESKTOP_COMPUTER_CONTROL (le panneau « Computer control » n'existe pas encore côté Zeron — dit tel quel). Fork : README, COMPANY_OS_FORK.md, `apps/gpuix/README.md` marqué abandonné (commit `cca8b10`).
+- Test `company-os-capability-proof.test.mjs` : comptes 16/104 → 17/108 (la ligne `trace-observability` existait déjà dans le ledger et le mapping d'audiences ; le test était périmé depuis le gel).
+
+Ce que ça change pour la release : le blocage « 13 must-port » disparaît ; ce qui bloque réellement le desktop, c'est la signature/notarisation (`CODESIGN_IDENTITY` absent), le manifest `published:false`, l'absence d'évidence de cycle de vie clean-machine, et deux restes techniques (transport loopback non authentifié, preuve visuelle du flux live de traces).
+

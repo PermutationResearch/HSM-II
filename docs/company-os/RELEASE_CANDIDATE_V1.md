@@ -11,8 +11,9 @@ contract); it sits above both and says what the *product* claim is.
 
 [ADR 0002](../adr/0002-release-subject-attended-console-alpha.md) fixes the
 subject of this gate as the attended, allowlisted, browser-Console private
-Alpha on dedicated infrastructure. GPUiX desktop and hosted multi-tenant
-serving are preview and have their own gates. The 2026-09-15 platform-grade
+Alpha on dedicated infrastructure. The packaged Zeron desktop
+([ADR 0004](../adr/0004-zeron-desktop-is-canonical.md)) and hosted
+multi-tenant serving are preview and have their own gates. The 2026-09-15 platform-grade
 review's finding ledger is in
 [REVIEW_CLOSURE_LEDGER_2026-09-15.md](REVIEW_CLOSURE_LEDGER_2026-09-15.md).
 

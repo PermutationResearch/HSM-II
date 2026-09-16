@@ -6,10 +6,18 @@
   "release_baseline": {
     "capability_path": "docs/company-os/supported-capabilities.json",
     "required_ids": [
-      "runtime-bootstrap", "company-create-connect", "principal-activation",
-      "model-configuration-adoption", "proof-task", "task-workspace",
-      "agent-run-stream", "approvals", "evidence-receipts", "memory",
-      "recovery", "update-uninstall"
+      "runtime-bootstrap",
+      "company-create-connect",
+      "principal-activation",
+      "model-configuration-adoption",
+      "proof-task",
+      "task-workspace",
+      "agent-run-stream",
+      "approvals",
+      "evidence-receipts",
+      "memory",
+      "recovery",
+      "update-uninstall"
     ]
   },
   "gates": [
@@ -24,14 +32,26 @@
       "freshness_hours": 168,
       "source_paths": [
         ".hermes/plans/2026-08-28_044358-company-os-self-serve-release.md",
-        "docs/company-os/adr/0001-canonical-self-serve-desktop.md",
+        "docs/adr/0004-zeron-desktop-is-canonical.md",
         "external/company-os-desktop"
       ],
       "requirements": [
-        { "id": "signed_notarized_package", "description": "The candidate app and installer are signed, notarized, stapled, dependency-closed, and bound to a release manifest." },
-        { "id": "guided_first_run", "description": "A clean user completes company, identity, model, proof-task, and receipt setup without developer tooling." },
-        { "id": "recovery_upgrade_uninstall", "description": "Reboot, previous-release upgrade, injected provider recovery, rollback, and both uninstall modes pass." },
-        { "id": "supported_matrix_repeatability", "description": "The complete lifecycle passes repeatedly on every declared OS and architecture target." }
+        {
+          "id": "signed_notarized_package",
+          "description": "The candidate app and installer are signed, notarized, stapled, dependency-closed, and bound to a release manifest."
+        },
+        {
+          "id": "guided_first_run",
+          "description": "A clean user completes company, identity, model, proof-task, and receipt setup without developer tooling."
+        },
+        {
+          "id": "recovery_upgrade_uninstall",
+          "description": "Reboot, previous-release upgrade, injected provider recovery, rollback, and both uninstall modes pass."
+        },
+        {
+          "id": "supported_matrix_repeatability",
+          "description": "The complete lifecycle passes repeatedly on every declared OS and architecture target."
+        }
       ]
     },
     {
@@ -51,10 +71,22 @@
         "external/company-os-desktop/crates/engine/src/company_workflow_story.rs"
       ],
       "requirements": [
-        { "id": "capability_inventory_closed", "description": "Every baseline and release-supported capability maps to an authoritative API, bounded projection, native destination, and test; no must-port row remains. Baseline removals require a reviewed product/security scope amendment and new evidence." },
-        { "id": "server_legal_actions", "description": "The client renders only server-authored legal choices and never manufactures approval authority." },
-        { "id": "replay_and_continuation_fencing", "description": "Duplicate, stale, expired, disconnected, and already-settled decisions fail safely and continuation is exactly once." },
-        { "id": "approval_receipt_and_recovery", "description": "Every accepted decision and resumed operation has attributable, tenant-scoped receipts and recoverable UI states." }
+        {
+          "id": "capability_inventory_closed",
+          "description": "Every baseline and release-supported capability maps to an authoritative API, bounded projection, native destination, and test; no must-prove row remains. Baseline removals require a reviewed product/security scope amendment and new evidence."
+        },
+        {
+          "id": "server_legal_actions",
+          "description": "The client renders only server-authored legal choices and never manufactures approval authority."
+        },
+        {
+          "id": "replay_and_continuation_fencing",
+          "description": "Duplicate, stale, expired, disconnected, and already-settled decisions fail safely and continuation is exactly once."
+        },
+        {
+          "id": "approval_receipt_and_recovery",
+          "description": "Every accepted decision and resumed operation has attributable, tenant-scoped receipts and recoverable UI states."
+        }
       ]
     },
     {
@@ -73,11 +105,26 @@
         "web/company-console/app"
       ],
       "requirements": [
-        { "id": "support_classification", "description": "Every connector is classified as core, supported optional, preview, or unavailable." },
-        { "id": "consent_and_scope", "description": "Install and authentication show requested scopes and never discover or grant ambient credentials silently." },
-        { "id": "health_recovery_revocation", "description": "Users can test, diagnose expiry/degradation, recover, and revoke a connector." },
-        { "id": "connector_receipts", "description": "Supported connector ingest and action paths emit tenant-scoped, secret-free evidence receipts." },
-        { "id": "provider_canary", "description": "Every supported connector passes a credentialed provider-sandbox or live canary covering consent, granted scopes, expiry, provider-side revocation, recovery, and receipts. Offline fixtures alone leave it preview." }
+        {
+          "id": "support_classification",
+          "description": "Every connector is classified as core, supported optional, preview, or unavailable."
+        },
+        {
+          "id": "consent_and_scope",
+          "description": "Install and authentication show requested scopes and never discover or grant ambient credentials silently."
+        },
+        {
+          "id": "health_recovery_revocation",
+          "description": "Users can test, diagnose expiry/degradation, recover, and revoke a connector."
+        },
+        {
+          "id": "connector_receipts",
+          "description": "Supported connector ingest and action paths emit tenant-scoped, secret-free evidence receipts."
+        },
+        {
+          "id": "provider_canary",
+          "description": "Every supported connector passes a credentialed provider-sandbox or live canary covering consent, granted scopes, expiry, provider-side revocation, recovery, and receipts. Offline fixtures alone leave it preview."
+        }
       ]
     },
     {
@@ -96,10 +143,22 @@
         "src/company_os/memory_retrieval.rs"
       ],
       "requirements": [
-        { "id": "source_coverage_inventory", "description": "Supported documents, connector artifacts, tasks, decisions, playbooks, and explicit saves expose ingestion state." },
-        { "id": "provenance_and_scope", "description": "Runtime memory preserves source, company, actor, time, scope, policy version, and promotion provenance." },
-        { "id": "honest_miss_explanations", "description": "Ordinary callers receive an authorization-safe miss without disclosing inaccessible source existence, names, counts, or ingestion state. Detailed causes require source-metadata permission and remain tenant-scoped in audit records; absent versus forbidden cases have equivalent public responses." },
-        { "id": "deletion_propagation", "description": "Deletion or revocation propagates through chunks, embeddings, summaries, graphs, caches, and subsequent context." }
+        {
+          "id": "source_coverage_inventory",
+          "description": "Supported documents, connector artifacts, tasks, decisions, playbooks, and explicit saves expose ingestion state."
+        },
+        {
+          "id": "provenance_and_scope",
+          "description": "Runtime memory preserves source, company, actor, time, scope, policy version, and promotion provenance."
+        },
+        {
+          "id": "honest_miss_explanations",
+          "description": "Ordinary callers receive an authorization-safe miss without disclosing inaccessible source existence, names, counts, or ingestion state. Detailed causes require source-metadata permission and remain tenant-scoped in audit records; absent versus forbidden cases have equivalent public responses."
+        },
+        {
+          "id": "deletion_propagation",
+          "description": "Deletion or revocation propagates through chunks, embeddings, summaries, graphs, caches, and subsequent context."
+        }
       ]
     },
     {
@@ -118,10 +177,22 @@
         "docs/company-os/evidence/RETRIEVAL_BENCHMARK.md"
       ],
       "requirements": [
-        { "id": "representative_fixed_dataset", "description": "The fixed dataset covers factual, semantic, temporal, conflicting, multi-hop, no-answer, and cross-tenant cases." },
-        { "id": "retrieval_configuration_pinned", "description": "Corpus, chunker, embedding, weights, reranker, filters, top-k, summaries, and context policy revisions are recorded." },
-        { "id": "quality_and_efficiency_metrics", "description": "Recall, grounded accuracy, citation validity, freshness, abstention, latency, and cost meet declared thresholds." },
-        { "id": "ablations_and_regressions", "description": "Lexical, vector, hybrid, reranked, and context ablations plus a known-good regression comparison are reported." }
+        {
+          "id": "representative_fixed_dataset",
+          "description": "The fixed dataset covers factual, semantic, temporal, conflicting, multi-hop, no-answer, and cross-tenant cases."
+        },
+        {
+          "id": "retrieval_configuration_pinned",
+          "description": "Corpus, chunker, embedding, weights, reranker, filters, top-k, summaries, and context policy revisions are recorded."
+        },
+        {
+          "id": "quality_and_efficiency_metrics",
+          "description": "Recall, grounded accuracy, citation validity, freshness, abstention, latency, and cost meet declared thresholds."
+        },
+        {
+          "id": "ablations_and_regressions",
+          "description": "Lexical, vector, hybrid, reranked, and context ablations plus a known-good regression comparison are reported."
+        }
       ]
     },
     {
@@ -140,10 +211,22 @@
         "web/company-console/app/workspace/quality/page.tsx"
       ],
       "requirements": [
-        { "id": "candidate_is_inert", "description": "A generated eval candidate cannot affect live behavior before activation." },
-        { "id": "typed_runtime_mapping", "description": "The exact prompt, skill, memory, model, tool, routing, or configuration change is content-addressed and diffable." },
-        { "id": "heldout_shadow_canary", "description": "Independent verification and approved review precede digest-bound held-out evaluation and a distinct bounded canary against the exact active baseline, capped at 10%, before activation. Persisted results bind the candidate, baseline, and rollback plan." },
-        { "id": "activation_and_rollback", "description": "Activation is attributable, revision-bound, monitored, and reversibly tested. Kill criteria flag for human action and never auto-revert; automated rollback needs a separate reviewed customer-risk decision and contract change." }
+        {
+          "id": "candidate_is_inert",
+          "description": "A generated eval candidate cannot affect live behavior before activation."
+        },
+        {
+          "id": "typed_runtime_mapping",
+          "description": "The exact prompt, skill, memory, model, tool, routing, or configuration change is content-addressed and diffable."
+        },
+        {
+          "id": "heldout_shadow_canary",
+          "description": "Independent verification and approved review precede digest-bound held-out evaluation and a distinct bounded canary against the exact active baseline, capped at 10%, before activation. Persisted results bind the candidate, baseline, and rollback plan."
+        },
+        {
+          "id": "activation_and_rollback",
+          "description": "Activation is attributable, revision-bound, monitored, and reversibly tested. Kill criteria flag for human action and never auto-revert; automated rollback needs a separate reviewed customer-risk decision and contract change."
+        }
       ]
     },
     {
@@ -162,10 +245,22 @@
         "src/company_os/flywheel_selector"
       ],
       "requirements": [
-        { "id": "proposal_inertness", "description": "Proposals cannot directly mutate active skills, policies, or shared memory." },
-        { "id": "rerun_and_regression_binding", "description": "Required successful reruns and regression evals bind the exact body, scorer, dataset, trace, and company." },
-        { "id": "independent_verification", "description": "Proposer, verifier, approver, and activator identities satisfy the applicable separation policy." },
-        { "id": "post_activation_rollback", "description": "Post-activation monitoring and an attributable rollback are exercised." }
+        {
+          "id": "proposal_inertness",
+          "description": "Proposals cannot directly mutate active skills, policies, or shared memory."
+        },
+        {
+          "id": "rerun_and_regression_binding",
+          "description": "Required successful reruns and regression evals bind the exact body, scorer, dataset, trace, and company."
+        },
+        {
+          "id": "independent_verification",
+          "description": "Proposer, verifier, approver, and activator identities satisfy the applicable separation policy."
+        },
+        {
+          "id": "post_activation_rollback",
+          "description": "Post-activation monitoring and an attributable rollback are exercised."
+        }
       ]
     },
     {
@@ -184,10 +279,22 @@
         "docs/company-os/OMP_CODEX_CAUSAL_VERIFICATION.md"
       ],
       "requirements": [
-        { "id": "all_harnesses_exercised", "description": "Codex, Claude Code, Pi, and OMP each run through the conformance suite." },
-        { "id": "admission_model_tool_binding", "description": "Company/principal authorization, exact model binding, fallback policy, and scoped tool grants are preserved." },
-        { "id": "credential_and_failure_isolation", "description": "Credentials remain host-controlled and secret-free diagnostics preserve cancellation, timeout, crash, and provider failure." },
-        { "id": "receipt_and_settlement_parity", "description": "Approval continuation, turn receipts, terminal settlement, and failure reasons have equivalent governed semantics." }
+        {
+          "id": "all_harnesses_exercised",
+          "description": "Codex, Claude Code, Pi, and OMP each run through the conformance suite."
+        },
+        {
+          "id": "admission_model_tool_binding",
+          "description": "Company/principal authorization, exact model binding, fallback policy, and scoped tool grants are preserved."
+        },
+        {
+          "id": "credential_and_failure_isolation",
+          "description": "Credentials remain host-controlled and secret-free diagnostics preserve cancellation, timeout, crash, and provider failure."
+        },
+        {
+          "id": "receipt_and_settlement_parity",
+          "description": "Approval continuation, turn receipts, terminal settlement, and failure reasons have equivalent governed semantics."
+        }
       ]
     },
     {
@@ -206,10 +313,22 @@
         "web/company-console/app/workspace/quality/page.tsx"
       ],
       "requirements": [
-        { "id": "two_axis_contract", "description": "The shared result contract carries independent execution-integrity and outcome-quality states, reasons, evidence, and freshness." },
-        { "id": "complete_state_coverage", "description": "All 12 combinations of integrity pass/fail/unknown and quality pass/fail/needs_review/not_evaluated are tested through projections and UI aggregation. Only pass/pass is eligible for a positive recommendation; fail/not_evaluated makes no quality claim." },
-        { "id": "not_evaluated_is_explicit", "description": "Missing, stale, or revision-mismatched quality evidence is shown as not evaluated rather than success." },
-        { "id": "surface_and_release_parity", "description": "Run story, Quality, dashboard, desktop projection, and release reporting use the same distinction." }
+        {
+          "id": "two_axis_contract",
+          "description": "The shared result contract carries independent execution-integrity and outcome-quality states, reasons, evidence, and freshness."
+        },
+        {
+          "id": "complete_state_coverage",
+          "description": "All 12 combinations of integrity pass/fail/unknown and quality pass/fail/needs_review/not_evaluated are tested through projections and UI aggregation. Only pass/pass is eligible for a positive recommendation; fail/not_evaluated makes no quality claim."
+        },
+        {
+          "id": "not_evaluated_is_explicit",
+          "description": "Missing, stale, or revision-mismatched quality evidence is shown as not evaluated rather than success."
+        },
+        {
+          "id": "surface_and_release_parity",
+          "description": "Run story, Quality, dashboard, desktop projection, and release reporting use the same distinction."
+        }
       ]
     }
   ]

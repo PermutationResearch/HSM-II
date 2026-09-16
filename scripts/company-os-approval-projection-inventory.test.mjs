@@ -71,7 +71,7 @@ test("approval/projection inventory is an exact, honest release-baseline ledger"
       assert.equal(
         baselineById.get(item.id).status,
         "release-supported",
-        `${item.id} cannot be complete while the release baseline still says must-port`,
+        `${item.id} cannot be complete while the release baseline still says must-prove`,
       );
     } else {
       assert.ok(item.blockers.length > 0, `${item.id} must explain why it is not complete`);

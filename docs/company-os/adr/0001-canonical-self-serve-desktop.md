@@ -1,6 +1,6 @@
 # ADR 0001: GPUiX is the canonical self-serve desktop
 
-- Status: accepted implementation direction; release approval remains gated
+- Status: **superseded on 2026-09-16 by [ADR 0004](../../adr/0004-zeron-desktop-is-canonical.md)** — the Zeron-based `company-os-desktop` is the Company OS Desktop and the GPUiX port is abandoned. Kept for history; nothing below is current direction.
 - Date: 2026-08-28
 - Decision owners: Company OS product and engineering
 

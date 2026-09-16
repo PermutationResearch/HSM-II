@@ -61,7 +61,7 @@ function writePassingEvidence(directory) {
   const capabilities = readJson(resolve(ROOT, "docs/company-os/supported-capabilities.json"));
   capabilities.releaseGate = "ready";
   for (const item of capabilities.capabilities) {
-    if (item.status === "must-port") { item.status = "release-supported"; item.evidence = ["fixture-receipt"]; }
+    if (item.status === "must-prove") { item.status = "release-supported"; item.evidence = ["fixture-receipt"]; if (!item.shellSurface) item.shellSurface = "fixture-surface"; }
   }
   writeFileSync(join(directory, "capabilities.json"), JSON.stringify(capabilities));
   mkdirSync(join(directory, "config"), { recursive: true });
