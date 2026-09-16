@@ -230,8 +230,9 @@ session's TimeZone. Server writes run in UTC, so a `psql` session in
 identical UPDATE from sqlx succeeded. The migration normalizes timestamp
 fields before comparing and stores the ledger's own predecessor image, so
 replay's byte-exact chain rule still holds. Proven red/green in a rolled-back
-transaction on the operating database (bead `hsm-n5v7`). Until it is applied,
-run maintenance sessions with `SET TIME ZONE 'UTC'`.
+transaction on the operating database, then applied and recorded on
+2026-09-15 (bead `hsm-n5v7`). On databases that have not applied it yet, run
+maintenance sessions with `SET TIME ZONE 'UTC'`.
 
 ## Not covered
 
