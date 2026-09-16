@@ -216,9 +216,19 @@ pub(crate) async fn company_health(State(st): State<ConsoleState>) -> Json<Value
     }))
 }
 
+/// `POST /api/company/companies/:company_id/runtime/v1/chat/completions`.
+///
+/// Every Company Runtime completion (Console chat included) executes under
+/// the company LLM gateway: it opens a governed run with a sealed guardrail
+/// contract, then `enter_company_llm_scope` applies the kill switch,
+/// daily/monthly spend caps, the per-thread turn ceiling, and spend
+/// attribution before any provider is reached. The admitted scope travels
+/// inside the runtime executor so streaming turns stay covered after this
+/// handler returns.
 async fn post_company_runtime_chat_completion(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(mut body): Json<crate::api::openai_v1::OpenAiChatRequest>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -258,12 +268,128 @@ async fn post_company_runtime_chat_completion(
             .fetch_optional(pool)
             .await
             .map_err(|error| db_err("runtime chat active model lookup", error))?;
-    crate::api::openai_v1::chat_completions_authorized_for_company(
-        body,
-        hsm_agent_runtime::RuntimeSurface::Console,
+    let surface = hsm_agent_runtime::RuntimeSurface::Console;
+    let host_model_binding = crate::api::openai_v1::resolve_request_host_model_binding(
+        &body,
+        surface,
         active_company_model.as_deref(),
+    )?
+    .ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "host_model_binding_required",
+                "message": "Company Runtime requires an immutable host_model_binding",
+            })),
+        )
+    })?;
+    if let Some(thread_id) = body.thread_id {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM chat_threads WHERE id=$1 AND company_id=$2)",
+        )
+        .bind(thread_id)
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|error| db_err("runtime chat thread lookup", error))?;
+        if !owned {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "chat thread not found for company" })),
+            ));
+        }
+    }
+    let llm_permit = st
+        .llm_gateway_run_sem
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "too many concurrent LLM gateway runs; retry shortly" })),
+            )
+        })?;
+    let run_id = Uuid::new_v4();
+    super::prompt_receipts::start_runtime_chat_run(
+        pool,
+        company_id,
+        run_id,
+        body.thread_id,
+        &host_model_binding,
+        body.effective_prompt_receipt.as_ref(),
     )
     .await
+    .map_err(|error| db_err("runtime chat run start receipt", error))?;
+    let gateway = match self::model_gateway::enter_company_llm_scope(
+        pool,
+        st.company_db_executor.as_ref(),
+        company_id,
+        body.thread_id,
+        None,
+        run_id,
+        hash_bearer_for_audit(&headers),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    {
+        Ok(gateway) => gateway,
+        Err(error) => {
+            if let Err(settlement_error) =
+                super::prompt_receipts::settle_runtime_chat_run(pool, company_id, run_id, "error")
+                    .await
+            {
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": "runtime_chat_settlement_failed",
+                        "message": format!(
+                            "company runtime gateway admission failed ({error}) and its terminal receipt failed: {settlement_error}"
+                        ),
+                        "run_id": run_id,
+                    })),
+                ));
+            }
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({
+                    "error": "llm_gateway_refused",
+                    "message": error,
+                    "run_id": run_id,
+                })),
+            ));
+        }
+    };
+    let result = crate::api::openai_v1::chat_completions_authorized_for_company(
+        body,
+        surface,
+        active_company_model.as_deref(),
+        Some(crate::api::openai_v1::CompanyRuntimeChatScope {
+            gateway,
+            llm_permit,
+        }),
+    )
+    .await;
+    if result.is_err() {
+        // A turn that reached the executor already settled itself; this only
+        // closes a run refused before any provider call so the ledger never
+        // shows a phantom live run.
+        if let Err(settlement_error) =
+            super::prompt_receipts::settle_runtime_chat_run(pool, company_id, run_id, "error").await
+        {
+            tracing::warn!(
+                target: "hsm_llm_gateway",
+                company_id = %company_id,
+                run_id = %run_id,
+                error = %settlement_error,
+                "runtime chat run error settlement failed"
+            );
+        }
+    }
+    result
 }
 
 fn apply_active_runtime_policy_to_agent_chat_request(
@@ -321,6 +447,7 @@ mod governed_agent_chat_prompt_tests {
                 })
                 .collect(),
             host_model_binding: None,
+            thread_id: None,
             temperature: None,
             max_tokens: None,
             top_p: None,

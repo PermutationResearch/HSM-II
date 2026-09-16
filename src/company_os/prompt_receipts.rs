@@ -343,6 +343,120 @@ pub(crate) async fn settle_agent_chat_run(
     Ok(())
 }
 
+/// `agent_runs.external_system` for a Company Runtime (`runtime/v1`)
+/// chat completion. Console chat and every other OpenAI-compatible runtime
+/// caller anchor their gateway admission, spend attribution, and sealed
+/// guardrail contract to this row exactly like `/agent-chat` does.
+pub(crate) const RUNTIME_CHAT_EXTERNAL_SYSTEM: &str = "runtime-chat";
+
+/// Open the governed run a Company Runtime chat completion executes under
+/// and seal its guardrail contract in the same transaction. The run carries no
+/// task: it is an observational, non-terminal operator interaction, and the
+/// gateway refuses to admit it without the sealed contract this creates.
+pub(crate) async fn start_runtime_chat_run(
+    pool: &sqlx::PgPool,
+    company_id: uuid::Uuid,
+    run_id: uuid::Uuid,
+    thread_id: Option<uuid::Uuid>,
+    host_model_binding: &HostModelBinding,
+    effective_prompt_receipt: Option<&EffectivePromptReceipt>,
+) -> Result<(), sqlx::Error> {
+    host_model_binding.validate_for_event().map_err(|error| {
+        sqlx::Error::Protocol(format!("host model binding is invalid: {error}"))
+    })?;
+    let binding_json = serde_json::to_value(host_model_binding)
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+    let receipt_json = effective_prompt_receipt
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    let inserted: uuid::Uuid = sqlx::query_scalar(
+        r#"INSERT INTO agent_runs(id,company_id,external_system,status,meta)
+           VALUES(
+               $1,$2,$3,'running',
+               jsonb_strip_nulls(jsonb_build_object(
+                   'execution_mode','unattended',
+                   'task_lifecycle_authority','none',
+                   'result_classification','observational_nonterminal',
+                   'surface','company_runtime_chat',
+                   'thread_id',$4::text,
+                   'effective_prompt_receipt',$5::jsonb,
+                   'runtime_composition_schema',$6::text,
+                   'runtime_composition_digest',$7::text,
+                   'host_model_binding',$8::jsonb,
+                   'provider',$9::text,
+                   'model',$10::text,
+                   'requested_model',$11::text,
+                   'effective_model',$10::text,
+                   'model_source',$12::text,
+                   'fallback_reason',$13::text
+               ))
+           )
+           RETURNING id"#,
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .bind(RUNTIME_CHAT_EXTERNAL_SYSTEM)
+    .bind(thread_id.map(|id| id.to_string()))
+    .bind(receipt_json)
+    .bind(super::runtime_composition::SCHEMA)
+    .bind(super::runtime_composition::current().digest)
+    .bind(binding_json)
+    .bind(&host_model_binding.provider)
+    .bind(&host_model_binding.effective_model)
+    .bind(host_model_binding.requested_model.as_deref())
+    .bind(&host_model_binding.source)
+    .bind(host_model_binding.fallback_reason.as_deref())
+    .fetch_one(&mut *tx)
+    .await?;
+    if inserted != run_id {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    super::effective_guardrails::resolve_and_seal_existing_run_tx(
+        &mut tx,
+        company_id,
+        run_id,
+        None,
+        Some(&host_model_binding.provider),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Settle a Company Runtime chat run. Idempotent: a run that is no longer
+/// `running` is left untouched and reported as `Ok(false)`, so the HTTP
+/// handler and the executor can both attempt settlement without racing.
+pub(crate) async fn settle_runtime_chat_run(
+    pool: &sqlx::PgPool,
+    company_id: uuid::Uuid,
+    run_id: uuid::Uuid,
+    status: &str,
+) -> Result<bool, sqlx::Error> {
+    if !matches!(status, "success" | "error" | "cancelled") {
+        return Err(sqlx::Error::Protocol(
+            "invalid terminal Company Runtime chat run status".into(),
+        ));
+    }
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    let settled: Option<uuid::Uuid> = sqlx::query_scalar(
+        r#"UPDATE agent_runs
+           SET status=$3,finished_at=now()
+           WHERE id=$1 AND company_id=$2
+             AND external_system=$4 AND status='running'
+           RETURNING id"#,
+    )
+    .bind(run_id)
+    .bind(company_id)
+    .bind(status)
+    .bind(RUNTIME_CHAT_EXTERNAL_SYSTEM)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(settled == Some(run_id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
