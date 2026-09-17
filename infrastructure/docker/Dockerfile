@@ -38,6 +38,7 @@ FROM rust:1.93-slim-bookworm@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce18
 
 ARG SOURCE_DATE_EPOCH=0
 ARG DEBIAN_SNAPSHOT=20260902T000000Z
+ARG TARGETARCH
 ENV SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 
 # The snapshot must not predate the pinned base images (node 2026-08-25,
@@ -57,7 +58,42 @@ deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s
       pkg-config \
       libssl-dev \
       ca-certificates \
+      curl \
+      git \
     && rm -rf /var/lib/apt/lists/*
+
+# RTK is a model-facing output projector, not an execution authority. The
+# amd64 payload is the upstream static musl release, pinned by SHA-256. No
+# aarch64 musl release exists and the aarch64 gnu release needs glibc 2.39
+# (bookworm ships 2.36), so arm64 builds RTK from the tagged source at a
+# pinned commit with its own lockfile. Either way the runtime stage copies a
+# verified /opt/rtk and never downloads anything.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    set -eu; \
+    mkdir -p /opt/rtk/bin /opt/rtk/licenses; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+      amd64) \
+        curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+          https://github.com/rtk-ai/rtk/releases/download/v0.49.0/rtk-x86_64-unknown-linux-musl.tar.gz \
+          --output /tmp/rtk.tar.gz; \
+        echo '7278231dfd7e6a730a4ab7f847b195bcf02289c2d57622b0dab75a6411100c8f  /tmp/rtk.tar.gz' \
+          | sha256sum --check --strict; \
+        tar -xzf /tmp/rtk.tar.gz -C /tmp; \
+        install -m 0755 /tmp/rtk /opt/rtk/bin/rtk; \
+        rm -f /tmp/rtk.tar.gz /tmp/rtk ;; \
+      arm64) \
+        git clone --quiet --depth 1 --branch v0.49.0 https://github.com/rtk-ai/rtk /tmp/rtk-src; \
+        test "$(git -C /tmp/rtk-src rev-parse HEAD)" = b1c0dc00649c50fbe8930f849c800d4d6ca12091; \
+        cargo install --quiet --locked --path /tmp/rtk-src --root /opt/rtk; \
+        rm -rf /tmp/rtk-src /opt/rtk/.crates.toml /opt/rtk/.crates2.json ;; \
+      *) echo "unsupported RTK runtime architecture: ${TARGETARCH:-unknown}" >&2; exit 1 ;; \
+    esac; \
+    curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+      https://raw.githubusercontent.com/rtk-ai/rtk/v0.49.0/LICENSE \
+      --output /opt/rtk/licenses/LICENSE; \
+    echo '4044ade9c21d8b084d3d16a03375cf3b7e166b946a327bb37a3fbbdb53287cfd  /opt/rtk/licenses/LICENSE' \
+      | sha256sum --check --strict; \
+    /opt/rtk/bin/rtk --version | grep -F 'rtk 0.49.0'
 
 WORKDIR /build
 
@@ -128,34 +164,13 @@ deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s
       tini \
     && rm -rf /var/lib/apt/lists/*
 
-# RTK is a model-facing output projector, not an execution authority. Pin the
-# exact release payload per architecture and verify it in the shipped runtime.
-# The adapter disables telemetry and retains Company OS admission, receipts,
-# timeouts, and recovery ownership around every rewritten command.
-RUN set -eu; \
-    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
-      amd64) \
-        rtk_archive=rtk-x86_64-unknown-linux-musl.tar.gz; \
-        rtk_sha=7278231dfd7e6a730a4ab7f847b195bcf02289c2d57622b0dab75a6411100c8f ;; \
-      arm64) \
-        rtk_archive=rtk-aarch64-unknown-linux-gnu.tar.gz; \
-        rtk_sha=c8ea4b6560841e73157c134fd4a3293914c6ede42e786ee985cf491fde691ba7 ;; \
-      *) echo "unsupported RTK runtime architecture: ${TARGETARCH:-unknown}" >&2; exit 1 ;; \
-    esac; \
-    curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-      "https://github.com/rtk-ai/rtk/releases/download/v0.49.0/${rtk_archive}" \
-      --output "/tmp/${rtk_archive}"; \
-    echo "${rtk_sha}  /tmp/${rtk_archive}" | sha256sum --check --strict; \
-    tar -xzf "/tmp/${rtk_archive}" -C /tmp; \
-    install -m 0755 /tmp/rtk /usr/local/bin/rtk; \
-    mkdir -p /usr/share/licenses/rtk; \
-    curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-      https://raw.githubusercontent.com/rtk-ai/rtk/v0.49.0/LICENSE \
-      --output /usr/share/licenses/rtk/LICENSE; \
-    echo '4044ade9c21d8b084d3d16a03375cf3b7e166b946a327bb37a3fbbdb53287cfd  /usr/share/licenses/rtk/LICENSE' \
-      | sha256sum --check --strict; \
-    rtk --version | grep -F 'rtk 0.49.0'; \
-    rm -f "/tmp/${rtk_archive}" /tmp/rtk
+# RTK arrives verified from the builder stage (see the rust-builder notes);
+# the runtime never downloads it. The adapter disables telemetry and retains
+# Company OS admission, receipts, timeouts, and recovery ownership around
+# every rewritten command.
+COPY --from=rust-builder /opt/rtk/bin/rtk /usr/local/bin/rtk
+COPY --from=rust-builder /opt/rtk/licenses/LICENSE /usr/share/licenses/rtk/LICENSE
+RUN rtk --version | grep -F 'rtk 0.49.0'
 
 RUN groupadd -r hsm && useradd -r -g hsm -m -d /home/hsm hsm
 
