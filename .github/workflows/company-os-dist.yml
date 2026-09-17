@@ -1,0 +1,50 @@
+name: Company OS Distribution
+
+# Publishes the installer tree (install.sh, Compose files, quickstart,
+# licence, manifest) to the public HSM-II/company-os repository from ONE
+# committed ref of this private repository. Needs the DIST_REPO_TOKEN secret:
+# a fine-grained PAT with Contents: read/write on HSM-II/company-os only.
+# Without it the job reports what it would publish and exits 0.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit or tag to publish (default: the triggering ref)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - name: Assemble the distribution tree
+        run: |
+          bash scripts/company-os-dist-sync.sh --ref "${{ github.event.inputs.ref || github.sha }}" --out "$RUNNER_TEMP/dist"
+          cat "$RUNNER_TEMP/dist/DIST_MANIFEST.json"
+      - name: Publish to HSM-II/company-os
+        if: ${{ env.DIST_REPO_TOKEN != '' }}
+        env:
+          DIST_REPO_TOKEN: ${{ secrets.DIST_REPO_TOKEN }}
+        run: |
+          tag=""
+          case "${GITHUB_REF:-}" in refs/tags/*) tag="${GITHUB_REF#refs/tags/}" ;; esac
+          bash scripts/company-os-dist-sync.sh \
+            --ref "${{ github.event.inputs.ref || github.sha }}" \
+            --out "$RUNNER_TEMP/dist" \
+            --push "https://x-access-token:${DIST_REPO_TOKEN}@github.com/HSM-II/company-os.git" \
+            ${tag:+--tag "$tag"}
+      - name: Explain the missing secret
+        if: ${{ env.DIST_REPO_TOKEN == '' }}
+        env:
+          DIST_REPO_TOKEN: ${{ secrets.DIST_REPO_TOKEN }}
+        run: echo "DIST_REPO_TOKEN is not configured; assembled the tree but did not publish."

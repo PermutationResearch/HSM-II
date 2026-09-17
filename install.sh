@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # HSM-II Company OS installer.
 #
-#   curl -fsSL https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os/main/install.sh | bash
 #
 # Docker is the only prerequisite. Nothing is compiled here: this pulls a
 # published image, generates one set of credentials for this install, starts
@@ -20,7 +20,7 @@ umask 077
 
 DEFAULT_IMAGE="ghcr.io/permutationresearch/company-os:latest"
 DEFAULT_INSTALL_DIR="${HOME}/.hsm-ii"
-RAW_BASE="${HSMII_RAW_BASE:-https://raw.githubusercontent.com/PermutationResearch/HSM-II/main}"
+RAW_BASE="${HSMII_RAW_BASE:-https://raw.githubusercontent.com/HSM-II/company-os/main}"
 
 INSTALL_DIR="${HSMII_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
 IMAGE="${COMPANY_OS_IMAGE:-$DEFAULT_IMAGE}"
@@ -49,7 +49,7 @@ usage() {
   cat <<'EOF'
 HSM-II Company OS installer. Docker is the only prerequisite.
 
-  curl -fsSL https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os/main/install.sh | bash
 
   --dir PATH     install directory (default: ~/.hsm-ii)
   --image REF    runtime image to pull

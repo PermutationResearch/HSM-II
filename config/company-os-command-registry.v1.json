@@ -8,7 +8,7 @@
       "company_os",
       "companyos"
     ],
-    "expected_count": 189
+    "expected_count": 190
   },
   "verification_profiles": [
     {
@@ -9013,6 +9013,49 @@
         "process"
       ],
       "authority": "privileged-runtime",
+      "approval_class": "delegated",
+      "timeout": {
+        "mode": "delegated"
+      },
+      "retry_policy": {
+        "strategy": "implementation-managed",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "delegated",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "not-applicable",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "script-owned",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-dist-sync.sh",
+      "version": "1.0.0",
+      "path": "scripts/company-os-dist-sync.sh",
+      "capability": "distribution-operations",
+      "classification": "public-command",
+      "owner": "company-os-core",
+      "inputs": [
+        "--ref, --out, --push REMOTE_URL, --tag and the committed files it reads via git show"
+      ],
+      "outputs": [
+        "the installer distribution tree with DIST_MANIFEST.json; optionally a commit and tag on HSM-II/company-os"
+      ],
+      "side_effects": [
+        "filesystem",
+        "external-repository"
+      ],
+      "authority": "external-side-effect",
       "approval_class": "delegated",
       "timeout": {
         "mode": "delegated"

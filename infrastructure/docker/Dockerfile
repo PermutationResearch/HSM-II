@@ -37,9 +37,12 @@ RUN npm run build
 FROM rust:1.93-slim-bookworm@sha256:5b9332190bb3b9ece73b810cd1f1e9f06343b294ce184bcb067f0747d7d333ea AS rust-builder
 
 ARG SOURCE_DATE_EPOCH=0
-ARG DEBIAN_SNAPSHOT=20250115T000000Z
+ARG DEBIAN_SNAPSHOT=20260902T000000Z
 ENV SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 
+# The snapshot must not predate the pinned base images (node 2026-08-25,
+# rust 2026-02-25, pinned 2026-09-02): an older snapshot cannot satisfy the
+# dependencies of packages the base already carries at newer versions.
 # The slim base images ship no ca-certificates, so the snapshot mirror is
 # reached over plain http; apt still verifies every Release file against the
 # Debian archive keyring, and the snapshot timestamp keeps the build
@@ -100,7 +103,7 @@ RUN set -eu; \
 FROM node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS runtime
 
 ARG SOURCE_DATE_EPOCH=0
-ARG DEBIAN_SNAPSHOT=20250115T000000Z
+ARG DEBIAN_SNAPSHOT=20260902T000000Z
 ARG VCS_REF=unknown
 ARG VERSION=dev
 ARG TARGETARCH
