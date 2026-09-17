@@ -22,7 +22,11 @@ import {
 } from "@/app/lib/strict-security";
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
 import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
-import { withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
+import {
+  resolveCorrelationId,
+  withCompanyOsCorrelation,
+  withCompanyOsPrincipal,
+} from "@/app/lib/company-os-server-auth";
 import { claimTurn, explicitIdempotencyKey } from "@/app/lib/agent-chat-turn-idempotency";
 import { resolveCompanyPrincipalSession } from "@/app/lib/human-session";
 
@@ -87,6 +91,7 @@ export async function POST(req: NextRequest) {
     );
   }
   const boundSession = binding.session;
+  const correlationId = resolveCorrelationId(req.headers.get("x-correlation-id"));
 
   // Replay protection: an explicit Idempotency-Key, or a key derived from the
   // bound principal and the message, refuses a second billed turn.
@@ -139,20 +144,23 @@ export async function POST(req: NextRequest) {
         ok: true,
         task_id: body.taskId,
         persona: body.persona,
+        correlation_id: correlationId,
       });
-      await withCompanyOsPrincipal(
-        boundSession.token,
-        () =>
-          runAgentChatTurn(
-            {
-              ...body,
-              cookieHeader: req.headers.get("cookie"),
-              powerMode: parsePowerModeCookieHeader(req.headers.get("cookie")),
-              signal: req.signal,
-            },
-            writeLine,
-          ),
-        boundSession.companyId,
+      await withCompanyOsCorrelation(correlationId, () =>
+        withCompanyOsPrincipal(
+          boundSession.token,
+          () =>
+            runAgentChatTurn(
+              {
+                ...body,
+                cookieHeader: req.headers.get("cookie"),
+                powerMode: parsePowerModeCookieHeader(req.headers.get("cookie")),
+                signal: req.signal,
+              },
+              writeLine,
+            ),
+          boundSession.companyId,
+        ),
       );
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -190,6 +198,7 @@ export async function POST(req: NextRequest) {
       "Content-Type": "application/x-ndjson; charset=utf-8",
       "Cache-Control": "no-store",
       Connection: "keep-alive",
+      "X-Correlation-Id": correlationId,
     },
   });
 }

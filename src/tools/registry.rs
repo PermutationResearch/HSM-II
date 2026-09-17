@@ -1572,7 +1572,14 @@ fn approval_policy_decision(
 
 /// Validate the deliberately small JSON-Schema subset used by native tool
 /// descriptors: `type`, `enum`, object `required`/`properties`, and array `items`.
-fn validate_structured_output(schema: &Value, data: &Value, path: &str) -> Result<(), String> {
+/// Structural JSON-schema check (type, enum, required, properties, items)
+/// shared by tool output contracts and MCP input contracts. It is not a full
+/// draft validator; it refuses the mismatches a model most often produces.
+pub(crate) fn validate_structured_output(
+    schema: &Value,
+    data: &Value,
+    path: &str,
+) -> Result<(), String> {
     if let Some(allowed) = schema.get("enum").and_then(Value::as_array) {
         if !allowed.contains(data) {
             return Err(format!("{path} is not one of the declared enum values"));

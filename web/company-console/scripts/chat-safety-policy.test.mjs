@@ -119,6 +119,21 @@ test("an unavailable classifier is recorded, and fails closed only when configur
   assert.match(safetyReplyText(closed), /can't check this message/);
   const strict = await evaluateChatSafety({ text, direction: "input", complete: null, env: { HSM_STRICT_SECURITY_MODE: "1" } });
   assert.equal(strict.action, "block", "strict security mode fails closed without a classifier");
+  const production = await evaluateChatSafety({
+    text,
+    direction: "input",
+    complete: null,
+    env: { ...baseEnv, NODE_ENV: "production" },
+  });
+  assert.equal(production.action, "block", "a production build fails closed by default");
+  const openedOnPurpose = await evaluateChatSafety({
+    text,
+    direction: "input",
+    complete: null,
+    env: { ...baseEnv, NODE_ENV: "production", HSM_CHAT_SAFETY_FAIL_CLOSED: "0" },
+  });
+  assert.equal(openedOnPurpose.action, "allow", "only an explicit 0 opens a production build");
+  assert.equal(openedOnPurpose.tier, "classifier_unavailable");
 });
 
 test("the floor stays on even when the classifier is switched off, and HSM_CHAT_SAFETY_MODE=off disables everything", async () => {

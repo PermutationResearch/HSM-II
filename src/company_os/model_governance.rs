@@ -387,13 +387,32 @@ async fn adopt_model(
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    // The admitted principal is the adopter of record. The body's
+    // `adopted_by` used to be written verbatim, which let any admitted caller
+    // sign the adoption receipt with someone else's name.
+    let (actor, _governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await?;
+    if let Some(claimed) = body
+        .adopted_by
+        .as_deref()
+        .map(str::trim)
+        .filter(|claimed| !claimed.is_empty() && *claimed != "operator")
+    {
+        if claimed != actor {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "adopted_by does not match the authenticated principal",
+                    "authenticated_principal": actor,
+                })),
+            ));
+        }
+    }
     let verdict = evaluate_swap_parity_tx(
         &mut tx,
         company_id,
@@ -405,6 +424,32 @@ async fn adopt_model(
     .map_err(|e| db_err("model_governance.parity", e))?;
 
     let force = body.force.unwrap_or(false);
+    // `force` overrides both the kill-criteria breach and the parity gate; that
+    // is a governance decision, so only an owner/admin principal may take it
+    // (same bar as a forced self-improvement apply).
+    if force {
+        let is_admin: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                 SELECT 1 FROM company_agents
+                 WHERE company_id=$1 AND name=$2 AND status='active'
+                   AND lower(role) IN ('owner','admin')
+               )"#,
+        )
+        .bind(company_id)
+        .bind(&actor)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| db_err("model_governance.force_role", e))?;
+        if !is_admin {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "force adoption requires an authenticated owner/admin principal",
+                    "authenticated_principal": actor,
+                })),
+            ));
+        }
+    }
 
     // A firing kill criterion is the company's own pre-registered statement
     // that quality is already unacceptable. Swapping the model underneath a
@@ -441,7 +486,7 @@ async fn adopt_model(
         ));
     }
 
-    let adopted_by = body.adopted_by.as_deref().unwrap_or("operator");
+    let adopted_by = actor.as_str();
     sqlx::query(
         r#"INSERT INTO company_active_model
            (company_id, model_id, adopted_by, parity_verdict_id, forced)

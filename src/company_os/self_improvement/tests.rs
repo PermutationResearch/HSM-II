@@ -1042,7 +1042,7 @@ async fn seed_proposed_replay_candidate(pool: &PgPool, company_id: Uuid, failure
 #[test]
 fn learned_behavior_requires_an_explicit_affirmative_opt_in() {
     assert!(!LearnedSkillInjectionConfig::default().enabled);
-    assert!(!SelfImprovementCycleConfig::default().autonomous_apply);
+    assert!(SelfImprovementCycleConfig::default().raise_apply_approvals);
     for value in [None, Some(""), Some("0"), Some("false"), Some("typo")] {
         assert!(!opt_in_flag_value(value), "unexpected opt-in for {value:?}");
     }
@@ -1339,7 +1339,7 @@ async fn cycle_ready_query_failure_is_not_converted_to_an_empty_queue(pool: PgPo
     let result = run_self_improvement_cycle_with_config(
         &pool,
         SelfImprovementCycleConfig {
-            autonomous_apply: true,
+            raise_apply_approvals: true,
             ..SelfImprovementCycleConfig::default()
         },
     )
@@ -1383,6 +1383,26 @@ async fn default_cycle_keeps_replay_passed_proposals_in_shadow(pool: PgPool) {
             .await
             .expect("skill count");
     assert_eq!(skill_count, 0);
+    // The daemon's only authority is to ring the doorbell, exactly once.
+    assert_eq!(stats.approvals_raised, 1);
+    let stats_again =
+        run_self_improvement_cycle_with_config(&pool, SelfImprovementCycleConfig::default())
+            .await
+            .expect("second shadow cycle");
+    assert_eq!(stats_again.approvals_raised, 0, "doorbell must be idempotent");
+    let (doorbells, requested_by): (i64, Option<String>) = sqlx::query_as(
+        r#"SELECT count(*), min(requested_by)
+           FROM company_approval_requests
+           WHERE company_id=$1 AND action_type=$2 AND subject_id=$3 AND status='pending'"#,
+    )
+    .bind(company_id)
+    .bind(SELF_IMPROVEMENT_APPLY_DOORBELL_ACTION)
+    .bind(proposal_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("doorbell rows");
+    assert_eq!(doorbells, 1);
+    assert_eq!(requested_by.as_deref(), Some(SELF_IMPROVEMENT_DAEMON));
 }
 
 #[sqlx::test(migrations = "./migrations")]

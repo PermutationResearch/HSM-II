@@ -8,7 +8,11 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { verifyOperatorToken, unauthorizedResponse } from "@/app/lib/auth";
-import { withCompanyOsPrincipal } from "@/app/lib/company-os-server-auth";
+import {
+  resolveCorrelationId,
+  withCompanyOsCorrelation,
+  withCompanyOsPrincipal,
+} from "@/app/lib/company-os-server-auth";
 import { claimTurn, explicitIdempotencyKey } from "@/app/lib/agent-chat-turn-idempotency";
 import { resolveCompanyPrincipalSession, type CompanyPrincipalSession } from "@/app/lib/human-session";
 import { parsePowerModeCookieHeader } from "@/app/lib/power-mode-server";
@@ -99,22 +103,28 @@ async function handlePost(req: NextRequest, session: CompanyPrincipalSession | n
     );
   }
 
-  const result = await withCompanyOsPrincipal(
-    binding.session.token,
-    () =>
-      runAgentChatTurn(
-        {
-          ...parsed.request,
-          cookieHeader: req.headers.get("cookie"),
-          powerMode: parsePowerModeCookieHeader(req.headers.get("cookie")),
-          signal: req.signal,
-        },
-        async () => {},
-      ),
-    binding.session.companyId,
+  const correlationId = resolveCorrelationId(req.headers.get("x-correlation-id"));
+  const result = await withCompanyOsCorrelation(correlationId, () =>
+    withCompanyOsPrincipal(
+      binding.session.token,
+      () =>
+        runAgentChatTurn(
+          {
+            ...parsed.request,
+            cookieHeader: req.headers.get("cookie"),
+            powerMode: parsePowerModeCookieHeader(req.headers.get("cookie")),
+            signal: req.signal,
+          },
+          async () => {},
+        ),
+      binding.session.companyId,
+    ),
   );
   const response = agentChatTurnJsonResult(result);
-  return NextResponse.json(response.body, { status: response.status });
+  return NextResponse.json(response.body, {
+    status: response.status,
+    headers: { "X-Correlation-Id": correlationId },
+  });
 }
 
 export async function POST(req: NextRequest): Promise<Response> {

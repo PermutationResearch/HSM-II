@@ -80,6 +80,13 @@ curl -sfS http://127.0.0.1:3050/api/agent-chat-runtime
 bash scripts/company-os-harness.sh smoke
 ```
 
+`/api/company/health` answers **503** (body still populated, `probe_ok:false`) when
+Postgres is unreachable or a registered supervised worker is stale or stopped, so
+`curl -f`, the compose healthcheck, and the fly probe all fail together instead of
+reporting a process that cannot reach its ledger as alive. `degraded` supervision
+(a worker starting or one failed tick) and a deployment with no optional workers
+keep 200.
+
 More context:
 
 - Operator guide: `docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md`

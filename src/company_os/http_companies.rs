@@ -1,6 +1,8 @@
 use super::host_model_binding::HostModelBinding;
 use super::http_ops::*;
-use super::http_worker::company_os_clarification_policy_markdown;
+use super::http_worker::{
+    company_os_clarification_policy_markdown, company_os_retrieved_content_policy_markdown,
+};
 use super::*;
 use axum::extract::Extension;
 use std::sync::Arc;
@@ -189,36 +191,82 @@ async fn record_company_deletion_receipt_tx(
     Ok(receipt_id)
 }
 
-pub(crate) async fn company_health(State(st): State<ConsoleState>) -> Json<Value> {
+/// `GET /api/company/health`. The body always carries the full picture; the
+/// status code is what the compose/fly probes (`curl -f`) act on, so it is
+/// 503 whenever the ledger is unreachable or a registered worker is stale or
+/// stopped. `degraded` (a worker starting or one failed tick) and "no
+/// workers registered" keep 200 so a blip or a minimal deployment does not
+/// trip a restart.
+/// A process that cannot reach Postgres must not look alive.
+pub(crate) async fn company_health(State(st): State<ConsoleState>) -> (StatusCode, Json<Value>) {
+    let (body, probe_ok) = company_health_json(&st).await;
+    let status = if probe_ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(body))
+}
+
+/// Health payload plus the verdict the probe status code is derived from.
+pub(crate) async fn company_health_json(st: &ConsoleState) -> (Value, bool) {
     let Some(ref pool) = st.company_db else {
-        return Json(json!({
-            "service": "company-os",
-            "postgres_configured": false,
-            "postgres_ok": false,
-            "model_gateway": self::model_gateway::gateway_status_json(),
-            "agent_runtime": agent_runtime::agent_runtime_status_json(),
-            "worker_supervision": super::worker_supervisor::health_json(),
-            "control_liveness": {"schema": super::control_liveness::CONTROL_LIVENESS_SCHEMA, "ok": false, "error": "postgres not configured"},
-        }));
+        let worker_supervision = super::worker_supervisor::health_json();
+        return (
+            json!({
+                "service": "company-os",
+                "probe_ok": false,
+                "postgres_configured": false,
+                "postgres_ok": false,
+                "model_gateway": self::model_gateway::gateway_status_json(),
+                "agent_runtime": agent_runtime::agent_runtime_status_json(),
+                "worker_supervision": worker_supervision,
+                "control_liveness": {"schema": super::control_liveness::CONTROL_LIVENESS_SCHEMA, "ok": false, "error": "postgres not configured"},
+            }),
+            false,
+        );
     };
     let ok = sqlx::query_scalar::<_, i32>("SELECT 1")
         .fetch_one(pool)
         .await
         .is_ok();
-    Json(json!({
-        "service": "company-os",
-        "postgres_configured": true,
-        "postgres_ok": ok,
-        "model_gateway": self::model_gateway::gateway_status_json(),
-        "agent_runtime": agent_runtime::agent_runtime_status_json(),
-        "worker_supervision": super::worker_supervisor::health_json(),
-        "control_liveness": super::control_liveness::health_json(pool).await,
-    }))
+    let worker_supervision = super::worker_supervisor::health_json();
+    // A deployment that disables every optional worker registers none; that
+    // is a configuration, not a failure. Stale or stopped workers are.
+    let supervision_unhealthy = worker_supervision["status"].as_str() == Some("unhealthy")
+        && worker_supervision["registered_worker_count"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0;
+    let probe_ok = ok && !supervision_unhealthy;
+    (
+        json!({
+            "service": "company-os",
+            "probe_ok": probe_ok,
+            "postgres_configured": true,
+            "postgres_ok": ok,
+            "model_gateway": self::model_gateway::gateway_status_json(),
+            "agent_runtime": agent_runtime::agent_runtime_status_json(),
+            "worker_supervision": worker_supervision,
+            "control_liveness": super::control_liveness::health_json(pool).await,
+        }),
+        probe_ok,
+    )
 }
 
+/// `POST /api/company/companies/:company_id/runtime/v1/chat/completions`.
+///
+/// Every Company Runtime completion (Console chat included) executes under
+/// the company LLM gateway: it opens a governed run with a sealed guardrail
+/// contract, then `enter_company_llm_scope` applies the kill switch,
+/// daily/monthly spend caps, the per-thread turn ceiling, and spend
+/// attribution before any provider is reached. The admitted scope travels
+/// inside the runtime executor so streaming turns stay covered after this
+/// handler returns.
 async fn post_company_runtime_chat_completion(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(mut body): Json<crate::api::openai_v1::OpenAiChatRequest>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -258,12 +306,128 @@ async fn post_company_runtime_chat_completion(
             .fetch_optional(pool)
             .await
             .map_err(|error| db_err("runtime chat active model lookup", error))?;
-    crate::api::openai_v1::chat_completions_authorized_for_company(
-        body,
-        hsm_agent_runtime::RuntimeSurface::Console,
+    let surface = hsm_agent_runtime::RuntimeSurface::Console;
+    let host_model_binding = crate::api::openai_v1::resolve_request_host_model_binding(
+        &body,
+        surface,
         active_company_model.as_deref(),
+    )?
+    .ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "host_model_binding_required",
+                "message": "Company Runtime requires an immutable host_model_binding",
+            })),
+        )
+    })?;
+    if let Some(thread_id) = body.thread_id {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM chat_threads WHERE id=$1 AND company_id=$2)",
+        )
+        .bind(thread_id)
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|error| db_err("runtime chat thread lookup", error))?;
+        if !owned {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "chat thread not found for company" })),
+            ));
+        }
+    }
+    let llm_permit = st
+        .llm_gateway_run_sem
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "too many concurrent LLM gateway runs; retry shortly" })),
+            )
+        })?;
+    let run_id = Uuid::new_v4();
+    super::prompt_receipts::start_runtime_chat_run(
+        pool,
+        company_id,
+        run_id,
+        body.thread_id,
+        &host_model_binding,
+        body.effective_prompt_receipt.as_ref(),
     )
     .await
+    .map_err(|error| db_err("runtime chat run start receipt", error))?;
+    let gateway = match self::model_gateway::enter_company_llm_scope(
+        pool,
+        st.company_db_executor.as_ref(),
+        company_id,
+        body.thread_id,
+        None,
+        run_id,
+        hash_bearer_for_audit(&headers),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    {
+        Ok(gateway) => gateway,
+        Err(error) => {
+            if let Err(settlement_error) =
+                super::prompt_receipts::settle_runtime_chat_run(pool, company_id, run_id, "error")
+                    .await
+            {
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": "runtime_chat_settlement_failed",
+                        "message": format!(
+                            "company runtime gateway admission failed ({error}) and its terminal receipt failed: {settlement_error}"
+                        ),
+                        "run_id": run_id,
+                    })),
+                ));
+            }
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({
+                    "error": "llm_gateway_refused",
+                    "message": error,
+                    "run_id": run_id,
+                })),
+            ));
+        }
+    };
+    let result = crate::api::openai_v1::chat_completions_authorized_for_company(
+        body,
+        surface,
+        active_company_model.as_deref(),
+        Some(crate::api::openai_v1::CompanyRuntimeChatScope {
+            gateway,
+            llm_permit,
+        }),
+    )
+    .await;
+    if result.is_err() {
+        // A turn that reached the executor already settled itself; this only
+        // closes a run refused before any provider call so the ledger never
+        // shows a phantom live run.
+        if let Err(settlement_error) =
+            super::prompt_receipts::settle_runtime_chat_run(pool, company_id, run_id, "error").await
+        {
+            tracing::warn!(
+                target: "hsm_llm_gateway",
+                company_id = %company_id,
+                run_id = %run_id,
+                error = %settlement_error,
+                "runtime chat run error settlement failed"
+            );
+        }
+    }
+    result
 }
 
 fn apply_active_runtime_policy_to_agent_chat_request(
@@ -321,6 +485,7 @@ mod governed_agent_chat_prompt_tests {
                 })
                 .collect(),
             host_model_binding: None,
+            thread_id: None,
             temperature: None,
             max_tokens: None,
             top_p: None,
@@ -4322,6 +4487,7 @@ async fn build_company_chat_context(pool: &PgPool, company_id: Uuid, actor: &str
     }
 
     out.push_str(company_os_clarification_policy_markdown());
+    out.push_str(company_os_retrieved_content_policy_markdown());
 
     // Identity + tool directory
     out.push_str(&format!(

@@ -123,7 +123,10 @@ pub use lh_contract::{
 pub use lh_trace::{llm_chat_span, record_policy_result, tool_execution_span};
 pub use migrations::{Migration, MigrationRunner};
 pub(crate) use owned_process::{run_owned_command, OwnedProcessError, ProcessGroupGuard};
-pub use posix_sandbox::{bash_host_isolate_from_env, host_bash_command, BashHostIsolate};
+pub use posix_sandbox::{
+    bash_host_isolate_from_env, build_seatbelt_profile, host_argv_command, host_bash_command,
+    resolve_host_bash_isolate, BashHostIsolate,
+};
 pub use redact::redact_secrets;
 pub use resume::ResumeSessionMap;
 pub use runtime::HarnessRuntime;

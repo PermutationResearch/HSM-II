@@ -2205,6 +2205,48 @@ pub(crate) async fn execute_prepared_registry_tool(
             return Err((StatusCode::BAD_REQUEST, Json(json!({"error":message}))));
         }
     };
+    // The server's own `inputSchema` (captured at discovery, fenced by the
+    // connector digest above) is the argument contract. Model-authored
+    // arguments that do not fit it are refused here, before the external call.
+    let input_schema: Option<Value> = match sqlx::query_scalar(
+        "SELECT input_schema FROM company_mcp_connector_tools
+          WHERE company_id=$1 AND connector_id=$2 AND tool_name=$3",
+    )
+    .bind(prepared.company_id)
+    .bind(connector.id)
+    .bind(remote_name)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(schema) => schema,
+        Err(error) => {
+            let response = db_err("registry MCP input schema", error);
+            super::integration_executor::reject_prepared_effect(
+                pool,
+                prepared,
+                "registry MCP input schema lookup failed",
+            )
+            .await?;
+            return Err(response);
+        }
+    };
+    if let Some(schema) = input_schema.filter(|schema| schema.is_object()) {
+        if let Err(mismatch) = crate::tools::registry::validate_structured_output(
+            &schema,
+            &Value::Object(arguments.clone()),
+            "$",
+        ) {
+            let message = format!("MCP tool arguments do not match the tool's inputSchema: {mismatch}");
+            super::integration_executor::reject_prepared_effect(pool, prepared, &message).await?;
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": message,
+                    "reason_code": "mcp_tool_arguments_schema_mismatch",
+                })),
+            ));
+        }
+    }
     let session = match open_registry_session(prepared.company_id, &connector).await {
         Ok(session) => session,
         Err(response) => {

@@ -41,12 +41,17 @@ Driven each tick from `automation_tick` →
    the `compaction_guideline` surface dispatch through their deterministic
    marker-loss replay in the same governed transaction; the background cycle
    no longer excludes them.
-4. **Apply (governed, default manual)** — authenticated manual application
-   remains available. Autonomous application of replay-passed, low-impact
-   proposals is default-off and requires
-   `HSM_SELF_IMPROVEMENT_AUTONOMOUS_APPLY=1`. The historical
-   `HSM_SELF_IMPROVEMENT_AUTO_APPLY=0` remains a global operator kill switch for
-   both paths. High-impact surfaces still require an explicit human `force`.
+4. **Apply (governed, human only)** — application happens solely through the
+   authenticated `POST …/self-improvement/proposals/:id/apply` route, where the
+   verifier is a real principal distinct from the proposer. The background
+   cycle never applies: for every replay-passed, eligible proposal it raises a
+   pending `company_approval_requests` doorbell
+   (`action_type='self_improvement_apply'`, 7-day expiry) so operators see what
+   is waiting. `HSM_SELF_IMPROVEMENT_AUTONOMOUS_APPLY` is retired and ignored
+   (it is logged once as such); the 2026-08 ledger showed it applying
+   `skill_markdown` patches with no human in the chain. The historical
+   `HSM_SELF_IMPROVEMENT_AUTO_APPLY=0` remains the global operator kill switch.
+   High-impact surfaces still require an explicit human `force`.
    Compaction guidelines are never autonomous: their proposal has
    `auto_apply_eligible=false`, adoption requires explicit `force`, and apply
    materializes the typed rule rather than creating a generic prompt-skill row.
@@ -139,8 +144,9 @@ the snapshot. Apply and ineffective-rule rollback both refresh it atomically.
 |---|---|---|
 | `HSM_QUALITY_RATCHET_TOLERANCE` | 0.05 | slack a gate allows against the demonstrated high-water mark |
 | `HSM_SELF_IMPROVEMENT_AUTO_CYCLE` | on | master switch for generation, replay, and effectiveness measurement |
-| `HSM_SI_CYCLE_LIMIT` | 10 | proposals generated/replayed (and, when opted in, applied) per company per tick |
-| `HSM_SELF_IMPROVEMENT_AUTONOMOUS_APPLY` | off | opt in to daemon application of eligible low-impact proposals |
+| `HSM_SI_CYCLE_LIMIT` | 10 | proposals generated/replayed (and doorbells raised) per company per tick |
+| `HSM_SELF_IMPROVEMENT_RAISE_APPROVALS` | on | raise a pending approval doorbell per replay-passed proposal; the daemon never applies |
+| `HSM_SELF_IMPROVEMENT_AUTONOMOUS_APPLY` | retired | ignored with a one-time warning; unattended application no longer exists |
 | `HSM_SELF_IMPROVEMENT_AUTO_APPLY` | on | global operator kill switch; set `0` to refuse manual and autonomous application |
 | `HSM_SI_LLM_PROPOSALS` | off | use the model to synthesize patches from evidence (vs template) |
 | `HSM_SI_LLM_MODEL` | gpt-4o-mini | model for synthesis |

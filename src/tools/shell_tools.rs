@@ -95,13 +95,18 @@ impl BashTool {
                 ));
             }
         }
-        warn_host_bash_unsafe_once();
-        let mut command = tokio::process::Command::new(&argv[0]);
-        command.args(&argv[1..]);
-        if let Some(cwd) = working_dir.as_deref() {
-            command.current_dir(cwd);
+        let cwd = working_dir.as_deref().map(std::path::Path::new);
+        // Fail-closed: the argv path is wrapped under the same host isolation
+        // as `bash -c` (Seatbelt on macOS, container boundary or explicit
+        // firejail/unshare on Linux); a bare host spawn needs HSM_UNSAFE_HOST_BASH=1.
+        let std_command = crate::harness::host_argv_command(&argv, cwd)?;
+        if matches!(
+            crate::harness::resolve_host_bash_isolate(),
+            Ok(crate::harness::BashHostIsolate::None)
+        ) {
+            warn_host_bash_unsafe_once();
         }
-        apply_minimal_env_tokio(&mut command);
+        let command = tokio::process::Command::from(std_command);
         crate::harness::run_owned_command(command, timeout, MAX_OUTPUT_SIZE)
             .await
             .map_err(|error| error.to_string())
@@ -178,10 +183,17 @@ impl BashTool {
                 "bash execution is disabled with HSM_SRT until cancellable process-tree termination is available".to_string(),
             );
         }
-        warn_host_bash_unsafe_once();
         let cwd = working_dir.as_deref().map(std::path::Path::new);
-        let mut command =
-            tokio::process::Command::from(crate::harness::host_bash_command(&command, cwd));
+        // `host_bash_command` refuses a bare host spawn unless an operator
+        // opted out; the one-time warning fires only for that opt-out.
+        let std_command = crate::harness::host_bash_command(&command, cwd)?;
+        if matches!(
+            crate::harness::resolve_host_bash_isolate(),
+            Ok(crate::harness::BashHostIsolate::None)
+        ) {
+            warn_host_bash_unsafe_once();
+        }
+        let mut command = tokio::process::Command::from(std_command);
         rtk_plan.apply_execution_env(&mut command);
         crate::harness::run_owned_command(command, timeout, MAX_OUTPUT_SIZE)
             .await

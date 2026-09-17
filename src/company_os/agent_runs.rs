@@ -34,6 +34,145 @@ use super::workspace_attachment_paths_json;
 use super::TaskRow;
 pub(super) mod feedback_learning;
 
+/// Terminally classify `running` rows that no liveness mechanism can reach:
+/// no worker lease was ever taken (`worker_lease_expires_at IS NULL`), no
+/// heartbeat was ever written, and the run started more than `stale_seconds`
+/// ago. Both lease reclaimers key on `worker_lease_expires_at <= NOW()`, so a
+/// NULL lease is invisible to them forever; the 2026-09-16 ledger carried 57
+/// such rows, the oldest from 2026-04-15. This never claims success: the run
+/// is recorded as `cancelled` with a reason, an immutable run event first,
+/// then a governance receipt, matching `reconcile_expired_desktop_runs`.
+pub(crate) async fn reconcile_leaseless_running_runs(
+    pool: &sqlx::PgPool,
+    stale_seconds: i64,
+    limit: i64,
+) -> Result<u64, sqlx::Error> {
+    if stale_seconds < 3_600 || !(1..=200).contains(&limit) {
+        return Err(sqlx::Error::Protocol(
+            "leaseless reconciliation bounds are invalid (stale_seconds >= 3600, limit 1..=200)"
+                .into(),
+        ));
+    }
+    #[derive(sqlx::FromRow)]
+    struct Candidate {
+        id: Uuid,
+        company_id: Uuid,
+        task_id: Option<Uuid>,
+        external_system: String,
+    }
+    let candidates = sqlx::query_as::<_, Candidate>(
+        r#"SELECT run.id,run.company_id,run.task_id,run.external_system
+             FROM agent_runs run
+            WHERE run.status='running'
+              AND run.worker_lease_expires_at IS NULL
+              AND run.worker_lease_heartbeat_at IS NULL
+              AND run.external_system<>'zeron-desktop'
+              AND run.started_at + make_interval(secs => $1::double precision) < now()
+            ORDER BY run.started_at ASC,run.id ASC
+            LIMIT $2"#,
+    )
+    .bind(stale_seconds)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+
+    let mut reconciled = 0_u64;
+    for candidate in candidates {
+        let mut tx =
+            company_os_core::database::begin_tenant_transaction(pool, candidate.company_id).await?;
+        if let Some(task_id) = candidate.task_id {
+            let locked: Option<Uuid> =
+                sqlx::query_scalar("SELECT id FROM tasks WHERE company_id=$1 AND id=$2 FOR UPDATE")
+                    .bind(candidate.company_id)
+                    .bind(task_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if locked != Some(task_id) {
+                continue;
+            }
+        }
+        // Re-check under the row lock so a worker that took a lease between
+        // the scan and this transaction keeps its run.
+        let still_stale: Option<bool> = sqlx::query_scalar(
+            r#"SELECT run.status='running'
+                      AND run.worker_lease_expires_at IS NULL
+                      AND run.worker_lease_heartbeat_at IS NULL
+                      AND run.started_at + make_interval(secs => $3::double precision) < now()
+                 FROM agent_runs run
+                WHERE run.company_id=$1 AND run.id=$2
+                FOR UPDATE OF run"#,
+        )
+        .bind(candidate.company_id)
+        .bind(candidate.id)
+        .bind(stale_seconds)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if still_stale != Some(true) {
+            tx.commit().await?;
+            continue;
+        }
+        super::run_execution_events::append_guarded_tx(
+            &mut tx,
+            candidate.id,
+            candidate.company_id,
+            candidate.task_id,
+            &super::run_execution_events::AppendRunEventBody {
+                event_type: "leaseless_run_reconciled".into(),
+                phase: Some("cancelled".into()),
+                lane: Some("liveness_reconciler".into()),
+                backend: Some(candidate.external_system.clone()),
+                model: None,
+                tool_name: None,
+                duration_ms: None,
+                error_code: Some("run_liveness_evidence_missing".into()),
+                fallback_reason: None,
+                payload: Some(json!({
+                    "classification": "running_without_lease_or_heartbeat_past_stale_window",
+                    "stale_seconds": stale_seconds,
+                })),
+            },
+        )
+        .await?;
+        let updated = sqlx::query(
+            r#"UPDATE agent_runs
+                  SET status='cancelled',finished_at=now(),
+                      summary='Reconciled run that stayed running with no worker lease or heartbeat past the liveness window.',
+                      meta=COALESCE(meta,'{}'::jsonb)||jsonb_build_object(
+                          'terminal_reconciliation','hsm.leaseless_running_reconciliation.v1',
+                          'historical_original_status','running',
+                          'reason','run_liveness_evidence_missing',
+                          'outcome_inferred',false)
+                WHERE company_id=$1 AND id=$2 AND status='running'"#,
+        )
+        .bind(candidate.company_id)
+        .bind(candidate.id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if updated != 1 {
+            return Err(sqlx::Error::RowNotFound);
+        }
+        sqlx::query(
+            r#"INSERT INTO governance_events
+               (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+               VALUES($1,'liveness_reconciler','leaseless_run_reconciled','agent_run',$2,$3,'warning','system')"#,
+        )
+        .bind(candidate.company_id)
+        .bind(candidate.id.to_string())
+        .bind(SqlxJson(json!({
+            "status":"cancelled",
+            "reason":"run_liveness_evidence_missing",
+            "external_system":candidate.external_system,
+            "stale_seconds":stale_seconds,
+        })))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        reconciled += 1;
+    }
+    Ok(reconciled)
+}
+
 /// Terminally classify Zeron desktop ledger rows whose latest signed grant has
 /// been expired beyond the warm-session grace. This never claims success: an
 /// absent terminal settlement is recorded as a cancelled orphan, with an

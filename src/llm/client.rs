@@ -112,6 +112,20 @@ fn effective_retry_delay(backoff_ms: u64, retry_after_ms: Option<u64>, max_delay
         .min(max_delay_ms)
 }
 
+/// Spread a retry delay over `[delay * 0.5, delay * 1.5)` so callers that
+/// failed together (one provider incident hits every in-flight request at
+/// once) do not retry together. A server-requested `Retry-After` is still
+/// honoured as a floor by `effective_retry_delay`; the jitter is applied on
+/// top of the computed delay and stays within the caller's cap.
+fn jittered_retry_delay(delay_ms: u64, max_delay_ms: u64) -> u64 {
+    if delay_ms == 0 {
+        return 0;
+    }
+    use rand::Rng as _;
+    let factor: f64 = rand::thread_rng().gen_range(0.5..1.5);
+    ((delay_ms as f64 * factor) as u64).clamp(1, max_delay_ms.max(1))
+}
+
 impl std::fmt::Display for LlmHttpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "HTTP {}: {}", self.status, self.body)
@@ -1256,6 +1270,14 @@ impl LlmClient {
                         release_result.map_err(anyhow::Error::msg)?;
                     }
                     self.metrics.record_request(true, tokens, latency_ms);
+                    if let Some(metrics) = crate::control_loop_metrics::global() {
+                        metrics.observe_llm_request(
+                            true,
+                            response.usage.prompt_tokens as u64,
+                            response.usage.completion_tokens as u64,
+                            latency_ms as f64 / 1000.0,
+                        );
+                    }
 
                     info!(
                         provider = %slot.label,
@@ -1304,6 +1326,9 @@ impl LlmClient {
         // All providers failed
         let latency_ms = start.elapsed().as_millis() as u64;
         self.metrics.record_request(false, 0, latency_ms);
+        if let Some(metrics) = crate::control_loop_metrics::global() {
+            metrics.observe_llm_request(false, 0, 0, latency_ms as f64 / 1000.0);
+        }
 
         let fails = self.breaker_failures.fetch_add(1, Ordering::SeqCst) + 1;
         let thresh: u32 = std::env::var("HSM_LLM_BREAKER_FAILURES")
@@ -1673,11 +1698,16 @@ impl LlmClient {
         let retry_policy = self.declared_retry_policy();
         for attempt in 0..retry_policy.max_attempts {
             if attempt > 0 {
-                let delay = effective_retry_delay(
+                let retry_after = retry_after_hint.take();
+                let scheduled = effective_retry_delay(
                     retry_policy.backoff_for(attempt.saturating_add(1)),
-                    retry_after_hint.take(),
+                    retry_after,
                     retry_policy.max_backoff_ms,
                 );
+                // Never jitter below a server-requested Retry-After.
+                let delay = jittered_retry_delay(scheduled, retry_policy.max_backoff_ms)
+                    .max(retry_after.unwrap_or(0).min(RETRY_AFTER_CAP_MS))
+                    .min(retry_policy.max_backoff_ms);
                 warn!(
                     provider = %provider_label,
                     attempt = attempt,
@@ -2773,5 +2803,15 @@ mod tests {
         assert_eq!(effective_retry_delay(4000, Some(2500), 30_000), 4000);
         assert_eq!(effective_retry_delay(1000, Some(600_000), 30_000), 30_000);
         assert_eq!(effective_retry_delay(1000, None, 30_000), 1000);
+    }
+
+    #[test]
+    fn retry_jitter_stays_within_half_to_one_and_a_half_and_under_the_cap() {
+        for _ in 0..200 {
+            let delay = jittered_retry_delay(1000, 30_000);
+            assert!((500..1500).contains(&delay), "delay {delay} out of jitter band");
+            assert!(jittered_retry_delay(40_000, 30_000) <= 30_000);
+        }
+        assert_eq!(jittered_retry_delay(0, 30_000), 0);
     }
 }

@@ -43,8 +43,10 @@ use hsm_agent_core::{
 use hsm_agent_runtime::{RuntimeSession, RuntimeSurface, RuntimeTerminal};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 use crate::company_os::host_model_binding::HostModelBinding;
+use crate::company_os::model_gateway::{self, ActiveLlmGateway};
 use crate::llm::{LlmClient, LlmRequest, LlmResponse, LlmStreamEvent, Message, Usage};
 
 use super::ApiState;
@@ -59,6 +61,11 @@ pub struct OpenAiChatRequest {
     /// check; Company Runtime requests refuse to execute without this object.
     #[serde(default, alias = "hostModelBinding")]
     pub host_model_binding: Option<Value>,
+    /// Company chat thread this completion belongs to, when the caller has
+    /// one. Company Runtime callers that carry it get the gateway's per-thread
+    /// turn ceiling and thread-attributed `llm_gateway_events`.
+    #[serde(default, alias = "threadId")]
+    pub thread_id: Option<Uuid>,
     #[serde(default)]
     pub temperature: Option<f64>,
     #[serde(default)]
@@ -242,12 +249,29 @@ struct RuntimeExchange {
     stream_completion: Mutex<Option<StreamCompletion>>,
 }
 
+/// An admitted Company LLM gateway scope travelling through the runtime
+/// chat-completions path.
+///
+/// The agent runtime drives the executor on a SPAWNED task, so a task-local
+/// gateway wrapped around `run_turn` by the HTTP handler never reaches
+/// `execute`. The handler performs admission (`enter_company_llm_scope`) and
+/// hands the result here; the executor re-enters the scope on its own task so
+/// provider capacity, run budgets, token caps, and `llm_gateway_events` all
+/// apply, then settles the governed run it executed under.
+pub(crate) struct CompanyRuntimeChatScope {
+    pub(crate) gateway: ActiveLlmGateway,
+    /// Concurrency permit for the company gateway, released once the provider
+    /// turn settles rather than when the handler returns (streams outlive it).
+    pub(crate) llm_permit: tokio::sync::OwnedSemaphorePermit,
+}
+
 struct OpenAiRuntimeExecutor {
     client: LlmClient,
     request: Option<LlmRequest>,
     exchange: Arc<RuntimeExchange>,
     host_model_binding: Option<HostModelBinding>,
     effective_prompt_receipt: Option<crate::company_os::prompt_receipts::EffectivePromptReceipt>,
+    company_scope: Option<CompanyRuntimeChatScope>,
 }
 
 impl TurnExecutor for OpenAiRuntimeExecutor {
@@ -272,6 +296,43 @@ impl TurnExecutor for OpenAiRuntimeExecutor {
                 "runtime prompt does not match the queued chat request".into(),
             ));
         }
+        let Some(scope) = self.company_scope.take() else {
+            return self.execute_request(request, events, cancellation).await;
+        };
+        let outcome = model_gateway::with_company_llm_scope(
+            scope.gateway.clone(),
+            self.execute_request(request, events, cancellation),
+        )
+        .await;
+        let status = match &outcome {
+            Ok(_) => "success",
+            Err(AgentError::Cancelled) => "cancelled",
+            Err(_) => "error",
+        };
+        let settled = crate::company_os::prompt_receipts::settle_runtime_chat_run(
+            &scope.gateway.pool,
+            scope.gateway.company_id,
+            scope.gateway.run_id,
+            status,
+        )
+        .await;
+        drop(scope.llm_permit);
+        match settled {
+            Ok(_) => outcome,
+            Err(error) => Err(AgentError::Turn(format!(
+                "company runtime chat run {status} receipt failed: {error}"
+            ))),
+        }
+    }
+}
+
+impl OpenAiRuntimeExecutor {
+    async fn execute_request(
+        &self,
+        request: LlmRequest,
+        events: &EventSink,
+        cancellation: TurnCancellation,
+    ) -> Result<String, AgentError> {
         let model = request.model.clone();
         let input_messages = request.messages.clone();
         drop(events.emit(
@@ -304,6 +365,11 @@ impl TurnExecutor for OpenAiRuntimeExecutor {
             };
             match response {
                 Ok(response) => {
+                    account_company_gateway_response(
+                        &response.model,
+                        response.latency_ms,
+                        &response.usage,
+                    )?;
                     let content = response.content.clone();
                     drop(events.emit(
                         AgentEventKind::ModelCallCompleted,
@@ -335,15 +401,14 @@ impl TurnExecutor for OpenAiRuntimeExecutor {
             }
         }
     }
-}
 
-impl OpenAiRuntimeExecutor {
     async fn execute_stream(
         &self,
         request: LlmRequest,
         events: &EventSink,
         cancellation: TurnCancellation,
     ) -> Result<String, AgentError> {
+        let started = std::time::Instant::now();
         let model = request.model.clone();
         let binding = self.host_model_binding.clone();
         let client = &self.client;
@@ -417,6 +482,11 @@ impl OpenAiRuntimeExecutor {
                     usage,
                     provider,
                 }) => {
+                    account_company_gateway_response(
+                        &model,
+                        started.elapsed().as_millis() as u64,
+                        &usage.clone().unwrap_or_default(),
+                    )?;
                     *self.exchange.stream_completion.lock().map_err(|_| {
                         AgentError::Turn("runtime stream completion lock poisoned".into())
                     })? = Some(StreamCompletion {
@@ -450,6 +520,25 @@ impl OpenAiRuntimeExecutor {
     }
 }
 
+/// Charge a completed provider response to the active Company gateway, when
+/// one is scoped: the per-run completion-token ceiling and the
+/// `llm_gateway_events` receipt that daily/monthly spend caps are summed from.
+/// Outside a gateway scope both are no-ops, so the personal passthrough keeps
+/// its own explicit authorities.
+fn account_company_gateway_response(
+    model: &str,
+    latency_ms: u64,
+    usage: &Usage,
+) -> Result<(), AgentError> {
+    model_gateway::note_completion_tokens_for_run(usage.completion_tokens).map_err(|error| {
+        AgentError::Turn(format!(
+            "provider response exceeded the admitted run token cap: {error}"
+        ))
+    })?;
+    model_gateway::log_from_active_response(model, latency_ms, &json!(usage), None);
+    Ok(())
+}
+
 // ── POST /v1/chat/completions ────────────────────────────────────────────────
 
 pub async fn chat_completions(
@@ -481,14 +570,17 @@ pub(crate) async fn chat_completions_authorized(
     body: OpenAiChatRequest,
     surface: RuntimeSurface,
 ) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
-    chat_completions_authorized_for_company(body, surface, None).await
+    chat_completions_authorized_for_company(body, surface, None, None).await
 }
 
-pub(crate) async fn chat_completions_authorized_for_company(
-    body: OpenAiChatRequest,
+/// Resolve the immutable host model authority a request carries, without
+/// executing it. Company Runtime callers need the binding before they can
+/// open the governed run the gateway admission is anchored to.
+pub(crate) fn resolve_request_host_model_binding(
+    body: &OpenAiChatRequest,
     surface: RuntimeSurface,
     active_company_model: Option<&str>,
-) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
+) -> Result<Option<HostModelBinding>, (StatusCode, Json<Value>)> {
     let binding =
         parse_request_host_model_binding(body.host_model_binding.as_ref(), active_company_model)?;
     if matches!(surface, RuntimeSurface::Console) && binding.is_none() {
@@ -510,19 +602,53 @@ pub(crate) async fn chat_completions_authorized_for_company(
                 "host_model_binding_model_mismatch",
             ));
         }
-        return crate::company_os::model_gateway::with_host_model_binding(
+    }
+    Ok(binding)
+}
+
+/// Execute a chat completion whose authority has already been established.
+///
+/// `company_scope` is the admitted Company gateway for a `runtime/v1` call; it
+/// travels inside the executor (see [`CompanyRuntimeChatScope`]) so every
+/// provider call the turn makes runs under the company's ceilings.
+/// One `LlmClient` per process for the OpenAI-compatible routes. The client's
+/// circuit breaker and per-provider concurrency permits live in `Arc`s that a
+/// clone shares, so constructing a fresh client per request (the previous
+/// behaviour) reset the breaker to closed and the permits to full on every
+/// call — neither ever limited anything. A construction failure (no provider
+/// configured) is returned but not cached, so fixing the environment does
+/// not require a restart to be noticed.
+fn shared_llm_client() -> anyhow::Result<LlmClient> {
+    static SHARED: std::sync::OnceLock<LlmClient> = std::sync::OnceLock::new();
+    if let Some(client) = SHARED.get() {
+        return Ok(client.clone());
+    }
+    let client = LlmClient::new()?;
+    Ok(SHARED.get_or_init(|| client).clone())
+}
+
+pub(crate) async fn chat_completions_authorized_for_company(
+    body: OpenAiChatRequest,
+    surface: RuntimeSurface,
+    active_company_model: Option<&str>,
+    company_scope: Option<CompanyRuntimeChatScope>,
+) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
+    let binding = resolve_request_host_model_binding(&body, surface, active_company_model)?;
+    if let Some(binding) = binding {
+        return model_gateway::with_host_model_binding(
             binding.clone(),
-            chat_completions_authorized_inner(body, surface, Some(binding.clone())),
+            chat_completions_authorized_inner(body, surface, Some(binding), company_scope),
         )
         .await;
     }
-    chat_completions_authorized_inner(body, surface, None).await
+    chat_completions_authorized_inner(body, surface, None, company_scope).await
 }
 
 async fn chat_completions_authorized_inner(
     body: OpenAiChatRequest,
     surface: RuntimeSurface,
     host_model_binding: Option<HostModelBinding>,
+    company_scope: Option<CompanyRuntimeChatScope>,
 ) -> Result<axum::response::Response, (StatusCode, Json<Value>)> {
     if body.messages.is_empty() {
         return Err(err_json(
@@ -532,7 +658,7 @@ async fn chat_completions_authorized_inner(
         ));
     }
 
-    let client = LlmClient::new().map_err(|e| {
+    let client = shared_llm_client().map_err(|e| {
         err_json(
             StatusCode::SERVICE_UNAVAILABLE,
             &e.to_string(),
@@ -584,6 +710,7 @@ async fn chat_completions_authorized_inner(
         exchange: Arc::clone(&exchange),
         host_model_binding,
         effective_prompt_receipt: body.effective_prompt_receipt.clone(),
+        company_scope,
     };
     let session_id = format!("openai-v1:{}", new_completion_id());
     let runtime = RuntimeSession::new(surface, session_id, executor).map_err(|error| {
@@ -799,7 +926,7 @@ pub async fn list_models(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     check_auth(&headers)?;
-    let client = LlmClient::new().map_err(|e| {
+    let client = shared_llm_client().map_err(|e| {
         err_json(
             StatusCode::SERVICE_UNAVAILABLE,
             &e.to_string(),

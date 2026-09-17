@@ -33,7 +33,9 @@
 #   HSM_COMPANY_OS_PLATFORM_PRINCIPAL_FILE — private platform token material (default: <HSMII_HOME>/company-os-platform-principal.token)
 #   HSM_COMPANY_OS_TEST_ALLOW_NO_AUTH=1 — explicit test-only opt-in to the insecure local bypass
 #   HSM_SUPERVISOR_STABLE_UPTIME_SECONDS — healthy uptime before restart backoff resets (default 30)
-#   HSM_DOCKER_BASH               — default `0` for Company OS up (avoid docker-wrapped bash in worker runs)
+#   HSM_DOCKER_BASH               — default `0` for Company OS up (avoid docker-wrapped bash in worker runs);
+#                                   host bash then runs under HSM_BASH_ISOLATE (macOS: seatbelt by default;
+#                                   bare Linux host: refused unless firejail/unshare or HSM_UNSAFE_HOST_BASH=1)
 #   HSM_RTK_MODE                  — `auto` (default), `disabled`, or `required` for governed bash output projection
 #   HSM_RTK_BIN                   — RTK executable name/path (default: `rtk`)
 #                                 Default is `HSM_SRT=0 HSM_TOOL_SANDBOX=docker`.
@@ -584,6 +586,8 @@ if [[ -z "${HSM_CLAUDE_CLI_PATH:-}" ]]; then
   unset _claude_local
 fi
 # Company OS operator turns expect Claude Code-style local shell tools; avoid docker-run wrapper by default.
+# Host bash is still kernel-isolated (posix_sandbox.rs): Seatbelt on macOS, firejail/unshare on Linux, or
+# refused. Set HSM_UNSAFE_HOST_BASH=1 explicitly to run model-authored commands bare (local development only).
 export HSM_DOCKER_BASH="${HSM_DOCKER_BASH:-0}"
 export OLLAMA_URL="${OLLAMA_URL:-http://127.0.0.1:11434}"
 OLLAMA_BASE="${OLLAMA_URL%/}"

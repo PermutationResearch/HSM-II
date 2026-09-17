@@ -11,6 +11,30 @@ type PrincipalSession = { token: string; companyId: string };
 
 const principalSession = new AsyncLocalStorage<PrincipalSession | null>();
 
+/**
+ * One correlation id per inbound Console request, carried to every Company OS
+ * call made while serving it. The Rust side (`event_provenance.rs`) reads
+ * `X-Correlation-Id`, requires a UUID, and stamps it on every ledger row the
+ * request produces, so a Console turn and its run events share one key.
+ */
+const correlationScope = new AsyncLocalStorage<string>();
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Keep a caller-supplied UUID; mint one for anything else (never fail closed on a trace id). */
+export function resolveCorrelationId(header: string | null | undefined): string {
+  const candidate = (header ?? "").trim();
+  return UUID_PATTERN.test(candidate) ? candidate.toLowerCase() : crypto.randomUUID();
+}
+
+export function withCompanyOsCorrelation<T>(correlationId: string, operation: () => T): T {
+  return correlationScope.run(resolveCorrelationId(correlationId), operation);
+}
+
+export function currentCompanyOsCorrelationId(): string | null {
+  return correlationScope.getStore() ?? null;
+}
+
 function targetCompanyId(input: RequestInfo | URL): string | null {
   try {
     const target = new URL(input instanceof Request ? input.url : input.toString(), COMPANY_OS_UPSTREAM);
@@ -102,6 +126,9 @@ export function companyOsServerFetch(
   const taskScopedRequest = !companyId && isTaskScopedCompanyRequest(input);
   if (session && (boundCompanyRequest || taskScopedRequest)) {
     headers.set("x-hsm-principal-token", session.token);
+  }
+  if (!headers.has("x-correlation-id")) {
+    headers.set("x-correlation-id", correlationScope.getStore() ?? crypto.randomUUID());
   }
 
   return globalThis.fetch(input, { ...init, headers });

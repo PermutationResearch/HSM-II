@@ -2711,8 +2711,14 @@ pub struct CycleStats {
     pub generated: i64,
     pub replayed: u32,
     pub replay_refused: u32,
+    /// Always 0 since the daemon stopped applying proposals; kept so existing
+    /// cycle reports keep their shape. Application happens only through the
+    /// authenticated `POST .../apply` route.
     pub applied: u32,
     pub apply_refused: u32,
+    /// Ready (`replay_passed`, eligible) proposals for which a pending
+    /// `company_approval_requests` doorbell was raised this cycle.
+    pub approvals_raised: u32,
     pub rolled_back: u32,
 }
 
@@ -2720,7 +2726,11 @@ pub struct CycleStats {
 struct SelfImprovementCycleConfig {
     enabled: bool,
     per_cycle: i64,
-    autonomous_apply: bool,
+    /// Raise a pending approval doorbell for every ready proposal so an
+    /// operator sees it and applies it through the authenticated route. The
+    /// daemon itself never applies: a replay verdict is evidence, not
+    /// behavioral authority.
+    raise_apply_approvals: bool,
     /// Cool-off before a `replay_failed` proposal becomes replay-eligible
     /// again in the auto-cycle. 0 disables retries (pre-retry behavior).
     replay_retry_hours: i64,
@@ -2731,7 +2741,7 @@ impl Default for SelfImprovementCycleConfig {
         Self {
             enabled: true,
             per_cycle: 10,
-            autonomous_apply: false,
+            raise_apply_approvals: true,
             replay_retry_hours: 6,
         }
     }
@@ -2741,7 +2751,7 @@ impl SelfImprovementCycleConfig {
     fn from_values(
         enabled: Option<&str>,
         per_cycle: Option<&str>,
-        autonomous_apply: Option<&str>,
+        raise_apply_approvals: Option<&str>,
         replay_retry_hours: Option<&str>,
     ) -> Self {
         Self {
@@ -2750,7 +2760,7 @@ impl SelfImprovementCycleConfig {
                 .and_then(|value| value.trim().parse().ok())
                 .map(|value: i64| value.clamp(1, 100))
                 .unwrap_or(10),
-            autonomous_apply: opt_in_flag_value(autonomous_apply),
+            raise_apply_approvals: flag_value(raise_apply_approvals, true),
             replay_retry_hours: replay_retry_hours
                 .and_then(|value| value.trim().parse().ok())
                 .map(|value: i64| value.clamp(0, 24 * 30))
@@ -2759,12 +2769,28 @@ impl SelfImprovementCycleConfig {
     }
 
     fn from_env() -> Self {
+        // The former unattended-apply opt-in is retired: the ledger showed it
+        // applying prompt/skill patches with no human in the chain. Setting it
+        // no longer grants anything; say so loudly once per process.
+        if opt_in_flag_value(
+            std::env::var("HSM_SELF_IMPROVEMENT_AUTONOMOUS_APPLY")
+                .ok()
+                .as_deref(),
+        ) {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                tracing::warn!(
+                    target: "hsm.self_improvement",
+                    "HSM_SELF_IMPROVEMENT_AUTONOMOUS_APPLY is ignored: the daemon raises approval doorbells only; proposals are applied solely by an authenticated principal through POST .../self-improvement/proposals/:id/apply"
+                );
+            });
+        }
         Self::from_values(
             std::env::var("HSM_SELF_IMPROVEMENT_AUTO_CYCLE")
                 .ok()
                 .as_deref(),
             std::env::var("HSM_SI_CYCLE_LIMIT").ok().as_deref(),
-            std::env::var("HSM_SELF_IMPROVEMENT_AUTONOMOUS_APPLY")
+            std::env::var("HSM_SELF_IMPROVEMENT_RAISE_APPROVALS")
                 .ok()
                 .as_deref(),
             std::env::var("HSM_SI_REPLAY_RETRY_HOURS").ok().as_deref(),
@@ -2857,14 +2883,16 @@ async fn ensure_si_seed_data(pool: &PgPool, company_id: Uuid) -> Result<(), sqlx
 /// The observable self-improvement loop, driven on a timer instead of by hand.
 ///
 /// For every company with recent failure signal it runs
-/// `generate → replay → effectiveness measurement` in shadow mode. Autonomous
-/// application is default-off and requires
-/// `HSM_SELF_IMPROVEMENT_AUTONOMOUS_APPLY=1`; authenticated manual application
-/// remains available through the HTTP route. High-impact surfaces
-/// (`system_policy`, `global_system_prompt`) are never auto-applied. Individual
-/// generate/replay/apply/effectiveness operation errors are logged and skipped;
-/// company and proposal queue-query failures propagate and fail the cycle.
-/// `HSM_SELF_IMPROVEMENT_AUTO_CYCLE=0` disables the entire cycle.
+/// `generate → replay → effectiveness measurement` in shadow mode. The daemon
+/// never applies a proposal: for each ready one it raises a pending
+/// `company_approval_requests` doorbell (`action_type='self_improvement_apply'`)
+/// and application happens only through the authenticated HTTP route, where
+/// the verifier is a real principal distinct from the proposer. High-impact
+/// surfaces (`system_policy`, `global_system_prompt`) never get a doorbell.
+/// Individual generate/replay/effectiveness operation errors are logged and
+/// skipped; company and proposal queue-query failures propagate and fail the
+/// cycle. `HSM_SELF_IMPROVEMENT_AUTO_CYCLE=0` disables the entire cycle;
+/// `HSM_SELF_IMPROVEMENT_RAISE_APPROVALS=0` silences the doorbells.
 pub async fn run_self_improvement_cycle(pool: &PgPool) -> Result<CycleStats, sqlx::Error> {
     run_self_improvement_cycle_with_config(pool, SelfImprovementCycleConfig::from_env()).await
 }
@@ -2959,10 +2987,10 @@ async fn run_self_improvement_cycle_with_config(
             }
         }
 
-        // 3. Application is a separate, explicit opt-in. Shadow cycles do not
-        //    even load the ready-to-apply queue, so a replay verdict cannot
-        //    silently become behavioral authority.
-        if config.autonomous_apply {
+        // 3. Application is never unattended. Ready proposals surface as
+        //    pending approval doorbells; an authenticated principal applies
+        //    them through the HTTP route (separation of duties enforced there).
+        if config.raise_apply_approvals {
             let ready: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT id FROM self_improvement_proposals
                    WHERE company_id = $1 AND status = 'replay_passed'
@@ -2975,30 +3003,11 @@ async fn run_self_improvement_cycle_with_config(
             .fetch_all(pool)
             .await?;
             for proposal_id in ready {
-                match apply_proposal_core(
-                    pool,
-                    company_id,
-                    proposal_id,
-                    SELF_IMPROVEMENT_DAEMON,
-                    false,
-                    None,
-                )
-                .await
-                {
-                    Ok(_) => stats.applied += 1,
-                    Err(SiError::Db(e)) => {
-                        tracing::warn!(target: "hsm.self_improvement", %company_id, %proposal_id, error = %e, "auto-cycle apply db error");
-                    }
-                    // Same low-noise/counter treatment as replay: the ready
-                    // query is authoritative for what was considered eligible.
-                    Err(error @ SiError::Http(..)) => {
-                        record_auto_cycle_http_refusal(
-                            &mut stats.apply_refused,
-                            "apply",
-                            company_id,
-                            proposal_id,
-                            &error,
-                        );
+                match raise_apply_approval_doorbell(pool, company_id, proposal_id).await {
+                    Ok(true) => stats.approvals_raised += 1,
+                    Ok(false) => {}
+                    Err(e) => {
+                        tracing::warn!(target: "hsm.self_improvement", %company_id, %proposal_id, error = %e, "auto-cycle approval doorbell db error");
                     }
                 }
             }
@@ -3023,16 +3032,92 @@ async fn run_self_improvement_cycle_with_config(
             replay_refused = stats.replay_refused,
             applied = stats.applied,
             apply_refused = stats.apply_refused,
+            approvals_raised = stats.approvals_raised,
             rolled_back = stats.rolled_back,
-            autonomous_apply = config.autonomous_apply,
+            raise_apply_approvals = config.raise_apply_approvals,
             "self-improvement auto-cycle complete"
         );
     }
     Ok(stats)
 }
 
-/// The synthetic verifier the auto-cycle applies under. Distinct from any real
-/// company agent, so the separation-of-duties check in apply always passes.
+/// Doorbell action type for a ready self-improvement proposal. Approving it
+/// grants nothing by itself: the operator still applies through the
+/// authenticated route, which is where authority and attribution live.
+pub const SELF_IMPROVEMENT_APPLY_DOORBELL_ACTION: &str = "self_improvement_apply";
+const SELF_IMPROVEMENT_APPROVAL_TTL_DAYS: i64 = 7;
+
+/// Raise (idempotently) the pending doorbell for a ready proposal. Returns
+/// `true` when a new row was inserted, `false` when a live one already exists.
+async fn raise_apply_approval_doorbell(
+    pool: &PgPool,
+    company_id: Uuid,
+    proposal_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct ReadyRow {
+        target_surface: String,
+        patch_kind: String,
+        rationale: String,
+        proposed_patch: SqlxJson<Value>,
+    }
+    let Some(row) = sqlx::query_as::<_, ReadyRow>(
+        r#"SELECT target_surface, patch_kind, rationale, proposed_patch
+           FROM self_improvement_proposals
+           WHERE id = $1 AND company_id = $2 AND status = 'replay_passed'"#,
+    )
+    .bind(proposal_id)
+    .bind(company_id)
+    .fetch_optional(pool)
+    .await?
+    else {
+        return Ok(false);
+    };
+    let rule = row
+        .proposed_patch
+        .0
+        .get("rule")
+        .and_then(Value::as_str)
+        .map(redact_secret_text)
+        .unwrap_or_default();
+    let inserted = sqlx::query(
+        r#"INSERT INTO company_approval_requests
+             (company_id, risk_domain, risk_level, action_type, subject_type, subject_id,
+              request_payload, policy_reason, status, requested_by, expires_at)
+           SELECT $1, 'self_improvement', 'medium', $2, 'self_improvement_proposal', $3,
+                  $4, $5, 'pending', $6, clock_timestamp() + ($7::bigint * interval '1 day')
+           WHERE NOT EXISTS (
+             SELECT 1 FROM company_approval_requests
+             WHERE company_id = $1 AND action_type = $2 AND subject_id = $3
+               AND status IN ('pending', 'approved', 'consumed')
+           )"#,
+    )
+    .bind(company_id)
+    .bind(SELF_IMPROVEMENT_APPLY_DOORBELL_ACTION)
+    .bind(proposal_id.to_string())
+    .bind(SqlxJson(json!({
+        "schema": "company_os.self_improvement_apply_doorbell.v1",
+        "proposal_id": proposal_id,
+        "target_surface": row.target_surface,
+        "patch_kind": row.patch_kind,
+        "rule": rule,
+        "rationale": redact_secret_text(&row.rationale),
+        "apply_route": format!(
+            "POST /api/company/companies/{company_id}/self-improvement/proposals/{proposal_id}/apply"
+        ),
+    })))
+    .bind("replay passed; a principal distinct from the proposer must apply it")
+    .bind(SELF_IMPROVEMENT_DAEMON)
+    .bind(SELF_IMPROVEMENT_APPROVAL_TTL_DAYS)
+    .execute(pool)
+    .await?;
+    Ok(inserted.rows_affected() == 1)
+}
+
+/// The synthetic verifier name the auto-cycle records as `requested_by` on
+/// approval doorbells. Distinct from any real company agent, so the
+/// separation-of-duties check in apply never lets the daemon verify its own
+/// proposal.
 const SELF_IMPROVEMENT_DAEMON: &str = "self_improvement_daemon";
 
 /// Measure applied patches that have matured past the measurement window; roll

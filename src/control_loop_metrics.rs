@@ -264,6 +264,9 @@ pub struct ControlLoopMetrics {
     lock_wait: HistogramVec,
     broker_connections: CounterVec,
     broker_frames: CounterVec,
+    llm_requests: CounterVec,
+    llm_tokens: CounterVec,
+    llm_latency: HistogramVec,
 }
 
 impl ControlLoopMetrics {
@@ -353,6 +356,42 @@ impl ControlLoopMetrics {
         )?;
         registry.register(Box::new(broker_frames.clone()))?;
 
+        // Provider-facing model calls. These are the series a chat SLO reads
+        // (error rate, latency, spend proxy); before this the only LLM
+        // counters lived in an unregistered `MetricsRegistry` that nothing
+        // incremented, so `/metrics` reported zero calls forever.
+        let llm_requests = CounterVec::new(
+            Opts::new(
+                "hsm_llm_requests_total",
+                "Provider model calls completed by the LLM client, by outcome",
+            ),
+            &["outcome"],
+        )?;
+        registry.register(Box::new(llm_requests.clone()))?;
+
+        let llm_tokens = CounterVec::new(
+            Opts::new(
+                "hsm_llm_tokens_total",
+                "Tokens reported by providers for completed model calls",
+            ),
+            &["direction"],
+        )?;
+        registry.register(Box::new(llm_tokens.clone()))?;
+
+        // Time-to-completion buckets from sub-second to a full streaming
+        // watchdog window; a streaming turn is tens of seconds, not milliseconds.
+        let llm_latency = HistogramVec::new(
+            prometheus::HistogramOpts::new(
+                "hsm_llm_request_seconds",
+                "Wall-clock duration of one provider model call",
+            )
+            .buckets(vec![
+                0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0, 300.0, 600.0,
+            ]),
+            &["outcome"],
+        )?;
+        registry.register(Box::new(llm_latency.clone()))?;
+
         Ok(Self {
             phase_duration,
             phase_entries,
@@ -362,7 +401,36 @@ impl ControlLoopMetrics {
             lock_wait,
             broker_connections,
             broker_frames,
+            llm_requests,
+            llm_tokens,
+            llm_latency,
         })
+    }
+
+    /// Record one completed provider call. `prompt`/`completion` are the
+    /// provider-reported token counts (0 when the provider reported none).
+    pub fn observe_llm_request(
+        &self,
+        success: bool,
+        prompt_tokens: u64,
+        completion_tokens: u64,
+        seconds: f64,
+    ) {
+        let outcome = if success { "ok" } else { "error" };
+        self.llm_requests.with_label_values(&[outcome]).inc();
+        self.llm_latency
+            .with_label_values(&[outcome])
+            .observe(seconds);
+        if prompt_tokens > 0 {
+            self.llm_tokens
+                .with_label_values(&["prompt"])
+                .inc_by(prompt_tokens as f64);
+        }
+        if completion_tokens > 0 {
+            self.llm_tokens
+                .with_label_values(&["completion"])
+                .inc_by(completion_tokens as f64);
+        }
     }
 
     /// Record a completed phase.

@@ -2807,6 +2807,24 @@ async fn automation_tick(pool: &PgPool, state: &ConsoleState) -> Result<(), sqlx
             "desktop-run reconciliation failed: {e}"
         ),
     }
+    match super::agent_runs::reconcile_leaseless_running_runs(
+        pool,
+        leaseless_run_stale_seconds(),
+        20,
+    )
+    .await
+    {
+        Ok(0) => {}
+        Ok(reconciled) => tracing::warn!(
+            target: "hsm_company_automation",
+            reconciled,
+            "running rows without lease or heartbeat terminally reconciled"
+        ),
+        Err(e) => tracing::warn!(
+            target: "hsm_company_automation",
+            "leaseless-run reconciliation failed: {e}"
+        ),
+    }
     match super::subagent_delegation::reconcile_terminal_bound_subagent_spawns(pool, 20).await {
         Ok(0) => {}
         Ok(reconciled) => tracing::warn!(
@@ -3206,6 +3224,19 @@ async fn stage_auto_dispatch_outcome(
 /// Complete stale `hsm_auto` runs after a crash or transient terminal-ledger
 /// failure. A staged outcome is replayed exactly; a run that crashed before
 /// staging an outcome is failed and reopened for a deliberate retry.
+/// Age after which a `running` row with no lease and no heartbeat is settled
+/// as cancelled by `reconcile_leaseless_running_runs`. Every governed turn is
+/// bounded well under this (worker timeout ≤ 3600 s), so the default is a
+/// day; `HSM_LEASELESS_RUN_STALE_HOURS` narrows or widens it (min 1 h).
+fn leaseless_run_stale_seconds() -> i64 {
+    std::env::var("HSM_LEASELESS_RUN_STALE_HOURS")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .map(|hours| hours.clamp(1, 24 * 30))
+        .unwrap_or(24)
+        * 3_600
+}
+
 async fn reconcile_stale_auto_dispatch_runs(pool: &PgPool) -> Result<u64, sqlx::Error> {
     #[derive(sqlx::FromRow)]
     struct StaleAutoDispatchRun {
@@ -6297,7 +6328,10 @@ mod company_health_supervision_tests {
     async fn company_health_exposes_worker_supervision_without_postgres() {
         let home = tempfile::tempdir().expect("health test home");
         let state = ConsoleState::new(home.path().to_path_buf(), None);
-        let Json(health) = company_health(State(state)).await;
+        let (status, Json(health)) = company_health(State(state)).await;
+        // No ledger means the probe must fail, whatever the body says.
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(health["probe_ok"], false);
         assert_eq!(health["postgres_configured"], false);
         assert_eq!(
             health["worker_supervision"]["schema"],

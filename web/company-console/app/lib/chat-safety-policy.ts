@@ -20,9 +20,11 @@
  * Environment:
  *  - HSM_CHAT_SAFETY_MODE=off            disable both tiers (local dev only; logged loudly)
  *  - HSM_CHAT_SAFETY_CLASSIFIER_MODE     enforce (default) | log | off
- *  - HSM_CHAT_SAFETY_FAIL_CLOSED=1       block when the classifier is unavailable
- *                                        (default: allow and record `classifier_unavailable`;
- *                                        strict security mode fails closed regardless)
+ *  - HSM_CHAT_SAFETY_FAIL_CLOSED=1|0     block (1) or allow-and-record (0) when the classifier
+ *                                        is unavailable. Unset: fails closed under
+ *                                        NODE_ENV=production or strict security mode, and
+ *                                        allows with `classifier_unavailable` recorded otherwise
+ *                                        (local development without a classifier backend).
  */
 
 import { isStringValue, type JsonObject } from "@/app/lib/json-value";
@@ -203,7 +205,10 @@ export function chatSafetyClassifierMode(env: NodeJS.ProcessEnv = process.env): 
 export function chatSafetyFailsClosed(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = (env.HSM_CHAT_SAFETY_FAIL_CLOSED ?? "").trim().toLowerCase();
   if (raw === "1" || raw === "true" || raw === "yes" || raw === "on") return true;
-  return strictModeEnabled(env);
+  if (raw === "0" || raw === "false" || raw === "no" || raw === "off") return false;
+  // A production build with no reachable classifier must not quietly wave
+  // every message through; only an explicit `0` opens that door.
+  return strictModeEnabled(env) || (env.NODE_ENV ?? "").trim().toLowerCase() === "production";
 }
 
 /** Mirrors strict-security.ts parsing, but reads the env the caller supplied. */
