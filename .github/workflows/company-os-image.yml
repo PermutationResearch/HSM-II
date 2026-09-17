@@ -14,7 +14,8 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository_owner }}/company-os
+  # ghcr.io rejects mixed-case repository names; this is the name install.sh pulls.
+  IMAGE_NAME: permutationresearch/company-os
 
 permissions:
   contents: read

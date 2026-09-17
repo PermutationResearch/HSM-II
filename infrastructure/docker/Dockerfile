@@ -40,9 +40,13 @@ ARG SOURCE_DATE_EPOCH=0
 ARG DEBIAN_SNAPSHOT=20250115T000000Z
 ENV SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 
-RUN printf 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/%s bookworm main\n\
-deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/%s bookworm-updates main\n\
-deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' \
+# The slim base images ship no ca-certificates, so the snapshot mirror is
+# reached over plain http; apt still verifies every Release file against the
+# Debian archive keyring, and the snapshot timestamp keeps the build
+# reproducible. ca-certificates is installed below for everything else.
+RUN printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s bookworm main\n\
+deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s bookworm-updates main\n\
+deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' \
       "$DEBIAN_SNAPSHOT" "$DEBIAN_SNAPSHOT" "$DEBIAN_SNAPSHOT" > /etc/apt/sources.list \
     && rm -f /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::Check-Valid-Until=false update \
@@ -104,9 +108,9 @@ LABEL org.opencontainers.image.source="https://github.com/PermutationResearch/HS
       org.opencontainers.image.revision="$VCS_REF" \
       org.opencontainers.image.version="$VERSION"
 
-RUN printf 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/%s bookworm main\n\
-deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/%s bookworm-updates main\n\
-deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' \
+RUN printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s bookworm main\n\
+deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s bookworm-updates main\n\
+deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' \
       "$DEBIAN_SNAPSHOT" "$DEBIAN_SNAPSHOT" "$DEBIAN_SNAPSHOT" > /etc/apt/sources.list \
     && rm -f /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::Check-Valid-Until=false update \
