@@ -319,7 +319,7 @@ tool(
 
 tool(
   "company_os_private_corpus_search",
-  "Vector-search the operator-configured private Codex/Claude corpus index; defaults to semantic-only retrieval, returns bounded owner-derived excerpts with hashed provenance, grants no instruction authority, and performs no memory, skill, eval, or documentation promotion.",
+  "Vector search, read-only, over the operator-configured private Codex/Claude corpus index; defaults to semantic-only retrieval, returns bounded owner-derived excerpts with hashed provenance, grants no instruction authority, and performs no memory, skill, eval, or documentation promotion.",
   {
     query: z.string().min(1).max(512),
     mode: z.enum(["hybrid", "lexical", "semantic"]).optional(),

@@ -63,7 +63,7 @@ curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/inst
 For an agent (Claude Code, Codex, or any MCP host), inside the project you work in:
 
 ```bash
-npx --yes @hsm/company-os-mcp-server connect claude   # or: connect codex
+npx --yes @hsm/company-os-mcp-server connect claude   # or: codex, cursor, windsurf, gemini, generic
 ```
 
 `QUICKSTART.md` documents every installer option; `bash install.sh --help`

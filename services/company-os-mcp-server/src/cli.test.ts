@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import type { ConnectResult } from "./integration.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -952,6 +953,11 @@ test("connect codex compiles a project-scoped, secret-free integration", async (
     host: "codex",
     manifest: join(projectDir, "companyos.integration.json"),
     config: join(projectDir, ".codex", "config.toml"),
+    server: {
+      command: "npx",
+      args: ["--yes", "--package", packageReference, "company-os-mcp-server"],
+      env: { HSM_COMPANY_API_BASE: "http://127.0.0.1:3847", HSMII_HOME: authHome },
+    },
     next_step: "Reload Codex in this project, then ask it to start the Company Passport.",
   });
 
@@ -979,6 +985,12 @@ test("connect claude merges Company OS into the project MCP config", async () =>
     host: "claude",
     manifest: join(projectDir, "companyos.integration.json"),
     config: join(projectDir, ".mcp.json"),
+    server: {
+      type: "stdio",
+      command: "npx",
+      args: ["--yes", "--package", packageReference, "company-os-mcp-server"],
+      env: { HSM_COMPANY_API_BASE: "http://127.0.0.1:3847" },
+    },
     next_step: "Reload Claude Code in this project, then ask it to start the Company Passport.",
   });
 
@@ -992,6 +1004,47 @@ test("connect claude merges Company OS into the project MCP config", async () =>
     env: { HSM_COMPANY_API_BASE: "http://127.0.0.1:3847" },
   });
   assert.doesNotMatch(JSON.stringify(config), /(?:TOKEN|SECRET|PASSWORD)/i);
+});
+
+function connectResult(value: unknown): ConnectResult {
+  assert.ok(value && typeof value === "object" && "next_step" in value, "connect result");
+  return value as ConnectResult;
+}
+
+test("connect cursor and gemini write their project files without a type field", async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "companyos-connect-cursor-"));
+  const cursor = connectResult(await executeCli(parseCliArgs(["connect", "cursor", "--project-dir", projectDir, "--no-start"])));
+  assert.equal(cursor.config, join(projectDir, ".cursor", "mcp.json"));
+  const cursorConfig = JSON.parse(readFileSync(join(projectDir, ".cursor", "mcp.json"), "utf8"));
+  assert.deepEqual(cursorConfig.mcpServers["company-os"], {
+    command: "npx",
+    args: ["--yes", "--package", packageReference, "company-os-mcp-server"],
+    env: { HSM_COMPANY_API_BASE: "http://127.0.0.1:3847" },
+  });
+
+  const gemini = connectResult(await executeCli(parseCliArgs(["connect", "gemini", "--project-dir", projectDir, "--no-start"])));
+  assert.equal(gemini.config, join(projectDir, ".gemini", "settings.json"));
+  const geminiConfig = JSON.parse(readFileSync(join(projectDir, ".gemini", "settings.json"), "utf8"));
+  assert.equal(geminiConfig.mcpServers["company-os"].command, "npx");
+  assert.doesNotMatch(readFileSync(join(projectDir, ".cursor", "mcp.json"), "utf8"), /(?:TOKEN|SECRET|PASSWORD)/i);
+});
+
+test("connect generic writes no host file and returns the entry to paste", async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "companyos-connect-generic-"));
+  const result = connectResult(await executeCli(parseCliArgs(["connect", "generic", "--project-dir", projectDir, "--no-start"])));
+  assert.equal(result.config, null);
+  assert.deepEqual(result.server, {
+    type: "stdio",
+    command: "npx",
+    args: ["--yes", "--package", packageReference, "company-os-mcp-server"],
+    env: { HSM_COMPANY_API_BASE: "http://127.0.0.1:3847" },
+  });
+  assert.equal(existsSync(join(projectDir, ".mcp.json")), false);
+  assert.equal(existsSync(join(projectDir, "companyos.integration.json")), true);
+});
+
+test("connect rejects an unknown host by name", () => {
+  assert.throws(() => parseCliArgs(["connect", "emacs"]), /connect host must be one of claude, codex, cursor, windsurf, gemini, generic/);
 });
 
 test("connect defaults to companion bootstrap and accepts an explicit config-only mode", () => {

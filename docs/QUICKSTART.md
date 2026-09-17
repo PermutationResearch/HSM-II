@@ -33,7 +33,7 @@ that native model execution is available.
 Connect that session with one command, run inside the project you work in:
 
 ```bash
-npx --yes @hsm/company-os-mcp-server connect claude   # or: connect codex
+npx --yes @hsm/company-os-mcp-server connect claude   # or: codex, cursor, windsurf, gemini, generic
 ```
 
 It runs the same installer when the stack is missing, then writes `.mcp.json`
