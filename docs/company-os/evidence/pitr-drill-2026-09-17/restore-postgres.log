@@ -1,0 +1,30 @@
+2026-09-16 20:39:58.576 EDT [83535] LOG:  starting PostgreSQL 16.14 (Homebrew) on aarch64-apple-darwin25.4.0, compiled by Apple clang version 21.0.0 (clang-2100.0.123.102), 64-bit
+2026-09-16 20:39:58.577 EDT [83535] LOG:  listening on IPv4 address "127.0.0.1", port 5499
+2026-09-16 20:39:58.577 EDT [83535] LOG:  listening on Unix socket "/tmp/hsm-pitr-drill-5499/.s.PGSQL.5499"
+2026-09-16 20:39:58.586 EDT [83538] LOG:  database system was interrupted; last known up at 2026-09-16 20:38:49 EDT
+cp: /Users/cno/.hsmii/pg-wal-archive/00000002.history: No such file or directory
+2026-09-16 20:40:03.698 EDT [83538] LOG:  starting point-in-time recovery to 2026-09-16 20:39:52.925202-04
+2026-09-16 20:40:03.698 EDT [83538] LOG:  starting backup recovery with redo LSN 1B2/58000028, checkpoint LSN 1B2/58000060, on timeline ID 1
+2026-09-16 20:40:03.719 EDT [83538] LOG:  restored log file "00000001000001B200000058" from archive
+2026-09-16 20:40:03.729 EDT [83538] LOG:  redo starts at 1B2/58000028
+2026-09-16 20:40:03.729 EDT [83538] LOG:  completed backup recovery with redo LSN 1B2/58000028 and end LSN 1B2/58000138
+2026-09-16 20:40:03.729 EDT [83538] LOG:  consistent recovery state reached at 1B2/58000138
+2026-09-16 20:40:03.729 EDT [83535] LOG:  database system is ready to accept read-only connections
+2026-09-16 20:40:03.742 EDT [83538] LOG:  restored log file "00000001000001B200000059" from archive
+2026-09-16 20:40:03.748 EDT [83538] LOG:  recovery stopping before commit of transaction 70645602, time 2026-09-16 20:39:55.050906-04
+2026-09-16 20:40:03.748 EDT [83538] LOG:  redo done at 1B2/59000380 system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.01 s
+2026-09-16 20:40:03.748 EDT [83538] LOG:  last completed transaction was at log time 2026-09-16 20:39:51.907124-04
+cp: /Users/cno/.hsmii/pg-wal-archive/00000002.history: No such file or directory
+2026-09-16 20:40:03.763 EDT [83538] LOG:  selected new timeline ID: 2
+cp: /Users/cno/.hsmii/pg-wal-archive/00000001.history: No such file or directory
+2026-09-16 20:40:03.789 EDT [83538] LOG:  archive recovery complete
+2026-09-16 20:40:03.790 EDT [83536] LOG:  checkpoint starting: end-of-recovery immediate wait
+2026-09-16 20:40:03.792 EDT [83536] LOG:  checkpoint complete: wrote 5 buffers (0.0%); 0 WAL file(s) added, 0 removed, 1 recycled; write=0.001 s, sync=0.001 s, total=0.002 s; sync files=6, longest=0.001 s, average=0.001 s; distance=16384 kB, estimate=16384 kB; lsn=1B2/59000380, redo lsn=1B2/59000380
+2026-09-16 20:40:03.793 EDT [83535] LOG:  database system is ready to accept connections
+2026-09-16 20:40:09.227 EDT [83535] LOG:  received fast shutdown request
+2026-09-16 20:40:09.228 EDT [83535] LOG:  aborting any active transactions
+2026-09-16 20:40:09.228 EDT [83535] LOG:  background worker "logical replication launcher" (PID 83698) exited with exit code 1
+2026-09-16 20:40:09.228 EDT [83536] LOG:  shutting down
+2026-09-16 20:40:09.228 EDT [83536] LOG:  checkpoint starting: shutdown immediate
+2026-09-16 20:40:09.230 EDT [83536] LOG:  checkpoint complete: wrote 3 buffers (0.0%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.002 s; sync files=3, longest=0.001 s, average=0.001 s; distance=0 kB, estimate=14746 kB; lsn=1B2/590003F8, redo lsn=1B2/590003F8
+2026-09-16 20:40:09.232 EDT [83535] LOG:  database system is shut down

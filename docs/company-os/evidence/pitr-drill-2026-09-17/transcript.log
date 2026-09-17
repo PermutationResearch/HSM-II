@@ -1,0 +1,85 @@
+2026-09-17T00:38:44Z mark drill_start
+2026-09-17T00:38:44Z drill pitr-20260917T003844Z root=/Users/cno/hyper-stigmergic-morphogenesisII/runs/pitr-drill/20260917T003844Z port=5499 archive=/Users/cno/.hsmii/pg-wal-archive
+2026-09-17T00:38:45Z source: PostgreSQL 16.14 (Homebrew) data_directory=/opt/homebrew/var/postgresql@16 sysid=7623900477254993557 size=7331 MiB
+2026-09-17T00:38:45Z disk: free 22091 MiB >= required 10845 MiB
+2026-09-17T00:38:45Z created database pitr_drill in the source cluster
+2026-09-17T00:38:46Z check archiver_live: pass (segment 00000001000001B200000057 archived; archived_count 0 -> 2)
+2026-09-17T00:38:46Z check archive_lag_within_rpo: pass (lag 1s <= 300s)
+2026-09-17T00:38:46Z mark base_backup_start
+2026-09-17T00:38:49Z base backup -> /Users/cno/hyper-stigmergic-morphogenesisII/runs/pitr-drill/20260917T003844Z/restore (plain format, streamed WAL, SHA256 manifest)
+waiting for checkpoint
+ 214547/7310734 kB (2%), 0/1 tablespace
+ 329779/7310734 kB (4%), 0/1 tablespace
+ 364084/7310734 kB (4%), 0/1 tablespace
+ 404384/7310734 kB (5%), 0/1 tablespace
+ 430592/7310734 kB (5%), 0/1 tablespace
+ 462543/7310734 kB (6%), 0/1 tablespace
+ 487870/7310734 kB (6%), 0/1 tablespace
+ 519413/7310734 kB (7%), 0/1 tablespace
+ 555683/7310734 kB (7%), 0/1 tablespace
+ 637021/7310734 kB (8%), 0/1 tablespace
+ 931828/7310734 kB (12%), 0/1 tablespace
+1206387/7310734 kB (16%), 0/1 tablespace
+1519501/7310734 kB (20%), 0/1 tablespace
+1832717/7310734 kB (25%), 0/1 tablespace
+2025229/7310734 kB (27%), 0/1 tablespace
+2196813/7310734 kB (30%), 0/1 tablespace
+2382794/7310734 kB (32%), 0/1 tablespace
+2575373/7310734 kB (35%), 0/1 tablespace
+2728776/7310734 kB (37%), 0/1 tablespace
+2908324/7310734 kB (39%), 0/1 tablespace
+3149953/7310734 kB (43%), 0/1 tablespace
+3422977/7310734 kB (46%), 0/1 tablespace
+3697397/7310734 kB (50%), 0/1 tablespace
+3911412/7310734 kB (53%), 0/1 tablespace
+4133160/7310734 kB (56%), 0/1 tablespace
+4407840/7310734 kB (60%), 0/1 tablespace
+4604384/7310734 kB (62%), 0/1 tablespace
+4770080/7310734 kB (65%), 0/1 tablespace
+4957280/7310734 kB (67%), 0/1 tablespace
+5124768/7310734 kB (70%), 0/1 tablespace
+5262827/7310734 kB (71%), 0/1 tablespace
+5393119/7310734 kB (73%), 0/1 tablespace
+5503480/7310734 kB (75%), 0/1 tablespace
+5682616/7310734 kB (77%), 0/1 tablespace
+5843448/7310734 kB (79%), 0/1 tablespace
+5974520/7310734 kB (81%), 0/1 tablespace
+6097400/7310734 kB (83%), 0/1 tablespace
+6251960/7310734 kB (85%), 0/1 tablespace
+6365549/7310734 kB (87%), 0/1 tablespace
+6505389/7310734 kB (88%), 0/1 tablespace
+6644653/7310734 kB (90%), 0/1 tablespace
+6824877/7310734 kB (93%), 0/1 tablespace
+6992877/7310734 kB (95%), 0/1 tablespace
+7122861/7310734 kB (97%), 0/1 tablespace
+7230765/7310734 kB (98%), 0/1 tablespace
+7310745/7310745 kB (100%), 0/1 tablespace
+7310745/7310745 kB (100%), 1/1 tablespace
+2026-09-17T00:39:39Z mark base_backup_done
+2026-09-17T00:39:51Z check base_backup_verified: pass (backup successfully verified; start_wal=00000001000001B200000058; 53s)
+2026-09-17T00:39:51Z sentinel committed before 2026-09-17T00:39:51.925202Z
+2026-09-17T00:39:55Z sentinel deleted and control row committed after 2026-09-17T00:39:54.975298Z
+2026-09-17T00:39:57Z recovery_target_time=2026-09-17 00:39:52.925202+00
+2026-09-17T00:39:58Z check wal_continuity: pass (segments 00000001000001B200000058 .. 00000001000001B200000059 present in archive)
+2026-09-17T00:39:58Z mark recovery_start
+2026-09-17T00:39:58Z starting isolated cluster on port 5499 with recovery.signal
+waiting for server to start........ done
+server started
+2026-09-17T00:40:05Z mark promoted
+2026-09-17T00:40:05Z promoted; replay_lsn=1B2/59000380; recovery stopping before commit of transaction 70645602, time 2026-09-16 20:39:55.050906-04; last completed transaction was at log time 2026-09-16 20:39:51.907124-04
+2026-09-17T00:40:05Z check promoted_at_target: pass (recovery stopping before commit of transaction 70645602, time 2026-09-16 20:39:55.050906-04; last completed transaction was at log time 2026-09-16 20:39:51.907124-04)
+2026-09-17T00:40:05Z check not_in_recovery: pass (pg_is_in_recovery()=f on port 5499)
+2026-09-17T00:40:05Z check sentinel_present: pass (sentinel rows=1 (expected 1))
+2026-09-17T00:40:05Z check control_absent: pass (control rows=0 (expected 0))
+2026-09-17T00:40:05Z check ledger__sqlx_migrations_bounded: pass (restored=429 within [429, 429])
+2026-09-17T00:40:05Z check ledger_companies_bounded: pass (restored=139 within [139, 139])
+2026-09-17T00:40:07Z check ledger_governance_events_bounded: pass (restored=420017 within [420017, 420017])
+2026-09-17T00:40:07Z check roles_match: pass (48 roles)
+2026-09-17T00:40:07Z check app_read_smoke: pass (role hsm over TCP read companies=139)
+2026-09-17T00:40:07Z mark verified
+2026-09-17T00:40:07Z check rto_within_objective: pass (verified read-only recovery in 9s <= 3600s)
+2026-09-17T00:40:09Z drill pass — evidence in /Users/cno/hyper-stigmergic-morphogenesisII/runs/pitr-drill/20260917T003844Z (drill.json, transcript.log, evidence/, drill-log-row.md)
+2026-09-17T00:40:09Z stopping drill cluster on port 5499
+waiting for server to shut down.... done
+server stopped
+2026-09-17T00:40:09Z removing restored data directory (pass --keep-restore to retain it)

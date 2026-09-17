@@ -17,6 +17,17 @@ a Beta blocker and is listed as such rather than hidden behind a team name.
 | Support and status communication | Arnaud Bellemare | unassigned | email | yes |
 | Documentation owner | Arnaud Bellemare | unassigned | email | yes, backup missing |
 
+## Backups and the independent verifier
+
+Reviewed 2026-09-16 by the founder: no second person exists today, so every
+backup and the independent evidence verifier stay `unassigned` by decision,
+not by omission. The consequences are accepted as written: the nine maturity
+gates cannot pass (the verifier must be a different enrolled principal with
+its own signing key), the release approver has no backup, and the Beta
+blockers above stay open until a second person is named and enrolled.
+Naming them is a one-line edit to the table plus the verifier's key
+enrolment; nothing in code substitutes for it.
+
 ## First actions
 
 The first harm-stopping action for every incident class is the company global

@@ -1,0 +1,47 @@
+{
+  "schema_version": "hsm.postgres_pitr_drill.v1",
+  "drill_id": "pitr-20260917T003844Z",
+  "status": "pass",
+  "detail": "0 failing checks",
+  "host": "Arnauds-MacBook-Air.local",
+  "source": {
+    "admin_url": "postgresql:///postgres?host=/tmp",
+    "data_directory": "/opt/homebrew/var/postgresql@16",
+    "system_identifier": "7623900477254993557",
+    "server_version": "16.14 (Homebrew)",
+    "data_directory_kib": 7507004
+  },
+  "archive": {
+    "directory": "/Users/cno/.hsmii/pg-wal-archive",
+    "lag_seconds_at_start": 1,
+    "rpo_objective_seconds": 300
+  },
+  "base_backup": {
+    "directory": "/Users/cno/hyper-stigmergic-morphogenesisII/runs/pitr-drill/20260917T003844Z/restore",
+    "kept": false,
+    "start_wal": "00000001000001B200000058",
+    "verify": "backup successfully verified",
+    "seconds": 53
+  },
+  "sentinel": {
+    "committed_before": "2026-09-17T00:39:51.925202Z",
+    "control_committed_after": "2026-09-17T00:39:54.975298Z",
+    "recovery_target_time": "2026-09-17 00:39:52.925202+00",
+    "last_segment_required": "00000001000001B200000059"
+  },
+  "recovery": {
+    "port": 5499,
+    "started_at": "2026-09-17T00:39:58Z",
+    "promoted_at": "2026-09-17T00:40:05Z",
+    "verified_at": "2026-09-17T00:40:07Z",
+    "restore_seconds": 7,
+    "verified_seconds": 9,
+    "rto_objective_seconds": 3600,
+    "replay_lsn": "1B2/59000380",
+    "stop_reason": "recovery stopping before commit of transaction 70645602, time 2026-09-16 20:39:55.050906-04",
+    "last_completed_transaction": "last completed transaction was at log time 2026-09-16 20:39:51.907124-04"
+  },
+  "checks": [{"name":"archiver_live","pass":true,"detail":"segment 00000001000001B200000057 archived; archived_count 0 -> 2"},{"name":"archive_lag_within_rpo","pass":true,"detail":"lag 1s <= 300s"},{"name":"base_backup_verified","pass":true,"detail":"backup successfully verified; start_wal=00000001000001B200000058; 53s"},{"name":"wal_continuity","pass":true,"detail":"segments 00000001000001B200000058 .. 00000001000001B200000059 present in archive"},{"name":"promoted_at_target","pass":true,"detail":"recovery stopping before commit of transaction 70645602, time 2026-09-16 20:39:55.050906-04; last completed transaction was at log time 2026-09-16 20:39:51.907124-04"},{"name":"not_in_recovery","pass":true,"detail":"pg_is_in_recovery()=f on port 5499"},{"name":"sentinel_present","pass":true,"detail":"sentinel rows=1 (expected 1)"},{"name":"control_absent","pass":true,"detail":"control rows=0 (expected 0)"},{"name":"ledger__sqlx_migrations_bounded","pass":true,"detail":"restored=429 within [429, 429]"},{"name":"ledger_companies_bounded","pass":true,"detail":"restored=139 within [139, 139]"},{"name":"ledger_governance_events_bounded","pass":true,"detail":"restored=420017 within [420017, 420017]"},{"name":"roles_match","pass":true,"detail":"48 roles"},{"name":"app_read_smoke","pass":true,"detail":"role hsm over TCP read companies=139"},{"name":"rto_within_objective","pass":true,"detail":"verified read-only recovery in 9s <= 3600s"}],
+  "transcript": "/Users/cno/hyper-stigmergic-morphogenesisII/runs/pitr-drill/20260917T003844Z/transcript.log",
+  "generated_at": "2026-09-17T00:40:09Z"
+}

@@ -8,7 +8,7 @@
       "company_os",
       "companyos"
     ],
-    "expected_count": 187
+    "expected_count": 189
   },
   "verification_profiles": [
     {
@@ -8936,6 +8936,93 @@
       },
       "idempotency": {
         "mode": "inherent",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "not-applicable",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "script-owned",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-postgres-wal-archiving.sh",
+      "version": "1.0.0",
+      "path": "scripts/company-os-postgres-wal-archiving.sh",
+      "capability": "ledger-evidence-receipts",
+      "classification": "public-command",
+      "owner": "company-os-core",
+      "inputs": [
+        "status | enable [--archive-dir, --timeout] | prune --base BACKUP_DIR [--dry-run] and the HSM_PG_* environment"
+      ],
+      "outputs": [
+        "archiver status lines, ALTER SYSTEM settings pending restart, or the pruned segment list"
+      ],
+      "side_effects": [
+        "filesystem",
+        "database"
+      ],
+      "authority": "privileged-runtime",
+      "approval_class": "delegated",
+      "timeout": {
+        "mode": "delegated"
+      },
+      "retry_policy": {
+        "strategy": "implementation-managed",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "delegated",
+        "key_source": null
+      },
+      "receipt_schema": "none",
+      "test_tier": "not-applicable",
+      "deprecation": {
+        "status": "active",
+        "replacement": null
+      },
+      "migration": {
+        "status": "script-owned",
+        "typed_target": null,
+        "parity_test": null,
+        "usage_evidence": null
+      }
+    },
+    {
+      "id": "script:scripts/company-os-postgres-pitr-drill.sh",
+      "version": "1.0.0",
+      "path": "scripts/company-os-postgres-pitr-drill.sh",
+      "capability": "ledger-evidence-receipts",
+      "classification": "public-command",
+      "owner": "company-os-core",
+      "inputs": [
+        "--port, --drill-root, --keep-restore, --skip-disk-check and the HSM_PG_* / HSM_PITR_* environment"
+      ],
+      "outputs": [
+        "runs/pitr-drill/<ts>/drill.json (hsm.postgres_pitr_drill.v1), transcript, evidence, drill-log row, and exit status"
+      ],
+      "side_effects": [
+        "filesystem",
+        "database",
+        "process"
+      ],
+      "authority": "privileged-runtime",
+      "approval_class": "delegated",
+      "timeout": {
+        "mode": "delegated"
+      },
+      "retry_policy": {
+        "strategy": "implementation-managed",
+        "max_attempts": 1
+      },
+      "idempotency": {
+        "mode": "delegated",
         "key_source": null
       },
       "receipt_schema": "none",
