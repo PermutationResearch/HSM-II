@@ -46,7 +46,7 @@ test("README onboarding keeps one supported install path and defers profiles to 
   assert.doesNotMatch(onboarding, /personal_agent -- /, "legacy personal_agent commands must not appear in onboarding");
   assert.doesNotMatch(onboarding, /cargo run --bin/, "onboarding must not ask users to cargo run a binary");
   assert.doesNotMatch(onboarding, /ANTHROPIC_API_KEY|OPENAI_API_KEY/, "onboarding must not ask for legacy provider keys");
-  const installers = onboarding.match(/curl -fsSL https:\/\/raw\.githubusercontent\.com\/HSM-II\/company-os\/main\/install\.sh \| bash/g) ?? [];
+  const installers = onboarding.match(/curl -fsSL https:\/\/raw\.githubusercontent\.com\/HSM-II\/company-os-install\/main\/install\.sh \| bash/g) ?? [];
   assert.equal(installers.length, 1, "exactly one supported install command above the fold");
   for (const anchor of ["default-docker-companion", "secured-local-native-workers", "source-development"]) {
     assert.ok(onboarding.includes(`docs/QUICKSTART.md#${anchor}`), `README must link the ${anchor} profile job`);

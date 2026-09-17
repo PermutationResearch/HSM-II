@@ -18,7 +18,7 @@ HSM-II is different. It's a **multi-agent operating system** built in Rust where
 **For you** — one command, Docker is the only prerequisite:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/install.sh | bash
 ```
 
 **For your agent** — one command, run inside the project you work in:

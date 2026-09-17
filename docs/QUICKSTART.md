@@ -21,7 +21,7 @@ profile. The installer pulls an image, provisions the database authority lanes,
 starts the API and Console, and opens the Workspace start page.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/install.sh | bash
 ```
 
 The default profile is `companion`. It does not request a provider key or

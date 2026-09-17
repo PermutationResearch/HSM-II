@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Assemble the public distribution tree for HSM-II/company-os from one
+# Assemble the public distribution tree for HSM-II/company-os-install from one
 # committed ref of this (private) repository, and optionally push it.
 #
 #   bash scripts/company-os-dist-sync.sh [--ref REF] [--out DIR] [--push REMOTE_URL] [--tag TAG]
 #
 # The distribution repository is what the one-command install fetches:
-#   curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/install.sh | bash
 # It carries no source: the installer, the Compose files it downloads, the
 # quickstart, the licence, and a manifest naming the source ref and the
 # SHA-256 of every shipped file. Files come from `git show REF:path`, never
@@ -56,7 +56,7 @@ cat > "$OUT/README.md" <<'MD'
 One command. Docker is the only prerequisite.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/install.sh | bash
 ```
 
 For an agent (Claude Code, Codex, or any MCP host), inside the project you work in:
@@ -95,6 +95,13 @@ if [[ -n "$PUSH" ]]; then
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/company-os-dist-push.XXXXXX")"
   git clone -q "$PUSH" "$WORK"
   ( cd "$WORK"
+    # GitHub resolves repository names case-insensitively, so a typo or a
+    # rename can land this push on an unrelated repository. Only replace a
+    # tree that is empty or already carries our manifest.
+    if [[ -n "$(git ls-files)" && "$(python3 -c 'import json,sys; print(json.load(open("DIST_MANIFEST.json")).get("schema",""))' 2>/dev/null)" != "hsm.company_os.dist_manifest.v1" ]]; then
+      printf 'error: %s is not a distribution repository (tracked files without DIST_MANIFEST.json); refusing to replace its tree\n' "$PUSH" >&2
+      exit 1
+    fi
     git ls-files -z | xargs -0 rm -f --
     cp -R "$OUT"/. .
     git add -A

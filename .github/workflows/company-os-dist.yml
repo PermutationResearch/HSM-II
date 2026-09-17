@@ -1,9 +1,9 @@
 name: Company OS Distribution
 
 # Publishes the installer tree (install.sh, Compose files, quickstart,
-# licence, manifest) to the public HSM-II/company-os repository from ONE
+# licence, manifest) to the public HSM-II/company-os-install repository from ONE
 # committed ref of this private repository. Needs the DIST_REPO_TOKEN secret:
-# a fine-grained PAT with Contents: read/write on HSM-II/company-os only.
+# a fine-grained PAT with Contents: read/write on HSM-II/company-os-install only.
 # Without it the job reports what it would publish and exits 0.
 
 on:
@@ -31,7 +31,7 @@ jobs:
         run: |
           bash scripts/company-os-dist-sync.sh --ref "${{ github.event.inputs.ref || github.sha }}" --out "$RUNNER_TEMP/dist"
           cat "$RUNNER_TEMP/dist/DIST_MANIFEST.json"
-      - name: Publish to HSM-II/company-os
+      - name: Publish to HSM-II/company-os-install
         if: ${{ env.DIST_REPO_TOKEN != '' }}
         env:
           DIST_REPO_TOKEN: ${{ secrets.DIST_REPO_TOKEN }}
@@ -41,7 +41,7 @@ jobs:
           bash scripts/company-os-dist-sync.sh \
             --ref "${{ github.event.inputs.ref || github.sha }}" \
             --out "$RUNNER_TEMP/dist" \
-            --push "https://x-access-token:${DIST_REPO_TOKEN}@github.com/HSM-II/company-os.git" \
+            --push "https://x-access-token:${DIST_REPO_TOKEN}@github.com/HSM-II/company-os-install.git" \
             ${tag:+--tag "$tag"}
       - name: Explain the missing secret
         if: ${{ env.DIST_REPO_TOKEN == '' }}
