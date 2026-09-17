@@ -159,6 +159,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(production_readiness::router())
         .merge(super::http_onboarding::router())
         .merge(super::company_search::router())
+        .merge(super::fleet_telemetry::router())
         .merge(super::http_companies::router())
         .merge(super::http_ops::router())
         .merge(http_worker::router())

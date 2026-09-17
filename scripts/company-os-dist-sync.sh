@@ -40,6 +40,7 @@ FILES=(
   "docker-compose.company-os.yml:docker-compose.company-os.yml"
   "docker-compose.credential-gateway.yml:docker-compose.credential-gateway.yml"
   "docs/QUICKSTART.md:QUICKSTART.md"
+  "docs/company-os/TELEMETRY.md:TELEMETRY.md"
   "LICENSE:LICENSE"
 )
 for pair in "${FILES[@]}"; do

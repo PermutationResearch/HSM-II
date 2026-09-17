@@ -310,6 +310,11 @@ async fn run() -> anyhow::Result<()> {
         if hyper_stigmergy::company_os::live_scoring::start_live_scoring(pool.clone()).is_some() {
             tracing::info!("Company OS live scoring started");
         }
+        // Opt-in fleet heartbeat (HSM_TELEMETRY=1): health and counters to the
+        // configured collector, nothing else. Off by default; see TELEMETRY.md.
+        if hyper_stigmergy::company_os::fleet_telemetry::spawn_heartbeat(pool.clone()).is_some() {
+            tracing::info!("Company OS fleet heartbeat started");
+        }
         tracing::info!(
             "Company OS work-wake listener started (HSM_WORK_WAKE=0 disables; loops fall back to their backstop intervals)"
         );

@@ -122,7 +122,12 @@ fn require_company_api_transport(headers: &HeaderMap, path: &str) -> Result<(), 
         }
         return Err(StatusCode::UNAUTHORIZED);
     };
-    if path == "/api/company/health" || path.starts_with("/api/company/webhooks/triggers/") {
+    // Fleet telemetry envelopes come from installs that hold no principal;
+    // the collector route enforces its own flag, key, size and rate caps.
+    if path == "/api/company/health"
+        || path.starts_with("/api/company/webhooks/triggers/")
+        || path == super::fleet_telemetry::INGEST_PATH
+    {
         return Ok(());
     }
     if super::run_capability_actions::run_capability_transport_authorized(headers, path) {

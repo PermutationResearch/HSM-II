@@ -105,6 +105,7 @@ mod account_connectors;
 pub mod company_memory_hybrid; // pub: used by src/bin/hsm_memory_embed_backfill.rs
 mod company_ralph;
 pub mod company_search;
+pub mod fleet_telemetry;
 mod connector_oauth;
 mod connectors;
 pub mod context_map_peek;

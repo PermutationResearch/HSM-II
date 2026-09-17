@@ -84,6 +84,12 @@ services:
       DEFAULT_LLM_MODEL: ${DEFAULT_LLM_MODEL:-}
       HSM_AGENT_CHAT_MODEL: ${HSM_AGENT_CHAT_MODEL:-}
       HSM_COMPANY_LLM_MAX_CONCURRENT: ${HSM_COMPANY_LLM_MAX_CONCURRENT:-4}
+      # Opt-in anonymous health telemetry; install.sh records the choice in .env
+      # (TELEMETRY.md lists every field). Off unless HSM_TELEMETRY=1.
+      HSM_TELEMETRY: ${HSM_TELEMETRY:-0}
+      HSM_TELEMETRY_ENDPOINT: ${HSM_TELEMETRY_ENDPOINT:-}
+      HSM_TELEMETRY_INSTALL_ID: ${HSM_TELEMETRY_INSTALL_ID:-}
+      HSM_TELEMETRY_KEY: ${HSM_TELEMETRY_KEY:-}
       # RTK only compacts eligible model-facing shell output. ToolRegistry still
       # admits the original command and RTK absence falls back to raw output.
       HSM_RTK_MODE: ${HSM_RTK_MODE:-auto}
