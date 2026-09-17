@@ -84,16 +84,16 @@ COMPANY_OS_API_TOKEN=contract-api \
   || fail "canonical Compose build override does not resolve"
 
 latest_artifact_constraint="$(
-  rg -l 'company_memory_entries_artifact_type_chk' migrations/*.sql | sort | tail -1
+  grep -l -E 'company_memory_entries_artifact_type_chk' migrations/*.sql | sort | tail -1
 )"
 grep -q "'context_map'" "$latest_artifact_constraint" \
   || fail "latest artifact type constraint must preserve context_map"
 
-if rg -n 'lsof .*xargs kill' scripts/company-os-harness.sh >/dev/null; then
+if grep -q -E 'lsof .*xargs kill' scripts/company-os-harness.sh; then
   fail "canonical harness must not kill arbitrary listeners"
 fi
 
-if rg -n 'DB URL \(session\).*HSM_COMPANY_OS_DATABASE_URL' scripts/company-os-up.sh >/dev/null; then
+if grep -q -E 'DB URL \(session\).*HSM_COMPANY_OS_DATABASE_URL' scripts/company-os-up.sh; then
   fail "startup output must not print a credential-bearing database URL"
 fi
 
@@ -127,19 +127,19 @@ grep -q 'web/company-console/tsconfig.json' .github/workflows/company-os.yml \
 grep -q 'observability_router' src/bin/hsm_console.rs \
   || fail "hsm_console must expose operational health and metrics routes"
 
-rg -q 'HSM_COMPANY_OS_AUTO_MIGRATE' crates/company-os-core/src/database.rs src/company_os/mod.rs \
+grep -q -E 'HSM_COMPANY_OS_AUTO_MIGRATE' crates/company-os-core/src/database.rs src/company_os/mod.rs \
   || fail "Company OS must support separating production startup from migration execution"
 
 [[ -x infrastructure/docker/company-os-entrypoint.sh ]] || \
   fail "release image migration entrypoint must be executable"
 
-rg -q 'company-os-migration-allowlist' infrastructure/docker/Dockerfile \
+grep -q -E 'company-os-migration-allowlist' infrastructure/docker/Dockerfile \
   || fail "Dockerfile must package the exact release-image migration allowlist"
 
-rg -q 'company-os-entrypoint' infrastructure/docker/Dockerfile \
+grep -q -E 'company-os-entrypoint' infrastructure/docker/Dockerfile \
   || fail "Dockerfile must install the release-image migration entrypoint"
 
-rg -q 'HSM_COMPANY_OS_ALLOW_IMAGE_MIGRATIONS' docker-compose.company-os.yml \
+grep -q -E 'HSM_COMPANY_OS_ALLOW_IMAGE_MIGRATIONS' docker-compose.company-os.yml \
   || fail "canonical Compose must expose the release-image migration switch"
 
 grep -q 'migrate-only' src/bin/hsm_console.rs \
@@ -181,7 +181,7 @@ grep -q 'is_repo_pid' scripts/company-os-agentchat.sh \
 grep -q 'repo-owned' scripts/company-os-agentchat.sh \
   || fail "friendly launcher must explain repo-owned listener behavior"
 
-if rg -n 'lsof .*xargs kill|xargs .*kill|kill .*\$\(lsof' scripts/company-os-agentchat.sh scripts/company-os scripts/agentchat >/dev/null; then
+if grep -q -E 'lsof .*xargs kill|xargs .*kill|kill .*\$\(lsof' scripts/company-os-agentchat.sh scripts/company-os scripts/agentchat; then
   fail "friendly launcher must not kill arbitrary listeners through broad lsof/xargs patterns"
 fi
 
