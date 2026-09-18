@@ -1,6 +1,7 @@
 import AppKit
 import CompanyOSDesktopCore
 import SwiftUI
+import WebKit
 
 @main
 struct CompanyOSDesktopApp: App {
@@ -37,12 +38,18 @@ final class DesktopModel: ObservableObject {
   @Published var busy = false
   @Published var provider = "openai"
   @Published var providerSecret = ""
+  @Published var previewTab: EmbeddedBrowserTab?
+  @Published var imageArtifacts: [StoredProviderImageArtifact] = []
   let client = CompanyOSClient()
+  private let artifactStore: ProviderImageArtifactStore?
   var managedLabel: String {
     ProcessInfo.processInfo.environment["COMPANYOS_ORG"].map { "Managed by \($0)" } ?? "Local mode"
   }
 
-  init() { refresh() }
+  init() {
+    artifactStore = try? ProviderImageArtifactStore.defaultStore()
+    refresh()
+  }
 
   func refresh() {
     Task {
@@ -102,11 +109,40 @@ final class DesktopModel: ObservableObject {
   func pollEvents() {
     guard let session else { return }
     Task {
-      do { events = try await client.events(sessionID: session.sessionID) } catch {
+      do {
+        events = try await client.events(sessionID: session.sessionID)
+        ingestProviderImages(from: events)
+      } catch {
         notice = error.localizedDescription
       }
       try? await Task.sleep(for: .milliseconds(500))
       if self.session?.sessionID == session.sessionID { pollEvents() }
+    }
+  }
+
+  func openConsolePreview() {
+    guard let tab = DesktopPreviewPolicy.consoleTab() else {
+      notice = "Set COMPANYOS_CONSOLE_URL to a valid local HTTP or HTTPS Console origin."
+      return
+    }
+    previewTab = tab
+    notice = "Console preview opened. Its cookies stay inside this WebKit session."
+  }
+
+  func ingestProviderImages(from events: [HarnessEventSnapshot]) {
+    guard let artifactStore else {
+      notice = "Could not prepare private provider-image storage."
+      return
+    }
+    var known = Set(imageArtifacts.map(\.id))
+    for event in events {
+      guard let payload = ProviderImageArtifactPayload.fromDeclaredSessionEvent(event) else { continue }
+      do {
+        let artifact = try artifactStore.ingest(payload)
+        if known.insert(artifact.id).inserted { imageArtifacts.insert(artifact, at: 0) }
+      } catch {
+        notice = "Provider image artifact was refused: \(error.localizedDescription)"
+      }
     }
   }
 
@@ -145,17 +181,23 @@ struct ContentView: View {
       }
       .navigationTitle("Company OS")
     } detail: {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 22) {
-          header
-          health
-          workspace
-          harnesses
-          provider
-          if model.session != nil { session }
-          Text(model.notice).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-        }.padding(28).frame(maxWidth: 760, alignment: .leading)
-      }.background(.ultraThinMaterial)
+      if let tab = model.previewTab {
+        embeddedPreview(tab)
+      } else {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 22) {
+            header
+            health
+            workspace
+            harnesses
+            provider
+            consolePreview
+            if model.session != nil { session }
+            if !model.imageArtifacts.isEmpty { providerImages }
+            Text(model.notice).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+          }.padding(28).frame(maxWidth: 760, alignment: .leading)
+        }.background(.ultraThinMaterial)
+      }
     }
   }
 
@@ -229,6 +271,61 @@ struct ContentView: View {
     }
   }
 
+  private var consolePreview: some View {
+    GroupBox("4. Authenticated Console preview") {
+      HStack(alignment: .center, spacing: 14) {
+        Image(systemName: "rectangle.inset.filled")
+        VStack(alignment: .leading, spacing: 3) {
+          Text("Same-origin browser tab").font(.callout.weight(.medium))
+          Text("Sign in normally. Console cookies remain in this app’s WebKit session; external provider pages are never embedded.")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        Spacer()
+        Button("Open Console") { model.openConsolePreview() }
+      }.padding(.vertical, 6)
+    }
+  }
+
+  private var providerImages: some View {
+    GroupBox("Provider image artifacts") {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("Only strict base64 image payloads from `provider_image_artifact` session events are cached locally. Remote URLs and SVG are refused.")
+          .font(.caption).foregroundStyle(.secondary)
+        ScrollView(.horizontal) {
+          HStack(alignment: .top, spacing: 12) {
+            ForEach(model.imageArtifacts) { artifact in
+              VStack(alignment: .leading, spacing: 6) {
+                if let image = NSImage(contentsOf: artifact.fileURL) {
+                  Image(nsImage: image).resizable().scaledToFit().frame(width: 180, height: 120)
+                    .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                } else {
+                  Image(systemName: "photo").frame(width: 180, height: 120)
+                }
+                Text(artifact.provider).font(.caption.weight(.medium))
+                Text("\(artifact.byteCount.formatted()) bytes · \(artifact.digest.prefix(12))…")
+                  .font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
+              }.frame(width: 180, alignment: .leading)
+            }
+          }
+        }.frame(maxHeight: 180)
+      }.padding(.vertical, 6)
+    }
+  }
+
+  private func embeddedPreview(_ tab: EmbeddedBrowserTab) -> some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 12) {
+        Button("Back to desktop") { model.previewTab = nil }
+        Text(tab.title).font(.headline)
+        Text(tab.url.absoluteString).font(.system(.caption, design: .monospaced)).lineLimit(1)
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button("Open externally") { NSWorkspace.shared.open(tab.url) }
+      }.padding(14).background(.bar)
+      EmbeddedConsoleWebView(tab: tab)
+    }
+  }
+
   private func harnessCard(_ name: String, _ id: String, _ icon: String) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       Image(systemName: icon).font(.title2)
@@ -264,6 +361,42 @@ struct ContentView: View {
         .frame(minHeight: 120, maxHeight: 240).padding(10).background(
           Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
       }.padding(.vertical, 5)
+    }
+  }
+}
+
+private struct EmbeddedConsoleWebView: NSViewRepresentable {
+  let tab: EmbeddedBrowserTab
+
+  func makeCoordinator() -> Coordinator { Coordinator(tab: tab) }
+
+  func makeNSView(context: Context) -> WKWebView {
+    let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+    view.navigationDelegate = context.coordinator
+    view.load(URLRequest(url: tab.url))
+    return view
+  }
+
+  func updateNSView(_ view: WKWebView, context: Context) {
+    context.coordinator.tab = tab
+    if view.url != tab.url { view.load(URLRequest(url: tab.url)) }
+  }
+
+  final class Coordinator: NSObject, WKNavigationDelegate {
+    var tab: EmbeddedBrowserTab
+    init(tab: EmbeddedBrowserTab) { self.tab = tab }
+
+    func webView(
+      _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+      decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+    ) {
+      guard let candidate = navigationAction.request.url,
+        DesktopPreviewPolicy.allows(candidate, in: tab)
+      else {
+        decisionHandler(.cancel)
+        return
+      }
+      decisionHandler(.allow)
     }
   }
 }

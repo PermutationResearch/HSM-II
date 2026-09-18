@@ -10,7 +10,11 @@ let package = Package(
     ],
     targets: [
         .target(name: "CompanyOSDesktopCore", linkerSettings: [.linkedFramework("Security")]),
-        .executableTarget(name: "CompanyOSDesktopApp", dependencies: ["CompanyOSDesktopCore"]),
+        .executableTarget(
+            name: "CompanyOSDesktopApp",
+            dependencies: ["CompanyOSDesktopCore"],
+            linkerSettings: [.linkedFramework("WebKit")]
+        ),
         .testTarget(name: "CompanyOSDesktopCoreTests", dependencies: ["CompanyOSDesktopCore"]),
     ]
 )
