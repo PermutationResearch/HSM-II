@@ -33,6 +33,15 @@ mounted into the API. The local gateway token authorizes inference and must
 still be protected; Company OS continues to own tool admission, budgets,
 approvals, and receipts.
 
+The canonical production Compose contract runs the API, Console, and
+bootstrap with a read-only root filesystem, all Linux capabilities dropped,
+`no-new-privileges`, finite CPU/memory/PID ceilings, and a bounded `/tmp`
+tmpfs. API data and logs remain the only writable persistent mounts. The API
+also forces strict chat safety and the no-network Docker shell boundary;
+model-authored code execution additionally requires server-derived human
+approval. If that dedicated Docker boundary is unavailable, shell execution
+fails closed rather than inheriting the API container as an implicit sandbox.
+
 This isolates the OpenRouter key. The API still holds the database and API
 credentials it needs to operate. The gateway, the host administrator, and the
 provider are trusted with the upstream key; response filtering removes literal

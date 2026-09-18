@@ -79,8 +79,9 @@ re-exports it, so the dependency points experiment → ledger.
 | `HSM_COMPANY_OS_HARNESS_POLICY_PATH` file policy | **Fallback only** — agent-chat prefers `runtime_policy_versions` via `/runtime-policy/active`; file path for local/dev when DB policy is unset |
 | Eval harness refiner steps marked “not implemented” | Research — `docs/company-os/continual-harness-implementation-plan.md` |
 | Binary upload in company-console | Not implemented — `AgentWorkspacePanel.tsx` |
-| `web/company-console-desktop/` | Non-canonical Electron development shell; never a customer fallback |
+| `web/company-console-desktop/` | Non-canonical Electron development shell; never a customer or employee-device fallback |
 | `external/company-os-desktop/apps/gpuix/` | Abandoned GPUiX port (ADR 0004); not a product surface, may be removed |
+| `crates/companyos-device/`, `packaging/companyos/`, `native/companyos_desktop/` | **Phase-0 scaffold** for the planned employee device plane (`companyos` CLI + daemon; see [`docs/companyos-device`](../companyos-device/ARCHITECTURE.md)). Untracked, not a release claim, and not a second customer shell: its product identity and telemetry schema are pending a founder decision against ADR 0004. It joins the canonical table only once enrollment, a ledger heartbeat, and a Console device row exist end to end. |
 
 The desktop decision and fail-closed release inventory live in
 [ADR 0001](adr/0001-canonical-self-serve-desktop.md) and

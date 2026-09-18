@@ -99,6 +99,56 @@ impl ResolvedSignature {
     }
 }
 
+/// Project a resolved DSPy signature into the provider-neutral optimizer
+/// artifact contract. GEPA can mutate this representation without owning the
+/// DSPy runtime or its persistence model.
+pub fn optimization_artifact_for_signature(
+    signature: &ResolvedSignature,
+) -> hsm_api_contract::OptimizationArtifact {
+    hsm_api_contract::OptimizationArtifact {
+        id: format!("dspy:{}:v{}", signature.name, signature.version),
+        kind: "dspy_signature".into(),
+        content: serde_json::json!({
+            "name": signature.name,
+            "system": signature.system,
+            "prompt": signature.prompt,
+            "demonstrations": signature.demonstrations.iter().map(|demo| serde_json::json!({
+                "id": demo.id,
+                "input": demo.input,
+                "output": demo.output,
+                "score": demo.score,
+            })).collect::<Vec<_>>(),
+            "roodbQuery": signature.roodb_query,
+            "maxOutputChars": signature.max_output_chars,
+            "version": signature.version,
+        }),
+        media_type: Some("application/vnd.hsm.dspy-signature+json".into()),
+        source: Some("company_os:dspy".into()),
+        provenance: serde_json::json!({
+            "signatureName": signature.name,
+            "signatureVersion": signature.version,
+        }),
+    }
+}
+
+/// Build the evaluator adapter description consumed by the neutral optimizer
+/// request. Objective-to-metric mapping stays explicit at the call site.
+pub fn optimization_evaluator_for_signature(
+    signature: &ResolvedSignature,
+    metrics: Vec<hsm_api_contract::EvaluatorMetric>,
+) -> hsm_api_contract::OptimizationEvaluator {
+    hsm_api_contract::OptimizationEvaluator {
+        id: format!("dspy:{}", signature.name),
+        version: signature.version.to_string(),
+        kind: "dspy_metric".into(),
+        metrics,
+        config: serde_json::json!({
+            "signatureName": signature.name,
+            "signatureVersion": signature.version,
+        }),
+    }
+}
+
 // ─── Stage 1: Trace Result (for logging) ───
 
 /// Result from run_signature, includes metadata for trace persistence.
@@ -1525,5 +1575,24 @@ mod tests {
         assert!(matches!(DspyMutationStyle::from_trial(3), NotebookFirst));
         assert!(matches!(DspyMutationStyle::from_trial(4), XmlConverged));
         assert!(matches!(DspyMutationStyle::from_trial(5), LateInteraction));
+    }
+
+    #[test]
+    fn resolved_signature_projects_into_neutral_optimizer_contract() {
+        let signature = ResolvedSignature::from_template(&sig_chat_draft());
+        let artifact = optimization_artifact_for_signature(&signature);
+        let evaluator = optimization_evaluator_for_signature(
+            &signature,
+            vec![hsm_api_contract::EvaluatorMetric {
+                objective_id: "quality".into(),
+                adapter: "trace_score".into(),
+                config: serde_json::json!({}),
+            }],
+        );
+
+        assert_eq!(artifact.kind, "dspy_signature");
+        assert_eq!(artifact.content["name"], "chat_draft");
+        assert_eq!(evaluator.kind, "dspy_metric");
+        assert_eq!(evaluator.metrics[0].objective_id, "quality");
     }
 }

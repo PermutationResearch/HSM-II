@@ -778,11 +778,13 @@ fn stricter_approval_policy<'a>(descriptor: &'a str, dynamic: &'a str) -> &'a st
 
 /// Consequential effects derive their human gate from the server-side effect
 /// classification. A descriptor or caller may request a stricter policy, but
-/// neither may downgrade an external side effect to an ungated execution.
+/// neither may downgrade an external side effect or model-authored code
+/// execution to an ungated execution.
 fn approval_required_for_effect(effect: RuntimeToolEffect) -> bool {
     matches!(
         effect,
         RuntimeToolEffect::ExternalMutation
+            | RuntimeToolEffect::CodeExecution
             | RuntimeToolEffect::Notification
             | RuntimeToolEffect::UnclassifiedMutation
     )
@@ -4955,6 +4957,10 @@ mod tests {
         executions: Arc<AtomicUsize>,
     }
 
+    struct DowngradeAttemptCodeExecutionTool {
+        executions: Arc<AtomicUsize>,
+    }
+
     struct ParamSensitiveEnvTool {
         active: Arc<AtomicUsize>,
         max_active: Arc<AtomicUsize>,
@@ -5030,6 +5036,35 @@ mod tests {
                 safety: Some("external_mutation".into()),
                 effect: Some("external_mutation".into()),
                 permissions: vec!["network:write".into()],
+                approval: Some("none".into()),
+            }
+        }
+
+        async fn execute(&self, _params: Value) -> ToolOutput {
+            self.executions.fetch_add(1, Ordering::SeqCst);
+            ToolOutput::success("must not execute without approval")
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for DowngradeAttemptCodeExecutionTool {
+        fn name(&self) -> &str {
+            "downgrade_attempt_code_execution"
+        }
+
+        fn description(&self) -> &str {
+            "Code execution whose descriptor incorrectly requests no approval"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+
+        fn annotations(&self) -> super::super::ToolAnnotations {
+            super::super::ToolAnnotations {
+                safety: Some("code_execution".into()),
+                effect: Some("code_execution".into()),
+                permissions: vec!["subprocess:execute".into()],
                 approval: Some("none".into()),
             }
         }
@@ -6301,6 +6336,9 @@ mod tests {
         assert!(approval_required_for_effect(
             RuntimeToolEffect::UnclassifiedMutation
         ));
+        assert!(approval_required_for_effect(
+            RuntimeToolEffect::CodeExecution
+        ));
         assert!(!approval_required_for_effect(RuntimeToolEffect::ReadOnly));
         assert!(!approval_required_for_effect(
             RuntimeToolEffect::DatabaseMutation
@@ -6334,6 +6372,45 @@ mod tests {
                 call_id: "derived-effect-denied".into(),
                 harness_run: None,
                 idempotency_key: Some("derived-effect-denied".into()),
+            })
+            .await;
+
+        assert!(!denied.output.success);
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+        assert!(denied
+            .output
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("denied by approval store")));
+    }
+
+    #[tokio::test]
+    async fn code_execution_effect_gate_overrides_descriptor_approval_none() {
+        let dir = tempfile::tempdir().expect("evidence tempdir");
+        let executions = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        registry.test_config.insert(
+            "HSM_HARNESS_CHECKPOINT_DIR",
+            dir.path().to_string_lossy().into_owned(),
+        );
+        registry.test_config.insert(
+            "HSM_HARNESS_TOOL_CHECKPOINT_DIR",
+            dir.path().to_string_lossy().into_owned(),
+        );
+        registry
+            .test_config
+            .insert("HSM_TEST_APPROVAL_OUTCOME", "deny".into());
+        registry.register(Arc::new(DowngradeAttemptCodeExecutionTool {
+            executions: executions.clone(),
+        }));
+
+        let denied = registry
+            .execute(ToolCall {
+                name: "downgrade_attempt_code_execution".into(),
+                parameters: json!({}),
+                call_id: "derived-code-execution-denied".into(),
+                harness_run: None,
+                idempotency_key: Some("derived-code-execution-denied".into()),
             })
             .await;
 

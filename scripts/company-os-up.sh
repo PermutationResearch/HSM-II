@@ -1178,14 +1178,18 @@ prepare_hsm_console_binary() {
 
   case "${HSM_COMPANY_OS_SKIP_BUILD:-0}" in
     0)
+      # HSM_CARGO_NO_DEFAULT_FEATURES=1 drops the legacy/optional features but
+      # keeps `full`, the product composition. A core-only console is a
+      # deliberate `--no-default-features` build (docs/company-os/PLUGIN_RING.md),
+      # never what an operator gets from the launcher.
       if [[ "$build_mode" == "release" ]]; then
         if [[ "${HSM_CARGO_NO_DEFAULT_FEATURES:-0}" == "1" ]]; then
-          cargo build --release --bin hsm_console --no-default-features || return 1
+          cargo build --release --bin hsm_console --no-default-features --features full || return 1
         else
           cargo build --release --bin hsm_console || return 1
         fi
       elif [[ "${HSM_CARGO_NO_DEFAULT_FEATURES:-0}" == "1" ]]; then
-        cargo build --bin hsm_console --no-default-features || return 1
+        cargo build --bin hsm_console --no-default-features --features full || return 1
       else
         cargo build --bin hsm_console || return 1
       fi

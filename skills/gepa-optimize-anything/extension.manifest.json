@@ -1,0 +1,76 @@
+{
+  "apiVersion": "hsm.extension.manifest.v1",
+  "kind": "Extension",
+  "metadata": {
+    "id": "hsm.optimizer.gepa",
+    "version": "1.0.0",
+    "publisher": "hsm-ii"
+  },
+  "spec": {
+    "type": "optimizer",
+    "protocol": "company_os_adapter",
+    "capabilities": [
+      {
+        "id": "optimizer.optimize",
+        "effect": "pure",
+        "inputSchema": "hsm.optimizer.optimize_request.v1",
+        "outputSchema": "hsm.optimizer.optimize_response.v1",
+        "eventSchema": "hsm.optimizer.receipt.v1",
+        "idempotencyRequired": false,
+        "verificationRequired": false
+      }
+    ],
+    "permissions": {
+      "network": ["gepa.service"],
+      "secrets": ["gepa.service_token"],
+      "companyScopes": ["optimization:run"],
+      "filesystem": [],
+      "processes": []
+    },
+    "schemas": {
+      "input": "hsm.optimizer.optimize_request.v1",
+      "output": "hsm.optimizer.optimize_response.v1",
+      "events": "hsm.optimizer.receipt.v1"
+    },
+    "lifecycle": {
+      "timeoutSeconds": 600,
+      "streaming": false,
+      "cancellation": false,
+      "resumability": false
+    },
+    "governance": {
+      "dryRun": true,
+      "humanApproval": "policy_controlled",
+      "idempotency": "optional",
+      "verification": "optional",
+      "receipts": true
+    },
+    "ui": {
+      "settings": [
+        {
+          "key": "service_url",
+          "label": "GEPA service URL",
+          "type": "url",
+          "secretRef": false
+        },
+        {
+          "key": "service_token",
+          "label": "GEPA service token",
+          "type": "secret",
+          "secretRef": true
+        }
+      ],
+      "surfaces": [
+        {
+          "id": "gepa_optimizer",
+          "kind": "right_panel",
+          "title": "GEPA optimizer",
+          "schema": "hsm.optimizer.optimize_response.v1"
+        }
+      ]
+    },
+    "mcp": [],
+    "dependencies": [],
+    "contributions": []
+  }
+}

@@ -14,6 +14,8 @@ test("workspace diff review consumes broker proof and preserves governance bound
   assert.match(source, /@pierre\/diffs\/react/);
   assert.match(source, /loadReviewArtifact/);
   assert.match(source, /submitReviewArtifactAnnotation/);
+  assert.match(source, /reviseReviewArtifactAnnotation/);
+  assert.match(source, /submitStagedReviewArtifactAnnotation/);
   assert.match(source, /loadReviewArtifactAnnotations/);
   assert.match(source, /deliverReviewArtifactAnnotation/);
   assert.match(source, /workspace_capability_fingerprint/);
@@ -55,6 +57,10 @@ test("workspace diff review consumes broker proof and preserves governance bound
   assert.match(source, /Retry reuses the same idempotency keys/);
   assert.match(source, /Authoritative redacted state reloads after reconnect/);
   assert.match(source, /Prepare canonical delivery/);
+  assert.match(source, /Save draft/);
+  assert.match(source, /Save revision/);
+  assert.match(source, /Submit staged annotation/);
+  assert.match(source, /Edit staged draft/);
   assert.match(source, /8,192 UTF-8 bytes/);
   assert.match(source, /Delivery channel UUID/);
   assert.match(source, /Delivery recipient principal/);
@@ -62,6 +68,7 @@ test("workspace diff review consumes broker proof and preserves governance bound
   assert.match(model, /\/annotations/);
   assert.match(model, /author_idempotency_key/);
   assert.match(model, /submission_idempotency_key/);
+  assert.match(model, /\/submit/);
   assert.match(model, /delivery_idempotency_key/);
   assert.match(model, /state: "delivered" \| "acknowledged"/);
   assert.doesNotMatch(source + model, /x-hsm-principal-token/i, "browser code must not handle the principal bearer");

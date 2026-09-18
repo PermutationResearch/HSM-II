@@ -1346,6 +1346,12 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template(
         "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/annotations/*/delivery",
     ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/annotations/*",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/tasks/*/runs/*/review-artifacts/*/annotations/*/submit",
+    ),
     // hsm-20f: the first of the self-resolving-principal family. `post_channel`
     // resolved its actor through `resolve_actor`, which opened a transaction of
     // its own — a second connection taken while the central guard held the

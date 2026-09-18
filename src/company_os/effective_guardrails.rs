@@ -40,18 +40,20 @@ pub(crate) fn resolve_admission_contract(
             "effective-runtime-composition",
             evidence.runtime_composition_digest,
         ),
-        // These are compatibility ceilings over the existing transport and
-        // Company OS limits. They become narrower only through later layers.
+        // These are production-safe deployment ceilings over the existing
+        // transport and Company OS limits. Later company/task/run layers may
+        // only narrow them; an absent policy must never mean effectively
+        // unbounded spend, tools, tokens, subagents, or wall time.
         limits: RunBudgetLimits {
             requests: 32,
-            provider_attempts: 96,
-            tool_calls: 2_048,
-            tokens: 8_704_000,
-            wall_time_ms: 3_600_000,
+            provider_attempts: 48,
+            tool_calls: 128,
+            tokens: 1_000_000,
+            wall_time_ms: 1_800_000,
             effort_units: 100,
-            subagents: 64,
-            recursion_depth: 8,
-            spend_cents: 100_000_000,
+            subagents: 8,
+            recursion_depth: 3,
+            spend_cents: 2_500,
         }
         .into(),
         allowed_providers: Some(configured_providers),
@@ -277,6 +279,12 @@ mod tests {
 
         assert_eq!(contract.limits.requests, 10);
         assert_eq!(contract.limits.tool_calls, 9);
+        assert_eq!(contract.limits.provider_attempts, 48);
+        assert_eq!(contract.limits.tokens, 1_000_000);
+        assert_eq!(contract.limits.wall_time_ms, 1_800_000);
+        assert_eq!(contract.limits.subagents, 8);
+        assert_eq!(contract.limits.recursion_depth, 3);
+        assert_eq!(contract.limits.spend_cents, 2_500);
         assert_eq!(contract.allowed_providers.len(), 1);
         assert!(contract.allowed_providers.contains("anthropic"));
         assert_eq!(

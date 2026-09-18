@@ -725,7 +725,7 @@ export function WorkspaceFilesPanel() {
                   </div>
                 </div>
               ) : fileData?.encoding === "utf-8" ? (
-                <pre className="max-h-[520px] overflow-auto border border-admin-border bg-background p-4 font-mono text-xs leading-relaxed text-muted-foreground">
+                <pre className="max-h-[520px] overflow-auto border border-admin-border bg-background p-4 text-xs leading-relaxed text-muted-foreground" style={{ fontFamily: "var(--hsm-font-source)" }}>
                   {fileData.content}
                 </pre>
               ) : selectedRawUrl && isImageLike(fileData?.mime_type, selectedPath) ? (

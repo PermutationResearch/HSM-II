@@ -1,6 +1,6 @@
 {
   "source": "plans/UNIFIED-MASTER-REVIEW.md A8",
-  "binary_count": 53,
+  "binary_count": 56,
   "target_count": 9,
   "targets": [
     "canonical",
@@ -140,6 +140,11 @@
       "notes": "Diagnostic utility; consolidate under ops CLI."
     },
     {
+      "file": "hsm_dream_snapshot_dedupe.rs",
+      "target": "ops",
+      "notes": "One-shot ledgered dedupe of duplicate dream routing snapshot memory rows; every delete flows through the memory-entry trigger and a governance receipt. Consolidate under the ops CLI."
+    },
+    {
       "file": "hsm_eval.rs",
       "target": "eval",
       "notes": "Canonical eval runner."
@@ -190,6 +195,11 @@
       "notes": "AgentChat LongMemEval runner."
     },
     {
+      "file": "hsm_memory_embed_backfill.rs",
+      "target": "ops",
+      "notes": "Read-then-update backfill of missing memory embedding vectors through the configured embed backend; never touches admission, quarantine, or lineage. Consolidate under the ops CLI."
+    },
+    {
       "file": "hsm_meta_harness.rs",
       "target": "eval",
       "notes": "Meta-harness runner."
@@ -198,6 +208,11 @@
       "file": "hsm_native_eval.rs",
       "target": "eval",
       "notes": "Native eval runner."
+    },
+    {
+      "file": "hsm_otel_ledger_backfill.rs",
+      "target": "ops",
+      "notes": "Feature-gated (otlp-telemetry) one-shot, read-only ledger-to-OTLP span backfill with deterministic ids, so re-runs are idempotent. Consolidate under the ops CLI."
     },
     {
       "file": "hsm_outer_loop.rs",

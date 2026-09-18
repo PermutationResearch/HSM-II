@@ -1263,7 +1263,10 @@ mod tests {
         assert!(content.starts_with("<<<retrieved:tool_result>>>\n"));
         assert!(content.ends_with("\n<<<end retrieved:tool_result>>>"));
         // The body's own closing marker is de-fanged so it cannot end the fence early.
-        assert_eq!(content.matches("<<<end retrieved:tool_result>>>").count(), 1);
+        assert_eq!(
+            content.matches("<<<end retrieved:tool_result>>>").count(),
+            1
+        );
         assert!(content.contains("<\u{200b}<<end retrieved:tool_result>>>"));
     }
 

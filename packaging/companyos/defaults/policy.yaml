@@ -1,0 +1,29 @@
+schema: companyos.device-policy.v1
+allowed_harnesses:
+  - claude-code
+  - codex
+  - cursor
+  - devin
+  - grok
+  - hermes
+  - pi
+  - zeron
+  - generic-openai-compatible
+  - generic-cli-mcp
+  - custom-http-harness
+denied_harnesses: []
+allowed_model_providers: []
+require_company_gateway: false
+company_gateway_url: null
+telemetry:
+  level: off
+  sink: null
+update:
+  channel: stable
+  required_version_min: null
+sync: local
+workspace:
+  root_allowlist: []
+data_residency: null
+crash_reports: false
+remote_diagnostics: prompt

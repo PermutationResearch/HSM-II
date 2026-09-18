@@ -62,6 +62,32 @@ compose_errors="$({
             consoleService.depends_on.api.condition !== "service_healthy") {
           errors.push("console must wait for healthy api");
         }
+        for (const [name, service, maxPids] of [
+          ["api", api, 256],
+          ["console", consoleService, 128],
+        ]) {
+          if (service.read_only !== true) errors.push(`${name} root filesystem must be read-only`);
+          if (!Array.isArray(service.cap_drop) || !service.cap_drop.includes("ALL")) {
+            errors.push(`${name} must drop all Linux capabilities`);
+          }
+          if (!Array.isArray(service.security_opt) ||
+              !service.security_opt.includes("no-new-privileges:true")) {
+            errors.push(`${name} must forbid privilege escalation`);
+          }
+          if (!Number.isFinite(service.pids_limit) || service.pids_limit <= 0 || service.pids_limit > maxPids) {
+            errors.push(`${name} must have a finite PID ceiling no greater than ${maxPids}`);
+          }
+          if (typeof service.mem_limit !== "string" && !Number.isFinite(service.mem_limit)) {
+            errors.push(`${name} must have a finite memory ceiling`);
+          }
+          if (!Number.isFinite(Number(service.cpus)) || Number(service.cpus) <= 0) {
+            errors.push(`${name} must have a finite CPU ceiling`);
+          }
+          const tmpfs = Array.isArray(service.tmpfs) ? service.tmpfs : [];
+          if (!tmpfs.some((mount) => String(mount).startsWith("/tmp"))) {
+            errors.push(`${name} must mount /tmp as tmpfs`);
+          }
+        }
       } catch (error) {
         errors.push(`resolved Compose model is not valid JSON: ${error.message}`);
       }

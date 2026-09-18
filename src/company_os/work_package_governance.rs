@@ -43,6 +43,10 @@ pub const SCOPE_HALO: &str = "work_packages:halo";
 pub const SCOPE_SIGNING_KEYS: &str = "work_packages:signing_keys";
 pub const SCOPE_CONTEXT: &str = "work_packages:context_canvas";
 pub const SCOPE_TASKS: &str = "company_os:tasks";
+/// Authority to direct work to another Company OS agent. This is intentionally
+/// narrower than `company_os:tasks`: a worker may update the task it owns
+/// without gaining the power to assign work across the organization.
+pub const SCOPE_ASSIGNMENTS: &str = "company_os:assignments";
 pub const SCOPE_MEMORY: &str = "company_os:memory";
 pub const SCOPE_CUSTOMERS: &str = "company_os:customers";
 pub const SCOPE_TRACE_PROMOTION: &str = "company_os:trace_promotion";
@@ -56,7 +60,7 @@ pub const SCOPE_SELF_IMPROVEMENT: &str = "company_os:self_improvement";
 pub const SCOPE_VALIDATION: &str = "company_os:validation";
 pub const SCOPE_ANY: &str = "*";
 
-pub fn known_scopes() -> [&'static str; 18] {
+pub fn known_scopes() -> [&'static str; 19] {
     [
         SCOPE_DAEMON,
         SCOPE_WORKFLOW,
@@ -64,6 +68,7 @@ pub fn known_scopes() -> [&'static str; 18] {
         SCOPE_SIGNING_KEYS,
         SCOPE_CONTEXT,
         SCOPE_TASKS,
+        SCOPE_ASSIGNMENTS,
         SCOPE_MEMORY,
         SCOPE_CUSTOMERS,
         SCOPE_TRACE_PROMOTION,

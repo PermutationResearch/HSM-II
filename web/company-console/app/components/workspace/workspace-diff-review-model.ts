@@ -280,20 +280,18 @@ export type ArtifactAnnotationRequest = {
   end_line: number;
   comment: string;
   author_idempotency_key: string;
-  submission_idempotency_key: string;
 };
 
 export type ArtifactAnnotationResult = {
   annotation: {
     id: string;
     review_artifact_id: string;
-    lifecycle: "submitted";
+    lifecycle: "draft";
     path: string;
     file_digest: string;
     start_line: number;
     end_line: number;
     created: boolean;
-    transitioned: boolean;
     authority: "annotation_only";
   };
   governance: {
@@ -303,6 +301,10 @@ export type ArtifactAnnotationResult = {
     task_mutation_authority: false;
   };
 };
+
+export type ArtifactAnnotationRevisionRequest = { comment: string };
+
+export type ArtifactAnnotationSubmissionRequest = { submission_idempotency_key: string };
 
 export type ReviewAnnotationDelivery =
   | { state: "not_delivered" }
@@ -461,6 +463,36 @@ export async function submitReviewArtifactAnnotation(
     body: JSON.stringify(request),
   });
   return responseJson<ArtifactAnnotationResult>(response);
+}
+
+export async function reviseReviewArtifactAnnotation(
+  scope: ArtifactScope,
+  annotationId: string,
+  request: ArtifactAnnotationRevisionRequest,
+): Promise<ReviewAnnotation> {
+  const response = await fetch(`${artifactUrl(scope)}/annotations/${encodeURIComponent(annotationId)}`, {
+    method: "PATCH",
+    credentials: "same-origin",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  const payload = await responseJson<{ annotation: ReviewAnnotation }>(response);
+  return payload.annotation;
+}
+
+export async function submitStagedReviewArtifactAnnotation(
+  scope: ArtifactScope,
+  annotationId: string,
+  request: ArtifactAnnotationSubmissionRequest,
+): Promise<ReviewAnnotation> {
+  const response = await fetch(`${artifactUrl(scope)}/annotations/${encodeURIComponent(annotationId)}/submit`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  const payload = await responseJson<{ annotation: ReviewAnnotation }>(response);
+  return payload.annotation;
 }
 
 export async function loadReviewArtifactAnnotations(

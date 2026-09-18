@@ -225,6 +225,25 @@ test("production Compose and Docker build inputs are digest pinned", () => {
   assert.doesNotMatch(readFileSync(imageWorkflow, "utf8"), /SOURCE_DATE_EPOCH=\$\{\{ github\.event\.repository\.pushed_at/);
 });
 
+test("production API and Console containers enforce least-privilege resource boundaries", () => {
+  const compose = readFileSync(join(root, "docker-compose.company-os.yml"), "utf8");
+  for (const service of ["api", "console"]) {
+    const start = compose.indexOf(`  ${service}:`);
+    assert.notEqual(start, -1, `${service} service must exist`);
+    const remainder = compose.slice(start + 3);
+    const nextServiceOffset = remainder.search(/\n  [a-zA-Z0-9_-]+:/);
+    const end = nextServiceOffset === -1 ? compose.length : start + 3 + nextServiceOffset;
+    const block = compose.slice(start, end);
+    assert.match(block, /^\s{4}read_only: true$/m, `${service} root filesystem must be read-only`);
+    assert.match(block, /^\s{4}cap_drop: \[ALL\]$/m, `${service} must drop every Linux capability`);
+    assert.match(block, /^\s{4}security_opt: \["no-new-privileges:true"\]$/m, `${service} must forbid privilege escalation`);
+    assert.match(block, /^\s{4}pids_limit: [1-9][0-9]*$/m, `${service} must have a finite PID ceiling`);
+    assert.match(block, /^\s{4}mem_limit: [1-9][0-9]*[mMgG]$/m, `${service} must have a finite memory ceiling`);
+    assert.match(block, /^\s{4}cpus: "[0-9]+(?:\.[0-9]+)?"$/m, `${service} must have a finite CPU ceiling`);
+    assert.match(block, /^\s{4}tmpfs:\n\s{6}- \/tmp:/m, `${service} must keep temporary writes off the image filesystem`);
+  }
+});
+
 test("companion runtime is host-managed rather than provider-shaped", () => {
   const status = readFileSync(agentRuntime, "utf8");
   const execution = readFileSync(httpWorker, "utf8");

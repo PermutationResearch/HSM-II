@@ -184,11 +184,16 @@ pub fn build_seatbelt_profile(cwd: &Path, allow_network: bool) -> String {
     .map(|p| format!("(subpath \"{}\")", escape_seatbelt_path(Path::new(p))))
     .collect::<Vec<_>>()
     .join(" ");
-    let rw_roots = [cwd.as_path(), Path::new("/private/tmp"), Path::new("/tmp"), tmp.as_path()]
-        .iter()
-        .map(|p| format!("(subpath \"{}\")", escape_seatbelt_path(p)))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let rw_roots = [
+        cwd.as_path(),
+        Path::new("/private/tmp"),
+        Path::new("/tmp"),
+        tmp.as_path(),
+    ]
+    .iter()
+    .map(|p| format!("(subpath \"{}\")", escape_seatbelt_path(p)))
+    .collect::<Vec<_>>()
+    .join(" ");
     let mut traversal = std::collections::BTreeSet::new();
     for root in [cwd.as_path(), tmp.as_path(), Path::new("/private/tmp")] {
         for ancestor in ancestors_of(root) {
@@ -197,7 +202,12 @@ pub fn build_seatbelt_profile(cwd: &Path, allow_network: bool) -> String {
     }
     let traversal_reads = traversal
         .iter()
-        .map(|p| format!("(allow file-read* (literal \"{}\"))", escape_seatbelt_path(p)))
+        .map(|p| {
+            format!(
+                "(allow file-read* (literal \"{}\"))",
+                escape_seatbelt_path(p)
+            )
+        })
         .collect::<Vec<_>>()
         .join(" ");
     let network = if allow_network {
@@ -257,10 +267,8 @@ fn wrapped_command(
             c
         }
         BashHostIsolate::Seatbelt => {
-            let profile = build_seatbelt_profile(
-                &effective_cwd(cwd),
-                env_truthy("HSM_BASH_ISOLATE_NETWORK"),
-            );
+            let profile =
+                build_seatbelt_profile(&effective_cwd(cwd), env_truthy("HSM_BASH_ISOLATE_NETWORK"));
             let mut c = std::process::Command::new("/usr/bin/sandbox-exec");
             c.arg("-p").arg(profile).args(argv);
             c

@@ -112,7 +112,10 @@ async fn ingest(
     let envelope: Value = serde_json::from_slice(&body)
         .map_err(|_| reject(StatusCode::BAD_REQUEST, "envelope is not JSON"))?;
     let Some(pool) = state.company_db.as_ref() else {
-        return Err(reject(StatusCode::SERVICE_UNAVAILABLE, "collector database unavailable"));
+        return Err(reject(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "collector database unavailable",
+        ));
     };
     let accepted = ParsedEnvelope::parse(&envelope)
         .map_err(|message| reject(StatusCode::BAD_REQUEST, message))?;
@@ -216,7 +219,8 @@ impl ParsedEnvelope {
             .filter(|value| valid_install_id(value))
             .ok_or("install_id must be a UUID")?;
         let category = short_text(object.get("category"), 64).ok_or("category is required")?;
-        let event_type = short_text(object.get("event_type"), 128).ok_or("event_type is required")?;
+        let event_type =
+            short_text(object.get("event_type"), 128).ok_or("event_type is required")?;
         if !event_type
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
@@ -252,7 +256,10 @@ async fn fleet(
         .as_ref()
         .or(state.company_db.as_ref())
     else {
-        return Err(reject(StatusCode::SERVICE_UNAVAILABLE, "collector database unavailable"));
+        return Err(reject(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "collector database unavailable",
+        ));
     };
     let limit = query.limit.unwrap_or(200).clamp(1, 1000);
     let rows = sqlx::query(

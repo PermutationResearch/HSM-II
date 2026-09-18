@@ -919,6 +919,92 @@ pub async fn submit_annotation(
     })
 }
 
+/// Revises the redacted body of an author-owned draft while preserving its
+/// immutable artifact, range, anchors, and provenance. Submitted or delivered
+/// annotations are intentionally immutable: their meaning has left the staged
+/// review surface.
+pub async fn revise_annotation(
+    pool: &PgPool,
+    company_id: Uuid,
+    annotation_id: Uuid,
+    acting_principal: &str,
+    comment: &str,
+) -> Result<StoredAnnotation> {
+    let acting_principal = validate_principal(acting_principal)?;
+    let comment = redact_secret_text(comment);
+    if comment.trim().is_empty() || comment.len() > 8 * 1024 {
+        bail!("redacted annotation body must be between 1 and 8192 bytes");
+    }
+
+    let mut tx = pool.begin().await?;
+    let stored = get_annotation_tx(&mut tx, company_id, annotation_id)
+        .await?
+        .ok_or_else(|| anyhow!("review annotation was not found in this company"))?;
+    if stored.principal != acting_principal {
+        bail!("acting principal does not own this review annotation");
+    }
+    if stored.lifecycle != AnnotationLifecycle::Draft {
+        bail!("submitted review annotations cannot be revised");
+    }
+    if !matches!(stored.delivery, AnnotationDelivery::NotDelivered) {
+        bail!("delivered review annotations cannot be revised");
+    }
+
+    let authority = stored
+        .review_artifact_id
+        .map_or(PersistenceAuthority::LiveFileLease, |artifact_id| {
+            PersistenceAuthority::ReviewArtifact { artifact_id }
+        });
+    revalidate_persistence_authority_tx(&mut tx, authority, &stored.annotation).await?;
+
+    let changed = sqlx::query(
+        "UPDATE company_os_review_annotations
+         SET body=$4
+         WHERE company_id=$1 AND id=$2 AND principal=$3
+           AND lifecycle_state='draft' AND delivery_message_id IS NULL",
+    )
+    .bind(company_id)
+    .bind(annotation_id)
+    .bind(acting_principal)
+    .bind(&comment)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if changed != 1 {
+        bail!("review annotation changed state before the revision could be saved");
+    }
+
+    // Keep the receipt content-free. The immutable anchor and artifact
+    // identity make the revision auditable without copying comment text into
+    // the governance ledger.
+    sqlx::query(
+        "INSERT INTO governance_events
+             (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+         VALUES ($1, $2, 'review_annotation_revised', 'review_annotation', $3, $4, 'info', 'system')",
+    )
+    .bind(company_id)
+    .bind(acting_principal)
+    .bind(annotation_id.to_string())
+    .bind(sqlx::types::Json(json!({
+        "schema": "company_os.review_annotation_revision.v1",
+        "path": stored.annotation.path,
+        "file_digest": stored.annotation.file_digest,
+        "start_line": stored.annotation.start.line,
+        "end_line": stored.annotation.end.line,
+        "review_artifact_id": stored.review_artifact_id,
+        "lifecycle": "draft",
+        "content_excluded": true,
+    })))
+    .execute(&mut *tx)
+    .await?;
+
+    let revised = get_annotation_tx(&mut tx, company_id, annotation_id)
+        .await?
+        .ok_or_else(|| anyhow!("revised review annotation could not be read back"))?;
+    tx.commit().await?;
+    Ok(revised)
+}
+
 /// Delivers a submitted annotation through the canonical agent channel.
 ///
 /// The linked channel message contains only a bounded annotation reference and

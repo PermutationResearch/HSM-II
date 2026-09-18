@@ -1,7 +1,8 @@
 "use client";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { applyCodeFontPreferences, readCodeFontPreferences } from "@/app/lib/code-font-preferences";
 
 export function Providers({ children }: { children: ReactNode }) {
   const [client] = useState(
@@ -15,6 +16,10 @@ export function Providers({ children }: { children: ReactNode }) {
         },
       }),
   );
+
+  useEffect(() => {
+    applyCodeFontPreferences(readCodeFontPreferences());
+  }, []);
 
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }

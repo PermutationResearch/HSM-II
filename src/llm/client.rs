@@ -2809,7 +2809,10 @@ mod tests {
     fn retry_jitter_stays_within_half_to_one_and_a_half_and_under_the_cap() {
         for _ in 0..200 {
             let delay = jittered_retry_delay(1000, 30_000);
-            assert!((500..1500).contains(&delay), "delay {delay} out of jitter band");
+            assert!(
+                (500..1500).contains(&delay),
+                "delay {delay} out of jitter band"
+            );
             assert!(jittered_retry_delay(40_000, 30_000) <= 30_000);
         }
         assert_eq!(jittered_retry_delay(0, 30_000), 0);

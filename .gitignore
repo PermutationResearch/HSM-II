@@ -68,6 +68,7 @@ visual-explainer/output/
 # Nested package build artifacts
 company-os-sdk/typescript/dist/
 services/*/dist/
+native/companyos_desktop/.build/
 
 # =============================================================================
 # Optional components (not needed for core system)

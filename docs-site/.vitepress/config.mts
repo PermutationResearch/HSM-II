@@ -1,31 +1,28 @@
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitepress";
 
 const GITHUB = "https://github.com/PermutationResearch/HSM-II";
 const EDIT = `${GITHUB}/edit/main/docs-site/:path`;
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const manifest = JSON.parse(
-  fs.readFileSync(path.join(__dirname, "..", "sync-manifest.json"), "utf8"),
-) as {
-  entries: Array<{
-    handbook?: boolean;
-    sidebarLabel?: string;
-    slug: string;
-  }>;
-};
-
-const referenceSidebarItems = [
-  { text: "Overview", link: "/guide/reference/" },
-  ...manifest.entries
-    .filter((e) => !e.handbook)
-    .map((e) => ({
-      text: e.sidebarLabel ?? e.slug,
-      link: `/guide/reference/${e.slug}`,
-    })),
+// The documentation UI is a guided product path. The full manifest is still
+// published at /guide/reference/ for builders and agents, but it is not a
+// useful table of contents for a person trying to understand the product.
+const humanSidebarItems = [
+  { text: "What Company OS does", link: "/guide/reference/capability-map" },
+  { text: "Start here", link: "/guide/reference/company-os-start-here" },
+  {
+    text: "How a request becomes accountable work",
+    link: "/guide/reference/company-os-start-here#what-happens-after-you-press-send",
+  },
+  {
+    text: "Use the desktop app",
+    link: "/guide/reference/company-os-start-here#use-the-company-os-desktop-app",
+  },
 ];
+
+const technicalLibraryItem = {
+  text: "Technical library (for builders and agents)",
+  link: "/guide/reference/",
+};
 
 // GitHub Pages project site example: VITEPRESS_BASE=/HSM-II/ npm run build
 function vitepressBase(): string {
@@ -45,7 +42,7 @@ export default defineConfig({
   // Mirrored docs keep repo-relative links (./foo, ../src/...) that are not VitePress routes.
   // Static /llm/*.md copies are checked as markdown and would also false-positive.
   ignoreDeadLinks: true,
-  title: "Company OS Docs",
+  title: "Company OS / Docs",
   description:
     "Company OS product guides, desktop-app instructions, operator handbook, and technical reference.",
   lang: "en-US",
@@ -58,7 +55,7 @@ export default defineConfig({
     [
       "link",
       {
-        href: "https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&display=swap",
+        href: "https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500&display=swap",
         rel: "stylesheet",
       },
     ],
@@ -66,40 +63,43 @@ export default defineConfig({
   themeConfig: {
     logo: undefined,
     nav: [
+      { text: "What it does", link: "/guide/reference/capability-map" },
       { text: "Start here", link: "/guide/reference/company-os-start-here" },
-      { text: "Guides", link: "/guide/", activeMatch: "^/guide/" },
-      { text: "Handbook", link: "/guide/operator-handbook" },
-      { text: "Reference", link: "/guide/reference/", activeMatch: "^/guide/reference/" },
+      {
+        text: "Use the app",
+        link: "/guide/reference/company-os-start-here#use-the-company-os-desktop-app",
+      },
+      { text: "Technical library", link: "/guide/reference/", activeMatch: "^/guide/reference/" },
       { text: "GitHub", link: GITHUB },
     ],
     sidebar: {
       "/guide/reference/": [
         {
-          text: "Reference (synced markdown)",
-          items: referenceSidebarItems,
+          text: "Company OS",
+          items: humanSidebarItems,
+        },
+        {
+          text: "Need implementation detail?",
+          items: [technicalLibraryItem],
         },
       ],
       "/guide/": [
         {
-          text: "Introduction",
+          text: "Company OS",
           items: [
             { text: "Home", link: "/" },
-            { text: "Guide overview", link: "/guide/" },
-            { text: "Company OS: start here", link: "/guide/reference/company-os-start-here" },
-            {
-              text: "Use the desktop app",
-              link: "/guide/reference/company-os-start-here#use-the-company-os-desktop-app",
-            },
-            { text: "Company OS & operator chat", link: "/guide/operator-handbook" },
-            {
-              text: "Document hub (raw / LLM / MCP)",
-              link: "/guide/operator-handbook#document-hub",
-            },
+            ...humanSidebarItems,
           ],
         },
         {
-          text: "Reference (synced markdown)",
-          items: referenceSidebarItems,
+          text: "Need implementation detail?",
+          items: [technicalLibraryItem],
+        },
+        {
+          text: "Operators and developers",
+          items: [
+            { text: "Operator handbook", link: "/guide/operator-handbook" },
+          ],
         },
       ],
     },

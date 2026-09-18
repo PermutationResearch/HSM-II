@@ -44,6 +44,27 @@ This skill wires that loop into HSM-II:
 - **CASS integration** — after a successful run on a SKILL.md, the winning variant is proposed
   back to the skills catalog via CASS (skill learning), making the improvement permanent
 
+## Company OS plugin contract
+
+GEPA ships an installable `hsm.optimizer.gepa` extension manifest. Its host-facing capability is
+provider-neutral:
+
+```text
+optimize(artifact, objective, evaluator, constraints)
+  -> candidates + pareto_front + lineage + receipts + recommendation
+```
+
+The canonical endpoint is
+`POST /api/company/companies/{company_id}/optimizers/gepa/optimize`. The wire schemas are
+`hsm.optimizer.optimize_request.v1`, `hsm.optimizer.optimize_response.v1`, and
+`hsm.optimizer.receipt.v1`. DSPy metrics belong in the evaluator adapter; GEPA remains the search
+strategy. A successful run proposes a candidate but never promotes or overwrites the source
+artifact by itself.
+
+See `extension.manifest.json` for capabilities, permissions, lifecycle, and governance metadata.
+The manifest is not auto-installed: tenant staging/activation remains an explicit extension-registry
+operation, while the built-in `radars` family owns the optional service adapter.
+
 ---
 
 ## Input contract

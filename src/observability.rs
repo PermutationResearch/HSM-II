@@ -70,7 +70,13 @@ impl MetricsRegistry {
             Gauge::new("hsm_active_connections", "Number of active connections")?;
         registry.register(Box::new(active_connections.clone()))?;
 
-        let llm_requests_total = Counter::new("hsm_llm_requests_total", "Total LLM requests")?;
+        // The control-loop registry owns the documented
+        // `hsm_llm_requests_total{outcome}` series. Keep this legacy scalar
+        // reporter counter on a distinct name so both registries can share the
+        // same Prometheus namespace without failing boot on duplicate
+        // collector registration.
+        let llm_requests_total =
+            Counter::new("hsm_legacy_llm_requests_total", "Total LLM requests")?;
         registry.register(Box::new(llm_requests_total.clone()))?;
 
         let llm_latency_ms = Histogram::with_opts(

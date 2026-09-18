@@ -4,6 +4,7 @@
 //! the live PostgreSQL and environment-sensitive test harness.
 
 use super::*;
+use crate::tools::company_tool_http::resolve_company_bearer;
 use serde_json::json;
 use sqlx::PgPool;
 use std::ffi::OsString;

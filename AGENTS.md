@@ -73,6 +73,8 @@ Fetch the relevant slice of context instead of loading the whole company.
 - **Read when changing onboarding or the canonical product path:** `docs/company-os/CANONICAL_PRODUCT_PATH.md`, `docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`, and `docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md`.
 - **Read when changing voice input or FluidVoice/FreeFlow integration:** `config/FREEFLOW_COMPANY_OS.md`.
 - **Read when changing evaluation or meta-harness behavior:** `docs/EVAL_AND_META_HARNESS.md`.
+- **Read when adding or changing a decision engine behind `company_decision_solve`:** `docs/company-os/decision-engine.md`.
+- **Read when adding a Company OS route family, a `company_*` tool, an `hsm_console` boot hook, or a root Cargo feature:** `docs/company-os/PLUGIN_RING.md`. Product families are Cargo features behind `full`; the core chain never merges a family module directly.
 - **Read when investigating agent quality, latency, cost, or reliability:** `docs/company-os/agent-quality-observability-product.md`, `docs/company-os/trace-to-skill-promotion-contract.md`, and `docs/company-os/eval-pack-and-scoring-contract.md`.
 - **Read when working on the Agent OS principal-architect program:** `docs/agent-os-program/OPERATING_SUMMARY.md`.
 - **Read when changing the hosted handbook:** `docs-site/README.md`, `docs-site/sync-manifest.json`, and `docs-site/sync-docs.mjs`.

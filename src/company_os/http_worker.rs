@@ -6962,8 +6962,11 @@ async fn execute_worker_inner_for_surface_timed(
                     }
 
                     // ── Ralph reviewer phase ─────────────────────────────────────────
-                    // Skip if single-shot mode OR this is the last allowed iteration.
-                    if ralph_max == 0 || ralph_iter + 1 >= iterations {
+                    // Review mode requires an independent judgment test after *every*
+                    // successful attempt, including the last one. A last-attempt REVISE
+                    // becomes an explicit failed verification rather than an unchecked
+                    // success, because no attempt remains to act on that feedback.
+                    if ralph_max == 0 {
                         run_status = "success".to_string();
                         break 'ralph;
                     }
@@ -6981,8 +6984,8 @@ async fn execute_worker_inner_for_surface_timed(
                         })
                         .await;
 
-                    match verdict {
-                        company_ralph::CompanyRalphVerdict::Ship => {
+                    match company_ralph::next_review_loop_step(verdict, ralph_iter, iterations) {
+                        company_ralph::ReviewLoopStep::Ship => {
                             tracing::info!(
                                 target: "hsm_ralph",
                                 task_id = %task_id,
@@ -6997,7 +7000,7 @@ async fn execute_worker_inner_for_surface_timed(
                             run_status = "success".to_string();
                             break 'ralph;
                         }
-                        company_ralph::CompanyRalphVerdict::Revise { ref feedback } => {
+                        company_ralph::ReviewLoopStep::Revise { ref feedback } => {
                             tracing::info!(
                                 target: "hsm_ralph",
                                 task_id = %task_id,
@@ -7039,7 +7042,27 @@ async fn execute_worker_inner_for_surface_timed(
                                 original = base_task
                             );
                         }
-                        company_ralph::CompanyRalphVerdict::Blocked { ref reason } => {
+                        company_ralph::ReviewLoopStep::RevisionBudgetExhausted { ref feedback } => {
+                            tracing::warn!(
+                                target: "hsm_ralph",
+                                task_id = %task_id,
+                                iteration = ralph_iter + 1,
+                                "Ralph reviewer requested revision after the review budget was exhausted"
+                            );
+                            run_status = "error".to_string();
+                            failure_reason.get_or_insert_with(|| format!(
+                                "reviewer found an unaddressed gap after {} permitted review attempt(s): {feedback}",
+                                iterations
+                            ));
+                            log_append.push_str(&format!(
+                                "[ralph {}/{}] reviewer: REVISE — revision budget exhausted: {}\n",
+                                ralph_iter + 1,
+                                iterations,
+                                &feedback[..feedback.len().min(200)]
+                            ));
+                            break 'ralph;
+                        }
+                        company_ralph::ReviewLoopStep::Blocked { ref reason } => {
                             tracing::warn!(
                                 target: "hsm_ralph",
                                 task_id = %task_id,

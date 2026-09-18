@@ -9,6 +9,7 @@ use axum::http::{Method, Request};
 use chrono::DateTime;
 use tower::ServiceExt;
 
+mod assignment_authority_tests;
 mod close_pending_state_regression_tests;
 mod evidence_class_tests;
 mod verification_tests;
@@ -268,6 +269,39 @@ async fn delegate_task_scope(pool: &PgPool, company_id: Uuid, grantee: &str, gra
     .bind(company_id)
     .bind(grantee)
     .bind(super::super::work_package_governance::SCOPE_TASKS)
+    .bind(grantor_id)
+    .bind(grantee_id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Grant the deliberately separate work-assignment authority. Tests use this
+/// to prove that `company_os:tasks` alone cannot direct work to another agent.
+async fn delegate_assignment_scope(
+    pool: &PgPool,
+    company_id: Uuid,
+    grantee: &str,
+    grantee_id: Uuid,
+) {
+    let grantor_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active', role='owner' RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO company_delegations
+           (company_id,grantor,grantee,action_scope,expires_at,
+            grantor_kind,grantor_id,grantee_kind,grantee_id)
+           VALUES ($1,'delegation-root',$2,$3,now()+interval '1 hour',
+                   'company_agent',$4,'company_agent',$5)
+           ON CONFLICT DO NOTHING"#,
+    )
+    .bind(company_id)
+    .bind(grantee)
+    .bind(super::super::work_package_governance::SCOPE_ASSIGNMENTS)
     .bind(grantor_id)
     .bind(grantee_id)
     .execute(pool)
@@ -2643,6 +2677,10 @@ async fn create_task_refuses_an_owner_persona_above_the_caller(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    // This test is specifically about the org-chart boundary. Give the
+    // builder the separate assignment grant so an upward request reaches that
+    // boundary instead of being refused earlier for its missing scope.
+    delegate_assignment_scope(&pool, company_id, "builder", builder_id).await;
 
     let state = ConsoleState::new(
         std::path::PathBuf::from("/tmp/hsm-assignment-direction"),

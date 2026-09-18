@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleDisplayName</key><string>Company OS</string>
+  <key>CFBundleExecutable</key><string>companyos-desktop</string>
+  <key>CFBundleIdentifier</key><string>com.companyos.desktop</string>
+  <key>CFBundleName</key><string>Company OS</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>__COMPANYOS_VERSION__</string>
+  <key>CFBundleVersion</key><string>__COMPANYOS_VERSION__</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLName</key><string>Company OS Connect</string>
+    <key>CFBundleURLSchemes</key><array><string>companyos</string></array>
+  </dict></array>
+  <key>NSHumanReadableCopyright</key><string>Company OS</string>
+</dict></plist>

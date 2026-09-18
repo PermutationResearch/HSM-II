@@ -1398,6 +1398,7 @@ async fn verify_trace_skill_promotion_inner(
     ) {
         let mut mem_req = super::memory_arbitrator::MemoryWriteRequest::trace2skill_promotion(
             company_id,
+            &row.proposed_skill_slug,
             title.to_string(),
             body.to_string(),
             row.proposed_memory_tags.clone(),

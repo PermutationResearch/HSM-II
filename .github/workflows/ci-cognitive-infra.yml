@@ -335,4 +335,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Heavy feature compile check (lbug)
-        run: cargo check -p hyper-stigmergy --no-default-features --features lbug
+        # `full` keeps this the product composition; `--no-default-features`
+        # alone is the core-only build (docs/company-os/PLUGIN_RING.md).
+        run: cargo check -p hyper-stigmergy --no-default-features --features lbug,full

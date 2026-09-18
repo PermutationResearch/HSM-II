@@ -2236,7 +2236,8 @@ pub(crate) async fn execute_prepared_registry_tool(
             &Value::Object(arguments.clone()),
             "$",
         ) {
-            let message = format!("MCP tool arguments do not match the tool's inputSchema: {mismatch}");
+            let message =
+                format!("MCP tool arguments do not match the tool's inputSchema: {mismatch}");
             super::integration_executor::reject_prepared_effect(pool, prepared, &message).await?;
             return Err((
                 StatusCode::BAD_REQUEST,

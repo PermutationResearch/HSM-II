@@ -105,7 +105,9 @@ fi
 
 if [[ "${SMOKE_CHECK_LBUG:-}" == "1" ]]; then
   echo "== cargo check --features lbug (optional native graph; may fail without CMake)"
-  cargo check -q -p hyper-stigmergy --no-default-features --features lbug || {
+  # `full` keeps this the product composition; `--no-default-features` alone is
+  # the core-only build (docs/company-os/PLUGIN_RING.md).
+  cargo check -q -p hyper-stigmergy --no-default-features --features lbug,full || {
     echo "smoke_e2e: lbug check failed — install CMake / lbug deps or omit SMOKE_CHECK_LBUG=1" >&2
     exit 1
   }

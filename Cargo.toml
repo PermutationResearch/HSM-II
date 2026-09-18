@@ -17,6 +17,8 @@ members = [
     "crates/company-os-provider-evidence-cli",
     "crates/company-os-pack-cli",
     "crates/company-os-run-capability",
+    "crates/company-os-decision-engine",
+    "crates/companyos-device",
     "external_integrations/hermes/hermes-bridge",
     "crates/hsm-agent-adapters",
     "crates/hsm-agent-bindings",
@@ -54,6 +56,7 @@ company-os-core = { path = "crates/company-os-core" }
 # registry operations through this runner and the core-owned command ledger.
 company-os-command-runner = { path = "crates/company-os-command-runner" }
 company-os-run-capability = { path = "crates/company-os-run-capability" }
+company-os-decision-engine = { path = "crates/company-os-decision-engine" }
 # Hermes Bridge - real tool execution via Hermes Agent
 hermes-bridge = { path = "external_integrations/hermes/hermes-bridge" }
 # Shared request/response types for Company OS HTTP endpoints — the single source
@@ -193,7 +196,54 @@ pyo3 = { version = "0.28.3", features = ["auto-initialize"], optional = true }
 [features]
 # The canonical Company OS build is Postgres-only. Historical RooDB consumers
 # remain available only through their explicit feature-gated binaries below.
-default = []
+#
+# `full` is the product composition: every product family in the plugin ring
+# below, and exactly what `hsm_console` served before the families existed.
+# `--no-default-features` is the core-only composition — identity, tenancy,
+# tasks, runs, agents, admission, receipts, memory, tools, extension host and
+# MCP registry, with no family mounted. Module map, rationale and the
+# core-only build gate: docs/company-os/PLUGIN_RING.md.
+default = ["full"]
+full = [
+    "beads-bridge",
+    "decision-calibration",
+    "desktop-control",
+    "email-control-plane",
+    "execution-lanes",
+    "external-adapters",
+    "fleet-telemetry",
+    "flywheel",
+    "openapi-connectors",
+    "passkeys",
+    "radars",
+    "review-intelligence",
+    "scenario-lab",
+    "self-improvement",
+    "vcs-broker",
+]
+# ---- Plugin ring: product families -------------------------------------
+# A family gates its routers (company_os::http_api::families), its tool
+# registrations (tools::register_all_tools) and its boot hooks (hsm_console).
+# The modules are still compiled in every configuration until their inbound
+# seams are cut; the feature is the surface gate first and the compile-time
+# gate second. Families stay flat on purpose: a cross-family dependency is a
+# seam to cut, not a feature edge to encode.
+beads-bridge = []
+decision-calibration = []
+desktop-control = []
+email-control-plane = []
+execution-lanes = []
+external-adapters = []
+fleet-telemetry = []
+flywheel = []
+openapi-connectors = []
+passkeys = []
+radars = []
+review-intelligence = []
+scenario-lab = []
+self-improvement = []
+vcs-broker = []
+# ---- Legacy, research and optional integrations ------------------------
 legacy-roodb = ["dep:mysql_async"]
 legacy-binaries = ["legacy-roodb", "ollama-provider", "tui-surfaces", "paperclip-experiments"]
 s3-object-storage = ["dep:rust-s3"]
@@ -262,6 +312,7 @@ required-features = ["research-tools"]
 name = "economics_backfill"
 path = "src/bin/economics_backfill.rs"
 test = false
+required-features = ["scenario-lab"]
 
 [[bin]]
 name = "investigate"
@@ -484,16 +535,19 @@ test = false
 name = "hsm_vcs_broker"
 path = "src/bin/hsm_vcs_broker.rs"
 test = false
+required-features = ["vcs-broker"]
 
 [[bin]]
 name = "hsm_vcs_broker_probe"
 path = "src/bin/hsm_vcs_broker_probe.rs"
 test = false
+required-features = ["vcs-broker"]
 
 [[bin]]
 name = "hsm_vcs_broker_supervisor"
 path = "src/bin/hsm_vcs_broker_supervisor.rs"
 test = false
+required-features = ["vcs-broker"]
 
 [[bin]]
 name = "ouroboros_gate"
