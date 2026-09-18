@@ -942,6 +942,14 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // idempotency, and the typed control receipt. Release the central
     // admission connection before the handler opens that transaction.
     MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/control"),
+    // Run-tree spend ceiling: the handler takes the SCOPE_TASKS authority lock,
+    // revalidates admission, upserts, and receipts in one transaction.
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/tree-budget"),
+    // Model escalation: parity verdict + receipt in one handler-owned
+    // transaction; the fork step revalidates in its own short transaction
+    // before the successor machinery runs.
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/escalate-model"),
+    MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/escalate-model/fork"),
     // MCP lifecycle actions own the connector lock and revalidate the
     // authenticated principal in their short transaction.
     MutationRoutePattern::template("/api/company/companies/*/mcp/connectors/*/lifecycle"),
@@ -1861,7 +1869,7 @@ impl MutationRoutePattern {
     }
 }
 
-fn handler_owns_admission(method: &str, path: &str) -> bool {
+pub(crate) fn handler_owns_admission(method: &str, path: &str) -> bool {
     HANDLER_OWNED_ADMISSION_ROUTES
         .iter()
         .copied()

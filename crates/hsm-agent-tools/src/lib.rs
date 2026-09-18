@@ -111,6 +111,48 @@ pub mod __private {
     }
 }
 
+/// How a tool's cleared output can be brought back after microcompaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RestorePolicy {
+    /// The output is gone once cleared; the stub is all that remains.
+    #[default]
+    None,
+    /// The tool is idempotent and read-only: re-running the recorded call
+    /// reproduces the output.
+    ReRun,
+    /// The host retained the full output under a receipt (spill store);
+    /// the stub names it.
+    FromReceipt,
+}
+
+/// A tool's declaration of whether its stale outputs may be cleared from
+/// the model-visible transcript before a full compaction, and how they
+/// come back. Host metadata only: it never reaches the provider wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ToolCompaction {
+    pub clearable: bool,
+    pub restore: RestorePolicy,
+}
+
+impl ToolCompaction {
+    /// Read-only, idempotent output: clear freely, re-run to restore.
+    pub const RERUNNABLE: Self = Self {
+        clearable: true,
+        restore: RestorePolicy::ReRun,
+    };
+    /// Clearable, restorable only from the host's receipt.
+    pub const RECEIPTED: Self = Self {
+        clearable: true,
+        restore: RestorePolicy::FromReceipt,
+    };
+    /// Never cleared by microcompaction.
+    pub const PINNED: Self = Self {
+        clearable: false,
+        restore: RestorePolicy::None,
+    };
+}
+
 /// Model-visible tool definition: name, description, parameter schema.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ToolDefinition {
@@ -120,6 +162,10 @@ pub struct ToolDefinition {
     pub parameters: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
+    /// Microcompaction declaration. Skipped on the wire so the serialized
+    /// definition, and therefore the provider prompt prefix, is unchanged.
+    #[serde(skip)]
+    pub compaction: Option<ToolCompaction>,
 }
 
 impl ToolDefinition {
@@ -134,12 +180,20 @@ impl ToolDefinition {
             description: description.into(),
             parameters,
             output_schema: None,
+            compaction: None,
         }
     }
 
     #[must_use]
     pub fn with_output_schema(mut self, schema: Value) -> Self {
         self.output_schema = Some(schema);
+        self
+    }
+
+    /// Declares how microcompaction may treat this tool's outputs.
+    #[must_use]
+    pub fn with_compaction(mut self, compaction: ToolCompaction) -> Self {
+        self.compaction = Some(compaction);
         self
     }
 }

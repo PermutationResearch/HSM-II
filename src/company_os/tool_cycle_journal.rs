@@ -43,6 +43,22 @@ impl ToolCycleJournalRunScope {
         self.run_id
     }
 
+    /// The company this journal scope is bound to.
+    pub fn company_id(&self) -> Uuid {
+        self.company_id
+    }
+
+    /// The task the run belongs to, when the run is task-bound.
+    pub fn task_id(&self) -> Option<Uuid> {
+        self.task_id
+    }
+
+    /// The pool this scope writes through, for sibling durable records that
+    /// must land in the same database as the private tool-cycle journal.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
     pub fn new(
         pool: PgPool,
         company_id: Uuid,

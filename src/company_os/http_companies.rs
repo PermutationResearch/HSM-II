@@ -5160,9 +5160,9 @@ async fn post_agent_chat(
             hsm_agent_transport::RecoveryCapability::ReconcileOnly,
             hsm_agent_transport::DurableTurnCursor::fresh(),
         )
-        .system_prompt(
-            "You are the governed Company OS AgentChat runtime. Use the registered `company_tool_discover`, `company_tool_describe`, and `company_tool_call` tools to resolve company integrations; there is no separate tool_search tool in this runtime. For email, use only the managed company account, read the live source message before drafting, never open Outlook as a desktop app, and never claim a send without a provider delivery receipt. Every effect must go through a registered tool; never claim an effect that did not return successfully.",
-        )
+        // One fixed prefix for every turn and every child (prompt_prefix.rs):
+        // provider caches key on these exact bytes.
+        .system_prompt(super::prompt_prefix::PromptPrefix::agent_chat().render())
         // Identity by construction: every provider call and tool admission
         // this executor makes carries the run, so the journal can refuse a
         // mis-wired executor and the event stream is joinable to the run.

@@ -344,6 +344,7 @@ impl Tool for RecoveredJournalTool {
             effect: Some("read_only".to_string()),
             permissions: vec!["filesystem:read".to_string()],
             approval: Some("none".to_string()),
+            compaction: None,
         }
     }
 

@@ -390,6 +390,30 @@ pub async fn acquire_active_provider_capacity(
         company_os_core::database::begin_tenant_transaction(&gateway.pool, gateway.company_id)
             .await
             .map_err(|error| error.to_string())?;
+    // The run-tree spend ceiling is decided here, before the network boundary,
+    // for every run of the tree: a child over the tree's ceiling is refused
+    // even when its own sealed per-run budget has room. The refusal is a
+    // durable system receipt on the run before this transaction commits.
+    if let Some(verdict) = company_os_core::guardrail_contract::check_run_tree_spend_tx(
+        &mut tx,
+        gateway.company_id,
+        gateway.run_id,
+    )
+    .await
+    .map_err(|error| format!("run tree spend check failed: {error}"))?
+    {
+        if verdict.refused {
+            record_tree_spend_refusal_tx(&mut tx, gateway.company_id, gateway.run_id, &verdict)
+                .await
+                .map_err(|error| format!("run tree spend refusal receipt failed: {error}"))?;
+            tx.commit().await.map_err(|error| error.to_string())?;
+            return Err(format!(
+                "run tree spend ceiling exhausted: tree {} has recorded {} of {} USD micros; \
+                 raise the ceiling with the tree-budget control to continue",
+                verdict.root_run_id, verdict.spent_micros, verdict.ceiling_micros
+            ));
+        }
+    }
     company_os_core::guardrail_contract::charge_run_budget_tx(
         &mut tx,
         company_os_core::guardrail_contract::RunBudgetCharge::new(
@@ -425,6 +449,37 @@ pub async fn acquire_active_provider_capacity(
         lease,
         released: Arc::new(AtomicBool::new(false)),
     }))
+}
+
+/// Governance action recorded when a model call is refused by the tree cap.
+pub const TREE_SPEND_REFUSED_ACTION: &str = "run_tree_budget.refused";
+
+async fn record_tree_spend_refusal_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    verdict: &company_os_core::guardrail_contract::TreeSpendVerdict,
+) -> Result<Uuid, sqlx::Error> {
+    // Reachable only inside the admitted gateway scope of a governed run, so
+    // the refusal opts into system origin like other runtime receipts.
+    sqlx::query_scalar(
+        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
+           VALUES ($1, 'system', $2, 'agent_run', $3, $4, 'warning', 'system')
+           RETURNING id"#,
+    )
+    .bind(company_id)
+    .bind(TREE_SPEND_REFUSED_ACTION)
+    .bind(run_id.to_string())
+    .bind(sqlx::types::Json(serde_json::json!({
+        "schema": "hsm.company_os.run_tree_budget_refusal.v1",
+        "run_id": run_id,
+        "root_run_id": verdict.root_run_id,
+        "spent_micros": verdict.spent_micros,
+        "ceiling_micros": verdict.ceiling_micros,
+        "refused_at": "provider_capacity_acquisition",
+    })))
+    .fetch_one(&mut **tx)
+    .await
 }
 
 pub fn active_company_id() -> Option<Uuid> {

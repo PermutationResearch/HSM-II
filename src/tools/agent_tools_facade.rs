@@ -145,15 +145,20 @@ impl AgentTool for RegistryBackedToolFacade {
     }
 
     fn definition(&self) -> ToolDefinition {
-        let definition = ToolDefinition::function(
+        let mut definition = ToolDefinition::function(
             self.descriptor.name.clone(),
             self.descriptor.description.clone(),
             self.descriptor.input_schema.clone(),
         );
-        match self.descriptor.output_schema.clone() {
-            Some(schema) => definition.with_output_schema(schema),
-            None => definition,
+        if let Some(schema) = self.descriptor.output_schema.clone() {
+            definition = definition.with_output_schema(schema);
         }
+        // Host-only: the legacy annotation's microcompaction declaration
+        // rides along without touching the serialized (wire) definition.
+        if let Some(compaction) = self.descriptor.annotations.tool_compaction() {
+            definition = definition.with_compaction(compaction);
+        }
+        definition
     }
 
     async fn execute(&self, input: ToolInput, context: ToolContext<'_>) -> ToolExecution {
@@ -168,13 +173,20 @@ impl AgentTool for RegistryBackedToolFacade {
             harness_run: None,
             idempotency_key: None,
         };
+        // A background tool may legitimately re-enter the same registry.
+        // Snapshot its governed execution state, then release the mutex before
+        // awaiting the call.
+        let mut execution_registry = {
+            let registry = self.registry.lock().await;
+            registry.fork_for_execution()
+        };
         let result = if let Some(gateway) = self.company_gateway.clone() {
             crate::company_os::model_gateway::with_company_llm_scope(gateway, async {
-                self.registry.lock().await.execute(call).await
+                execution_registry.execute(call).await
             })
             .await
         } else {
-            self.registry.lock().await.execute(call).await
+            execution_registry.execute(call).await
         };
         Self::execution_from_output(result.output)
     }

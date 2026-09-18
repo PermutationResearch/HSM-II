@@ -862,23 +862,19 @@ pub async fn prepare_subagent_spawn_with_approval(
     // The tree spend ceiling counts every task in the tree — the root run's
     // task and every child task ever spawned under the root, failed dispatches
     // included, because their spend was incurred regardless of slot release.
-    if let Some(max_tree_spend_micros) = limits.max_tree_spend_micros {
-        let spent_micros: i64 = sqlx::query_scalar(
-            r#"SELECT COALESCE(ROUND(SUM(spend.amount) * 1000000),0)::bigint
-               FROM spend_events spend
-               WHERE spend.company_id=$1 AND spend.unit='usd'
-                 AND spend.task_id IN (
-                     SELECT run.task_id FROM agent_runs_stored run
-                      WHERE run.company_id=$1 AND run.id=$2 AND run.task_id IS NOT NULL
-                     UNION
-                     SELECT spawn.child_task_id FROM company_os_subagent_spawns spawn
-                      WHERE spawn.company_id=$1 AND spawn.root_run_id=$2)"#,
-        )
-        .bind(company_id)
-        .bind(root_run_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|error| format!("subagent tree spend lookup failed: {error}"))?;
+    // An operator-set ceiling on the tree (company_os_run_tree_budgets) takes
+    // precedence over the deployment default; the runtime enforces the same
+    // row at every provider call, so spawn-prepare and runtime agree.
+    let tree_ceiling =
+        company_os_core::guardrail_contract::run_tree_ceiling_tx(&mut tx, company_id, root_run_id)
+            .await
+            .map_err(|error| format!("subagent tree ceiling lookup failed: {error}"))?
+            .or(limits.max_tree_spend_micros);
+    if let Some(max_tree_spend_micros) = tree_ceiling {
+        let spent_micros =
+            company_os_core::guardrail_contract::tree_spend_micros_tx(&mut tx, company_id, root_run_id)
+                .await
+                .map_err(|error| format!("subagent tree spend lookup failed: {error}"))?;
         if spent_micros >= max_tree_spend_micros {
             return Err(format!(
                 "subagent tree spend budget exhausted: run tree {root_run_id} has spent \
@@ -945,12 +941,19 @@ pub async fn prepare_subagent_spawn_with_approval(
     .await
     .map_err(|error| format!("subagent child task creation failed: {error}"))?;
 
+    // Prompt-prefix contract: the child runs under the parent's byte-exact
+    // prefix (charter travels in the task specification), so it is hot and
+    // the parent's provider cache serves it. Recorded as spawn identity.
+    let parent_prefix = super::prompt_prefix::PromptPrefix::agent_chat();
+    let child_prefix = super::prompt_prefix::child_prompt_prefix();
+    let prompt_prefix_digest = child_prefix.digest();
+    let prompt_prefix_mode = child_prefix.mode_relative_to(&parent_prefix);
     let spawn_id: Uuid = sqlx::query_scalar(
         "INSERT INTO company_os_subagent_spawns (
              company_id, parent_run_id, parent_task_id, root_run_id,
              spawn_depth, role, directive, spawn_key, actor, child_task_id,
-             approval_event_id
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             approval_event_id, prompt_prefix_digest, prompt_prefix_mode
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          RETURNING id",
     )
     .bind(company_id)
@@ -964,6 +967,8 @@ pub async fn prepare_subagent_spawn_with_approval(
     .bind(actor)
     .bind(child_task_id)
     .bind(approval_event_id)
+    .bind(&prompt_prefix_digest)
+    .bind(prompt_prefix_mode.as_str())
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| format!("subagent spawn ledger insert failed: {error}"))?;
@@ -986,6 +991,8 @@ pub async fn prepare_subagent_spawn_with_approval(
             "child_task_id": child_task_id,
             "spawn_key": spawn_key,
             "approval_event_id": approval_event_id,
+            "prompt_prefix_digest": prompt_prefix_digest,
+            "prompt_prefix_mode": prompt_prefix_mode.as_str(),
         }),
     )
     .await?;

@@ -14,6 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
 pub mod desktop;
+pub mod shell_effect;
 
 pub const SCHEMA: &str = "hsm.company_os.run_capability_grant.v1";
 pub const ACTION_SCHEMA: &str = "hsm.company_os.run_capability_action.v1";
@@ -668,8 +669,21 @@ pub fn issue_child(
     native_tools.retain(|tool| tool != "desktop_control");
     if is_read_only_subagent_role(Some(&subagent_role)) {
         mcp_tools = retain_allowlisted(&mcp_tools, READ_ONLY_SUBAGENT_MCP_TOOLS);
-        command_prefixes.clear();
+        // Shell stays available to read-only roles only through the parsed
+        // read-only classifier (`shell_effect`): the prefix ceiling is kept
+        // from the parent, and `eligible_native_action` refuses any command
+        // the parse does not prove read-only. Without a parent `bash` grant
+        // there is nothing to narrow.
+        let parent_shell: Vec<String> = native_tools
+            .iter()
+            .filter(|tool| tool.as_str() == "bash")
+            .cloned()
+            .collect();
         native_tools = retain_allowlisted(&native_tools, READ_ONLY_SUBAGENT_NATIVE_TOOLS);
+        native_tools.extend(parent_shell);
+        if !native_tools.iter().any(|tool| tool == "bash") {
+            command_prefixes.clear();
+        }
     }
     sign_claims(
         &signing_key,

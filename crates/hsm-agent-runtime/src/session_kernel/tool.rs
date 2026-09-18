@@ -151,6 +151,11 @@ pub enum ToolLifecycleState {
     Declared,
     InputStreaming,
     Running,
+    /// The tool keeps running but the turn no longer waits on it: the
+    /// transcript holds a permanent stub for this call and the real result
+    /// lands later through the run's inbox. Not terminal — the exactly-once
+    /// receipt is still written when the detached work completes.
+    Detached,
     CancelRequested,
     KillRequested,
     Completed,
@@ -181,6 +186,10 @@ pub enum ToolLifecycleEventKind {
     Usage { usage: ToolUsage },
     CancelRequested { reason: String },
     KillRequested { reason: String },
+    /// Running → Detached: the turn stops waiting; the work continues.
+    Detached { reason: String },
+    /// Detached → Running: the turn waits on the call again (foreground).
+    Reattached,
     Completed { output: Value, truncated: bool },
     Failed { error: String },
     Cancelled,
@@ -216,6 +225,11 @@ pub struct ToolReceipt {
     pub truncated: bool,
     pub diagnostics: Vec<ToolDiagnostic>,
     pub usage: Option<ToolUsage>,
+    /// True when the call passed through [`ToolLifecycleState::Detached`]
+    /// at least once: its result reached the transcript as a later landing,
+    /// not as the immediate tool result.
+    #[serde(default)]
+    pub detached: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -297,6 +311,10 @@ pub struct ToolLifecycle {
     pub usage: Option<ToolUsage>,
     pub output_value: Option<Value>,
     pub receipt: Option<ToolReceipt>,
+    /// Set once the call is detached; survives a reattach so the receipt
+    /// still records that the turn did not wait on this result.
+    #[serde(default)]
+    pub detached: bool,
     limits: ToolLimits,
 }
 
@@ -325,8 +343,18 @@ impl ToolLifecycle {
             usage: None,
             output_value: None,
             receipt: None,
+            detached: false,
             limits,
         })
+    }
+
+    /// States in which the tool's job is still producing output: running
+    /// in the foreground, or running detached from the turn.
+    const fn is_executing(&self) -> bool {
+        matches!(
+            self.state,
+            ToolLifecycleState::Running | ToolLifecycleState::Detached
+        )
     }
 
     pub fn apply(&mut self, event: &ToolLifecycleEventKind) -> Result<(), ToolError> {
@@ -368,7 +396,7 @@ impl ToolLifecycle {
                 Ok(())
             }
             ToolLifecycleEventKind::Output { chunk } => {
-                if self.state != ToolLifecycleState::Running {
+                if !self.is_executing() {
                     return Err(ToolError::InvalidTransition {
                         state: self.state,
                         event: "output",
@@ -383,7 +411,7 @@ impl ToolLifecycle {
                 Ok(())
             }
             ToolLifecycleEventKind::Usage { usage } => {
-                if self.state != ToolLifecycleState::Running {
+                if !self.is_executing() {
                     return Err(ToolError::InvalidTransition {
                         state: self.state,
                         event: "usage",
@@ -400,6 +428,7 @@ impl ToolLifecycle {
                     ToolLifecycleState::Declared
                         | ToolLifecycleState::InputStreaming
                         | ToolLifecycleState::Running
+                        | ToolLifecycleState::Detached
                 ) {
                     return Err(ToolError::InvalidTransition {
                         state: self.state,
@@ -416,6 +445,7 @@ impl ToolLifecycle {
                     ToolLifecycleState::Declared
                         | ToolLifecycleState::InputStreaming
                         | ToolLifecycleState::Running
+                        | ToolLifecycleState::Detached
                         | ToolLifecycleState::CancelRequested
                 ) {
                     return Err(ToolError::InvalidTransition {
@@ -426,8 +456,30 @@ impl ToolLifecycle {
                 self.state = ToolLifecycleState::KillRequested;
                 Ok(())
             }
-            ToolLifecycleEventKind::Completed { output, truncated } => {
+            ToolLifecycleEventKind::Detached { reason } => {
+                validate_reason(reason)?;
                 if self.state != ToolLifecycleState::Running {
+                    return Err(ToolError::InvalidTransition {
+                        state: self.state,
+                        event: "detached",
+                    });
+                }
+                self.state = ToolLifecycleState::Detached;
+                self.detached = true;
+                Ok(())
+            }
+            ToolLifecycleEventKind::Reattached => {
+                if self.state != ToolLifecycleState::Detached {
+                    return Err(ToolError::InvalidTransition {
+                        state: self.state,
+                        event: "reattached",
+                    });
+                }
+                self.state = ToolLifecycleState::Running;
+                Ok(())
+            }
+            ToolLifecycleEventKind::Completed { output, truncated } => {
+                if !self.is_executing() {
                     return Err(ToolError::InvalidTransition {
                         state: self.state,
                         event: "completed",
@@ -444,7 +496,7 @@ impl ToolLifecycle {
                 Ok(())
             }
             ToolLifecycleEventKind::Failed { error } => {
-                if self.state != ToolLifecycleState::Running {
+                if !self.is_executing() {
                     return Err(ToolError::InvalidTransition {
                         state: self.state,
                         event: "failed",
@@ -530,6 +582,7 @@ impl ToolLifecycle {
             truncated: truncated || self.output.truncated(),
             diagnostics: self.diagnostics.clone(),
             usage: self.usage.clone(),
+            detached: self.detached,
         });
     }
 
@@ -685,6 +738,115 @@ mod tests {
             ToolLifecycle::from_declared(decoded, ToolLimits::default()),
             Err(ToolError::InvalidIdentifier)
         ));
+    }
+
+    #[test]
+    fn detach_is_not_terminal_and_only_running_may_detach() {
+        let mut lifecycle =
+            ToolLifecycle::from_declared(invocation(), ToolLimits::default()).unwrap();
+        assert!(
+            lifecycle
+                .apply(&ToolLifecycleEventKind::Detached {
+                    reason: "operator".into(),
+                })
+                .is_err(),
+            "a declared call has no running work to detach"
+        );
+        lifecycle
+            .apply(&ToolLifecycleEventKind::Started { job_id: None })
+            .unwrap();
+        lifecycle
+            .apply(&ToolLifecycleEventKind::Detached {
+                reason: "operator".into(),
+            })
+            .unwrap();
+        assert_eq!(lifecycle.state, ToolLifecycleState::Detached);
+        assert!(!lifecycle.is_terminal());
+        assert!(lifecycle.receipt().is_none(), "detaching writes no receipt");
+        // Detached work still streams output and usage.
+        lifecycle
+            .apply(&ToolLifecycleEventKind::Output {
+                chunk: "partial".into(),
+            })
+            .unwrap();
+        assert!(lifecycle
+            .apply(&ToolLifecycleEventKind::Detached {
+                reason: "twice".into(),
+            })
+            .is_err());
+    }
+
+    #[test]
+    fn a_detached_call_emits_exactly_one_receipt_when_it_lands() {
+        let mut lifecycle =
+            ToolLifecycle::from_declared(invocation(), ToolLimits::default()).unwrap();
+        lifecycle
+            .apply(&ToolLifecycleEventKind::Started { job_id: None })
+            .unwrap();
+        lifecycle
+            .apply(&ToolLifecycleEventKind::Detached {
+                reason: "slow".into(),
+            })
+            .unwrap();
+        lifecycle
+            .apply(&ToolLifecycleEventKind::Completed {
+                output: serde_json::json!({"landed": true}),
+                truncated: false,
+            })
+            .unwrap();
+        let receipt = lifecycle.receipt().unwrap();
+        assert_eq!(receipt.status, ToolReceiptStatus::Completed);
+        assert!(receipt.detached, "the receipt records the detached path");
+        assert!(lifecycle
+            .apply(&ToolLifecycleEventKind::Completed {
+                output: Value::Null,
+                truncated: false,
+            })
+            .is_err());
+        assert!(lifecycle.apply(&ToolLifecycleEventKind::Reattached).is_err());
+    }
+
+    #[test]
+    fn undetach_returns_a_detached_call_to_running() {
+        let mut lifecycle =
+            ToolLifecycle::from_declared(invocation(), ToolLimits::default()).unwrap();
+        assert!(
+            lifecycle.apply(&ToolLifecycleEventKind::Reattached).is_err(),
+            "only a detached call can be reattached"
+        );
+        lifecycle
+            .apply(&ToolLifecycleEventKind::Started { job_id: None })
+            .unwrap();
+        lifecycle
+            .apply(&ToolLifecycleEventKind::Detached {
+                reason: "slow".into(),
+            })
+            .unwrap();
+        lifecycle.apply(&ToolLifecycleEventKind::Reattached).unwrap();
+        assert_eq!(lifecycle.state, ToolLifecycleState::Running);
+        lifecycle
+            .apply(&ToolLifecycleEventKind::Failed {
+                error: "timeout".into(),
+            })
+            .unwrap();
+        let receipt = lifecycle.receipt().unwrap();
+        assert_eq!(receipt.status, ToolReceiptStatus::Failed);
+        assert!(receipt.detached, "a reattached call still records it was detached");
+        let ordinary_receipt = {
+            let mut plain =
+                ToolLifecycle::from_declared(invocation(), ToolLimits::default()).unwrap();
+            plain
+                .apply(&ToolLifecycleEventKind::Started { job_id: None })
+                .unwrap();
+            plain
+                .apply(&ToolLifecycleEventKind::Completed {
+                    output: Value::Null,
+                    truncated: false,
+                })
+                .unwrap();
+            plain.receipt().unwrap().clone()
+        };
+        assert!(!ordinary_receipt.detached);
     }
 
     #[test]

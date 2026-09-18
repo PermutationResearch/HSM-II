@@ -24,6 +24,10 @@ use tower::Service;
 
 #[path = "stack/execution_contract.rs"]
 mod execution_contract;
+#[path = "stack/detach.rs"]
+mod detach;
+#[path = "stack/microcompaction.rs"]
+mod microcompaction;
 
 /// Scripted base provider service: pops one result per call and records what
 /// each dispatch actually carried.

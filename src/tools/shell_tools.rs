@@ -301,6 +301,15 @@ impl Tool for BashTool {
 
         debug!("Executing bash: {}", command);
 
+        // Parsed effect of the command text, recorded on the receipt so the
+        // ledger shows what the classifier saw, not only what ran.
+        let classification = company_os_run_capability::shell_effect::classify(&command);
+        let shell_effect = serde_json::json!({
+            "shell_effect": classification.effect.as_str(),
+            "shell_effect_reason": classification.reason_code,
+            "shell_programs": classification.programs,
+        });
+
         let timeout = bash_command_timeout();
         let (result, rtk_metadata) = if crate::harness::docker_bash_enabled() {
             let metadata = serde_json::json!({
@@ -334,13 +343,32 @@ impl Tool for BashTool {
             (result, metadata)
         };
 
-        match result {
+        let mut output = match result {
             Ok((stdout, stderr, code)) => Self::with_rtk_metadata(
                 Self::format_bash_triple(stdout, stderr, code),
                 rtk_metadata,
             ),
             Err(error) => Self::with_rtk_metadata(ToolOutput::error(error), rtk_metadata),
-        }
+        };
+        let metadata = match output.metadata.take() {
+            Some(Value::Object(mut existing)) => {
+                if let Some(effect) = shell_effect.as_object() {
+                    for (key, value) in effect {
+                        existing.insert(key.clone(), value.clone());
+                    }
+                }
+                Value::Object(existing)
+            }
+            Some(existing) => serde_json::json!({
+                "tool_metadata": existing,
+                "shell_effect": shell_effect["shell_effect"],
+                "shell_effect_reason": shell_effect["shell_effect_reason"],
+                "shell_programs": shell_effect["shell_programs"],
+            }),
+            None => shell_effect,
+        };
+        output.metadata = Some(metadata);
+        output
     }
 }
 

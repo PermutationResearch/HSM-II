@@ -36,7 +36,7 @@ use super::{bad_request, db_err, no_db, verify_company};
 
 /// Default max eval-score regression a candidate may show vs the incumbent
 /// before adoption is blocked. Env-tunable per deploy.
-fn parity_tolerance() -> f64 {
+pub(crate) fn parity_tolerance() -> f64 {
     std::env::var("HSM_MODEL_PARITY_TOLERANCE")
         .ok()
         .and_then(|v| v.trim().parse().ok())
@@ -141,12 +141,12 @@ pub async fn resolve_runtime_model(
 
 // ── Swap-parity gate (Choice) ─────────────────────────────────────────────────
 
-struct ParityVerdict {
-    verdict_id: Uuid,
-    blocked: bool,
-    candidate_score: Option<f64>,
-    baseline_score: Option<f64>,
-    reason: String,
+pub(crate) struct ParityVerdict {
+    pub(crate) verdict_id: Uuid,
+    pub(crate) blocked: bool,
+    pub(crate) candidate_score: Option<f64>,
+    pub(crate) baseline_score: Option<f64>,
+    pub(crate) reason: String,
 }
 
 /// Evaluate whether adopting `candidate` regresses the company's evals vs
@@ -163,7 +163,7 @@ struct ParityVerdict {
 /// Transaction-bound core of `evaluate_swap_parity`, so an admitted route can commit this work in
 /// the same transaction that revalidated its authority. `evaluate_swap_parity` remains a pool
 /// wrapper so every existing caller is unchanged.
-async fn evaluate_swap_parity_tx(
+pub(crate) async fn evaluate_swap_parity_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     candidate: &str,

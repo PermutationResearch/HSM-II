@@ -1633,6 +1633,7 @@ pub async fn overdue_acks_page(
              ORDER BY e.sequence DESC LIMIT 1
            ) moderation ON true
            WHERE m.company_id = $1 AND m.channel_id = $2 AND m.created_at < $3
+             AND m.deliver_at <= clock_timestamp()
              AND m.sender <> $4
              AND ($5::bigint IS NULL OR m.sequence > $5)
              AND COALESCE(moderation.action, 'restore') NOT IN ('hide','expire')

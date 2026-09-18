@@ -824,6 +824,7 @@ fn merge_call_sensitive_annotations(
         effect,
         permissions,
         approval: Some(stricter_approval_policy(descriptor_approval, dynamic_approval).to_string()),
+        compaction: None,
     }
 }
 
@@ -1692,7 +1693,15 @@ impl ToolRegistry {
         std::env::var(name).ok()
     }
 
-    fn clone_for_parallel_child(&self) -> Self {
+    #[cfg(test)]
+    pub(crate) fn set_test_config(&mut self, name: &'static str, value: impl Into<String>) {
+        self.test_config.insert(name, value.into());
+    }
+
+    /// Snapshot immutable execution configuration while sharing all mutable
+    /// governance state. Release any outer registry mutex before awaiting
+    /// execution on the returned fork.
+    pub(crate) fn fork_for_execution(&self) -> Self {
         Self {
             tools: self.tools.clone(),
             model_tool_profile: self.model_tool_profile,
@@ -4153,7 +4162,7 @@ impl ToolRegistry {
             results
         } else {
             let children = resolved.into_iter().map(|r| {
-                let mut child_registry = self.clone_for_parallel_child();
+                let mut child_registry = self.fork_for_execution();
                 async move {
                     let full = child_registry.execute(r.call).await;
                     batch_result_value(r.id, full)
@@ -4425,6 +4434,7 @@ mod tests {
                 effect: Some("read_only".into()),
                 permissions: vec!["filesystem:read".into()],
                 approval: Some("none".into()),
+                compaction: None,
             }
         }
 
@@ -4499,6 +4509,7 @@ mod tests {
                 effect: Some("read_only".into()),
                 permissions: vec!["filesystem:read".into()],
                 approval: Some("none".into()),
+                compaction: None,
             }
         }
 
@@ -4528,6 +4539,7 @@ mod tests {
                 effect: Some("read_only".into()),
                 permissions: vec!["filesystem:read".into()],
                 approval: Some("none".into()),
+                compaction: None,
             }
         }
 
@@ -4797,6 +4809,7 @@ mod tests {
                 effect: Some("read_only".into()),
                 permissions: vec!["filesystem:write".into()],
                 approval: Some("none".into()),
+                compaction: None,
             }
         }
 
@@ -5009,6 +5022,7 @@ mod tests {
                 effect: Some("network_request".into()),
                 permissions: vec!["network:read".into()],
                 approval: Some("required".into()),
+                compaction: None,
             }
         }
 
@@ -5037,6 +5051,7 @@ mod tests {
                 effect: Some("external_mutation".into()),
                 permissions: vec!["network:write".into()],
                 approval: Some("none".into()),
+                compaction: None,
             }
         }
 
@@ -5266,6 +5281,7 @@ mod tests {
                 effect: Some("database_mutation".into()),
                 permissions: vec!["database:write".into()],
                 approval: Some("required".into()),
+                compaction: None,
             }
         }
 
@@ -5476,6 +5492,7 @@ mod tests {
                 effect: Some("read_only".into()),
                 permissions: vec!["database:read".into()],
                 approval: Some("never".into()),
+                compaction: None,
             })
         }
 
@@ -6864,7 +6881,7 @@ mod tests {
             active: active.clone(),
             max_active,
         }));
-        let mut holder = registry.clone_for_parallel_child();
+        let mut holder = registry.fork_for_execution();
         holder.set_timeout(Duration::from_millis(500));
         registry.set_timeout(Duration::from_millis(40));
 
@@ -6920,7 +6937,7 @@ mod tests {
         registry.register(Arc::new(RuntimeActivityProbeTool {
             active: active.clone(),
         }));
-        let mut sibling = registry.clone_for_parallel_child();
+        let mut sibling = registry.fork_for_execution();
         let sibling_task = tokio::spawn(async move {
             sibling
                 .execute(ToolCall {
@@ -7058,7 +7075,7 @@ mod tests {
         let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
         let _evidence = configure_mutation_evidence(&mut registry);
         registry.register(Arc::new(RequiredApprovalMutationTool { executions }));
-        let mut pending = registry.clone_for_parallel_child();
+        let mut pending = registry.fork_for_execution();
         pending.set_timeout(Duration::from_millis(100));
         pending
             .test_config

@@ -568,7 +568,9 @@ export type RuntimeControlOperation =
   | "mcp_status"
   | "mcp_reconnect"
   | "mcp_toggle"
-  | "elicitation_response";
+  | "elicitation_response"
+  | "detach_tool_call"
+  | "undetach_tool_call";
 
 type RuntimeControlParams = WithConfirm &
   WithCompany & {
@@ -641,6 +643,9 @@ function runtimeControlCapability(operation: RuntimeControlOperation): string {
       return "mcp:manage";
     case "elicitation_response":
       return "run:elicitation";
+    case "detach_tool_call":
+    case "undetach_tool_call":
+      return "run:tool_detach";
   }
 }
 
@@ -1280,6 +1285,53 @@ export function createCompanyOsToolHandlers(client = new CompanyOsMcpClient()) {
     company_os_replay: (params: WithCompany & { run_id: string; frame_id: string }) =>
       readFramePreview({ ...params, operation: "replay" }),
     company_os_steer: steerRun,
+
+    /**
+     * Hard USD ceiling for a run tree. The API resolves the run's root and
+     * upserts the ceiling under the task authority lock; the runtime refuses
+     * the next model call of any run in the tree once spend reaches it.
+     */
+    /**
+     * Governed model escalation. `fork: false` (default) records the request
+     * behind the swap-parity gate; `fork: true` promotes the pending request
+     * into its two-branch successor fork at the run's terminal frame.
+     */
+    company_os_escalate_model: (
+      params: WithConfirm &
+        WithCompany & {
+          run_id: string;
+          model: string;
+          provider?: string;
+          effort?: "low" | "medium" | "high" | "max";
+          reason?: string;
+          fork?: boolean;
+        },
+    ) => {
+      requireConfirmation(client, "requesting a governed model escalation", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      const base = `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/escalate-model`;
+      if (params.fork) {
+        return client.post(`${base}/fork`, {}, { principalCompanyId: companyId });
+      }
+      return client.post(
+        base,
+        { model: params.model, provider: params.provider, effort: params.effort, reason: params.reason },
+        { principalCompanyId: companyId },
+      );
+    },
+
+    company_os_set_run_tree_budget: (
+      params: WithConfirm &
+        WithCompany & { run_id: string; ceiling_micros: number; reason?: string },
+    ) => {
+      requireConfirmation(client, "setting a Company OS run-tree spend ceiling", params);
+      const companyId = client.requireCompanyId(params.company_id);
+      return client.post(
+        `/api/company/companies/${encode(companyId)}/agent-runs/${encode(params.run_id)}/tree-budget`,
+        { ceiling_micros: params.ceiling_micros, reason: params.reason },
+        { principalCompanyId: companyId },
+      );
+    },
 
     company_os_pause_run: (
       params: WithConfirm &

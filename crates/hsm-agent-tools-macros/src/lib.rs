@@ -32,6 +32,8 @@ use syn::{
 struct ToolArgs {
     description: LitStr,
     name: Option<LitStr>,
+    /// `compaction = "pinned" | "clearable" | "rerun" | "from_receipt"`.
+    compaction: Option<LitStr>,
 }
 
 /// Defines a JSON function tool from an async Rust function.
@@ -69,6 +71,27 @@ fn expand_tool(
     );
 
     let (fields, calls) = function_arguments(&function)?;
+    let compaction = match arguments.compaction {
+        None => quote!(),
+        Some(policy) => {
+            let (clearable, restore) = match policy.value().as_str() {
+                "pinned" => (false, quote!(None)),
+                "clearable" => (true, quote!(None)),
+                "rerun" | "re_run" => (true, quote!(ReRun)),
+                "from_receipt" => (true, quote!(FromReceipt)),
+                _ => {
+                    return Err(Error::new_spanned(
+                        policy,
+                        "compaction must be one of pinned, clearable, rerun, from_receipt",
+                    ))
+                }
+            };
+            quote!(.with_compaction(#tools_crate::ToolCompaction {
+                clearable: #clearable,
+                restore: #tools_crate::RestorePolicy::#restore,
+            }))
+        }
+    };
 
     let mut hidden_function = function.clone();
     hidden_function.sig.ident = handler_ident.clone();
@@ -109,6 +132,7 @@ fn expand_tool(
                     #tools_crate::__private::schema_for::<#input_ident>(),
                 )
                 .with_output_schema(#tools_crate::__private::schema_for::<#output>())
+                #compaction
             }
 
             async fn execute(
@@ -178,6 +202,7 @@ fn parse_args(attributes: proc_macro2::TokenStream) -> syn::Result<ToolArgs> {
         Punctuated::<syn::MetaNameValue, Token![,]>::parse_terminated.parse2(attributes)?;
     let mut description = None;
     let mut name = None;
+    let mut compaction = None;
     for entry in entries {
         let Some(ident) = entry.path.get_ident() else {
             return Err(Error::new_spanned(
@@ -197,7 +222,8 @@ fn parse_args(attributes: proc_macro2::TokenStream) -> syn::Result<ToolArgs> {
         match ident.to_string().as_str() {
             "description" if description.is_none() => description = Some(value),
             "name" if name.is_none() => name = Some(value),
-            "description" | "name" => {
+            "compaction" if compaction.is_none() => compaction = Some(value),
+            "description" | "name" | "compaction" => {
                 return Err(Error::new_spanned(ident, "duplicate #[tool] argument"));
             }
             _ => return Err(Error::new_spanned(ident, "unsupported #[tool] argument")),
@@ -209,7 +235,11 @@ fn parse_args(attributes: proc_macro2::TokenStream) -> syn::Result<ToolArgs> {
             "#[tool] requires description = \"...\"",
         ));
     };
-    Ok(ToolArgs { description, name })
+    Ok(ToolArgs {
+        description,
+        name,
+        compaction,
+    })
 }
 
 fn result_output(output: &ReturnType) -> syn::Result<&Type> {

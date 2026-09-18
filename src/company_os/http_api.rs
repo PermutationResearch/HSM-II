@@ -58,6 +58,8 @@ pub fn router() -> Router<ConsoleState> {
         .merge(run_capability_actions::approval_router())
         .merge(host_model_handoff::router())
         .merge(runtime_control_http::router())
+        .merge(super::run_tree_budget::router())
+        .merge(super::model_escalation_http::router())
         .merge(run_story::router())
         .merge(session_projection::router())
         .merge(setup_readiness::router())
