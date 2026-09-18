@@ -4535,6 +4535,7 @@ fn agent_chat_tool_names(registry: &crate::tools::ToolRegistry, prompt: &str) ->
         "bash",
         "list_directory",
         "search_files",
+        "background_job",
     ];
     let mut selected = Vec::new();
     let mut admit = |name: &str| {
@@ -5080,7 +5081,7 @@ async fn post_agent_chat(
                 .into_response();
         }
     };
-    let session_id = format!("company-chat-{company_id}-{run_id}");
+    let session_id = super::detached_work::agent_chat_session_id(company_id, run_id);
     let result: Result<String, String> = async {
         let transport_config =
             super::agent_transport_adapter::ChatTransportConfig::from_company_gateway(
@@ -5101,8 +5102,40 @@ async fn post_agent_chat(
         registry.set_harness_context(Some(harness_context));
         registry.set_principal_scope_enforcement(turn_context.enforce_scopes);
 
-        let selected = agent_chat_tool_names(&registry, &prompt);
         let registry = Arc::new(tokio::sync::Mutex::new(registry));
+        // The background-job tool resolves inner tools through this same
+        // registry (weakly, to avoid a cycle) and checks them against the
+        // run's sealed guardrail policy, so wrapping a denied tool is refused.
+        let background_policy_contract = gateway.guardrail_contract.clone();
+        crate::tools::background_job_tool::register_for_run(
+            &registry,
+            (*pool).clone(),
+            crate::tools::background_job_tool::BackgroundJobScope {
+                company_id,
+                run_id,
+                task_id: None,
+                session_id: session_id.clone(),
+                requested_by: actor.clone(),
+                principal: Some(turn_context.principal.clone()),
+            },
+            Arc::new(move |name: &str| {
+                let decision = super::effective_guardrails::tool_decision_from_contract(
+                    &background_policy_contract,
+                    name,
+                );
+                if decision.is_executable() {
+                    Ok(())
+                } else {
+                    Err(decision
+                        .decisive_evidence()
+                        .first()
+                        .map(|evidence| evidence.reason_code.clone())
+                        .unwrap_or_else(|| "tool_policy_refused".to_owned()))
+                }
+            }),
+        )
+        .await;
+        let selected = agent_chat_tool_names(&*registry.lock().await, &prompt);
         let mut tools = hsm_agent_tools::Tools::builder().without_defaults();
         for name in selected {
             let facade = crate::tools::agent_tools_facade::RegistryBackedToolFacade::from_registry(
@@ -5180,7 +5213,13 @@ async fn post_agent_chat(
         .spill_store(
             spill_store,
             super::agent_transport_adapter::governed_spill_preview_bytes(),
-        );
+        )
+        // Detach/undetach controls and landed results are keyed by the same
+        // session id this executor runs under; the host outlives the executor.
+        .detach_host(Arc::new(super::detached_work::host()))
+        // Read-only tool outputs older than the newest turns are stubbed
+        // before each model call (their annotations declare them re-runnable).
+        .microcompaction(hsm_agent_context::MicrocompactionPolicy::default());
 
         let timeout = std::time::Duration::from_secs(operator_worker_timeout_secs());
         self::model_gateway::with_company_llm_scope(
