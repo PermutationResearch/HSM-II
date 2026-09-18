@@ -33,7 +33,7 @@ that native model execution is available.
 Connect that session with one command, run inside the project you work in:
 
 ```bash
-npx --yes @hsm/company-os-mcp-server connect claude   # or: connect codex
+npx --yes @hsm/company-os-mcp-server connect claude   # or: codex, cursor, windsurf, gemini, generic
 ```
 
 It runs the same installer when the stack is missing, then writes `.mcp.json`
@@ -70,6 +70,7 @@ The public installer options are:
 | `--no-open` | Do not open the browser after startup |
 | `--credential-gateway` | Route the supported native provider through the isolated local gateway |
 | `--provider-key-file PATH` | Supply the private OpenRouter key file for a fresh gateway installation |
+| `--telemetry on\|off` | Share anonymous health telemetry (version, OS, health, error counts — never prompts, memory, or data); a fresh install on a terminal asks once, otherwise the default is off. See `TELEMETRY.md` |
 | `--uninstall` | Stop this installation while retaining its data volumes |
 
 Run `bash install.sh --help` from a checkout for the executable source of this

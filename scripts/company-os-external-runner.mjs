@@ -50,6 +50,18 @@ if (!principal) {
   process.exit(78);
 }
 
+function readPayloadFile(file) {
+  const link = lstatSync(file);
+  const metadata = statSync(file);
+  if (link.isSymbolicLink() || !metadata.isFile()) {
+    throw new Error("payload file must be a regular non-symlink file");
+  }
+  if (metadata.size > 64 * 1024) {
+    throw new Error("payload file exceeds 64 KiB");
+  }
+  return JSON.parse(readFileSync(file, "utf8"));
+}
+
 let body = {};
 if (command !== "reconcile") body.runnerId = options["runner-id"];
 if (options.message) body.message = options.message;
@@ -66,6 +78,14 @@ if (command === "complete") {
     usage("complete requires --status success, error, or cancelled");
   }
   body.status = status;
+}
+if (options["payload-file"]) {
+  try {
+    body.payload = readPayloadFile(options["payload-file"]);
+  } catch (error) {
+    console.error(`invalid --payload-file: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(64);
+  }
 }
 
 const baseUrl = (process.env.HSM_COMPANY_OS_URL?.trim() || "http://127.0.0.1:3847").replace(/\/$/u, "");

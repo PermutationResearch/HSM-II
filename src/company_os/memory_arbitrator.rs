@@ -96,8 +96,11 @@ impl MemoryWriteRequest {
             summary_l1: None,
             source_type: Some("task_completion".into()),
             source_uri: None,
-            entity_type: None,
-            entity_id: None,
+            // One current completion fact per task: a re-run's summary
+            // supersedes the earlier one through admission instead of
+            // accumulating as an unrelated row.
+            entity_type: Some("task".into()),
+            entity_id: Some(task_id.to_string()),
             provenance: MemoryWriteProvenance {
                 written_by: Some(actor.into()),
                 ..Default::default()
@@ -130,8 +133,11 @@ impl MemoryWriteRequest {
             summary_l1: None,
             source_type: Some("trace".into()),
             source_uri: None,
-            entity_type: None,
-            entity_id: None,
+            // The context map is one evolving artifact per company. Keying it
+            // by company makes each promotion supersede the previous map with
+            // lineage and a `supersedes` edge, not just an `is_latest` flip.
+            entity_type: Some("context_map".into()),
+            entity_id: Some(company_id.to_string()),
             provenance: MemoryWriteProvenance {
                 written_by: Some(verifier.into()),
                 ..Default::default()
@@ -143,6 +149,7 @@ impl MemoryWriteRequest {
 
     pub fn trace2skill_promotion(
         company_id: Uuid,
+        skill_slug: impl AsRef<str>,
         title: impl Into<String>,
         body: impl Into<String>,
         tags: Vec<String>,
@@ -164,8 +171,8 @@ impl MemoryWriteRequest {
             summary_l1: None,
             source_type: Some("trace".into()),
             source_uri: None,
-            entity_type: None,
-            entity_id: None,
+            entity_type: Some("skill".into()),
+            entity_id: Some(skill_slug.as_ref().trim().to_string()),
             provenance: MemoryWriteProvenance {
                 written_by: Some(verifier.into()),
                 ..Default::default()
@@ -224,6 +231,7 @@ impl MemoryWriteRequest {
 
     pub fn store_promotion_roodb(
         company_id: Uuid,
+        skill_id: impl AsRef<str>,
         title: String,
         body: String,
         tags: Vec<String>,
@@ -246,8 +254,8 @@ impl MemoryWriteRequest {
             summary_l1: None,
             source_type: Some("api".into()),
             source_uri: Some(source_uri),
-            entity_type: None,
-            entity_id: None,
+            entity_type: Some("roodb_skill".into()),
+            entity_id: Some(skill_id.as_ref().trim().to_string()),
             provenance: MemoryWriteProvenance {
                 written_by: Some(promoted_by.into()),
                 ..Default::default()
@@ -257,8 +265,12 @@ impl MemoryWriteRequest {
         }
     }
 
+    /// `belief_id` is the belief's own id when the source supplied one. A
+    /// positional fallback is not a stable identity across imports, so the
+    /// caller passes `None` for it and the memory stays unkeyed.
     pub fn store_promotion_ladybug(
         company_id: Uuid,
+        belief_id: Option<String>,
         title: String,
         body: String,
         tags: Vec<String>,
@@ -268,6 +280,9 @@ impl MemoryWriteRequest {
         summary_l1: Option<String>,
         promoted_by: impl Into<String>,
     ) -> Self {
+        let belief_id = belief_id
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty());
         Self {
             company_id,
             scope: "shared".into(),
@@ -284,8 +299,8 @@ impl MemoryWriteRequest {
             summary_l1,
             source_type: Some("file".into()),
             source_uri: Some(source_uri),
-            entity_type: None,
-            entity_id: None,
+            entity_type: belief_id.as_ref().map(|_| "ladybug_belief".into()),
+            entity_id: belief_id,
             provenance: MemoryWriteProvenance {
                 written_by: Some(promoted_by.into()),
                 ..Default::default()
@@ -2612,5 +2627,160 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(consolidated_count, 0);
+    }
+
+    /// Every production writer with an intrinsic identity must declare it.
+    /// Without a key the admission pipeline never compares a writer's rows
+    /// against each other, so duplicate merge, trusted supersession, and
+    /// conflict linking stay inert for that writer (the shared database
+    /// carried keys on 6 of 125,223 admission receipts before this).
+    #[test]
+    fn production_writers_declare_their_entity_keys() {
+        let company_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+        let key = |req: &MemoryWriteRequest| (req.entity_type.clone(), req.entity_id.clone());
+
+        let req = MemoryWriteRequest::shared_task_completion(
+            company_id,
+            task_id,
+            "Task completed",
+            "summary",
+            "worker",
+        );
+        assert_eq!(
+            key(&req),
+            (Some("task".into()), Some(task_id.to_string())),
+            "task completion is keyed by task id"
+        );
+
+        let req = MemoryWriteRequest::context_map_promotion(
+            company_id,
+            "Context map",
+            "body",
+            vec![],
+            "verifier",
+        );
+        assert_eq!(
+            key(&req),
+            (Some("context_map".into()), Some(company_id.to_string())),
+            "the context map is one artifact per company"
+        );
+
+        let req = MemoryWriteRequest::trace2skill_promotion(
+            company_id,
+            " triage-inbox ",
+            "Skill",
+            "body",
+            vec![],
+            "verifier",
+        );
+        assert_eq!(
+            key(&req),
+            (Some("skill".into()), Some("triage-inbox".into())),
+            "promoted skill memory is keyed by the trimmed slug"
+        );
+
+        let req = MemoryWriteRequest::store_promotion_roodb(
+            company_id,
+            "rd-42",
+            "Skill".into(),
+            "body".into(),
+            vec![],
+            "roodb://skills/rd-42".into(),
+            "operator",
+        );
+        assert_eq!(
+            key(&req),
+            (Some("roodb_skill".into()), Some("rd-42".into())),
+            "roodb promotion is keyed by the source skill id"
+        );
+
+        let ladybug = |belief_id: Option<&str>| {
+            MemoryWriteRequest::store_promotion_ladybug(
+                company_id,
+                belief_id.map(str::to_string),
+                "Belief".into(),
+                "body".into(),
+                vec![],
+                "ladybug".into(),
+                "ladybug://beliefs/x".into(),
+                None,
+                None,
+                "operator",
+            )
+        };
+        assert_eq!(
+            key(&ladybug(Some(" belief-9 "))),
+            (Some("ladybug_belief".into()), Some("belief-9".into())),
+            "ladybug promotion is keyed by the belief's own id"
+        );
+        assert_eq!(
+            key(&ladybug(None)),
+            (None, None),
+            "a belief without an id stays unkeyed rather than keyed positionally"
+        );
+        assert_eq!(key(&ladybug(Some("   "))), (None, None));
+    }
+
+    /// A task re-run's completion summary replaces the earlier one through
+    /// the same-key path — lineage, `is_latest`, and a `supersedes` edge —
+    /// while another task's summary is admitted independently.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn repeated_task_completion_supersedes_through_its_entity_key(pool: PgPool) {
+        let company_id = admission_test_company(&pool, "memory-admission-task-key").await;
+        let task_id = Uuid::new_v4();
+        let completion = |task_id: Uuid, body: &str| {
+            MemoryWriteRequest::shared_task_completion(
+                company_id,
+                task_id,
+                "Task completed: ship release",
+                body,
+                "native-worker",
+            )
+        };
+        let first = write_memory(&pool, completion(task_id, "Shipped v1"))
+            .await
+            .expect("first completion admitted");
+        let second = write_memory(&pool, completion(task_id, "Shipped v1 plus hotfix"))
+            .await
+            .expect("re-run completion supersedes");
+        let other = write_memory(&pool, completion(Uuid::new_v4(), "Unrelated task"))
+            .await
+            .expect("other task admitted");
+        assert_ne!(first, second);
+
+        let mut rows: Vec<(Uuid, bool, Option<Uuid>)> = sqlx::query_as(
+            "SELECT id, is_latest, supersedes_memory_id FROM company_memory_entries
+             WHERE company_id = $1 AND id = ANY($2)",
+        )
+        .bind(company_id)
+        .bind(vec![first, second, other])
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        rows.sort_by_key(|(id, _, _)| {
+            [first, second, other]
+                .iter()
+                .position(|candidate| candidate == id)
+        });
+        assert_eq!(
+            rows,
+            vec![
+                (first, false, None),
+                (second, true, Some(first)),
+                (other, true, None),
+            ],
+            "same-task rewrite supersedes; other task is untouched"
+        );
+
+        let edges: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+            "SELECT from_memory_id, to_memory_id, relation_type FROM memory_edges
+             WHERE company_id = $1",
+        )
+        .bind(company_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(edges, vec![(second, first, "supersedes".to_string())]);
     }
 }

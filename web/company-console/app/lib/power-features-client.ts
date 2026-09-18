@@ -1,6 +1,5 @@
 import { asObject } from "@/app/lib/runtime-contract";
 import {
-  isBooleanValue,
   isJsonValue,
   isNumberValue,
   isStringValue,
@@ -206,7 +205,7 @@ export async function optimizeGepa(
   companyId: string,
   body: JsonObject,
 ): Promise<GepaOptimizeResult> {
-  const res = await fetch(`${apiBase}/api/company/companies/${companyId}/gepa/optimize`, {
+  const res = await fetch(`${apiBase}/api/company/companies/${companyId}/optimizers/gepa/optimize`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -223,13 +222,7 @@ export async function optimizeGepa(
   }
   const result = asObject(json);
   if (!result) return { ok: true };
-  const parsed: GepaOptimizeResult = {};
-  if (isBooleanValue(result.ok)) parsed.ok = result.ok;
-  if (result.optimized !== undefined) parsed.optimized = result.optimized;
-  if (isStringValue(result.error)) parsed.error = result.error;
-  if (isStringValue(result.set)) parsed.set = result.set;
-  if (isStringValue(result.local_fallback)) parsed.local_fallback = result.local_fallback;
-  return parsed;
+  return { ok: true, optimized: result };
 }
 
 export type MemoryRow = {

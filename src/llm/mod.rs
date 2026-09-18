@@ -9,6 +9,7 @@ pub mod cache;
 pub mod client;
 pub mod engine;
 pub mod eval_cache;
+pub mod judge;
 pub mod model;
 pub mod policy;
 mod provider_guardrails;
@@ -24,6 +25,7 @@ pub use eval_cache::{
     compute_key as eval_cache_key, provider_label as eval_cache_provider_label, CacheRecord,
     EvalCache, EvalCacheStats,
 };
+pub use judge::{JudgeClient, JudgeProvider, JudgeRequest, JudgeResponse};
 pub use model::{ModelLoader, ModelType, Quantization};
 pub use policy::{http_timeout, http_timeout_secs, retry_config_from_env};
 pub use streaming::LlmStreamEvent;

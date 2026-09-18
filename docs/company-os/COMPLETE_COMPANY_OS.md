@@ -252,7 +252,7 @@ See `docs/company-os/native-dynamic-workflows.md`.
 | Gap | Why it matters |
 | --- | --- |
 | Untracked Company OS surface | Some docs/config/scripts/components exist locally but are not tracked. Product truth should become committed truth. |
-| Paperclip parity | Workspace diff viewer, routine-scoped secret binding, managed worktree reseed, unified search, routine engine parity, notification connectors, and connector/plugin config UX remain incomplete. A first-slice dedicated Company OS MCP server now exists at `services/company-os-mcp-server/`. |
+| Paperclip parity | Routine-scoped secret binding, managed worktree reseed, routine engine parity, notification connectors, connector/plugin config UX, and a side-by-side diff view remain incomplete. The unified workspace diff review panel (`/workspace/review`), Command-K search (`app/lib/company-search.ts`), and a first-slice dedicated Company OS MCP server (`services/company-os-mcp-server/`) exist. |
 
 ## Latest Live Proof
 

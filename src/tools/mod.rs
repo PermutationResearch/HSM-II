@@ -189,6 +189,7 @@ pub mod company_goal_tools;
 pub use company_goal_tools::CompanyPlanMaterializeTool;
 mod company_os_command_tool;
 pub mod company_os_tools;
+pub mod decision_engine_tools;
 /// Company OS human inbox + memory pool HTTP tools.
 pub mod company_papercut;
 pub(crate) mod company_tool_http;
@@ -405,7 +406,9 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_schema_describe"
         | "company_sql_query"
         | "company_schema_evolution"
-        | "company_validation_claims_list" => "read_only",
+        | "company_validation_claims_list"
+        // Compute-only: returns a DecisionProof with proposed, unexecuted actions.
+        | "company_decision_solve" => "read_only",
         "env" => {
             if is_schema || params_or_schema.get("set").is_some_and(Value::is_object) {
                 "file_modification"
@@ -1293,11 +1296,17 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyHaloTraceReportTool::new()));
     registry.register(Arc::new(CompanyContextCanvasBranchTool::new()));
     registry.register(Arc::new(CompanyPlanMaterializeTool::new()));
-    registry.register(Arc::new(CompanyValidationClaimTool::new()));
-    registry.register(Arc::new(CompanyValidationHeartbeatTool::new()));
-    registry.register(Arc::new(CompanyValidationCompleteTool::new()));
-    registry.register(Arc::new(CompanyValidationFailTool::new()));
-    registry.register(Arc::new(CompanyValidationClaimsListTool::new()));
+    // Plugin-ring tools are HTTP clients of their family's routes and register
+    // only with the family, so a core-only composition never advertises a tool
+    // whose endpoint it does not serve (docs/company-os/PLUGIN_RING.md).
+    #[cfg(feature = "execution-lanes")]
+    {
+        registry.register(Arc::new(CompanyValidationClaimTool::new()));
+        registry.register(Arc::new(CompanyValidationHeartbeatTool::new()));
+        registry.register(Arc::new(CompanyValidationCompleteTool::new()));
+        registry.register(Arc::new(CompanyValidationFailTool::new()));
+        registry.register(Arc::new(CompanyValidationClaimsListTool::new()));
+    }
     registry.register(Arc::new(CompanyToolDescribeTool::new()));
     registry.register(Arc::new(CompanyToolCallTool::new()));
     registry.register(Arc::new(CompanyToolsBatchTool::new()));
@@ -1326,11 +1335,14 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanySnapshotSessionRunTool::new()));
     registry.register(Arc::new(CompanyWorkspaceSessionRunTool::new()));
     registry.register(Arc::new(CompanyDynamicWorkflowRunTool::new()));
+    #[cfg(feature = "scenario-lab")]
     registry.register(Arc::new(CompanyScenarioRunTool::new()));
+    registry.register(Arc::new(decision_engine_tools::CompanyDecisionSolveTool::new()));
     registry.register(Arc::new(CompanyWidebandSearchTool::new()));
     registry.register(Arc::new(CompanyOcrExtractTool::new()));
     registry.register(Arc::new(CompanyBrowserSnapshotCaptureTool::new()));
     registry.register(Arc::new(CompanyWebSearchTool::new()));
+    #[cfg(feature = "desktop-control")]
     registry.register(Arc::new(CompanyWebRunTool::new()));
     registry.register(Arc::new(CompanyPapercutTool::new()));
     registry.register(Arc::new(CompanyOsCommandTool::new()));

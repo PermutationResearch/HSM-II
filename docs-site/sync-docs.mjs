@@ -14,7 +14,18 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "..");
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "sync-manifest.json"), "utf8"));
-const { githubRepo, defaultBranch, entries } = manifest;
+const { githubRepo, defaultBranch, entries: manifestEntries } = manifest;
+// This is the reader-facing map of the full product catalog. Keep the source
+// in `docs/company-os/`, while the manifest remains the technical reference set.
+const entries = [
+  {
+    repoPath: "docs/company-os/CAPABILITY_MAP.md",
+    slug: "capability-map",
+    publicFile: "CAPABILITY_MAP.md",
+    sidebarLabel: "What Company OS can do",
+  },
+  ...manifestEntries,
+];
 const EDIT_BASE = `https://github.com/${githubRepo}/edit/${defaultBranch}`;
 
 function assertInside(root, candidate, label) {
@@ -117,11 +128,13 @@ for (const ent of entries) {
 }
 
 const indexLines = [
-  "# Reference",
+  "# Technical library",
   "",
-  "These pages are **synced copies** of markdown in the HSM-II repository (`docs/…`). They are regenerated on every `npm run dev` and `npm run build` in `docs-site/`.",
+  "This is the repository-synced technical record for Company OS. It is for builders, operators, and coding agents who need implementation detail, contracts, or exact evidence boundaries.",
   "",
-  "For coding agents, use the **LLM markdown** URLs (`/llm/*.md`) — same bytes as the repo files, served as plain text from this site.",
+  "If you are trying to understand the product, start with [What Company OS does](/guide/reference/capability-map).",
+  "",
+  "For coding agents, use the **LLM markdown** URLs (`/llm/*.md`) — the same bytes as the repository files, served as plain text from this site.",
   "",
   "| Document | Browse | Markdown for LLM |",
   "|----------|--------|------------------|",
@@ -137,7 +150,7 @@ const indexPath = path.join(refDir, "index.md");
 fs.writeFileSync(
   indexPath,
   `---
-title: Reference
+title: Technical library
 outline: deep
 editLink: false
 ---

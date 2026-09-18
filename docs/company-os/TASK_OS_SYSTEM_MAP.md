@@ -63,7 +63,7 @@ Status labels:
 | Task operations | Live | Create/update tasks, assign ownership/DRI, checkout/release, state changes, handoffs, SLA/priority/context updates, and follow-up task flows. |
 | Goal APIs | Live | Goals exist as first-class planning/ledger objects and can sync with intelligence-layer state. |
 | Governance | Live | Human-required gates, approval/inbox surfaces, governance event log, verifier concepts, escalation/repair visibility, and budget enforcement on checkout. |
-| Protected assignment | Gap | Stronger principal/grant-backed permission controls for who or what can assign protected work are not yet first-class. |
+| Protected assignment | Live | Assignment is a distinct `company_os:assignments` authority: authenticated owners/admins may assign directly; delegated actors need this grant in addition to `company_os:tasks`, and org-chart checks refuse upward or sideways assignment. |
 | Spend | Live | Spend ledger, spend grouped by kind and agent reference, console cost surface, and budget usage where agent refs match role config. |
 
 ## Connectors, Triggers, And Automations
@@ -118,7 +118,7 @@ Status labels:
 | Task context/lineage history | Live ledger slice: goal/project links, goal ancestry, promotion provenance, fork/parent/spawn lineage, display numbers, and step policy replay through immutable snapshots with drift, admin repair/checkpoints, provenance, schema registration, and external stream heads. |
 | Connector account/OAuth history | Live ledger slice: safe account configuration and OAuth lifecycle fields replay through immutable snapshots with credential digests/presence evidence, escrow-preserving repair, checkpoints, provenance, schema registration, and external stream heads; secret bytes remain outside canonical history. |
 | Routine-scoped secrets | Gap: connector credentials/redaction exist, but routine-scoped inheritance/revision history and `agent < project < routine` precedence do not. |
-| Protected assignment permissions | Gap. |
+| Protected assignment permissions | Live: `company_os:assignments` is distinct from ordinary task mutation, and assignment targets remain bounded by the company org chart. |
 | Worktree reseed/recovery UX | Gap. |
 | Local cloud upstream sync | Gap: import/export and docs mirroring exist, but conflict-preview local-to-cloud activation does not. |
 | Import/export UX polish | Partial: pack import/export and SDK/bundle concepts exist; nested picker, GitHub shorthand refs, merge history, and CLI polish remain. |

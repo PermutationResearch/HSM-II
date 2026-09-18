@@ -119,6 +119,19 @@ Set via column, tag `artifact:playbook`, or ingest metadata.
 
 Business context slice (e.g. `sales`, `finance`). Filter retrieval with `?context_key=` or tag `ctx:sales` on append.
 
+### `entity_type` + `entity_id` (identity)
+
+The thing a memory states a fact about. Admission only compares rows that share a key, so an unkeyed memory is never merged, superseded, or marked as contradicting anything (`memory_admission.rs`):
+
+| Same key, incoming write… | Decision | Effect |
+|---|---|---|
+| identical title+body | `merge` | returns the existing row |
+| changed, writer authority ≥ 80 (`api`, `trace`, `task_completion`, `file`, `import`) | `supersede` | old row `is_latest=false`, new row carries `supersedes_memory_id`/`version`, `supersedes` edge |
+| changed, lower authority (`system`, unset) | `contradict` | both rows stay latest, `contradicts` edge |
+| changed with an opposing typed tag (`status:`, boolean, sign) | `quarantine` | held for human review |
+
+Keys set by production writers: `task`/task id (completion summaries), `context_map`/company id, `skill`/slug (trace2skill), `roodb_skill`/skill id, `ladybug_belief`/belief id, `proposal`/proposal id. `POST …/memory` accepts `entity_type` (lowercase slug, ≤64) + `entity_id` (≤256, refused if it looks like a credential); both or neither. Dream snapshots and context-repo snapshots are deliberately unkeyed: their writer authority (`system`, unset) is below the supersession threshold, so a key would turn routine updates into `contradicts` edges. Bundle and legacy imports are unkeyed because export does not carry keys yet and an import must reconstruct lineage, not re-adjudicate it (a keyed status flip would quarantine and roll the whole import back).
+
 ### `memory_edges.relation_type`
 
 | DB value | Promotion ladder role |

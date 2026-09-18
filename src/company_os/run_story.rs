@@ -491,7 +491,8 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
            SELECT jsonb_build_object('snapshot_id',point.snapshot_id,'workspace_slug',point.workspace_slug,
                     'phase_boundary',point.phase_boundary,'repository_generation',point.repository_generation,
                     'workspace_generation',point.workspace_generation,'content_digest',point.content_digest,
-                    'backend',point.backend,'status',point.status,'created_at',point.created_at,
+                    'backend',point.backend,'vcs_commit_id',point.vcs_commit_id,
+                    'vcs_change_id',point.vcs_change_id,'status',point.status,'created_at',point.created_at,
                     'restored_at',point.restored_at,'restored_by',point.restored_by) AS value,point.created_at
              FROM company_vcs_rewind_points point
              WHERE point.company_id=$1 AND point.run_id=$2
@@ -2230,6 +2231,123 @@ mod tests {
             .legal_actions
             .iter()
             .any(|action| action.id == "decide_approval"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn snapshot_query_projects_the_exact_git_commit_bound_to_the_run(pool: PgPool) {
+        use crate::company_os::vcs_workspace_ledger::{
+            begin_vcs_workspace_intent, complete_vcs_workspace_intent, record_vcs_rewind_point,
+            record_vcs_workspace_registry, BrokerProducedRewindSnapshot, JjWorkspaceRegistryRecord,
+            VcsRewindPhaseBoundary, VcsWorkspaceIntentRequest, VcsWorkspaceMutationCapability,
+        };
+
+        let (company_id, task_id, run_id) =
+            seed_company_task_run(&pool, "run-story-git-commit", "success").await;
+        let repository_id = Uuid::new_v4();
+        let workspace_slug = "workspace-0123456789abcdef0123456789abcdef".to_string();
+        let source_root = "/owned/git-source".to_string();
+        let target_root = format!("/owned/workspaces/{workspace_slug}");
+        let capability = VcsWorkspaceMutationCapability::from_bearer_hash(&"a".repeat(64)).unwrap();
+        let request = VcsWorkspaceIntentRequest {
+            mutation_capability: capability,
+            company_id,
+            repository_id,
+            repository_generation: 1,
+            repository_root_device: 42,
+            repository_root_inode: 98,
+            backend: "git".into(),
+            task_id,
+            run_id,
+            agent_id: "run-story-test-agent".into(),
+            generation: 1,
+            workspace_slug: workspace_slug.clone(),
+            source_root: source_root.clone(),
+            target_root: target_root.clone(),
+            repo_store: format!("{source_root}/.git"),
+            repo_store_device: 42,
+            repo_store_inode: 99,
+            git_target: Some(format!("{source_root}/.git")),
+            git_target_device: Some(42),
+            git_target_inode: Some(99),
+        };
+
+        let mut admin = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE hsm_admin")
+            .execute(&mut *admin)
+            .await
+            .unwrap();
+        sqlx::query("SELECT company_vcs_repository_admin_register($1,$2,$3,'git',42,98,1)")
+            .bind(company_id)
+            .bind(repository_id)
+            .bind(&source_root)
+            .execute(&mut *admin)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"SELECT company_vcs_workspace_admin_issue_capability(
+               $1,$2,$3,1,$4,$5,$6,1,'git',$7,now() + interval '1 hour')"#,
+        )
+        .bind(request.mutation_capability.as_str())
+        .bind(company_id)
+        .bind(repository_id)
+        .bind(task_id)
+        .bind(run_id)
+        .bind(&request.agent_id)
+        .bind(&workspace_slug)
+        .execute(&mut *admin)
+        .await
+        .unwrap();
+        admin.commit().await.unwrap();
+
+        let mut workspace = begin_vcs_workspace_intent(&pool, &request).await.unwrap();
+        record_vcs_workspace_registry(
+            &mut workspace,
+            &request,
+            &JjWorkspaceRegistryRecord {
+                name: workspace_slug,
+                root: target_root,
+                working_copy_commit_id: "b".repeat(40),
+            },
+        )
+        .await
+        .unwrap();
+        complete_vcs_workspace_intent(&mut workspace, &request)
+            .await
+            .unwrap();
+        workspace.commit().await.unwrap();
+
+        let snapshot_id = Uuid::new_v4();
+        let commit = "c".repeat(40);
+        record_vcs_rewind_point(
+            &pool,
+            &request,
+            &BrokerProducedRewindSnapshot {
+                snapshot_id,
+                phase_boundary: VcsRewindPhaseBoundary::Execute,
+                content_digest: "d".repeat(64),
+                artifact_key: format!("rewind-{}", snapshot_id.simple()),
+                vcs_commit_id: commit.clone(),
+                vcs_change_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+            .await
+            .unwrap();
+        let snapshot = load_story_snapshot(&mut tx, company_id, run_id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let story = build_story(company_id, snapshot).unwrap();
+
+        assert_eq!(
+            story.receipts["rewind_points"][0]["vcs_commit_id"],
+            json!(commit),
+            "the trace debugger needs the immutable commit already bound to this run"
+        );
+        assert_eq!(story.receipts["rewind_points"][0]["backend"], "git");
     }
 
     #[sqlx::test(migrations = "./migrations")]

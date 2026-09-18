@@ -12,6 +12,12 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# A newer push to the same ref supersedes an in-flight build; the release
+# build takes the better part of an hour, so parallel duplicates are waste.
+concurrency:
+  group: company-os-image-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   REGISTRY: ghcr.io
   # ghcr.io rejects mixed-case repository names; this is the name install.sh pulls.

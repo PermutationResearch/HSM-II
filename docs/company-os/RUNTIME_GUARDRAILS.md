@@ -138,14 +138,22 @@ agent-governance review (findings AG-1 and AG-2 in
 Both pass `cargo check --lib`; their unit tests are written but unexecuted
 until the root test link can run.
 
+The sealed deployment layer also has finite fail-safe ceilings when no company
+or task policy narrows it: 32 model requests, 48 provider attempts, 128 tool
+calls, 1,000,000 total tokens, 30 minutes, 8 subagents, recursion depth 3, and
+USD 25 spend per run. These are safety maxima, not recommended task budgets;
+later layers may only narrow them. Independently, the server-side effect
+classifier always requires human approval for model-authored `code_execution`,
+even when a tool descriptor incorrectly asks for `approval:none`.
+
 Still open, in order:
 
 1. Execute the gateway unit tests above and add a live `sqlx::test` that
    proves an unconfigured company is refused at the platform daily cap.
 2. A governed writer for `company_llm_gateway_policy` so ceilings become
    receipted company policy instead of host environment.
-3. The counters that remain unbounded by design here: retries, wall time,
-   artifact bytes, retention, and queue depth, which slice 5 below owns.
+3. The counters still outside the sealed run budget: artifact bytes,
+   retention, and queue depth, which slice 5 below owns.
 
 ## Existing canonical controls to preserve
 
@@ -174,8 +182,9 @@ reimplemented inside a general-purpose guardrail dispatcher.
 4. Implement transcript projection that supersedes only exact versioned stale
    reads and elides only explicitly ephemeral, unconsumed results. Raw journal
    evidence remains immutable.
-5. Unite request, attempt, tool, token, wall-time, effort, subagent, recursion,
-   and spend counters behind one durable run-budget owner.
+5. Extend the durable run-budget owner to artifact bytes, retention, and queue
+   depth; request, attempt, tool, token, wall-time, effort, subagent, recursion,
+   and spend already have sealed ceilings.
 6. Replace process-local provider permits with tenant/provider/model-scoped
    leased capacity when Company OS runs across multiple server instances.
 7. Generalize deferred tool discovery across native worker and catalog tools,

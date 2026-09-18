@@ -14,9 +14,11 @@ import {
   loadReviewArtifactAnnotations,
   loadLatestReadingDiff,
   riskOrderedFocuses,
+  reviseReviewArtifactAnnotation,
   splitReviewArtifactPatchFiles,
   splitUnifiedPatchFiles,
   submitReviewArtifactAnnotation,
+  submitStagedReviewArtifactAnnotation,
 } from "../app/components/workspace/workspace-diff-review-model.ts";
 
 const TWO_FILE_PATCH = `diff --git a/app/first.ts b/app/first.ts
@@ -146,18 +148,23 @@ test("scoped client reloads and delivers annotations with exact idempotency and 
       end_line: 1,
       comment: "keep proof",
       author_idempotency_key: "author-key",
-      submission_idempotency_key: "submit-key",
     };
     await submitReviewArtifactAnnotation(scope, request);
     await submitReviewArtifactAnnotation(scope, request);
+    await reviseReviewArtifactAnnotation(scope, "annotation-1", { comment: "revised draft" });
+    await submitStagedReviewArtifactAnnotation(scope, "annotation-1", { submission_idempotency_key: "submit-key" });
     const delivery = { channel_id: "channel-1", recipient: "worker-1", delivery_idempotency_key: "delivery-key" };
     await deliverReviewArtifactAnnotation(scope, "annotation-1", delivery);
     await deliverReviewArtifactAnnotation(scope, "annotation-1", delivery);
-    assert.equal(calls.length, 7);
+    assert.equal(calls.length, 9);
     assert.equal(calls[3].url, calls[4].url);
     assert.equal(calls[3].init.body, calls[4].init.body);
-    assert.equal(calls[5].url, calls[6].url);
-    assert.equal(calls[5].init.body, calls[6].init.body);
+    assert.match(calls[5].url, /\/annotations\/annotation-1$/);
+    assert.equal(calls[5].init.method, "PATCH");
+    assert.match(calls[6].url, /\/annotations\/annotation-1\/submit$/);
+    assert.equal(calls[6].init.method, "POST");
+    assert.equal(calls[7].url, calls[8].url);
+    assert.equal(calls[7].init.body, calls[8].init.body);
     for (const call of calls) {
       assert.equal(call.init.headers["x-hsm-principal-token"], undefined);
       assert.equal(call.init.credentials, "same-origin");

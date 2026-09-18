@@ -281,6 +281,8 @@ async fn run() -> anyhow::Result<()> {
     let state = ConsoleState::with_database_pools(home.clone(), company_pools);
     // The managed desktop runtime owns this registration for its full lifetime.
     // The helper is opt-in and receives input only through governed desktop routes.
+    // Plugin ring: the desktop family owns this hook (docs/company-os/PLUGIN_RING.md).
+    #[cfg(feature = "desktop-control")]
     let _desktop_control_registration = hyper_stigmergy::company_os::desktop_control::local_adapter::register_local_desktop_adapter_from_environment()
         .map_err(anyhow::Error::msg)?;
     let runtime_shutdown = state.runtime_shutdown.clone();
@@ -309,6 +311,12 @@ async fn run() -> anyhow::Result<()> {
         // company's current eval-pack dataset. Evidence only; promotes nothing.
         if hyper_stigmergy::company_os::live_scoring::start_live_scoring(pool.clone()).is_some() {
             tracing::info!("Company OS live scoring started");
+        }
+        // Opt-in fleet heartbeat (HSM_TELEMETRY=1): health and counters to the
+        // configured collector, nothing else. Off by default; see TELEMETRY.md.
+        #[cfg(feature = "fleet-telemetry")]
+        if hyper_stigmergy::company_os::fleet_telemetry::spawn_heartbeat(pool.clone()).is_some() {
+            tracing::info!("Company OS fleet heartbeat started");
         }
         tracing::info!(
             "Company OS work-wake listener started (HSM_WORK_WAKE=0 disables; loops fall back to their backstop intervals)"
@@ -367,26 +375,38 @@ async fn run() -> anyhow::Result<()> {
         tracing::info!(
             "Company OS sensor poller started (wakes on park, else sleeps to the next due condition, 15-s backstop; HSM_WAIT_POLLER=0 disables)"
         );
+        // Both reconcilers belong to plugin-ring families; the pool is only
+        // read when at least one of them is compiled in.
+        #[cfg_attr(
+            not(any(feature = "external-adapters", feature = "beads-bridge")),
+            allow(unused_variables)
+        )]
         let reconciliation_pool = state
             .company_db_reconciliation
             .clone()
             .unwrap_or_else(|| pool.clone());
-        unattended_workers.retain(
-            hyper_stigmergy::company_os::external_adapter::start_external_adapter_reconciler(
-                reconciliation_pool.clone(),
-            ),
-        );
-        tracing::info!(
-            "External adapter reconciler started (30-s interval; HSM_EXTERNAL_ADAPTER_RECONCILE=0 disables)"
-        );
-        unattended_workers.retain(
-            hyper_stigmergy::company_os::bead_correlation::start_correlation_reconciler(
-                reconciliation_pool,
-            ),
-        );
-        tracing::info!(
-            "Bead correlation reconciler started (120-s interval; HSM_BEAD_CORRELATION_RECONCILE=0 disables)"
-        );
+        #[cfg(feature = "external-adapters")]
+        {
+            unattended_workers.retain(
+                hyper_stigmergy::company_os::external_adapter::start_external_adapter_reconciler(
+                    reconciliation_pool.clone(),
+                ),
+            );
+            tracing::info!(
+                "External adapter reconciler started (30-s interval; HSM_EXTERNAL_ADAPTER_RECONCILE=0 disables)"
+            );
+        }
+        #[cfg(feature = "beads-bridge")]
+        {
+            unattended_workers.retain(
+                hyper_stigmergy::company_os::bead_correlation::start_correlation_reconciler(
+                    reconciliation_pool,
+                ),
+            );
+            tracing::info!(
+                "Bead correlation reconciler started (120-s interval; HSM_BEAD_CORRELATION_RECONCILE=0 disables)"
+            );
+        }
     }
     tracing::info!(
         retained_workers = unattended_workers.retained_workers(),

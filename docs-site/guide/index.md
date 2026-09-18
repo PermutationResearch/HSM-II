@@ -1,22 +1,19 @@
-# Company OS guides
+# Start with Company OS
 
-Start with the product explanation before opening the technical reference.
+Company OS gives people and AI one accountable way to do company work: a clear request, the right context, safe authority, evidence of what happened, and an outcome the company can revisit.
 
-## New to Company OS
+## The human path
 
-1. **[Company OS: start here](/guide/reference/company-os-start-here)** — what Company OS is, how it works, what it does today, and what remains in development.
-2. **[Use the Company OS Desktop app](/guide/reference/company-os-start-here#use-the-company-os-desktop-app)** — first-use requirements, the everyday workflow, the main controls, approvals, and safe stopping.
-3. **[Start with the Company Console](/guide/reference/company-os-start-here#start-with-the-company-console)** — the primary browser path for business operators and first-time users.
+1. **[What Company OS does](/guide/reference/capability-map)** — the whole product in eight plain-language outcomes.
+2. **[Start here](/guide/reference/company-os-start-here)** — the basic operating loop and what is available today.
+3. **[Use the desktop app](/guide/reference/company-os-start-here#use-the-company-os-desktop-app)** — the everyday flow: ask for work, watch it, review it, approve it, and return later.
 
-## Technical operators and developers
+## Need the technical record?
 
-1. **[Company OS operator handbook](./operator-handbook)** — system capabilities, local startup, operator chat, skills, recovery, and technical operating details.
-2. **[Workspace and chat launch](/guide/reference/company-os-agent-chat-launch)** — prerequisites, startup commands, ports, model connections, and troubleshooting.
-3. **[Reference library](/guide/reference/)** — synchronized architecture, governance, runtime, connector, evaluation, and implementation documents.
+The full library is for builders, operators, and coding agents who need implementation detail, API contracts, or exact evidence boundaries. It is intentionally not the recommended first read.
 
-## The product in one line
-
-> Company OS connects what a company knows, what its work means, who has authority, how people and AI execute, and what evidence proves the outcome.
+- **[Technical library](/guide/reference/)** — repository-synced engineering and operational documents.
+- **[Operator handbook](./operator-handbook)** — installation, recovery, and technical operation.
 
 ## Local preview
 

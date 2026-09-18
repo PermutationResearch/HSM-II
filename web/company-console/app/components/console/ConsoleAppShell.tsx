@@ -166,6 +166,7 @@ export const WORKSPACE_SURFACE_DIRECTORY: SurfaceDirectorySection[] = [
       { href: "/workspace/pixels", label: "Agent Pixels", title: "Pixel operations map for agents and tasks" },
       { href: "/workspace/browser-lab", label: "Browser agent", title: "Browser-local agent workspace, checkpoints, and receipts" },
       { href: "/workspace/dead-star", label: "Dead Star", title: "Preserved contributors and royalty ledger" },
+      { href: "/workspace/fleet", label: "Fleet", title: "Opted-in installs reporting health telemetry to this collector" },
       { href: "/workspace/architecture", label: "Blueprint", title: "Advanced architecture and configuration" },
       { href: "/workspace/~architecture", label: "Architecture map", title: "Isometric map of the Company OS spine, measured from the tree" },
       { href: "/workspace/settings", label: "Settings", title: "Console preferences" },
@@ -314,6 +315,7 @@ function breadcrumbsForPath(pathname: string): Crumb[] {
   if (pathname.startsWith("/workspace/models")) return [root, { label: "Models", href: null }];
   if (pathname.startsWith("/workspace/costs")) return [root, { label: "Costs", href: null }];
   if (pathname.startsWith("/workspace/graph")) return [root, { label: "Graph", href: null }];
+  if (pathname.startsWith("/workspace/fleet")) return [root, { label: "Fleet", href: null }];
   if (pathname.startsWith("/workspace/architecture")) return [root, { label: "Lab System", href: null }];
   if (pathname.startsWith("/workspace/intelligence")) return [root, { label: "Intelligence", href: null }];
   if (pathname.startsWith("/workspace/marketplace")) return [root, { label: "Marketplace", href: null }];

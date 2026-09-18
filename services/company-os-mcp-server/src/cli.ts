@@ -10,7 +10,7 @@ import {
   type JsonValue,
 } from "./client.js";
 import { bootstrapCompanion } from "./bootstrap.js";
-import { connectCompanyOsHost, type CompanyOsHost } from "./integration.js";
+import { COMPANY_OS_HOSTS, connectCompanyOsHost, isCompanyOsHost, type CompanyOsHost } from "./integration.js";
 import { defaultCliAuth, resolveCliClient, type CliAuthService } from "./cli-client.js";
 import { runCliDoctor } from "./cli-doctor.js";
 import { zshCompletionScript } from "./cli-completions.js";
@@ -410,8 +410,8 @@ export function parseCliArgs(argv: string[]): CompanyOsCliCommand {
     const parsed = parseFlags(rest, new Set(["project-dir", "api-base", "install-dir", "installer"]));
     positionalCount(parsed.positionals, 1, command);
     const host = parsed.positionals[0].toLowerCase();
-    if (host !== "claude" && host !== "codex") {
-      throw usageError("connect host must be claude or codex");
+    if (!isCompanyOsHost(host)) {
+      throw usageError(`connect host must be one of ${COMPANY_OS_HOSTS.join(", ")}`);
     }
     return {
       kind: "connect",
@@ -1308,8 +1308,9 @@ Usage:
   company-os company profile set --file PROFILE.json [--company-id ID] [--confirm]
   company-os company invoice-format show [--company-id ID]
   company-os company invoice-format set --file PROFILE_OR_INVOICE_FORMAT.json [--company-id ID] [--confirm]
-  companyos connect codex|claude [--project-dir PATH] [--install-dir PATH] [--api-base URL] [--open]
-  companyos connect codex|claude --no-start  # generate host config only
+  companyos connect claude|codex|cursor|windsurf|gemini|generic [--project-dir PATH] [--install-dir PATH] [--api-base URL] [--open]
+  companyos connect claude|codex|cursor|windsurf|gemini|generic --no-start  # generate host config only
+                                              # generic prints the mcpServers entry for any other MCP host
   company-os completions zsh
   company-os vocabulary
   company-os utilities

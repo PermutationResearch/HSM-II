@@ -14,7 +14,8 @@
 //! Narrative evaluation is insufficient; state verification is the standard.
 //!
 //! **Verdicts**: `Ship` | `Revise { feedback }` | `Blocked { reason }`.
-//! Falls back to `Ship` on reviewer init failure so a broken reviewer never halts execution.
+//! A review-mode task fails closed when the reviewer is unavailable: an
+//! unverified worker claim is not a successful delivery.
 
 use chrono::Utc;
 use uuid::Uuid;
@@ -33,6 +34,36 @@ pub enum CompanyRalphVerdict {
     Revise { feedback: String },
     /// Task cannot be completed as specified — halt and emit a governance event.
     Blocked { reason: String },
+}
+
+/// What the worker loop must do after an independently produced verdict.
+///
+/// A revision request on the last permitted attempt is deliberately not
+/// converted into success. The next action is an explicit failed verification,
+/// because there is no remaining attempt in which the model could incorporate
+/// that feedback and test its revised judgment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReviewLoopStep {
+    Ship,
+    Revise { feedback: String },
+    RevisionBudgetExhausted { feedback: String },
+    Blocked { reason: String },
+}
+
+pub(crate) fn next_review_loop_step(
+    verdict: CompanyRalphVerdict,
+    attempt: usize,
+    total_attempts: usize,
+) -> ReviewLoopStep {
+    debug_assert!(attempt < total_attempts);
+    match verdict {
+        CompanyRalphVerdict::Ship => ReviewLoopStep::Ship,
+        CompanyRalphVerdict::Revise { feedback } if attempt + 1 >= total_attempts => {
+            ReviewLoopStep::RevisionBudgetExhausted { feedback }
+        }
+        CompanyRalphVerdict::Revise { feedback } => ReviewLoopStep::Revise { feedback },
+        CompanyRalphVerdict::Blocked { reason } => ReviewLoopStep::Blocked { reason },
+    }
 }
 
 /// Context the reviewer needs to verify actual state.
@@ -54,7 +85,8 @@ pub struct ReviewContext<'a> {
 ///
 /// The reviewer is a full `EnhancedPersonalAgent` with access to all Company OS tools.
 /// Its prompt instructs it to verify actual state rather than evaluate the worker's prose.
-/// Falls back to `Ship` on any init/timeout/error so a broken reviewer never stalls execution.
+/// An unavailable reviewer returns `Blocked`, so review-mode work cannot claim
+/// success without the independent judgment test it requested.
 pub async fn review_worker_output(ctx: ReviewContext<'_>) -> CompanyRalphVerdict {
     let prompt = build_reviewer_prompt(&ctx);
 
@@ -68,9 +100,12 @@ pub async fn review_worker_output(ctx: ReviewContext<'_>) -> CompanyRalphVerdict
             tracing::warn!(
                 target: "hsm_ralph",
                 task_id = %ctx.task_id,
-                "Ralph reviewer init failed ({e}) — defaulting to SHIP"
+                "Ralph reviewer init failed ({e}) — blocking unverified delivery"
             );
-            return CompanyRalphVerdict::Ship;
+            return CompanyRalphVerdict::Blocked {
+                reason: "independent reviewer initialization failed; delivery was not verified"
+                    .to_string(),
+            };
         }
     };
 
@@ -120,9 +155,12 @@ pub async fn review_worker_output(ctx: ReviewContext<'_>) -> CompanyRalphVerdict
             tracing::warn!(
                 target: "hsm_ralph",
                 task_id = %ctx.task_id,
-                "Ralph reviewer agent error ({e}) — defaulting to SHIP"
+                "Ralph reviewer agent error ({e}) — blocking unverified delivery"
             );
-            CompanyRalphVerdict::Ship
+            CompanyRalphVerdict::Blocked {
+                reason: "independent reviewer did not complete; delivery was not verified"
+                    .to_string(),
+            }
         }
     }
 }
@@ -391,5 +429,37 @@ mod tests {
             }
             other => panic!("expected Revise, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn final_revise_exhausts_the_budget_instead_of_shipping_unverified_work() {
+        assert_eq!(
+            next_review_loop_step(
+                CompanyRalphVerdict::Revise {
+                    feedback: "the acceptance criterion was not met".into(),
+                },
+                1,
+                2,
+            ),
+            ReviewLoopStep::RevisionBudgetExhausted {
+                feedback: "the acceptance criterion was not met".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn earlier_revise_remains_actionable_feedback() {
+        assert_eq!(
+            next_review_loop_step(
+                CompanyRalphVerdict::Revise {
+                    feedback: "run the missing test".into(),
+                },
+                0,
+                2,
+            ),
+            ReviewLoopStep::Revise {
+                feedback: "run the missing test".into(),
+            }
+        );
     }
 }

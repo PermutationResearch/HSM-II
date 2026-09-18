@@ -563,6 +563,51 @@ struct CreateMemoryBody {
     /// Optional free-text claim; a supplied principal token binds the actor.
     #[serde(default)]
     actor: Option<String>,
+    /// Stable identity of the thing this memory states a fact about, e.g.
+    /// `entity_type: "customer"` + `entity_id: "<customer uuid>"`. Both or
+    /// neither. Admission compares same-key writes: identical content merges,
+    /// changed content from a trusted source supersedes with lineage, and an
+    /// untrusted rewrite is kept and linked as `contradicts`. The receipt
+    /// stores a digest of the id; the row stores the id.
+    #[serde(default)]
+    entity_type: Option<String>,
+    #[serde(default)]
+    entity_id: Option<String>,
+}
+
+const ENTITY_TYPE_MAX_LEN: usize = 64;
+const ENTITY_ID_MAX_LEN: usize = 256;
+
+/// Validate a caller-declared entity key. The type is a lowercase slug so
+/// keys written by different callers compare equal; the id is kept verbatim
+/// because it is an identity, and a value the redactor would alter is refused
+/// rather than silently rewritten into a key nobody can look up again.
+fn normalize_entity_key(
+    entity_type: Option<&str>,
+    entity_id: Option<&str>,
+) -> Result<Option<(String, String)>, &'static str> {
+    let entity_type = entity_type.map(str::trim).filter(|s| !s.is_empty());
+    let entity_id = entity_id.map(str::trim).filter(|s| !s.is_empty());
+    let (entity_type, entity_id) = match (entity_type, entity_id) {
+        (None, None) => return Ok(None),
+        (Some(t), Some(i)) => (t, i),
+        _ => return Err("entity_type and entity_id must be supplied together"),
+    };
+    let entity_type = entity_type.to_ascii_lowercase();
+    if entity_type.len() > ENTITY_TYPE_MAX_LEN
+        || !entity_type.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.')
+        })
+    {
+        return Err("entity_type must be 1-64 characters of [a-z0-9_.-]");
+    }
+    if entity_id.len() > ENTITY_ID_MAX_LEN {
+        return Err("entity_id must be at most 256 characters");
+    }
+    if redact_secret_text(entity_id) != entity_id {
+        return Err("entity_id must not contain secret-like material");
+    }
+    Ok(Some((entity_type, entity_id.to_string())))
 }
 
 fn normalize_memory_kind(raw: Option<&str>) -> Result<String, &'static str> {
@@ -798,6 +843,8 @@ async fn create_memory(
         .iter()
         .map(|tag| redact_secret_text(tag))
         .collect::<Vec<_>>();
+    let entity = normalize_entity_key(body.entity_type.as_deref(), body.entity_id.as_deref())
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
     let claimed_actor = body.actor.as_deref().unwrap_or("operator");
     let mut tx = pool.begin().await.map_err(|e| {
         (
@@ -824,6 +871,10 @@ async fn create_memory(
         Some(actor.clone()),
     );
     req.project_id = body.project_id;
+    if let Some((entity_type, entity_id)) = entity {
+        req.entity_type = Some(entity_type);
+        req.entity_id = Some(entity_id);
+    }
 
     let memory_id = match super::memory_arbitrator::write_memory_tx(&mut tx, &mut req)
         .await
@@ -2037,6 +2088,8 @@ mod governance_adoption_tests {
                 context_key: Some(format!("context-{secret}")),
                 artifact_type: None,
                 actor: None,
+                entity_type: None,
+                entity_id: None,
             }),
         )
         .await
@@ -2263,6 +2316,8 @@ mod governance_adoption_tests {
             context_key: None,
             artifact_type: None,
             actor: Some("memory-worker".into()),
+            entity_type: None,
+            entity_id: None,
         };
 
         let denied = create_memory(
@@ -2511,5 +2566,49 @@ mod project_scoped_memory_tests {
         .await
         .unwrap();
         assert_eq!(left, 0);
+    }
+}
+
+#[cfg(test)]
+mod entity_key_tests {
+    use super::normalize_entity_key;
+
+    #[test]
+    fn absent_or_blank_key_is_none() {
+        assert_eq!(normalize_entity_key(None, None), Ok(None));
+        assert_eq!(normalize_entity_key(Some("  "), Some("")), Ok(None));
+    }
+
+    #[test]
+    fn half_a_key_is_rejected() {
+        assert!(normalize_entity_key(Some("customer"), None).is_err());
+        assert!(normalize_entity_key(None, Some("c-1")).is_err());
+        assert!(normalize_entity_key(Some("customer"), Some("  ")).is_err());
+    }
+
+    #[test]
+    fn type_is_lowercased_and_slug_checked() {
+        assert_eq!(
+            normalize_entity_key(Some(" Customer "), Some(" c-1 ")),
+            Ok(Some(("customer".into(), "c-1".into())))
+        );
+        assert!(normalize_entity_key(Some("customer id"), Some("c-1")).is_err());
+        let long_type = "x".repeat(65);
+        assert!(normalize_entity_key(Some(long_type.as_str()), Some("c-1")).is_err());
+        let long_id = "x".repeat(257);
+        assert!(normalize_entity_key(Some("customer"), Some(long_id.as_str())).is_err());
+    }
+
+    #[test]
+    fn uuid_ids_pass_and_secret_like_ids_are_refused() {
+        let uuid = "0f9c2c2e-6d1b-4b0e-9d2a-7c6a1f0e5b3d";
+        assert_eq!(
+            normalize_entity_key(Some("task"), Some(uuid)),
+            Ok(Some(("task".into(), uuid.into())))
+        );
+        assert_eq!(
+            normalize_entity_key(Some("customer"), Some("sk-live-0123456789abcdef")),
+            Err("entity_id must not contain secret-like material")
+        );
     }
 }

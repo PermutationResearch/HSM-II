@@ -63,6 +63,22 @@ relevant shared memory — rather than a blank slate. Context is **not** assumed
 persist across worker invocations; it is rebuilt deterministically from durable storage
 on every entry.
 
+### Engineering review loop
+
+Review-loop execution is a bounded model-engineering cycle:
+
+```text
+act → independently verify the resulting state → persist specific feedback → revise → verify again
+```
+
+The reviewer checks durable Company OS state rather than accepting the worker's
+prose. Each `REVISE` verdict is appended to task context and becomes input to the
+next attempt. Every successful review-loop attempt, including the final permitted
+one, must receive an independent `SHIP` verdict. A final `REVISE` records a failed
+verification because no attempt remains to incorporate it; an unavailable reviewer
+also blocks success. This preserves a clear distinction between a model claim, an
+observed judgment test, and a verified delivery.
+
 **Entry condition:** framing artifact present; worktree clean  
 **Exit artifact:** implementation artifacts + `agent_run` record with `outcome` and `spend_usd`  
 **Blocks on:** budget ceiling (hard-stop enforced at task checkout via `spend_events`)

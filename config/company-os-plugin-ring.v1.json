@@ -1,0 +1,250 @@
+{
+  "schema": "hsm.company_os.plugin_ring.v1",
+  "description": "Product families that compose onto the Company OS core through routers, tool registrations and boot hooks only. `full` (the default Cargo feature) enables every family; `--no-default-features` is the core-only composition. The contract test scripts/plugin-ring-contract.test.mjs cross-checks this file against Cargo.toml, src/company_os/http_api/families.rs, src/company_os/http_api.rs, src/company_os/mod.rs, src/tools/mod.rs and src/bin/hsm_console.rs.",
+  "aggregate_feature": "full",
+  "gate_level": "surface",
+  "gate_level_note": "surface = routers, tool registrations and boot hooks are gated; the family modules are still compiled in every configuration. module = the `mod` declarations carry the cfg too. Promote a family to `module` only with a compile-backed pass over its inbound seams (claudedocs/LEANER_CORE_PLUGIN_AUDIT_2026-09-17.md \u00a73.7).",
+  "families": [
+    {
+      "feature": "desktop-control",
+      "ring": "R2a",
+      "router_fn": "desktop_control_routes",
+      "modules": [
+        "desktop_control",
+        "web_run_api"
+      ],
+      "summary": "Governed desktop and browser control; the highest-privilege surface in the binary.",
+      "tools": [
+        "CompanyWebRunTool"
+      ],
+      "boot_hooks": [
+        "desktop adapter registration"
+      ]
+    },
+    {
+      "feature": "openapi-connectors",
+      "ring": "R2a",
+      "router_fn": "openapi_connector_routes",
+      "modules": [
+        "openapi_connector",
+        "connector_oauth"
+      ],
+      "summary": "OpenAPI-described integrations and the OAuth flows that authorise them.",
+      "tools": [],
+      "boot_hooks": []
+    },
+    {
+      "feature": "passkeys",
+      "ring": "R2a",
+      "router_fn": "passkey_routes",
+      "modules": [
+        "webauthn_api"
+      ],
+      "summary": "WebAuthn passkeys for human approval; sole consumer of webauthn-rs.",
+      "tools": [],
+      "boot_hooks": []
+    },
+    {
+      "feature": "fleet-telemetry",
+      "ring": "R2a",
+      "router_fn": "fleet_telemetry_routes",
+      "modules": [
+        "fleet_telemetry"
+      ],
+      "summary": "Opt-in fleet heartbeat and collector ingest.",
+      "tools": [],
+      "boot_hooks": [
+        "fleet heartbeat"
+      ]
+    },
+    {
+      "feature": "email-control-plane",
+      "ring": "R2a",
+      "router_fn": "email_control_plane_routes",
+      "modules": [
+        "email_control_plane",
+        "customer_intake"
+      ],
+      "summary": "Mailbox control plane and customer intake.",
+      "tools": [],
+      "boot_hooks": []
+    },
+    {
+      "feature": "beads-bridge",
+      "ring": "R2a",
+      "router_fn": "beads_bridge_routes",
+      "modules": [
+        "bead_outbox",
+        "bead_correlation"
+      ],
+      "summary": "Beads (br/bv) outbox and run correlation.",
+      "tools": [],
+      "boot_hooks": [
+        "bead correlation reconciler"
+      ]
+    },
+    {
+      "feature": "external-adapters",
+      "ring": "R2a",
+      "router_fn": "external_adapter_routes",
+      "modules": [
+        "external_adapter",
+        "adapter_protocol",
+        "executor_bridge",
+        "gateway",
+        "trigger_delivery"
+      ],
+      "summary": "External worker adapters, executor bridge, chat gateway and trigger delivery.",
+      "tools": [],
+      "boot_hooks": [
+        "external adapter reconciler"
+      ]
+    },
+    {
+      "feature": "vcs-broker",
+      "ring": "R2a",
+      "router_fn": "vcs_broker_routes",
+      "modules": [
+        "vcs_broker",
+        "vcs_backend",
+        "vcs_workspace_ledger",
+        "vcs_rewind"
+      ],
+      "summary": "Governed VCS broker surfaces; the broker daemon binaries require this feature.",
+      "tools": [],
+      "boot_hooks": []
+    },
+    {
+      "feature": "flywheel",
+      "ring": "R2b",
+      "router_fn": "flywheel_routes",
+      "modules": [
+        "flywheel_selector",
+        "flywheel_dynamics",
+        "flywheel_calibration",
+        "flywheel_context"
+      ],
+      "summary": "Flywheel selection, dynamics, calibration and context.",
+      "tools": [],
+      "boot_hooks": []
+    },
+    {
+      "feature": "self-improvement",
+      "ring": "R2b",
+      "router_fn": "self_improvement_routes",
+      "modules": [
+        "self_improvement",
+        "trace_skill_promotion",
+        "store_promotion",
+        "promotion_registry",
+        "context_map_promotion",
+        "improvement_episodes_http",
+        "quality_ratchet",
+        "dsh_adaptation_catalog"
+      ],
+      "summary": "Self-improvement loops and the promotion registries they feed.",
+      "tools": [],
+      "boot_hooks": []
+    },
+    {
+      "feature": "review-intelligence",
+      "ring": "R2b",
+      "router_fn": "review_intelligence_routes",
+      "modules": [
+        "review_delivery_store",
+        "review_artifacts",
+        "review_calibration_store",
+        "review_intelligence",
+        "review_maps",
+        "review_readiness_store",
+        "review_annotation_store"
+      ],
+      "summary": "Review intelligence, artifacts, calibration, maps and readiness.",
+      "tools": [],
+      "boot_hooks": []
+    },
+    {
+      "feature": "decision-calibration",
+      "ring": "R2b",
+      "router_fn": "decision_calibration_routes",
+      "modules": [
+        "decision_calibration",
+        "decision_episodes_http",
+        "decision_outcomes_http",
+        "decision_action_bindings_http"
+      ],
+      "summary": "Decision episodes, outcomes, calibration and action bindings.",
+      "tools": [],
+      "boot_hooks": []
+    },
+    {
+      "feature": "scenario-lab",
+      "ring": "R2b",
+      "router_fn": "scenario_lab_routes",
+      "modules": [
+        "scenario_lab",
+        "company_resilience",
+        "company_navigator",
+        "workflow_economics",
+        "outcome_radar",
+        "outcome_quality"
+      ],
+      "summary": "Scenario Lab, resilience, navigator, workflow economics and outcome radars; economics_backfill requires this feature.",
+      "tools": [
+        "CompanyScenarioRunTool"
+      ],
+      "boot_hooks": []
+    },
+    {
+      "feature": "radars",
+      "ring": "R2b",
+      "router_fn": "radar_routes",
+      "modules": [
+        "paperclip_parity",
+        "investor_demo",
+        "dead_star",
+        "sentinel",
+        "board",
+        "gepa_service",
+        "intelligence_signals",
+        "intelligence_operator",
+        "goal_graph",
+        "risk_posture",
+        "handoff_brief",
+        "ccir_registry",
+        "business_data",
+        "db_intelligence"
+      ],
+      "summary": "Demos, intelligence signals, radars and dashboards that read the ledger and propose.",
+      "tools": [],
+      "boot_hooks": []
+    },
+    {
+      "feature": "execution-lanes",
+      "ring": "R2c",
+      "router_fn": "execution_lane_routes",
+      "modules": [
+        "rlm_tools_bridge",
+        "rlm_repl",
+        "code_mode_driver",
+        "code_mode_session",
+        "ttsr_runtime",
+        "ttsr",
+        "run_fork_execution",
+        "run_fork",
+        "trace_router",
+        "hitl_scheduler",
+        "validation_broker"
+      ],
+      "summary": "Alternate execution lanes: RLM REPL, code mode, TTSR, forks, trace router, HITL scheduling and the validation broker.",
+      "tools": [
+        "CompanyValidationClaimTool",
+        "CompanyValidationHeartbeatTool",
+        "CompanyValidationCompleteTool",
+        "CompanyValidationFailTool",
+        "CompanyValidationClaimsListTool"
+      ],
+      "boot_hooks": []
+    }
+  ]
+}

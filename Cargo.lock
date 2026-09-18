@@ -1048,6 +1048,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "company-os-decision-engine"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "company-os-pack-cli"
 version = "0.1.0"
 dependencies = [
@@ -1107,6 +1116,18 @@ dependencies = [
  "hyper-stigmergy",
  "rustler",
  "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "companyos-device"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
  "uuid",
 ]
 
@@ -3000,6 +3021,7 @@ dependencies = [
  "company-os-api",
  "company-os-command-runner",
  "company-os-core",
+ "company-os-decision-engine",
  "company-os-run-capability",
  "cron",
  "crossterm 0.27.0",

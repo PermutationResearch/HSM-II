@@ -230,6 +230,7 @@ async fn promote_roodb_skills(
 
         let mut mem_req = MemoryWriteRequest::store_promotion_roodb(
             company_id,
+            &skill.skill_id,
             title,
             body_text,
             tags,
@@ -400,6 +401,7 @@ async fn import_ladybug_bundle(
 
         let mut mem_req = MemoryWriteRequest::store_promotion_ladybug(
             company_id,
+            belief.id.clone(),
             title.clone(),
             belief.content.clone(),
             tags,

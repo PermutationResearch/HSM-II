@@ -139,6 +139,7 @@ mod env_flags;
 mod eval_harness;
 mod eval_packs;
 mod event_provenance;
+pub mod fleet_telemetry;
 mod improvement_episodes_http;
 // One test per escalation-emitting site, calling the same named seams the
 // production paths call (bead hsm-doctrine-escalation-envelope-66ki).

@@ -42,6 +42,7 @@ use terminal_break_glass::post_task_terminal_break_glass;
 use terminal_break_glass::TerminalBreakGlassBody;
 
 const TASK_MUTATION_SCOPE: &str = "company_os:tasks";
+const TASK_ASSIGNMENT_SCOPE: &str = "company_os:assignments";
 pub(crate) type ApiError = (StatusCode, Json<Value>);
 
 fn task_db_err(error: sqlx::Error) -> ApiError {
@@ -137,6 +138,62 @@ async fn task_mutation_guard_tx(
         ));
     }
     Ok((actor, governance))
+}
+
+/// Require a separate authority grant before changing who owns work.
+///
+/// `company_os:tasks` permits bounded task operations; it must not also make
+/// every task worker an organization-wide dispatcher. Authenticated active
+/// owners/admins are the authority root and may assign directly. Everyone
+/// else needs a live `company_os:assignments` delegation in addition to the
+/// ordinary task grant. The delegation lookup locks its full ancestry, so a
+/// concurrent revocation cannot race an assignment write.
+async fn assignment_mutation_guard_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    task_governance: &Value,
+) -> Result<(), ApiError> {
+    let authenticated =
+        task_governance.get("auth_mode").and_then(Value::as_str) == Some("principal_token");
+    let is_owner_or_admin = if authenticated {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        )
+        .bind(company_id)
+        .bind(actor)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(task_db_err)?
+    } else {
+        false
+    };
+    if is_owner_or_admin {
+        return Ok(());
+    }
+
+    let assignment_governance =
+        governance_context_tx(tx, company_id, actor, TASK_ASSIGNMENT_SCOPE, None)
+            .await
+            .map_err(task_db_err)?;
+    let unscoped = assignment_governance
+        .pointer("/delegation/mode")
+        .and_then(Value::as_str)
+        == Some("unscoped_bearer");
+    if delegation_enforced_tx(tx, company_id)
+        .await
+        .map_err(task_db_err)?
+        && unscoped
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error":"assignment delegation required",
+                "scope":TASK_ASSIGNMENT_SCOPE,
+            })),
+        ));
+    }
+    Ok(())
 }
 
 /// Refuse work assigned upward or sideways across the org chart.
@@ -2330,6 +2387,17 @@ pub(crate) async fn create_task_tx(
         project_uuid = Some(pid);
     }
 
+    if body
+        .owner_persona
+        .as_deref()
+        .is_some_and(|owner| !owner.trim().is_empty())
+        || body
+            .checked_out_by
+            .as_deref()
+            .is_some_and(|assignee| !assignee.trim().is_empty())
+    {
+        assignment_mutation_guard_tx(tx, company_id, actor, governance).await?;
+    }
     // "a task assignment, not an identity assertion" is exactly why this check belongs
     // here: being allowed to create a task says nothing about who may be put on it.
     enforce_assignment_within_subtree_tx(
@@ -2745,6 +2813,13 @@ async fn patch_task_context(
     let claimed = body.actor.as_deref().unwrap_or("operator");
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, claimed, "operator").await?;
+    if body
+        .owner_persona
+        .as_deref()
+        .is_some_and(|owner| !owner.trim().is_empty())
+    {
+        assignment_mutation_guard_tx(&mut tx, company_id, &actor, &governance).await?;
+    }
     enforce_assignment_within_subtree_tx(
         &mut tx,
         company_id,
@@ -4724,6 +4799,7 @@ async fn create_spawn_rule(
     let mut tx = pool.begin().await.map_err(task_db_err)?;
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, "", "operator").await?;
+    assignment_mutation_guard_tx(&mut tx, company_id, &actor, &governance).await?;
     // A spawn rule is an assignment with a delay on it: every task it spawns lands on
     // `subagent_persona`. Checking only at spawn time would let an upward rule sit in
     // the table looking legitimate until it fired, so the rule itself is bounded here.
@@ -5029,6 +5105,7 @@ async fn post_task_handoff(
     let mut tx = pool.begin().await.map_err(task_db_err)?;
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, "", "operator").await?;
+    assignment_mutation_guard_tx(&mut tx, company_id, &actor, &governance).await?;
     register_task_idempotency_tx(
         &mut tx,
         company_id,

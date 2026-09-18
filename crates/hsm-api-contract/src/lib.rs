@@ -25,6 +25,7 @@ pub mod extension;
 pub mod extension_policy;
 pub mod extension_provider_resolution;
 pub mod gateway;
+pub mod optimization;
 pub mod pack;
 pub mod prepared_knowledge;
 pub mod tasks;
@@ -37,6 +38,7 @@ pub use hsm_core::{
     Agent, AgentId, Belief, BeliefSource, CompanyId, Drives, Experience, ExperienceOutcome, Role,
     TaskState,
 };
+pub use optimization::*;
 pub use pack::*;
 pub use tasks::*;
 

@@ -20,6 +20,9 @@ allowlist, sample-disjoint evidence, and crash-durable cleanup contract, see
 
 For native SMB-style benchmarks (different harness), see [`HSM_NATIVE_BENCH.md`](./HSM_NATIVE_BENCH.md).
 
+For the opt-in Mercor APEX-Agents 1.1 external-runner lane, see
+[`eval/APEX_AGENTS_COMPANY_OS_LAB.md`](./eval/APEX_AGENTS_COMPANY_OS_LAB.md).
+
 ---
 
 ## Which tool when

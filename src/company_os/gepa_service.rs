@@ -9,6 +9,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
+use hsm_api_contract::{OptimizeRequest, OptimizeResponse};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -18,10 +19,15 @@ use crate::console::ConsoleState;
 use super::{no_db, verify_company};
 
 pub fn router() -> Router<ConsoleState> {
-    Router::new().route(
-        "/api/company/companies/:company_id/gepa/optimize",
-        post(optimize_gepa),
-    )
+    Router::new()
+        .route(
+            "/api/company/companies/:company_id/gepa/optimize",
+            post(optimize_gepa),
+        )
+        .route(
+            "/api/company/companies/:company_id/optimizers/:optimizer_id/optimize",
+            post(optimize_with_provider),
+        )
 }
 
 #[derive(Debug, Deserialize)]
@@ -49,6 +55,119 @@ fn gepa_service_url() -> Option<String> {
         .ok()
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
+}
+
+/// Neutral optimizer capability entrypoint. The provider name selects an
+/// admitted adapter; the request and response stay provider-independent.
+async fn optimize_with_provider(
+    State(st): State<ConsoleState>,
+    Path((company_id, optimizer_id)): Path<(Uuid, String)>,
+    Json(request): Json<OptimizeRequest>,
+) -> Result<Json<OptimizeResponse>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+
+    request.validate().map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid optimizer request",
+                "detail": error.to_string(),
+            })),
+        )
+    })?;
+
+    if optimizer_id != "gepa" {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "optimizer provider is not configured",
+                "optimizer_id": optimizer_id,
+                "available": ["gepa"],
+            })),
+        ));
+    }
+
+    let Some(base) = gepa_service_url() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "GEPA optimizer plugin is not configured",
+                "set": "HSM_GEPA_SERVICE_URL",
+                "local_fallback": "Use skills/gepa-optimize-anything/scripts/run_local.py for offline optimization."
+            })),
+        ));
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(
+            request.constraints.timeout_ms,
+        ))
+        .build()
+        .map_err(|error| internal_msg(format!("GEPA client: {error}")))?;
+    let url = format!("{base}/optimize");
+    let mut outbound = client
+        .post(&url)
+        .header("x-hsm-company-id", company_id.to_string())
+        .header("x-hsm-optimizer-id", "hsm.optimizer.gepa")
+        .json(&request);
+    if let Ok(token) = std::env::var("HSM_GEPA_SERVICE_TOKEN") {
+        let token = token.trim();
+        if !token.is_empty() {
+            outbound = outbound.bearer_auth(token);
+        }
+    }
+    let remote = outbound
+        .send()
+        .await
+        .map_err(|error| internal_msg(format!("GEPA request failed: {error}")))?;
+    let status = remote.status();
+    let text = remote.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let parsed =
+            serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({ "text": text }));
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "error": "GEPA optimizer plugin returned non-success",
+                "status": status.as_u16(),
+                "response": parsed,
+            })),
+        ));
+    }
+
+    let response = serde_json::from_str::<OptimizeResponse>(&text).map_err(|error| {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "error": "GEPA optimizer plugin returned an incompatible response",
+                "detail": error.to_string(),
+            })),
+        )
+    })?;
+    response.validate_against(&request).map_err(|error| {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "error": "GEPA optimizer plugin violated the optimization contract",
+                "detail": error.to_string(),
+            })),
+        )
+    })?;
+    if response.optimizer.id != "hsm.optimizer.gepa" {
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "error": "optimizer identity mismatch",
+                "expected": "hsm.optimizer.gepa",
+                "actual": response.optimizer.id,
+            })),
+        ));
+    }
+
+    Ok(Json(response))
 }
 
 async fn optimize_gepa(

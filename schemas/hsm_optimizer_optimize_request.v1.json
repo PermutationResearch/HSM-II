@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hsm-ii.local/schemas/hsm_optimizer_optimize_request.v1.json",
+  "title": "HSM Optimizer Request v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "artifact", "objective", "evaluator"],
+  "properties": {
+    "schema": { "const": "hsm.optimizer.optimize_request.v1" },
+    "artifact": { "$ref": "#/$defs/artifact" },
+    "objective": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "dimensions"],
+      "properties": {
+        "description": { "$ref": "#/$defs/text" },
+        "dimensions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "description"],
+            "properties": {
+              "id": { "$ref": "#/$defs/identifier" },
+              "description": { "$ref": "#/$defs/text" },
+              "direction": { "enum": ["maximize", "minimize"] },
+              "weight": { "type": "number", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "evaluator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "kind", "metrics"],
+      "properties": {
+        "id": { "$ref": "#/$defs/identifier" },
+        "version": { "$ref": "#/$defs/text" },
+        "kind": { "$ref": "#/$defs/identifier" },
+        "metrics": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["objectiveId", "adapter"],
+            "properties": {
+              "objectiveId": { "$ref": "#/$defs/identifier" },
+              "adapter": { "$ref": "#/$defs/identifier" },
+              "config": {}
+            }
+          }
+        },
+        "config": {}
+      }
+    },
+    "constraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxIterations": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "populationSize": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "maxCandidates": { "type": "integer", "minimum": 1, "maximum": 10000 },
+        "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 600000 },
+        "maxCostMicrounits": { "type": "integer", "minimum": 1 },
+        "allowExternalNetwork": { "type": "boolean" },
+        "mutationOperators": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/identifier" }
+        },
+        "promotionPolicy": { "enum": ["none", "proposal_only", "require_approval"] }
+      }
+    },
+    "metadata": {}
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "text": { "type": "string", "minLength": 1, "maxLength": 16384 },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "content"],
+      "properties": {
+        "id": { "$ref": "#/$defs/identifier" },
+        "kind": { "$ref": "#/$defs/identifier" },
+        "content": {},
+        "mediaType": { "$ref": "#/$defs/text" },
+        "source": { "$ref": "#/$defs/text" },
+        "provenance": {}
+      }
+    }
+  }
+}

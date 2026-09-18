@@ -1,0 +1,13 @@
+[Unit]
+Description=Company OS device daemon
+After=network-online.target
+
+[Service]
+ExecStart=__COMPANYOS_DAEMON__ --foreground
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

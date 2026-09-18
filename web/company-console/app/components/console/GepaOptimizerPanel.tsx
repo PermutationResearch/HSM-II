@@ -11,6 +11,7 @@ import type { JsonValue } from "@/app/lib/json-value";
 export function GepaOptimizerPanel() {
   const { companyId, apiBase } = useWorkspace();
   const [candidate, setCandidate] = useState('{"prompt": "Summarize the task outcome in one paragraph."}');
+  const [objective, setObjective] = useState("Improve answer quality while preserving correctness and concision.");
   const [selectedSnapshotIds, setSelectedSnapshotIds] = useState<string[]>([]);
   const [result, setResult] = useState<unknown>(null);
   const [serviceHint, setServiceHint] = useState<string | null>(null);
@@ -30,9 +31,41 @@ export function GepaOptimizerPanel() {
         throw new Error("Candidate must be valid JSON");
       }
       return optimizeGepa(apiBase, companyId!, {
-        candidate: parsed,
-        snapshot_ids: selectedSnapshotIds,
-        trainset: {},
+        schema: "hsm.optimizer.optimize_request.v1",
+        artifact: {
+          id: "company-console-seed",
+          kind: "prompt_config",
+          content: parsed,
+          mediaType: "application/json",
+          source: "company-console-power-mode",
+          provenance: { snapshotIds: selectedSnapshotIds },
+        },
+        objective: {
+          description: objective,
+          dimensions: [
+            {
+              id: "quality",
+              description: "Held-out task quality under the requested objective",
+              direction: "maximize",
+              weight: 1,
+            },
+          ],
+        },
+        evaluator: {
+          id: "company_os.llm_judge",
+          version: "1",
+          kind: "llm_judge",
+          metrics: [{ objectiveId: "quality", adapter: "snapshot_eval", config: { snapshotIds: selectedSnapshotIds } }],
+          config: {},
+        },
+        constraints: {
+          maxIterations: 10,
+          populationSize: 5,
+          maxCandidates: 50,
+          timeoutMs: 60000,
+          allowExternalNetwork: true,
+          promotionPolicy: "proposal_only",
+        },
         metadata: { source: "company-console-power-mode" },
       });
     },
@@ -68,6 +101,15 @@ export function GepaOptimizerPanel() {
           </p>
         </div>
       ) : null}
+
+      <label className="flex flex-col gap-1 text-[11px] text-[#636366]">
+        Objective
+        <input
+          value={objective}
+          onChange={(e) => setObjective(e.target.value)}
+          className="rounded-lg border border-[#1e1e1e] bg-black/30 p-3 text-[12px] text-gray-200 outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30"
+        />
+      </label>
 
       <label className="flex flex-col gap-1 text-[11px] text-[#636366]">
         Candidate artifact (JSON)

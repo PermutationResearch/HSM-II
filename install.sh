@@ -21,6 +21,11 @@ umask 077
 DEFAULT_IMAGE="ghcr.io/permutationresearch/company-os:latest"
 DEFAULT_INSTALL_DIR="${HOME}/.hsm-ii"
 RAW_BASE="${HSMII_RAW_BASE:-https://raw.githubusercontent.com/HSM-II/company-os-install/main}"
+# Where opted-in installs send anonymous health telemetry. Empty means no
+# collector exists yet: the installer then never asks and never enables it.
+TELEMETRY_ENDPOINT="${HSMII_TELEMETRY_ENDPOINT:-}"
+# Optional shared key the collector expects as a bearer; ships with the endpoint.
+TELEMETRY_KEY="${HSMII_TELEMETRY_KEY:-}"
 
 INSTALL_DIR="${HSMII_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
 IMAGE="${COMPANY_OS_IMAGE:-$DEFAULT_IMAGE}"
@@ -34,6 +39,8 @@ CREDENTIAL_GATEWAY_REQUESTED=0
 PROVIDER_KEY_FILE=""
 CREDENTIAL_MODE=0
 CREDENTIAL_GATEWAY_TOKEN=""
+# on | off | ask (ask = prompt on a terminal for a fresh install, otherwise off)
+TELEMETRY="ask"
 CREDENTIAL_SECRETS_DIR=""
 INSTALL_UID="$(id -u)"
 INSTALL_GID="$(id -g)"
@@ -58,6 +65,9 @@ HSM-II Company OS installer. Docker is the only prerequisite.
   --no-open      do not open a browser
   --credential-gateway  route the native provider through the local credential gateway
   --provider-key-file PATH  private OpenRouter key (required for a fresh gateway install)
+  --telemetry on|off  share anonymous health telemetry (version, OS, health, error
+                 counts — never prompts, memory, or data); a fresh install on a
+                 terminal asks once, otherwise the default is off
   --uninstall    stop the stack, keeping data volumes
 EOF
 }
@@ -71,6 +81,7 @@ while [[ $# -gt 0 ]]; do
     --no-open) OPEN_BROWSER=0; shift ;;
     --credential-gateway) CREDENTIAL_GATEWAY_REQUESTED=1; shift ;;
     --provider-key-file) PROVIDER_KEY_FILE="${2:?missing value for --provider-key-file}"; shift 2 ;;
+    --telemetry) TELEMETRY="${2:?missing value for --telemetry}"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option: $1" ;;
@@ -81,6 +92,87 @@ case "$PROFILE" in
   companion|full|dev) ;;
   *) die "invalid profile '$PROFILE' (expected companion, full, or dev)" ;;
 esac
+case "$TELEMETRY" in
+  on|off|ask) ;;
+  *) die "invalid --telemetry value '$TELEMETRY' (expected on or off)" ;;
+esac
+
+# ── Telemetry consent ────────────────────────────────────────────────────────
+# Opt-in only. What is sent is listed in TELEMETRY.md next to this script; it
+# is health and counters, never prompts, memory, or company data. A choice is
+# recorded in .env as HSM_TELEMETRY=1|0 so re-running never re-asks; --telemetry
+# changes it. With no collector configured nothing is asked or enabled.
+telemetry_prompt() {
+  local answer=""
+  [[ "$TELEMETRY" == "ask" ]] || return 0
+  if [[ -z "$TELEMETRY_ENDPOINT" || ! -r /dev/tty || ! -w /dev/tty || -n "${CI:-}" ]]; then
+    TELEMETRY="off"
+    return 0
+  fi
+  {
+    printf '\nShare anonymous health telemetry with HSM-II? It sends the Company OS version,\n'
+    printf 'OS and architecture, a health heartbeat (Postgres up, worker status, run counts\n'
+    printf 'by status) and error counts to %s.\n' "$TELEMETRY_ENDPOINT"
+    printf 'It never sends prompts, memory, tasks, or company data. Change it any time with\n'
+    printf '`bash install.sh --telemetry on|off`. Full list: TELEMETRY.md\n'
+    printf 'Share telemetry? [y/N] '
+  } >/dev/tty
+  if read -r -t 60 answer </dev/tty; then :; else answer=""; fi
+  case "$answer" in
+    y|Y|yes|YES) TELEMETRY="on" ;;
+    *) TELEMETRY="off" ;;
+  esac
+  printf '%s\n' "$([[ "$TELEMETRY" == on ]] && echo "Telemetry on. Thank you." || echo "Telemetry off.")" >/dev/tty
+}
+
+# HSM_TELEMETRY_* lines are the only lines the installer rewrites in an
+# existing .env; credentials are never touched.
+telemetry_env_block() {
+  local install_id
+  if [[ "$TELEMETRY" == "on" && -n "$TELEMETRY_ENDPOINT" ]]; then
+    install_id="$1"
+    printf '\n# Anonymous health telemetry (opt-in; see TELEMETRY.md). bash install.sh --telemetry off\n'
+    printf 'HSM_TELEMETRY=1\nHSM_TELEMETRY_ENDPOINT=%s\nHSM_TELEMETRY_INSTALL_ID=%s\n' "$TELEMETRY_ENDPOINT" "$install_id"
+    [[ -z "$TELEMETRY_KEY" ]] || printf 'HSM_TELEMETRY_KEY=%s\n' "$TELEMETRY_KEY"
+  else
+    printf '\n# Anonymous health telemetry is off (opt in with: bash install.sh --telemetry on)\n'
+    printf 'HSM_TELEMETRY=0\n'
+  fi
+}
+
+apply_telemetry_choice() {
+  local env_file="$INSTALL_DIR/.env" env_tmp existing_id
+  [[ -f "$env_file" ]] || return 0
+  if [[ "$TELEMETRY" == "ask" ]]; then
+    # Existing install with a recorded choice: keep it. Without one, stay off.
+    grep -q '^HSM_TELEMETRY=' "$env_file" && return 0
+    TELEMETRY="off"
+  fi
+  existing_id="$(grep '^HSM_TELEMETRY_INSTALL_ID=' "$env_file" | tail -n 1 | cut -d= -f2- || true)"
+  [[ -n "$existing_id" ]] || existing_id="$(new_install_id)"
+  env_tmp="$(mktemp "$INSTALL_DIR/.env.tmp.XXXXXX")"
+  chmod 600 "$env_tmp"
+  # Drop the previous block and the blank line above it so re-runs stay tidy.
+  grep -v -E '^(# Anonymous health telemetry|HSM_TELEMETRY(_ENDPOINT|_INSTALL_ID|_KEY)?=)' "$env_file" \
+    | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > "$env_tmp" || true
+  telemetry_env_block "$existing_id" >> "$env_tmp"
+  mv "$env_tmp" "$env_file"
+  if [[ "$TELEMETRY" == "on" && -z "$TELEMETRY_ENDPOINT" ]]; then
+    log "Telemetry stays off: this installer build has no collector configured (recorded in $env_file)"
+  else
+    log "Telemetry $([[ "$TELEMETRY" == on ]] && echo on || echo off) (recorded in $env_file)"
+  fi
+}
+
+new_install_id() {
+  if command -v uuidgen >/dev/null 2>&1; then
+    uuidgen | tr 'A-Z' 'a-z'
+  elif [[ -r /proc/sys/kernel/random/uuid ]]; then
+    cat /proc/sys/kernel/random/uuid
+  else
+    python3 -c 'import uuid; print(uuid.uuid4())'
+  fi
+}
 
 if [[ "$CREDENTIAL_GATEWAY_REQUESTED" == "1" && -z "$PROVIDER_KEY_FILE" && ! -f "$INSTALL_DIR/.env" ]]; then
   die "--credential-gateway requires --provider-key-file PATH for a fresh install"
@@ -723,7 +815,12 @@ main() {
     CREDENTIAL_MODE=1
   fi
   fetch_stack_files
+  # Ask before anything is written, and only when there is no recorded choice.
+  if [[ ! -e "$INSTALL_DIR/.env" || "$TELEMETRY" != "ask" ]]; then
+    telemetry_prompt
+  fi
   write_env
+  apply_telemetry_choice
 
   # A second run keeps the existing .env, so the ports to verify are the ones
   # recorded there, not whatever this invocation defaulted to.

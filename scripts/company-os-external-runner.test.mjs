@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 const cli = resolve(import.meta.dirname, "company-os-external-runner.mjs");
 const companyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -62,7 +64,21 @@ try {
   assert.deepEqual(requests[0].body, { runnerId: "runner-01" });
   assert.deepEqual(requests[1].body, { runnerId: "runner-01", progress: 0.5 });
   assert.deepEqual(requests[2].body, { runnerId: "runner-01", status: "success" });
-  const output = [claim, progress, complete, reconcile].map(({ stdout, stderr }) => `${stdout}${stderr}`).join("");
+  const payloadDir = mkdtempSync(resolve(tmpdir(), "company-os-runner-payload-"));
+  const payloadPath = resolve(payloadDir, "payload.json");
+  writeFileSync(payloadPath, JSON.stringify({ artifact: { sha256: "abc123" }, score: 1 }));
+  const completeWithEvidence = await run([
+    "complete", "--company-id", companyId, "--run-id", runId,
+    "--runner-id", "runner-02", "--status", "success", "--payload-file", payloadPath,
+  ]);
+  assert.equal(completeWithEvidence.status, 0, completeWithEvidence.stderr);
+  assert.deepEqual(requests.at(-1).body, {
+    runnerId: "runner-02",
+    status: "success",
+    payload: { artifact: { sha256: "abc123" }, score: 1 },
+  });
+
+  const output = [claim, progress, complete, reconcile, completeWithEvidence].map(({ stdout, stderr }) => `${stdout}${stderr}`).join("");
   assert.doesNotMatch(output, /transport-secret|principal-secret/);
 
   console.log("PASS: supported external runner CLI covers claim, heartbeat, completion, and reconciliation without leaking credentials");

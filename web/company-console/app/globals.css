@@ -9,6 +9,9 @@
   --font-sans: "Inter";
   --font-serif: "Instrument Serif";
   --font-mono: var(--font-geist-mono, "Geist Mono");
+  --hsm-font-terminal: var(--font-mono), ui-monospace, monospace;
+  --hsm-font-source: var(--font-mono), ui-monospace, monospace;
+  --hsm-font-diff: var(--font-mono), ui-monospace, monospace;
   --nd-black: #f6f6f3;
   --nd-surface: #ffffff;
   --nd-surface-raised: #f3f1ec;

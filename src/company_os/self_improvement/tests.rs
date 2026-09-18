@@ -1389,7 +1389,10 @@ async fn default_cycle_keeps_replay_passed_proposals_in_shadow(pool: PgPool) {
         run_self_improvement_cycle_with_config(&pool, SelfImprovementCycleConfig::default())
             .await
             .expect("second shadow cycle");
-    assert_eq!(stats_again.approvals_raised, 0, "doorbell must be idempotent");
+    assert_eq!(
+        stats_again.approvals_raised, 0,
+        "doorbell must be idempotent"
+    );
     let (doorbells, requested_by): (i64, Option<String>) = sqlx::query_as(
         r#"SELECT count(*), min(requested_by)
            FROM company_approval_requests

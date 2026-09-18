@@ -1,0 +1,79 @@
+openapi: 3.1.0
+info:
+  title: Company OS device control plane
+  version: 0.1.0
+  description: Contract only. Device telemetry excludes work content and credentials.
+paths:
+  /v1/devices/enroll:
+    post:
+      summary: Exchange a short-lived enrollment token for a device-bound credential.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EnrollRequest'}
+      responses:
+        '201': {description: Device enrolled}
+        '401': {description: Token rejected or expired}
+  /v1/devices/{device_id}/policy:
+    get:
+      summary: Fetch the signed policy revision for a device.
+      parameters:
+        - {name: device_id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Signed policy document
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SignedPolicy'}
+  /v1/telemetry/events:
+    post:
+      summary: Accept an allow-listed, policy-gated telemetry batch.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TelemetryBatch'}
+      responses:
+        '202': {description: Accepted}
+        '422': {description: Schema or privacy rejection}
+components:
+  schemas:
+    EnrollRequest:
+      type: object
+      required: [organization, enrollment_token, device]
+      properties:
+        organization: {type: string}
+        enrollment_token: {type: string, writeOnly: true}
+        device: {$ref: '#/components/schemas/DeviceIdentity'}
+    DeviceIdentity:
+      type: object
+      required: [device_id, os, arch]
+      properties:
+        device_id: {type: string}
+        hostname: {type: string}
+        os: {type: string}
+        arch: {type: string}
+        channel: {type: string}
+    SignedPolicy:
+      type: object
+      required: [revision, policy, signature]
+      properties:
+        revision: {type: string}
+        policy: {type: object}
+        signature: {type: string}
+    TelemetryBatch:
+      type: object
+      required: [schema, events]
+      properties:
+        schema: {const: companyos.telemetry.v1}
+        events:
+          type: array
+          items:
+            type: object
+            required: [event, occurred_at]
+            properties:
+              event:
+                enum: [install, update, enroll, policy_apply, daemon_heartbeat, ui_performance, harness_attach_success, harness_attach_fail, crash, feature_used]
+              occurred_at: {type: string, format: date-time}
+              attributes: {type: object, additionalProperties: true}

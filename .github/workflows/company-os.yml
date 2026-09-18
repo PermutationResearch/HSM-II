@@ -29,6 +29,11 @@ on:
       - "config/company-os-mutation-auth-classifications.json"
       - "config/company-os-mutation-receipt-baseline.json"
       - "config/company-os-runtime-grant-classifications.json"
+      # Plugin ring: the family map and its contract test gate the composition
+      # files, so a change to either must run the gate.
+      - "config/company-os-plugin-ring.v1.json"
+      - "scripts/plugin-ring-contract.test.mjs"
+      - "src/tools/mod.rs"
       - "config/company-os-imported-skill-functional-fixtures.v1.json"
       - "infrastructure/docker/**"
       - "migrations/**"
@@ -89,6 +94,11 @@ on:
       - "config/company-os-mutation-auth-classifications.json"
       - "config/company-os-mutation-receipt-baseline.json"
       - "config/company-os-runtime-grant-classifications.json"
+      # Plugin ring: the family map and its contract test gate the composition
+      # files, so a change to either must run the gate.
+      - "config/company-os-plugin-ring.v1.json"
+      - "scripts/plugin-ring-contract.test.mjs"
+      - "src/tools/mod.rs"
       - "config/company-os-imported-skill-functional-fixtures.v1.json"
       - "infrastructure/docker/**"
       - "migrations/**"
@@ -236,6 +246,11 @@ jobs:
         run: bash scripts/cargo-reliable.sh check -p company_os_native --all-targets --locked
       - name: CI coverage contracts
         run: node --test scripts/company-os-ci-coverage-contract.test.mjs
+      # Plugin ring: the product families in config/company-os-plugin-ring.v1.json
+      # are the only path from the core HTTP chain to a family module, and every
+      # feature gate in the composition files names a family that exists.
+      - name: Plugin ring contract
+        run: node --test scripts/plugin-ring-contract.test.mjs
       - name: Harness constitution
         run: node scripts/company-os-harness-constitution.mjs
       - name: Harness constitution tests
@@ -265,6 +280,20 @@ jobs:
       - name: Company Console Desktop compile
         working-directory: web/company-console-desktop
         run: npm run compile
+
+  # The core-only composition: hsm_console with no product family mounted
+  # (docs/company-os/PLUGIN_RING.md). `full` is the default, so nothing else in
+  # CI ever builds this shape; without this job a family could grow an
+  # unconditional dependency on the core chain and nobody would notice until
+  # someone tried to ship a lean server.
+  core-only-composition:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Core-only hsm_console compiles
+        run: cargo check --locked -p hyper-stigmergy --bin hsm_console --no-default-features --features otlp-telemetry
 
   postgres-sacred-loops:
     runs-on: ubuntu-latest

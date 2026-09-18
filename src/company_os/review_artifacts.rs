@@ -13,7 +13,7 @@
 use axum::{
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
-    routing::{get, post},
+    routing::{get, patch, post},
     Json, Router,
 };
 use hsm_hashline::AnchorRef;
@@ -29,7 +29,8 @@ use crate::{
         review_annotation_store::{
             acknowledge_annotation_delivery_tx, deliver_annotation, get_annotation,
             get_annotation_tx, list_annotations_for_artifact, persist_artifact_annotation,
-            submit_annotation, AnnotationDelivery, AnnotationLifecycle, StoredAnnotation,
+            revise_annotation, submit_annotation, AnnotationDelivery, AnnotationLifecycle,
+            StoredAnnotation,
         },
         review_manifest::parse_diff_manifest,
         vcs_backend::ChangedFileProof,
@@ -122,6 +123,17 @@ struct CreateArtifactAnnotationRequest {
     end_line: u32,
     comment: String,
     author_idempotency_key: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviseArtifactAnnotationRequest {
+    comment: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubmitArtifactAnnotationRequest {
     submission_idempotency_key: String,
 }
 
@@ -448,6 +460,14 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             &annotations_path,
             get(list_review_artifact_annotations_http).post(create_review_artifact_annotation_http),
+        )
+        .route(
+            &format!("{annotations_path}/:annotation_id"),
+            patch(revise_review_artifact_annotation_http),
+        )
+        .route(
+            &format!("{annotations_path}/:annotation_id/submit"),
+            post(submit_review_artifact_annotation_http),
         )
         .route(
             &format!("{annotations_path}/:annotation_id/delivery"),
@@ -795,10 +815,173 @@ async fn create_review_artifact_annotation_http(
             message,
         )
     })?;
+    Ok((
+        if persisted.created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(json!({
+            "annotation": {
+                "id": persisted.id,
+                "review_artifact_id": artifact_id,
+                "lifecycle": "draft",
+                "path": annotation.path(),
+                "file_digest": annotation.file_digest(),
+                "start_line": annotation.start().line,
+                "end_line": annotation.end().line,
+                "created": persisted.created,
+                "authority": "annotation_only"
+            },
+            "governance": {
+                "scope": SCOPE_TASKS,
+                "principal": principal,
+                "approval_authority": false,
+                "task_mutation_authority": false
+            }
+        })),
+    ))
+}
+
+async fn revise_review_artifact_annotation_http(
+    State(state): State<ConsoleState>,
+    Path((company_id, task_id, run_id, artifact_id, annotation_id)): Path<(
+        Uuid,
+        Uuid,
+        Uuid,
+        Uuid,
+        Uuid,
+    )>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(request): Json<ReviseArtifactAnnotationRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pool = state.company_db.as_ref().ok_or_else(|| {
+        artifact_annotation_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "company database not configured",
+        )
+    })?;
+    admit_review_annotation_mutation(&state, &headers, &admission, company_id).await?;
+    let (principal, _) = require_tasks_principal_and_artifact(
+        pool,
+        &headers,
+        company_id,
+        task_id,
+        run_id,
+        artifact_id,
+    )
+    .await?;
+    let annotation = get_annotation(pool, company_id, annotation_id)
+        .await
+        .map_err(|error| {
+            artifact_annotation_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("review annotation lookup failed: {error}"),
+            )
+        })?
+        .filter(|annotation| annotation.review_artifact_id == Some(artifact_id))
+        .ok_or_else(|| {
+            artifact_annotation_error(
+                StatusCode::NOT_FOUND,
+                "review annotation not found for this artifact",
+            )
+        })?;
+    if annotation.annotation.provenance().scope.task_id != Some(task_id)
+        || annotation.annotation.provenance().scope.run_id != Some(run_id)
+    {
+        return Err(artifact_annotation_error(
+            StatusCode::CONFLICT,
+            "review annotation scope no longer matches its artifact",
+        ));
+    }
+    let revised = revise_annotation(
+        pool,
+        company_id,
+        annotation_id,
+        &principal,
+        &request.comment,
+    )
+    .await
+    .map_err(|error| {
+        let message = error.to_string();
+        artifact_annotation_error(
+            if message.contains("does not own") {
+                StatusCode::FORBIDDEN
+            } else if message.contains("submitted")
+                || message.contains("delivered")
+                || message.contains("state before")
+            {
+                StatusCode::CONFLICT
+            } else if message.contains("between 1 and 8192") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            },
+            message,
+        )
+    })?;
+    Ok(Json(
+        json!({ "annotation": annotation_json(&revised), "authority": "annotation_only" }),
+    ))
+}
+
+async fn submit_review_artifact_annotation_http(
+    State(state): State<ConsoleState>,
+    Path((company_id, task_id, run_id, artifact_id, annotation_id)): Path<(
+        Uuid,
+        Uuid,
+        Uuid,
+        Uuid,
+        Uuid,
+    )>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(request): Json<SubmitArtifactAnnotationRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pool = state.company_db.as_ref().ok_or_else(|| {
+        artifact_annotation_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "company database not configured",
+        )
+    })?;
+    admit_review_annotation_mutation(&state, &headers, &admission, company_id).await?;
+    let (principal, _) = require_tasks_principal_and_artifact(
+        pool,
+        &headers,
+        company_id,
+        task_id,
+        run_id,
+        artifact_id,
+    )
+    .await?;
+    let annotation = get_annotation(pool, company_id, annotation_id)
+        .await
+        .map_err(|error| {
+            artifact_annotation_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("review annotation lookup failed: {error}"),
+            )
+        })?
+        .filter(|annotation| annotation.review_artifact_id == Some(artifact_id))
+        .ok_or_else(|| {
+            artifact_annotation_error(
+                StatusCode::NOT_FOUND,
+                "review annotation not found for this artifact",
+            )
+        })?;
+    if annotation.annotation.provenance().scope.task_id != Some(task_id)
+        || annotation.annotation.provenance().scope.run_id != Some(run_id)
+    {
+        return Err(artifact_annotation_error(
+            StatusCode::CONFLICT,
+            "review annotation scope no longer matches its artifact",
+        ));
+    }
     let submitted = submit_annotation(
         pool,
         company_id,
-        persisted.id,
+        annotation_id,
         &principal,
         &request.submission_idempotency_key,
     )
@@ -811,39 +994,33 @@ async fn create_review_artifact_annotation_http(
                 || message.contains("already bound")
             {
                 StatusCode::CONFLICT
+            } else if message.contains("does not own") {
+                StatusCode::FORBIDDEN
             } else {
                 StatusCode::INTERNAL_SERVER_ERROR
             },
             message,
         )
     })?;
-    Ok((
-        if persisted.created {
-            StatusCode::CREATED
-        } else {
-            StatusCode::OK
-        },
-        Json(json!({
-            "annotation": {
-                "id": persisted.id,
-                "review_artifact_id": artifact_id,
-                "lifecycle": "submitted",
-                "path": annotation.path(),
-                "file_digest": annotation.file_digest(),
-                "start_line": annotation.start().line,
-                "end_line": annotation.end().line,
-                "created": persisted.created,
-                "transitioned": submitted.transitioned,
-                "authority": "annotation_only"
-            },
-            "governance": {
-                "scope": SCOPE_TASKS,
-                "principal": principal,
-                "approval_authority": false,
-                "task_mutation_authority": false
-            }
-        })),
-    ))
+    let submitted_annotation = get_annotation(pool, company_id, annotation_id)
+        .await
+        .map_err(|error| {
+            artifact_annotation_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("review annotation readback failed: {error}"),
+            )
+        })?
+        .ok_or_else(|| {
+            artifact_annotation_error(
+                StatusCode::NOT_FOUND,
+                "submitted review annotation was not found",
+            )
+        })?;
+    Ok(Json(json!({
+        "annotation": annotation_json(&submitted_annotation),
+        "transitioned": submitted.transitioned,
+        "authority": "annotation_only",
+    })))
 }
 
 async fn list_review_artifact_annotations_http(

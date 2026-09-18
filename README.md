@@ -24,7 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/inst
 **For your agent** — one command, run inside the project you work in:
 
 ```bash
-npx --yes @hsm/company-os-mcp-server connect claude   # or: connect codex
+npx --yes @hsm/company-os-mcp-server connect claude   # or: codex, cursor, windsurf, gemini, generic
 ```
 
 The agent command installs the same stack if it is not there yet, then writes

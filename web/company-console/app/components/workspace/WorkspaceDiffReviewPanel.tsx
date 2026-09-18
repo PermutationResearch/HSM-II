@@ -37,8 +37,10 @@ import {
   loadReviewArtifact,
   loadReviewArtifactAnnotations,
   riskOrderedFocuses,
+  reviseReviewArtifactAnnotation,
   splitReviewArtifactPatchFiles,
   submitReviewArtifactAnnotation,
+  submitStagedReviewArtifactAnnotation,
   updateReviewFocusProgress,
 } from "./workspace-diff-review-model";
 import { ReviewMapOverview } from "./ReviewMapOverview";
@@ -53,7 +55,7 @@ const VIRTUAL_PATCH_METRICS: VirtualFileMetrics = {
   spacing: 8,
 };
 
-type SubmissionKeys = Pick<ArtifactAnnotationRequest, "author_idempotency_key" | "submission_idempotency_key">;
+type SubmissionKeys = Pick<ArtifactAnnotationRequest, "author_idempotency_key">;
 
 function shortDigest(value: string, length = 12): string {
   return value.length <= length ? value : `${value.slice(0, length)}…`;
@@ -82,7 +84,6 @@ function additionsSelectionRefusal(selection: SelectedLineRange | null, file: Re
 function newSubmissionKeys(): SubmissionKeys {
   return {
     author_idempotency_key: crypto.randomUUID(),
-    submission_idempotency_key: crypto.randomUUID(),
   };
 }
 
@@ -122,6 +123,7 @@ export function WorkspaceDiffReviewPanel() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittedId, setSubmittedId] = useState<string | null>(null);
+  const [draftAnnotationId, setDraftAnnotationId] = useState<string | null>(null);
   const [deliveryAnnotationId, setDeliveryAnnotationId] = useState<string | null>(null);
   const [deliveryChannelId, setDeliveryChannelId] = useState("");
   const [deliveryRecipient, setDeliveryRecipient] = useState("");
@@ -185,6 +187,7 @@ export function WorkspaceDiffReviewPanel() {
         setComment("");
         setSubmissionKeys(null);
         setSubmittedId(null);
+        setDraftAnnotationId(null);
         setDeliveryAnnotationId(null);
         setDeliveryChannelId("");
         setDeliveryRecipient("");
@@ -236,7 +239,10 @@ export function WorkspaceDiffReviewPanel() {
   const selectionRefusal = additionsSelectionRefusal(selectedLines, activeProof);
   const commentBytes = utf8ByteLength(comment.trim());
   const commentTooLarge = commentBytes > 8192;
-  const canSubmit = Boolean(!selectionRefusal && comment.trim() && !commentTooLarge && !submitting && scope && artifact);
+  const canSaveDraft = Boolean(
+    comment.trim() && !commentTooLarge && !submitting && scope && artifact
+      && (draftAnnotationId || !selectionRefusal),
+  );
 
   const resetDraft = useCallback(() => {
     setSelectedLines(null);
@@ -244,6 +250,7 @@ export function WorkspaceDiffReviewPanel() {
     setSubmissionKeys(null);
     setSubmitError(null);
     setSubmittedId(null);
+    setDraftAnnotationId(null);
   }, []);
 
   const selectFocus = useCallback((focus: ReviewFocus) => {
@@ -284,26 +291,49 @@ export function WorkspaceDiffReviewPanel() {
     }
   }, [scope]);
 
-  const submitAnnotation = async () => {
-    if (!scope || !artifact || !activeProof || !selectedLines || selectionRefusal || !comment.trim()) return;
+  const saveDraft = async () => {
+    if (!scope || !artifact || !comment.trim()) return;
+    if (!draftAnnotationId && (!activeProof || !selectedLines || selectionRefusal)) return;
+    const range = selectedLines;
     const keys = submissionKeys ?? newSubmissionKeys();
     if (!submissionKeys) setSubmissionKeys(keys);
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const result = await submitReviewArtifactAnnotation(scope, {
-        path: activeProof.path,
-        side: "additions",
-        end_side: "additions",
-        start_line: selectedLines.start,
-        end_line: selectedLines.end,
-        comment: comment.trim(),
-        ...keys,
-      });
-      setSubmittedId(result.annotation.id);
+      if (draftAnnotationId) {
+        await reviseReviewArtifactAnnotation(scope, draftAnnotationId, { comment: comment.trim() });
+      } else {
+        const result = await submitReviewArtifactAnnotation(scope, {
+          path: activeProof!.path,
+          side: "additions",
+          end_side: "additions",
+          start_line: range!.start,
+          end_line: range!.end,
+          comment: comment.trim(),
+          ...keys,
+        });
+        setDraftAnnotationId(result.annotation.id);
+      }
       setAnnotations(await loadReviewArtifactAnnotations(scope));
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : "Company OS refused this annotation.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const submitStagedAnnotation = async () => {
+    if (!scope || !draftAnnotationId) return;
+    const key = crypto.randomUUID();
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      await submitStagedReviewArtifactAnnotation(scope, draftAnnotationId, { submission_idempotency_key: key });
+      setSubmittedId(draftAnnotationId);
+      setDraftAnnotationId(null);
+      setAnnotations(await loadReviewArtifactAnnotations(scope));
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : "Company OS refused this staged annotation.");
     } finally {
       setSubmitting(false);
     }
@@ -409,7 +439,7 @@ export function WorkspaceDiffReviewPanel() {
                   <TabsList><TabsTrigger value="unified">Unified</TabsTrigger><TabsTrigger value="split">Split</TabsTrigger></TabsList>
                   {(["unified", "split"] as const).map((view) => (
                     <TabsContent key={view} value={view} className="mt-3 overflow-hidden border border-admin-border bg-card">
-                      <div className="max-h-[620px] overflow-auto motion-reduce:scroll-auto" aria-label={`${view === "unified" ? "Unified" : "Split"} ${reviewMode === "focused" ? "focused" : "broker"} patch preview`} aria-describedby="workspace-diff-selection-status" tabIndex={0}>
+                      <div className="max-h-[620px] overflow-auto motion-reduce:scroll-auto" style={{ fontFamily: "var(--hsm-font-diff)" }} aria-label={`${view === "unified" ? "Unified" : "Split"} ${reviewMode === "focused" ? "focused" : "broker"} patch preview`} aria-describedby="workspace-diff-selection-status" tabIndex={0}>
                         {activeProof?.disposition !== "text" ? (
                           <div className="min-h-72 p-6 text-sm text-muted-foreground">{activeProof?.disposition === "binary" ? "Binary content is represented by digest proof only." : "Deleted content is represented by deletion proof only."}</div>
                         ) : activePatchIsRenderable && activePatch ? (
@@ -440,11 +470,13 @@ export function WorkspaceDiffReviewPanel() {
             <section className="space-y-3" aria-labelledby="annotation-heading">
               <div className="flex items-center gap-2"><MessageSquare className="size-4 text-primary" /><h2 id="annotation-heading" className="text-sm font-semibold">Annotation</h2></div>
               <p id="workspace-diff-selection-status" aria-live="polite" className="text-xs text-muted-foreground">{selectionLabel(selectedLines)} {selectionRefusal ?? "Exact additions-side proof selected."}</p>
-              <Textarea value={comment} onChange={(event) => { setComment(event.target.value); setSubmissionKeys(null); setSubmittedId(null); setSubmitError(null); }} disabled={Boolean(selectionRefusal) || submitting} maxLength={8192} aria-label="Review annotation comment" placeholder="Describe a specific issue or requested change." className="min-h-28 font-mono text-xs" />
+              <Textarea value={comment} onChange={(event) => { setComment(event.target.value); setSubmittedId(null); setSubmitError(null); }} disabled={(!draftAnnotationId && Boolean(selectionRefusal)) || submitting} maxLength={8192} aria-label="Review annotation comment" placeholder="Describe a specific issue or requested change." className="min-h-28 font-mono text-xs" />
               <p className={`text-xs ${commentTooLarge ? "text-amber-700 dark:text-amber-200" : "text-muted-foreground"}`} role={commentTooLarge ? "alert" : undefined}>{commentBytes.toLocaleString()} / 8,192 UTF-8 bytes{commentTooLarge ? " — shorten the annotation before submitting." : ""}</p>
               {submitError ? <div className="border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-200" role="alert">{submitError} Retry reuses the same idempotency keys.</div> : null}
+              {draftAnnotationId ? <div className="border border-primary/30 bg-primary/5 p-3 text-xs text-muted-foreground" role="status">Staged draft <span className="font-mono">{shortDigest(draftAnnotationId)}</span>. You can revise it until submission.</div> : null}
               {submittedId ? <div className="border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-200" role="status">Submitted inert annotation <span className="font-mono">{shortDigest(submittedId)}</span>. No approval authority was granted.</div> : null}
-              <Button className="w-full gap-2" disabled={!canSubmit || Boolean(submittedId)} onClick={submitAnnotation}>{submitting ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : <MessageSquare className="size-4" />}{submitError ? "Retry annotation" : "Submit annotation"}</Button>
+              <Button className="w-full gap-2" disabled={!canSaveDraft || Boolean(submittedId)} onClick={saveDraft}>{submitting ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : <MessageSquare className="size-4" />}{draftAnnotationId ? "Save revision" : submitError ? "Retry draft" : "Save draft"}</Button>
+              <Button className="w-full gap-2" variant="outline" disabled={!draftAnnotationId || submitting} onClick={submitStagedAnnotation}>Submit staged annotation</Button>
               <Button className="w-full gap-2" variant="outline" onClick={resetDraft}><RotateCcw className="size-4" />Reset draft</Button>
             </section>
 
@@ -463,7 +495,9 @@ export function WorkspaceDiffReviewPanel() {
                     </div>
                     <p className="whitespace-pre-wrap break-words">{annotation.comment}</p>
                     <p className="text-muted-foreground">By {annotation.principal} · {annotation.lifecycle}</p>
-                    {annotation.delivery.state === "not_delivered" ? (
+                    {annotation.lifecycle === "draft" ? (
+                      <Button size="sm" variant="outline" onClick={() => { setDraftAnnotationId(annotation.id); setComment(annotation.comment); setSubmittedId(null); setSubmitError(null); }}>Edit staged draft</Button>
+                    ) : annotation.delivery.state === "not_delivered" ? (
                       <Button size="sm" variant="outline" onClick={() => { setDeliveryAnnotationId(annotation.id); setDeliveryKey(null); setDeliveryError(null); }}>Prepare canonical delivery</Button>
                     ) : (
                       <p className="text-muted-foreground">Recipient {annotation.delivery.recipient} · message {shortDigest(annotation.delivery.message_id)}</p>
