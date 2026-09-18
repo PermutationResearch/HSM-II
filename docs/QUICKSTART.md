@@ -62,7 +62,12 @@ Runtime provider order still respects `HSM_LLM_PROVIDER_ORDER` when set; credent
 
 1. **Issues** → create a task with a short specification.
 2. Assign **owner_persona** to an agent (e.g. `eng-lead`).
-3. From the task or operator chat, dispatch **execute-worker**, or checkout the task and run:
+3. From the task or operator chat, dispatch **execute-worker** — the governed
+   worker path is how all Company work runs. Optionally, register a
+   presence-only daemon so the machine shows up on the Runtime Dashboard
+   (daemons register identity and heartbeat only; they do not check out or
+   execute tasks — the `remote_daemon` execution backend is retired and the
+   controller refuses it with `410 remote_daemon_execution_retired`):
 
 ```bash
 export HSM_API_BASE=http://127.0.0.1:3847

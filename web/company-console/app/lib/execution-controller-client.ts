@@ -83,25 +83,11 @@ export async function listExecutionBackends(
   return { backends };
 }
 
-export async function dispatchTaskToGpuExecutor(
-  apiBase: string,
-  companyId: string,
-  taskId: string,
-): Promise<JsonObject> {
-  const res = await fetch(
-    `${apiBase}/api/company/companies/${encodeURIComponent(companyId)}/tasks/${encodeURIComponent(taskId)}/dispatch`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ auto_select_executor: true, checkout: true }),
-    },
-  );
-  const json = await readJson(res);
-  if (!res.ok) throw new Error(errorFromJson(json, res.statusText));
-  return asObject(json) ?? {};
-}
-
-/** Uses execution controller; `remote_daemon` auto-dispatches to mesh executor. */
+/**
+ * Uses the execution controller. Supported backends are the governed
+ * execute-worker (`hsm_native_worker`) and `rlm_repl`; `remote_daemon` is
+ * retired and the controller refuses it with 410 `remote_daemon_execution_retired`.
+ */
 export async function executeViaController(
   apiBase: string,
   taskId: string,

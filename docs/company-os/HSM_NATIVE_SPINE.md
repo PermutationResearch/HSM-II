@@ -105,8 +105,8 @@ answer:
   features;
 - required permissions: credentials, scopes, local process access, network
   destinations, and human approval requirements;
-- execution mode: in-process, webhook, bridged, remote daemon, vendor CLI, or
-  no-op preview;
+- execution mode: in-process, webhook, bridged, vendor CLI, MCP, or browser
+  (remote-daemon execution is retired; daemons are presence-only);
 - transcript contract: streamed events, final response, tool calls, reviewer
   notes, and recovery state;
 - artifacts and receipts: files, cost/usage, policy decisions, side effects,
