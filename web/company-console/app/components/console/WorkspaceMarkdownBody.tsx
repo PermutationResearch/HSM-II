@@ -6,6 +6,8 @@ import remarkGfm from "remark-gfm";
 
 import { cn } from "@/app/lib/utils";
 
+import { UNTRUSTED_MARKDOWN_COMPONENTS } from "./untrusted-markdown-components";
+
 const WORKSPACE_MARKDOWN_PROSE_CN = cn(
   "min-w-0 font-serif text-[14px] leading-relaxed text-[#c8c8c8]",
   "[&_a]:text-[#7ab8ff] [&_a]:underline-offset-2 hover:[&_a]:underline",
@@ -28,7 +30,9 @@ export const WorkspaceMarkdownBody = memo(function WorkspaceMarkdownBody({
 }) {
   return (
     <div className={cn(WORKSPACE_MARKDOWN_PROSE_CN, className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={UNTRUSTED_MARKDOWN_COMPONENTS}>
+        {text}
+      </ReactMarkdown>
     </div>
   );
 });
