@@ -57,7 +57,6 @@ pub mod council;
 pub mod dks;
 #[cfg(feature = "email-imap")]
 pub mod email;
-pub mod governance;
 pub mod graph_runtime;
 pub mod hnsw_index;
 pub mod lcm;

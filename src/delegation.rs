@@ -24,7 +24,13 @@
 //! [`SignedCredential::token`] is a standard HS256 JWT. Pass it in
 //! `Authorization: Bearer <token>` headers or in A2A / MCP `credential` fields.
 //! Any party with the shared secret can verify the signature independently.
-//! The `parent_id` is verifiable by walking the [`crate::governance::ActionLedger`].
+//! The `parent_id` is verifiable by walking the chain of issued credentials.
+//!
+//! NOTE: this module is NOT the operative Company OS authorization path. The
+//! live mechanisms are `EffectClass`/`ApprovalMode` (`crates/hsm-api-contract/src/extension.rs`),
+//! `OperatorDisposition` (`crates/company-os-api/src/operator.rs`), the HITL
+//! scheduler (`src/company_os/hitl_scheduler.rs`), and the worker kill switch
+//! (`src/company_os/worker_kill_switch.rs`).
 
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -33,7 +39,34 @@ use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::governance::ActionTier;
+// ── ActionTier ────────────────────────────────────────────────────────────────
+
+/// Tiered classification of agent actions by reversibility and impact.
+///
+/// Tiers form a total order: `ReadOnly < SoftWrite < HardWrite < Irreversible`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionTier {
+    /// Queries, reads, computations — no state change.
+    ReadOnly,
+    /// Draft outputs, staging, reversible writes (e.g. pending recommendations).
+    SoftWrite,
+    /// Committed writes that can be undone within the rollback window (e.g. rebalance order).
+    HardWrite,
+    /// Regulatory filings, external broadcasts — cannot be recalled after execution.
+    Irreversible,
+}
+
+impl fmt::Display for ActionTier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReadOnly => write!(f, "read_only"),
+            Self::SoftWrite => write!(f, "soft_write"),
+            Self::HardWrite => write!(f, "hard_write"),
+            Self::Irreversible => write!(f, "irreversible"),
+        }
+    }
+}
 
 // ── Error type ────────────────────────────────────────────────────────────────
 
