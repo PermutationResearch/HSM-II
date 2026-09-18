@@ -10,7 +10,7 @@ HSM-II implements a subset of [google/ax](https://github.com/google/ax) (Agent E
 | `GET /api/company/tasks/:id/events/stream` | SSE poll using `seq` |
 | `POST /api/company/tasks/:id/execution-events` | Append event (harness mirror) |
 | `POST /api/company/tasks/:id/fork` | Branch task from `{ from_seq }` |
-| `GET /api/company/execution/registry` | List backends + online daemons |
+| `GET /api/company/execution/registry` | List backends + registered daemons (presence only) |
 | `POST /api/company/tasks/:id/execute` | Controller dispatch (`backend` field) |
 
 ### Backends
@@ -19,9 +19,8 @@ HSM-II implements a subset of [google/ax](https://github.com/google/ax) (Agent E
 |-----------|----------|
 | `hsm_native_worker` | HSM-owned ReAct agent loop (`POST …/execute-worker`, `backend=hsm_native_worker`) — thin chat / meta / Ralph. `native_hermes` is a legacy input alias. |
 | `rlm_repl` (default substantive) | Executor TypeScript REPL + `…/rlm-tools` host bridge — tool results in variables, not inlined ReAct |
-| `claude_harness` | NDJSON `POST {HSM_CLAUDE_HARNESS_URL}/run` → events appended |
-| `ax_harness` | NDJSON `POST …/run-ax` → events appended |
-| `remote_daemon` | Returns hint; assign `owner_persona` to daemon `agent_ref` |
+| `claude_harness` / `ax_harness` | Refused with `410 Gone` — legacy harness execution is isolated from Company task settlement |
+| `remote_daemon` | **Retired.** Refused with `410 Gone`, code `remote_daemon_execution_retired`, plus a durable `dispatch_refused` receipt. Daemons (`hsm_daemon`) are presence-only — register/heartbeat for the Runtime Dashboard; work runs through the governed execute-worker or external-adapter path |
 
 ## Harness mirror
 

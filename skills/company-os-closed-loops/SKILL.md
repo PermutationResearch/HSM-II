@@ -152,7 +152,7 @@ task trace → trace2skill proposal → verifier → skill promotion → next wo
 
 memory write → arbitrator → company_memory (no raw INSERT except allowlisted paths)
 
-task → dispatch → worker (mesh when remote_daemon) → trace flush
+task → dispatch → governed execute-worker (hsm_native_worker / rlm_repl) → trace flush
 
 failure → Reflex proposal → re-run → approve → company_skills update
 ```
@@ -165,7 +165,7 @@ Slow path (target): **RLM REPL** on executor sandbox over trace batches → enri
 When the user lists P0 items, treat as **one integration sprint**:
 
 1. Memory: all `company_memory` INSERTs through `memory_arbitrator` (CI grep ban on raw INSERT).
-2. Mesh: `POST .../dispatch` default when `backend=remote_daemon`; console "Run on GPU" uses it.
+2. Mesh: daemons are presence-only (register/heartbeat); `backend=remote_daemon` is retired and refused with `410 remote_daemon_execution_retired` — route work through the governed execute-worker or external-adapter path.
 3. Dreams: episodic writes via arbitrator + optional nightly aggregate → routing weights.
 4. Eval: single activation path `best_config.json` → `runtime_policy_versions` (documented button/script).
 5. Extract worker routes from `http_api.rs` / `http_worker.rs` so new hops land in modules.

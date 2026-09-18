@@ -17,7 +17,7 @@ export default function WorkspaceRuntimePage() {
       </div>
       <RuntimeConsolePanel />
       <AppleContainerSandboxPanel />
-      <MeshPairingPanel taskId={null} />
+      <MeshPairingPanel />
       <RuntimeDashboardPanel />
     </div>
   );

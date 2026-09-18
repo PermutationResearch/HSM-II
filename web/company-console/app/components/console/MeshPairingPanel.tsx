@@ -1,15 +1,10 @@
 "use client";
 
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Network } from "lucide-react";
 import { useWorkspace } from "@/app/context/WorkspaceContext";
 import { getConsoleApiBase } from "@/app/lib/console-api-base";
-import {
-  dispatchTaskToGpuExecutor,
-  executeViaController,
-} from "@/app/lib/execution-controller-client";
 import { Badge } from "@/app/components/ui/badge";
-import { Button } from "@/app/components/ui/button";
 
 type MeshNode = {
   device_id: string;
@@ -44,20 +39,16 @@ function useMeshPairing(apiBase: string, companyId: string | null) {
   });
 }
 
-export function MeshPairingPanel({ taskId }: { taskId?: string | null }) {
+/**
+ * Presence-only view of registered daemons. Daemons register identity and
+ * heartbeat; they no longer check out or execute tasks (the remote_daemon
+ * execution backend is retired and the controller refuses it with 410).
+ * Work runs through the governed execute-worker or external-adapter path.
+ */
+export function MeshPairingPanel() {
   const { companyId } = useWorkspace();
   const apiBase = getConsoleApiBase();
   const { data, isLoading } = useMeshPairing(apiBase, companyId);
-  const runGpu = useMutation({
-    mutationFn: async () => {
-      if (!companyId || !taskId) throw new Error("Select a task first");
-      await dispatchTaskToGpuExecutor(apiBase, companyId, taskId);
-      return executeViaController(apiBase, taskId, {
-        backend: "remote_daemon",
-        actor: "operator",
-      });
-    },
-  });
 
   if (isLoading) {
     return <p className="text-[12px] text-[#636366]">Loading mesh pairing…</p>;
@@ -69,47 +60,25 @@ export function MeshPairingPanel({ taskId }: { taskId?: string | null }) {
     <div className="bg-[#0e0e0e] border border-[#1e1e1e] rounded-xl p-4 space-y-3">
       <div className="flex items-center gap-2">
         <Network className="w-4 h-4 text-violet-400" />
-        <h3 className="text-[13px] font-semibold text-gray-100">Mesh pairing</h3>
-        <span className="text-[10px] text-gray-500">laptop orchestrates · GPU executes</span>
+        <h3 className="text-[13px] font-semibold text-gray-100">Mesh presence</h3>
+        <span className="text-[10px] text-gray-500">registered daemons · heartbeat only</span>
       </div>
       {pairing ? (
         <p className="text-[11px] text-gray-400">
-          Suggested:{" "}
+          Paired:{" "}
           <span className="font-mono text-gray-200">{pairing.orchestrator_agent_ref}</span>
-          {" → "}
+          {" · "}
           <span className="font-mono text-emerald-400">{pairing.executor_agent_ref}</span>
         </p>
       ) : (
         <p className="text-[11px] text-gray-600">
-          Register two daemons — set{" "}
-          <code className="text-[10px]">metadata.capabilities.gpu</code> on the executor box.
+          No daemons registered. Daemons report presence for this dashboard only.
         </p>
       )}
-      {taskId ? (
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={runGpu.isPending || !companyId}
-            onClick={() => runGpu.mutate()}
-          >
-            {runGpu.isPending ? "Dispatching…" : "Run on GPU (mesh)"}
-          </Button>
-          {runGpu.isError ? (
-            <span className="text-[10px] text-red-400">
-              {runGpu.error instanceof Error ? runGpu.error.message : String(runGpu.error)}
-            </span>
-          ) : null}
-          {runGpu.isSuccess ? (
-            <span className="text-[10px] text-emerald-400">Dispatched to executor</span>
-          ) : null}
-        </div>
-      ) : (
-        <p className="text-[10px] text-gray-600">
-          Select a task in Issues to enable Run on GPU.
-        </p>
-      )}
+      <p className="text-[10px] text-gray-600">
+        Daemons are presence-only; they do not execute tasks. Dispatch work through
+        the governed execute-worker from a task or operator chat.
+      </p>
       <div className="flex flex-wrap gap-2">
         {(data?.nodes ?? []).map((n) => (
           <Badge
