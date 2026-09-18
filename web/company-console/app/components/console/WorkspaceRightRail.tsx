@@ -1731,7 +1731,7 @@ export function WorkspaceRightRail() {
     persona: chatPersona || undefined,
     taskTitle: activeTaskTitle || undefined,
     context: draft.trim() ? `Draft in composer:\n${draft.trim().slice(-1200)}` : undefined,
-    disabled: sending || !companyId,
+    disabled: sending || thinking || !companyId,
     onTranscript: (text) => {
       setSendErr(null);
       setDraft((prev) => {
@@ -2538,7 +2538,7 @@ export function WorkspaceRightRail() {
     selectedRow,
     propertiesKind: propertiesSelection?.kind,
   });
-  const { sendHandoff } = useAgentChatSessionController(
+  const { sendHandoff, stopHandoff } = useAgentChatSessionController(
     agentChatSessionSelection,
     {
       requestRefinement,
@@ -3290,6 +3290,7 @@ export function WorkspaceRightRail() {
             draft={draft}
             sendError={sendErr}
             sending={sending}
+            thinking={thinking}
             refining={refining}
             refinement={refinementPreview}
             refinementUndo={refinementUndo}
@@ -3301,6 +3302,9 @@ export function WorkspaceRightRail() {
             }}
             onRefine={() => void requestRefinement(draft)}
             onSend={() => void sendHandoff()}
+            onStop={() => {
+              stopHandoff();
+            }}
             onCancelRefinement={() => {
               if (!refinementPreview) return;
               setDraft(refinementPreview.original);

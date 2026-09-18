@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 
 import type {
   AgentChatClientStreamEffect,
@@ -91,11 +91,27 @@ export type AgentChatSessionControllerPorts = {
   invalidateThread: () => void;
 };
 
+/**
+ * How one `sendHandoff` call ended: `completed` ran the full turn (success or error),
+ * `stopped` was aborted by the operator, `refused` found another turn in flight and
+ * changed nothing, `skipped` short-circuited on validation or a refinement trigger.
+ */
+export type AgentChatHandoffOutcome = "completed" | "stopped" | "refused" | "skipped";
+
 export type AgentChatSessionController = {
-  sendHandoff: () => Promise<void>;
+  sendHandoff: () => Promise<AgentChatHandoffOutcome>;
+  /** Abort the in-flight turn, if any. Returns whether there was one to stop. */
+  stopHandoff: () => boolean;
 };
 
+/** Holds the AbortController of the one turn a session may have in flight. */
+export type AgentChatInFlightTurn = { current: AbortController | null };
+
 export type AgentChatSessionStreamReader = ReturnType<typeof useAgentChatStreamController>;
+
+export const AGENT_CHAT_TURN_IN_FLIGHT_MESSAGE =
+  "A reply is still in progress — stop it before sending again.";
+export const AGENT_CHAT_TURN_STOPPED_MESSAGE = "Stopped before the reply finished.";
 
 function parseNotes(value: JsonValue | undefined): StigNote[] {
   if (!Array.isArray(value)) return [];
@@ -128,10 +144,10 @@ function networkAwareError(message: string): string {
   return `${message} — Network/CORS/offline: task APIs use NEXT_PUBLIC_API_BASE (Rust) when set; the chat stream is Next-only at /api/agent-chat-reply/stream on this page’s origin. Run the company-console app (e.g. next dev or the desktop UI port), or set NEXT_PUBLIC_AGENT_CHAT_STREAM_URL to the full stream URL if the UI is opened from elsewhere.`;
 }
 
-async function adoptedHostModelBinding(apiBase: string, companyId: string) {
+async function adoptedHostModelBinding(apiBase: string, companyId: string, signal: AbortSignal) {
   const response = await fetch(
     companyOsUrl(apiBase, `/api/company/companies/${companyId}/models/active`),
-    { cache: "no-store", credentials: "include" },
+    { cache: "no-store", credentials: "include", signal },
   );
   const body: JsonValue = await response.json().catch(() => ({}));
   const record = isRecordValue(body) ? body : null;
@@ -182,10 +198,12 @@ async function openTurnStream(
   taskId: string,
   notes: StigNote[],
   hostModelBinding: ReturnType<typeof companyAdoptedFallback>,
+  signal: AbortSignal,
 ): Promise<Response> {
   return fetch(getAgentChatReplyStreamUrl(), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    signal,
     body: JSON.stringify({
       taskId,
       persona: selection.persona,
@@ -322,30 +340,82 @@ async function settleReply(params: {
   ports.setThinking(false);
 }
 
+/**
+ * Settle a turn the operator stopped: keep whatever streamed as one persona note (local
+ * channel only — the server never emitted `done`, so nothing is posted back), drop the live
+ * bubble so that text is not shown twice, and clear every in-flight flag. Before the stream
+ * opened the accumulator still holds the previous turn's kept bubble, so it is left alone.
+ */
+function settleStoppedTurn(params: {
+  selection: AgentChatSessionSelection;
+  ports: AgentChatSessionControllerPorts;
+  taskId: string | null;
+  notes: StigNote[];
+  streamOpened: boolean;
+}): void {
+  const { selection, ports, taskId, notes, streamOpened } = params;
+  if (streamOpened) {
+    ports.flushStreamText();
+    const streamedText = ports.getStreamedText().trim();
+    if (taskId && streamedText) {
+      const agentNote: StigNote = {
+        at: new Date().toISOString(),
+        actor: selection.persona,
+        text: streamedText,
+      };
+      const tools = ports.getLiveToolEvents().filter((event) => !shouldSuppressAgentChatToolEvent(event));
+      ports.persistNotes(selection.persona, taskId, [...notes, agentNote], tools.length > 0 ? tools : null);
+    }
+    ports.setTypeoutNote(null);
+    ports.resetStreamText();
+  }
+  ports.setThinking(false);
+  ports.resetTurnArtifacts();
+  ports.clearLiveToolEvents();
+  ports.setError(AGENT_CHAT_TURN_STOPPED_MESSAGE);
+}
+
 async function executeHandoff(
   selection: AgentChatSessionSelection,
   ports: AgentChatSessionControllerPorts,
   readStream: AgentChatSessionStreamReader,
-): Promise<void> {
+  inFlight: AgentChatInFlightTurn,
+): Promise<AgentChatHandoffOutcome> {
+  if (inFlight.current) {
+    ports.setError(AGENT_CHAT_TURN_IN_FLIGHT_MESSAGE);
+    return "refused";
+  }
   const companyId = selection.companyId;
   const text = selection.draft.trim();
-  if (!companyId || !selection.persona) return;
+  if (!companyId || !selection.persona) return "skipped";
   if (!text) {
     ports.setError("Message required.");
-    return;
+    return "skipped";
   }
   if (parseRefinementTrigger(text)) {
     await ports.requestRefinement(text);
-    return;
+    return "skipped";
   }
+  const turn = new AbortController();
+  inFlight.current = turn;
   ports.beginTurn();
+  let taskId: string | null = null;
+  let notes: StigNote[] = [];
+  let streamOpened = false;
   try {
     const selected = { ...selection, companyId, draft: text };
-    const hostModelBinding = await adoptedHostModelBinding(selection.apiBase, companyId);
-    const { taskId, notes } = await persistOperatorTurn(selected, ports);
+    const hostModelBinding = await adoptedHostModelBinding(selection.apiBase, companyId, turn.signal);
+    const persisted = await persistOperatorTurn(selected, ports);
+    taskId = persisted.taskId;
+    notes = persisted.notes;
     ports.taskReady();
+    if (turn.signal.aborted) {
+      settleStoppedTurn({ selection: selected, ports, taskId, notes, streamOpened });
+      return "stopped";
+    }
     ports.beginStream();
-    const response = await openTurnStream(selected, taskId, notes, hostModelBinding);
+    streamOpened = true;
+    const response = await openTurnStream(selected, taskId, notes, hostModelBinding, turn.signal);
     if (!response.ok || !response.body) {
       const message = await response.text().catch(() => response.statusText);
       ports.setThinking(false);
@@ -353,9 +423,13 @@ async function executeHandoff(
       ports.resetTurnArtifacts();
       ports.clearLiveToolEvents();
       await ports.refreshWorkspace();
-      return;
+      return "completed";
     }
-    const stream = await readStream(response.body, ports.consumeStreamEffect);
+    const stream = await readStream(response.body, ports.consumeStreamEffect, turn.signal);
+    if (turn.signal.aborted) {
+      settleStoppedTurn({ selection: selected, ports, taskId, notes, streamOpened });
+      return "stopped";
+    }
     ports.flushStreamText();
     const streamedText = ports.getStreamedText().trim();
     const companion = await persistCompanionStream({
@@ -392,23 +466,45 @@ async function executeHandoff(
     ports.resetTurnArtifacts();
     ports.clearLiveToolEvents();
     if (selection.invalidateOperatorThread) ports.invalidateThread();
+    return "completed";
   } catch (error) {
+    // An abort before the stream opened rejects the fetch itself; settle it as a stop, not an error.
+    if (turn.signal.aborted) {
+      settleStoppedTurn({ selection, ports, taskId, notes, streamOpened });
+      return "stopped";
+    }
     ports.setThinking(false);
     ports.resetTurnArtifacts();
     ports.clearLiveToolEvents();
     ports.setError(networkAwareError(error instanceof Error ? error.message : String(error)));
+    return "completed";
   } finally {
     ports.setSending(false);
+    if (inFlight.current === turn) inFlight.current = null;
   }
 }
 
-/** Create the deep session module with either the browser reader or a deterministic test adapter. */
+function stopInFlightTurn(inFlight: AgentChatInFlightTurn): boolean {
+  const turn = inFlight.current;
+  if (!turn || turn.signal.aborted) return false;
+  turn.abort();
+  return true;
+}
+
+/**
+ * Create the deep session module with either the browser reader or a deterministic test adapter.
+ * Controllers sharing one `inFlight` slot share the one-turn-at-a-time guarantee.
+ */
 export function createAgentChatSessionController(
   selection: AgentChatSessionSelection,
   ports: AgentChatSessionControllerPorts,
   readStream: AgentChatSessionStreamReader,
+  inFlight: AgentChatInFlightTurn = { current: null },
 ): AgentChatSessionController {
-  return { sendHandoff: () => executeHandoff(selection, ports, readStream) };
+  return {
+    sendHandoff: () => executeHandoff(selection, ports, readStream, inFlight),
+    stopHandoff: () => stopInFlightTurn(inFlight),
+  };
 }
 
 /** Deep AgentChat session module: one send action owns the complete browser turn lifecycle. */
@@ -417,9 +513,11 @@ export function useAgentChatSessionController(
   ports: AgentChatSessionControllerPorts,
 ): AgentChatSessionController {
   const readStream = useAgentChatStreamController();
+  const inFlight = useRef<AbortController | null>(null);
   const sendHandoff = useCallback(
-    () => createAgentChatSessionController(selection, ports, readStream).sendHandoff(),
+    () => createAgentChatSessionController(selection, ports, readStream, inFlight).sendHandoff(),
     [ports, readStream, selection],
   );
-  return { sendHandoff };
+  const stopHandoff = useCallback(() => stopInFlightTurn(inFlight), []);
+  return { sendHandoff, stopHandoff };
 }
