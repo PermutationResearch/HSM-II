@@ -1,5 +1,6 @@
 -- Delayed delivery on the agent coordination channel (bead
 -- hsm-runtime-parity-sagent-5pxt.4).
+-- Numbered after the existing 20260915060000 migration to keep SQLx IDs unique.
 --
 -- A message may be sent now and become visible later. `deliver_at` is set by
 -- the sender at insert (default: immediately) and never changes; every
