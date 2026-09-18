@@ -173,13 +173,20 @@ impl AgentTool for RegistryBackedToolFacade {
             harness_run: None,
             idempotency_key: None,
         };
+        // A background tool may legitimately re-enter the same registry.
+        // Snapshot its governed execution state, then release the mutex before
+        // awaiting the call.
+        let mut execution_registry = {
+            let registry = self.registry.lock().await;
+            registry.fork_for_execution()
+        };
         let result = if let Some(gateway) = self.company_gateway.clone() {
             crate::company_os::model_gateway::with_company_llm_scope(gateway, async {
-                self.registry.lock().await.execute(call).await
+                execution_registry.execute(call).await
             })
             .await
         } else {
-            self.registry.lock().await.execute(call).await
+            execution_registry.execute(call).await
         };
         Self::execution_from_output(result.output)
     }

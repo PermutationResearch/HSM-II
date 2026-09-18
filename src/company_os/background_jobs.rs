@@ -14,7 +14,7 @@
 //! re-run.
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -24,7 +24,53 @@ pub const MAX_ACTIVE_JOBS_PER_RUN: i64 = 16;
 /// Longest a job may be deferred.
 pub const MAX_DELAY_SECS: i64 = 86_400;
 /// States in which a job still has (or expects) live work.
-pub const ACTIVE_STATES: &[&str] = &["scheduled", "running"];
+pub const ACTIVE_STATES: &[&str] = &[
+    BackgroundJobState::Scheduled.as_str(),
+    BackgroundJobState::Running.as_str(),
+];
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+pub enum BackgroundJobState {
+    Scheduled,
+    Running,
+    Landed,
+    Failed,
+    Cancelled,
+    Lost,
+}
+
+impl BackgroundJobState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Scheduled => "scheduled",
+            Self::Running => "running",
+            Self::Landed => "landed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Lost => "lost",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        Some(match raw {
+            "scheduled" => Self::Scheduled,
+            "running" => Self::Running,
+            "landed" => Self::Landed,
+            "failed" => Self::Failed,
+            "cancelled" => Self::Cancelled,
+            "lost" => Self::Lost,
+            _ => return None,
+        })
+    }
+}
+
+impl std::fmt::Display for BackgroundJobState {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
 
 /// The detached-work call id a job lands on.
 #[must_use]
@@ -52,7 +98,7 @@ pub struct BackgroundJobRow {
     pub arguments: SqlxJson<Value>,
     pub requested_by: String,
     pub deliver_at: DateTime<Utc>,
-    pub state: String,
+    pub state: BackgroundJobState,
     pub result: Option<SqlxJson<Value>>,
     pub error_code: Option<String>,
     pub receipt_event_id: Option<Uuid>,
@@ -106,20 +152,16 @@ async fn insert_receipt_tx(
     job_id: Uuid,
     payload: Value,
 ) -> Result<Uuid, sqlx::Error> {
-    // Reachable only after registry admission of the `background_job` tool
-    // call. governance_events defaults to external origin, so these trusted
-    // receipts opt in to system origin explicitly.
-    sqlx::query_scalar(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
-           VALUES ($1, $2, $3, 'background_job', $4, $5, 'info', 'system')
-           RETURNING id"#,
+    super::system_receipts::insert_tx(
+        tx,
+        company_id,
+        actor,
+        action,
+        "background_job",
+        &job_id.to_string(),
+        payload,
+        "info",
     )
-    .bind(company_id)
-    .bind(actor)
-    .bind(action)
-    .bind(job_id.to_string())
-    .bind(SqlxJson(payload))
-    .fetch_one(&mut **tx)
     .await
 }
 
@@ -155,9 +197,9 @@ pub async fn create(
     }
     let id = Uuid::new_v4();
     let state = if job.deliver_at > Utc::now() {
-        "scheduled"
+        BackgroundJobState::Scheduled
     } else {
-        "running"
+        BackgroundJobState::Running
     };
     let row: BackgroundJobRow = sqlx::query_as(
         r#"INSERT INTO company_os_background_jobs
@@ -176,7 +218,7 @@ pub async fn create(
     .bind(SqlxJson(job.arguments.clone()))
     .bind(&job.requested_by)
     .bind(job.deliver_at)
-    .bind(state)
+    .bind(state.as_str())
     .fetch_one(&mut *tx)
     .await?;
     let receipt = insert_receipt_tx(
@@ -214,7 +256,7 @@ pub async fn transition(
     pool: &PgPool,
     company_id: Uuid,
     job_id: Uuid,
-    state: &str,
+    state: BackgroundJobState,
     result: Option<Value>,
     error_code: Option<&str>,
     actor: &str,
@@ -228,7 +270,7 @@ pub async fn transition(
     )
     .bind(company_id)
     .bind(job_id)
-    .bind(state)
+    .bind(state.as_str())
     .bind(result.map(SqlxJson))
     .bind(error_code)
     .bind(ACTIVE_STATES)
@@ -241,7 +283,7 @@ pub async fn transition(
         &mut tx,
         company_id,
         actor,
-        &format!("background_job.{state}"),
+        &format!("background_job.{}", state.as_str()),
         job_id,
         json!({
             "run_id": row.run_id,
@@ -447,11 +489,13 @@ mod tests {
     async fn create_records_the_job_state_and_one_creation_receipt(pool: PgPool) {
         let (company_id, run_id) = seed_run(&pool, "bg-create").await;
         let immediate = create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
-        assert_eq!(immediate.state, "running");
+        assert_eq!(immediate.state, BackgroundJobState::Running);
         assert_eq!(immediate.call_id, call_id_for(immediate.id));
         assert!(immediate.receipt_event_id.is_some());
-        let deferred = create(&pool, new_job(company_id, run_id, 600)).await.unwrap();
-        assert_eq!(deferred.state, "scheduled");
+        let deferred = create(&pool, new_job(company_id, run_id, 600))
+            .await
+            .unwrap();
+        assert_eq!(deferred.state, BackgroundJobState::Scheduled);
         assert_eq!(
             receipts(&pool, company_id, immediate.id).await,
             vec!["background_job.created".to_owned()]
@@ -472,7 +516,7 @@ mod tests {
             &pool,
             company_id,
             job.id,
-            "cancelled",
+            BackgroundJobState::Cancelled,
             None,
             Some("cancelled_by_model"),
             "agent:worker",
@@ -480,13 +524,13 @@ mod tests {
         .await
         .unwrap()
         .expect("active job cancels");
-        assert_eq!(cancelled.state, "cancelled");
+        assert_eq!(cancelled.state, BackgroundJobState::Cancelled);
         // A late landing after the cancel must not rewrite it.
         let late = transition(
             &pool,
             company_id,
             job.id,
-            "landed",
+            BackgroundJobState::Landed,
             Some(json!({"output": "late"})),
             None,
             "agent:worker",
@@ -498,7 +542,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(row.state, "cancelled");
+        assert_eq!(row.state, BackgroundJobState::Cancelled);
         assert_eq!(
             receipts(&pool, company_id, job.id).await,
             vec![
@@ -522,10 +566,18 @@ mod tests {
         ));
         // Landing one frees a slot.
         let first = list_for_run(&pool, company_id, run_id, 1).await.unwrap()[0].clone();
-        transition(&pool, company_id, first.id, "landed", None, None, "agent:worker")
-            .await
-            .unwrap()
-            .unwrap();
+        transition(
+            &pool,
+            company_id,
+            first.id,
+            BackgroundJobState::Landed,
+            None,
+            None,
+            "agent:worker",
+        )
+        .await
+        .unwrap()
+        .unwrap();
         create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
     }
 
@@ -533,12 +585,22 @@ mod tests {
     async fn cancelling_the_run_settles_every_active_job_with_a_receipt(pool: PgPool) {
         let (company_id, run_id) = seed_run(&pool, "bg-cancel-run").await;
         let running = create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
-        let scheduled = create(&pool, new_job(company_id, run_id, 900)).await.unwrap();
-        let landed = create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
-        transition(&pool, company_id, landed.id, "landed", None, None, "agent:worker")
+        let scheduled = create(&pool, new_job(company_id, run_id, 900))
             .await
-            .unwrap()
             .unwrap();
+        let landed = create(&pool, new_job(company_id, run_id, 0)).await.unwrap();
+        transition(
+            &pool,
+            company_id,
+            landed.id,
+            BackgroundJobState::Landed,
+            None,
+            None,
+            "agent:worker",
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
             .await
             .unwrap();
@@ -552,10 +614,13 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(row.state, "cancelled");
+            assert_eq!(row.state, BackgroundJobState::Cancelled);
             assert_eq!(row.error_code.as_deref(), Some("run_cancelled"));
             assert_eq!(
-                receipts(&pool, company_id, job).await.last().map(String::as_str),
+                receipts(&pool, company_id, job)
+                    .await
+                    .last()
+                    .map(String::as_str),
                 Some("background_job.cancelled")
             );
         }
@@ -563,7 +628,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(untouched.state, "landed");
+        assert_eq!(untouched.state, BackgroundJobState::Landed);
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -580,15 +645,18 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(row.state, "lost");
+        assert_eq!(row.state, BackgroundJobState::Lost);
         assert_eq!(
-            receipts(&pool, company_id, orphan.id).await.last().map(String::as_str),
+            receipts(&pool, company_id, orphan.id)
+                .await
+                .last()
+                .map(String::as_str),
             Some("background_job.lost")
         );
         let live_row = get_for_run(&pool, company_id, run_id, live.id)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(live_row.state, "running");
+        assert_eq!(live_row.state, BackgroundJobState::Running);
     }
 }

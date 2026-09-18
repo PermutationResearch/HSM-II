@@ -314,20 +314,16 @@ async fn insert_receipt_tx(
     subject_id: &str,
     payload: Value,
 ) -> Result<Uuid, sqlx::Error> {
-    // This helper is reachable only after the channel operation's internal
-    // membership/tenant checks. governance_events defaults to external, so
-    // trusted channel receipts must opt in to system origin explicitly.
-    sqlx::query_scalar(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
-           VALUES ($1, $2, $3, 'agent_channel', $4, $5, 'info', 'system')
-           RETURNING id"#,
+    super::system_receipts::insert_tx(
+        tx,
+        company_id,
+        actor,
+        action,
+        "agent_channel",
+        subject_id,
+        payload,
+        "info",
     )
-    .bind(company_id)
-    .bind(actor)
-    .bind(action)
-    .bind(subject_id)
-    .bind(sqlx::types::Json(payload))
-    .fetch_one(&mut **tx)
     .await
 }
 
@@ -366,6 +362,38 @@ impl AddresseeSpec {
 /// Receipt action for an addressee that could not be resolved in the tenant.
 pub const ADDRESSEE_REFUSED_ACTION: &str = "agent_channel.addressee_refused";
 
+async fn record_addressee_refusal(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor: &str,
+    raw: &str,
+    form: &str,
+    reason_code: &str,
+) {
+    let receipt: Result<(), sqlx::Error> = async {
+        let mut tx = pool.begin().await?;
+        insert_receipt_tx(
+            &mut tx,
+            company_id,
+            actor,
+            ADDRESSEE_REFUSED_ACTION,
+            raw.trim(),
+            json!({
+                "schema": "company_os.channel_addressee_refused.v1",
+                "addressee": raw.trim(),
+                "form": form,
+                "reason_code": reason_code,
+            }),
+        )
+        .await?;
+        tx.commit().await
+    }
+    .await;
+    if let Err(error) = receipt {
+        tracing::warn!(%company_id, %actor, %reason_code, %error, "addressee refusal receipt append failed");
+    }
+}
+
 /// Resolves an addressee to the principal name a direct channel is keyed by.
 /// `agent:<name>` must be an active agent of this company; `run:<uuid>` must
 /// be one of this company's runs bound to an agent. Anything else is refused
@@ -377,7 +405,14 @@ pub async fn resolve_addressee(
     actor: &str,
     raw: &str,
 ) -> Result<String, ChannelError> {
-    let spec = AddresseeSpec::parse(raw)?;
+    let spec = match AddresseeSpec::parse(raw) {
+        Ok(spec) => spec,
+        Err(error) => {
+            record_addressee_refusal(pool, company_id, actor, raw, "invalid", "invalid_addressee")
+                .await;
+            return Err(error);
+        }
+    };
     let resolved: Option<String> = match &spec {
         AddresseeSpec::Principal(name) => Some(name.clone()),
         AddresseeSpec::AgentName(name) => sqlx::query_scalar(
@@ -387,38 +422,28 @@ pub async fn resolve_addressee(
         .bind(name)
         .fetch_optional(pool)
         .await?,
-        AddresseeSpec::RunPrincipal(run_id) => sqlx::query_scalar(
-            r#"SELECT ca.name FROM agent_runs r
+        AddresseeSpec::RunPrincipal(run_id) => {
+            sqlx::query_scalar(
+                r#"SELECT ca.name FROM agent_runs r
                JOIN company_agents ca ON ca.company_id=r.company_id AND ca.id=r.company_agent_id
                WHERE r.company_id=$1 AND r.id=$2"#,
-        )
-        .bind(company_id)
-        .bind(run_id)
-        .fetch_optional(pool)
-        .await?,
+            )
+            .bind(company_id)
+            .bind(run_id)
+            .fetch_optional(pool)
+            .await?
+        }
     };
     match resolved {
         Some(name) => Ok(name),
         None => {
-            let mut tx = pool.begin().await?;
-            insert_receipt_tx(
-                &mut tx,
-                company_id,
-                actor,
-                ADDRESSEE_REFUSED_ACTION,
-                raw.trim(),
-                json!({
-                    "schema": "company_os.channel_addressee_refused.v1",
-                    "addressee": raw.trim(),
-                    "form": match spec {
-                        AddresseeSpec::Principal(_) => "principal",
-                        AddresseeSpec::AgentName(_) => "agent_name",
-                        AddresseeSpec::RunPrincipal(_) => "run",
-                    },
-                }),
-            )
-            .await?;
-            tx.commit().await?;
+            let form = match spec {
+                AddresseeSpec::Principal(_) => "principal",
+                AddresseeSpec::AgentName(_) => "agent_name",
+                AddresseeSpec::RunPrincipal(_) => "run",
+            };
+            record_addressee_refusal(pool, company_id, actor, raw, form, "addressee_not_found")
+                .await;
             Err(ChannelError::Refused(format!(
                 "addressee `{}` is not an active agent or agent-bound run of this company",
                 raw.trim()
@@ -2801,22 +2826,20 @@ mod tests {
         .expect("direct channel")
     }
 
-    #[sqlx::test(migrations = "./migrations")]
-    async fn addressing_a_sibling_by_agent_name_or_run_resolves_to_its_principal(pool: PgPool) {
-        let company_id = company(&pool).await;
-        let other_company = company(&pool).await;
+    async fn sibling_run(pool: &PgPool) -> (Uuid, Uuid) {
+        let company_id = company(pool).await;
         let agent_id: Uuid = sqlx::query_scalar(
             "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'scout-1','scout','active') RETURNING id",
         )
         .bind(company_id)
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await
         .expect("agent");
         let task_id: Uuid = sqlx::query_scalar(
             "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Sibling task','in_progress',1) RETURNING id",
         )
         .bind(company_id)
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await
         .expect("task");
         let run_id: Uuid = sqlx::query_scalar(
@@ -2826,49 +2849,89 @@ mod tests {
         .bind(company_id)
         .bind(task_id)
         .bind(agent_id)
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await
         .expect("run");
+        (company_id, run_id)
+    }
 
+    #[sqlx::test(migrations = "./migrations")]
+    async fn agent_name_addressee_resolves_to_its_principal(pool: PgPool) {
+        let (company_id, _) = sibling_run(&pool).await;
         assert_eq!(
             resolve_addressee(&pool, company_id, "parent", "agent:scout-1")
                 .await
                 .expect("agent name resolves"),
             "scout-1"
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn sibling_run_addressee_resolves_to_its_bound_principal(pool: PgPool) {
+        let (company_id, run_id) = sibling_run(&pool).await;
         assert_eq!(
             resolve_addressee(&pool, company_id, "parent", &format!("run:{run_id}"))
                 .await
                 .expect("run resolves to its bound agent"),
             "scout-1"
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn bare_addressee_passes_through_unchanged(pool: PgPool) {
+        let company_id = company(&pool).await;
         assert_eq!(
             resolve_addressee(&pool, company_id, "parent", "bob")
                 .await
                 .expect("bare principal passes through"),
             "bob"
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn unknown_agent_addressee_is_refused_and_receipted(pool: PgPool) {
+        let company_id = company(&pool).await;
         let refusals_before = receipt_count(&pool, company_id, ADDRESSEE_REFUSED_ACTION).await;
-        assert!(resolve_addressee(&pool, company_id, "parent", "agent:nobody")
-            .await
-            .is_err());
+        assert!(
+            resolve_addressee(&pool, company_id, "parent", "agent:nobody")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            receipt_count(&pool, company_id, ADDRESSEE_REFUSED_ACTION).await,
+            refusals_before + 1
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn foreign_run_addressee_is_refused_and_receipted(pool: PgPool) {
+        let (_, run_id) = sibling_run(&pool).await;
+        let other_company = company(&pool).await;
         assert!(
             resolve_addressee(&pool, other_company, "intruder", &format!("run:{run_id}"))
                 .await
                 .is_err(),
             "another company cannot address this run"
         );
-        assert!(resolve_addressee(&pool, company_id, "parent", "run:not-a-uuid")
-            .await
-            .is_err());
-        assert_eq!(
-            receipt_count(&pool, company_id, ADDRESSEE_REFUSED_ACTION).await,
-            refusals_before + 1,
-            "each unresolved lookup in this company leaves one refusal receipt"
-        );
         assert_eq!(
             receipt_count(&pool, other_company, ADDRESSEE_REFUSED_ACTION).await,
             1
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn malformed_run_addressee_is_refused_and_receipted(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let refusals_before = receipt_count(&pool, company_id, ADDRESSEE_REFUSED_ACTION).await;
+        assert!(
+            resolve_addressee(&pool, company_id, "parent", "run:not-a-uuid")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            receipt_count(&pool, company_id, ADDRESSEE_REFUSED_ACTION).await,
+            refusals_before + 1,
+            "the malformed lookup leaves one refusal receipt"
         );
     }
 
@@ -2907,7 +2970,11 @@ mod tests {
         assert!(fresh);
         assert!((delayed.deliver_at - later).num_milliseconds().abs() < 5);
         assert!(delayed.deliver_at > delayed.created_at);
-        assert_eq!(delayed.sequence, request.sequence + 1, "sequence is taken at send");
+        assert_eq!(
+            delayed.sequence,
+            request.sequence + 1,
+            "sequence is taken at send"
+        );
 
         let visible = read_since(&pool, company_id, channel.id, -1, 50)
             .await
@@ -2970,7 +3037,7 @@ mod tests {
             Some(request.id),
             json!([]),
             &EnvelopeScope::default(),
-            Some(Utc::now() + chrono::Duration::hours(1)),
+            Some(Utc::now() + chrono::Duration::seconds(2)),
         )
         .await
         .expect("delayed send");
@@ -2995,15 +3062,13 @@ mod tests {
             vec![request.id, after.id]
         );
 
-        // Time passes (the clock is the database's; move the row instead).
-        sqlx::query(
-            "UPDATE agent_channel_messages SET deliver_at = clock_timestamp() - INTERVAL '1 second' WHERE company_id=$1 AND id=$2",
-        )
-        .bind(company_id)
-        .bind(delayed.id)
+        // Delivery is clock-derived; preserve the append-only row and wait on
+        // the same PostgreSQL clock used by the visibility predicates.
+        sqlx::query("SELECT pg_sleep_until($1 + INTERVAL '50 milliseconds')")
+        .bind(delayed.deliver_at)
         .execute(&pool)
         .await
-        .expect("advance delivery");
+        .expect("wait until delivery is due");
         let due = read_since(&pool, company_id, channel.id, -1, 50)
             .await
             .expect("read");
@@ -3055,7 +3120,10 @@ mod tests {
         let visible = read_since(&pool, company_id, channel.id, -1, 50)
             .await
             .expect("read");
-        assert_eq!(visible.iter().map(|m| m.id).collect::<Vec<_>>(), vec![past.id]);
+        assert_eq!(
+            visible.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![past.id]
+        );
         assert_eq!(future.sequence, past.sequence + 1);
         assert_eq!(
             receipt_count(&pool, company_id, SEND_RECEIPT_ACTION).await,

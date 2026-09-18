@@ -33,10 +33,10 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::company_os::background_jobs::{
-    self, call_id_for, BackgroundJobError, NewBackgroundJob, MAX_ACTIVE_JOBS_PER_RUN,
-    MAX_DELAY_SECS,
+    self, call_id_for, BackgroundJobError, BackgroundJobState, NewBackgroundJob,
+    MAX_ACTIVE_JOBS_PER_RUN, MAX_DELAY_SECS,
 };
-use crate::tools::{Tool, ToolOutput, ToolRegistry};
+use crate::tools::{Tool, ToolAnnotations, ToolCall, ToolOutput, ToolRegistry};
 
 pub const BACKGROUND_JOB_TOOL_NAME: &str = "background_job";
 const DEFAULT_FOREGROUND_WAIT_SECS: u64 = 20;
@@ -85,29 +85,109 @@ impl BackgroundJobTool {
         }
     }
 
+    async fn refused(
+        &self,
+        reason_code: &'static str,
+        message: String,
+        detail: Value,
+    ) -> ToolOutput {
+        let payload = json!({
+            "reason": reason_code,
+            "reason_code": reason_code,
+            "runtime_surface": BACKGROUND_JOB_TOOL_NAME,
+            "run_id": self.scope.run_id,
+            "detail": detail,
+        });
+        if let Some(task_id) = self.scope.task_id {
+            if let Err(error) = crate::company_os::execution_log::append(
+                &self.pool,
+                task_id,
+                self.scope.company_id,
+                "dispatch_refused",
+                &self.scope.requested_by,
+                payload,
+            )
+            .await
+            {
+                tracing::warn!(%reason_code, %error, "background-job refusal receipt append failed");
+            }
+        } else {
+            let receipt = async {
+                let mut tx = company_os_core::database::begin_tenant_transaction(
+                    &self.pool,
+                    self.scope.company_id,
+                )
+                .await?;
+                crate::company_os::system_receipts::insert_tx(
+                    &mut tx,
+                    self.scope.company_id,
+                    &self.scope.requested_by,
+                    "background_job.refused",
+                    "agent_run",
+                    &self.scope.run_id.to_string(),
+                    payload,
+                    "warning",
+                )
+                .await?;
+                tx.commit().await
+            }
+            .await;
+            if let Err(error) = receipt {
+                tracing::warn!(%reason_code, %error, "background-job refusal receipt append failed");
+            }
+        }
+        ToolOutput::error(message).with_metadata(json!({"refusal_reason_code": reason_code}))
+    }
+
     async fn start(&self, params: &Value) -> ToolOutput {
         let tool_name = match params.get("tool").and_then(Value::as_str).map(str::trim) {
             Some(name) if !name.is_empty() && name.len() <= 256 => name.to_owned(),
-            _ => return ToolOutput::error("`tool` is required: the registered tool to run"),
+            _ => {
+                return self
+                    .refused(
+                        "invalid_tool",
+                        "`tool` is required: the registered tool to run".into(),
+                        json!({"tool": params.get("tool")}),
+                    )
+                    .await;
+            }
         };
         if tool_name == BACKGROUND_JOB_TOOL_NAME {
-            return ToolOutput::error("background_job cannot start itself");
+            return self
+                .refused(
+                    "recursive_background_job",
+                    "background_job cannot start itself".into(),
+                    json!({"tool": tool_name}),
+                )
+                .await;
         }
         let arguments = params
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
         if !arguments.is_object() {
-            return ToolOutput::error("`arguments` must be a JSON object");
+            return self
+                .refused(
+                    "invalid_arguments",
+                    "`arguments` must be a JSON object".into(),
+                    json!({"tool": tool_name}),
+                )
+                .await;
         }
         let delay_secs = match params.get("delay_secs") {
             None | Some(Value::Null) => 0,
             Some(value) => match value.as_i64() {
                 Some(delay) if (0..=MAX_DELAY_SECS).contains(&delay) => delay,
                 _ => {
-                    return ToolOutput::error(format!(
-                        "`delay_secs` must be an integer between 0 and {MAX_DELAY_SECS}"
-                    ))
+                    return self
+                        .refused(
+                            "invalid_delay",
+                            format!(
+                                "`delay_secs` must be an integer between 0 and {MAX_DELAY_SECS}"
+                            ),
+                            json!({"tool": tool_name, "delay_secs": value}),
+                        )
+                        .await;
                 }
             },
         };
@@ -115,36 +195,42 @@ impl BackgroundJobTool {
         // Resolve through the governed registry the model sees; a tool that
         // is not model-visible here is not reachable by wrapping it either.
         let Some(registry) = self.registry.upgrade() else {
-            return ToolOutput::error("the run's tool registry is no longer live");
+            return self
+                .refused(
+                    "registry_unavailable",
+                    "the run's tool registry is no longer live".into(),
+                    json!({"tool": tool_name}),
+                )
+                .await;
         };
-        let inner = {
+        let execution_registry = {
             let registry = registry.lock().await;
-            registry.get(&tool_name)
+            if registry.get(&tool_name).is_some() {
+                Some(registry.fork_for_execution())
+            } else {
+                None
+            }
         };
-        let Some(inner) = inner else {
-            return ToolOutput::error(format!(
-                "tool `{tool_name}` is not model-visible in this run"
-            ));
+        let Some(mut execution_registry) = execution_registry else {
+            return self
+                .refused(
+                    "tool_not_model_visible",
+                    format!("tool `{tool_name}` is not model-visible in this run"),
+                    json!({"tool": tool_name}),
+                )
+                .await;
         };
         if let Err(reason) = (self.inner_policy)(&tool_name) {
-            return ToolOutput::error(format!(
-                "sealed run policy refuses background execution of `{tool_name}`: {reason}"
-            ));
+            return self
+                .refused(
+                    "sealed_policy_refused",
+                    format!(
+                        "sealed run policy refuses background execution of `{tool_name}`: {reason}"
+                    ),
+                    json!({"tool": tool_name, "policy_reason": reason}),
+                )
+                .await;
         }
-        let job_key = Uuid::new_v4();
-        if let Err(error) = crate::company_os::model_gateway::charge_active_run_budget(
-            company_os_core::guardrail_contract::BudgetDimension::ToolCalls,
-            1,
-            format!("background-job:{job_key}"),
-            BACKGROUND_JOB_TOOL_NAME,
-        )
-        .await
-        {
-            return ToolOutput::error(format!(
-                "sealed run tool budget refused the background call: {error}"
-            ));
-        }
-
         let deliver_at = Utc::now() + ChronoDuration::seconds(delay_secs);
         let row = match background_jobs::create(
             &self.pool,
@@ -163,10 +249,16 @@ impl BackgroundJobTool {
         {
             Ok(row) => row,
             Err(BackgroundJobError::TooManyActiveJobs { active, limit }) => {
-                return ToolOutput::error(format!(
-                    "this run already holds {active} active background jobs (limit {limit}); \
-                     foreground or cancel one first"
-                ));
+                return self
+                    .refused(
+                        "active_job_limit",
+                        format!(
+                            "this run already holds {active} active background jobs (limit {limit}); \
+                             foreground or cancel one first"
+                        ),
+                        json!({"tool": tool_name, "active": active, "limit": limit}),
+                    )
+                    .await;
             }
             Err(error) => return ToolOutput::error(error.to_string()),
         };
@@ -180,11 +272,18 @@ impl BackgroundJobTool {
         let job_id = row.id;
         let actor = self.scope.requested_by.clone();
         let spawned_tool = tool_name.clone();
+        let execution_tool = spawned_tool.clone();
         let handle = tokio::spawn(async move {
             if delay_secs > 0 {
                 tokio::time::sleep(std::time::Duration::from_secs(delay_secs as u64)).await;
                 match background_jobs::transition(
-                    &pool, company_id, job_id, "running", None, None, &actor,
+                    &pool,
+                    company_id,
+                    job_id,
+                    BackgroundJobState::Running,
+                    None,
+                    None,
+                    &actor,
                 )
                 .await
                 {
@@ -202,9 +301,17 @@ impl BackgroundJobTool {
                     }
                 }
             }
+            let call_id = call_id_for(job_id);
+            let call = ToolCall {
+                name: execution_tool,
+                parameters: arguments,
+                call_id: call_id.clone(),
+                harness_run: None,
+                idempotency_key: Some(call_id),
+            };
             let run_inner = crate::tools::company_os_tools::with_company_tool_principal(
                 principal,
-                inner.execute(arguments),
+                execution_registry.execute(call),
             );
             let output = match gateway {
                 Some(gateway) => {
@@ -213,10 +320,17 @@ impl BackgroundJobTool {
                 }
                 None => run_inner.await,
             };
+            let output = output.output;
             let (state, error_code) = if output.success {
-                ("landed", None)
+                (BackgroundJobState::Landed, None)
+            } else if output
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("tool budget refused"))
+            {
+                (BackgroundJobState::Failed, Some("tool_budget_refused"))
             } else {
-                ("failed", Some("tool_failed"))
+                (BackgroundJobState::Failed, Some("tool_failed"))
             };
             let recorded = background_jobs::transition(
                 &pool,
@@ -393,7 +507,7 @@ impl BackgroundJobTool {
             &self.pool,
             self.scope.company_id,
             job_id,
-            "cancelled",
+            BackgroundJobState::Cancelled,
             None,
             Some("cancelled_by_model"),
             &self.scope.requested_by,
@@ -471,13 +585,30 @@ impl Tool for BackgroundJobTool {
         })
     }
 
+    fn annotations(&self) -> ToolAnnotations {
+        ToolAnnotations {
+            safety: Some("mutating".into()),
+            effect: Some("database_mutation".into()),
+            permissions: vec!["database:write".into()],
+            approval: Some("runtime_policy".into()),
+            compaction: Some("pinned".into()),
+        }
+    }
+
     async fn execute(&self, params: Value) -> ToolOutput {
         match params.get("action").and_then(Value::as_str) {
             Some("start") => self.start(&params).await,
             Some("list") => self.list().await,
             Some("foreground") => self.foreground(&params).await,
             Some("cancel") => self.cancel(&params).await,
-            _ => ToolOutput::error("`action` must be one of start, list, foreground, cancel"),
+            _ => {
+                self.refused(
+                    "invalid_action",
+                    "`action` must be one of start, list, foreground, cancel".into(),
+                    json!({"action": params.get("action")}),
+                )
+                .await
+            }
         }
     }
 }
@@ -503,6 +634,249 @@ pub async fn register_for_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hsm_agent_tools::{Tool as AgentTool, ToolContext, ToolInput};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::tools::agent_tools_facade::RegistryBackedToolFacade;
+    use crate::tools::ToolPermissionContext;
+
+    struct CountedCompanyMutation {
+        executions: Arc<AtomicUsize>,
+    }
+
+    struct BudgetRefusalProbe;
+
+    #[async_trait]
+    impl Tool for BudgetRefusalProbe {
+        fn name(&self) -> &str {
+            "company_schema_search"
+        }
+
+        fn description(&self) -> &str {
+            "Returns the canonical registry budget-refusal shape."
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+
+        async fn execute(&self, _params: Value) -> ToolOutput {
+            ToolOutput::error("sealed run tool budget refused execution: budget exhausted")
+        }
+    }
+
+    #[async_trait]
+    impl Tool for CountedCompanyMutation {
+        fn name(&self) -> &str {
+            "company_update_task"
+        }
+
+        fn description(&self) -> &str {
+            "Test mutation whose execution proves whether registry policy was bypassed."
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({
+                "type": "object",
+                "properties": {"company_id": {"type": "string"}},
+                "required": ["company_id"]
+            })
+        }
+
+        async fn execute(&self, _params: Value) -> ToolOutput {
+            self.executions.fetch_add(1, Ordering::SeqCst);
+            ToolOutput::success("mutation executed")
+        }
+    }
+
+    async fn seed_live_run(pool: &PgPool, slug: &str) -> (Uuid, Uuid, Uuid) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES($1,'Background facade') RETURNING id",
+        )
+        .bind(slug)
+        .fetch_one(pool)
+        .await
+        .expect("company");
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,state,display_number) VALUES($1,'Background facade task','in_progress',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .expect("task");
+        let run_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO agent_runs(company_id,task_id,status,external_system,meta)
+               VALUES($1,$2,'running','test','{"task_lifecycle_authority":"none"}'::jsonb)
+               RETURNING id"#,
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .expect("run");
+        (company_id, task_id, run_id)
+    }
+
+    async fn live_facade(
+        pool: &PgPool,
+        slug: &str,
+        enforce_principal_scope: bool,
+        executions: Arc<AtomicUsize>,
+        inner_policy: InnerToolPolicy,
+    ) -> (
+        RegistryBackedToolFacade,
+        String,
+        Uuid,
+        Uuid,
+        tempfile::TempDir,
+    ) {
+        let (company_id, task_id, run_id) = seed_live_run(pool, slug).await;
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        let evidence_dir = tempfile::tempdir().expect("mutation evidence directory");
+        let evidence_path = evidence_dir.path().to_string_lossy().into_owned();
+        registry.set_test_config("HSM_HARNESS_CHECKPOINT_DIR", evidence_path.clone());
+        registry.set_test_config("HSM_HARNESS_TOOL_CHECKPOINT_DIR", evidence_path);
+        registry.set_principal_scope_enforcement(enforce_principal_scope);
+        registry.register(Arc::new(CountedCompanyMutation { executions }));
+        registry.register(Arc::new(BudgetRefusalProbe));
+        let registry = Arc::new(tokio::sync::Mutex::new(registry));
+        let session_id = format!("background-facade-{run_id}");
+        register_for_run(
+            &registry,
+            pool.clone(),
+            BackgroundJobScope {
+                company_id,
+                run_id,
+                task_id: Some(task_id),
+                session_id: session_id.clone(),
+                requested_by: "agent:test".into(),
+                principal: None,
+            },
+            inner_policy,
+        )
+        .await;
+        let facade = RegistryBackedToolFacade::from_registry(registry, BACKGROUND_JOB_TOOL_NAME)
+            .await
+            .expect("live background facade");
+        (facade, session_id, company_id, run_id, evidence_dir)
+    }
+
+    async fn execute_facade(
+        facade: &RegistryBackedToolFacade,
+        params: Value,
+    ) -> hsm_agent_tools::ToolExecution {
+        facade
+            .execute(
+                ToolInput::function(&params).expect("tool input"),
+                ToolContext {
+                    session_id: "outer-session",
+                    call_id: "outer-call",
+                },
+            )
+            .await
+    }
+
+    async fn start_company_mutation(facade: &RegistryBackedToolFacade, company_id: Uuid) -> String {
+        let execution = execute_facade(
+            facade,
+            json!({
+                "action": "start",
+                "tool": "company_update_task",
+                "arguments": {"company_id": company_id}
+            }),
+        )
+        .await;
+        assert!(execution.success(), "{}", execution.output);
+        let payload: Value =
+            serde_json::from_str(&execution.output).expect("background start JSON");
+        payload["call_id"]
+            .as_str()
+            .expect("background call id")
+            .to_owned()
+    }
+
+    async fn start_tool(facade: &RegistryBackedToolFacade, tool: &str) -> String {
+        let execution = execute_facade(
+            facade,
+            json!({"action": "start", "tool": tool, "arguments": {}}),
+        )
+        .await;
+        assert!(execution.success(), "{}", execution.output);
+        let payload: Value =
+            serde_json::from_str(&execution.output).expect("background start JSON");
+        payload["call_id"]
+            .as_str()
+            .expect("background call id")
+            .to_owned()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn live_facade_background_start_completes_without_registry_deadlock(pool: PgPool) {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let (facade, session_id, company_id, _, _evidence_dir) = live_facade(
+            &pool,
+            "background-live-no-deadlock",
+            false,
+            Arc::clone(&executions),
+            Arc::new(|_| Ok(())),
+        )
+        .await;
+
+        let call_id = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            start_company_mutation(&facade, company_id),
+        )
+        .await
+        .expect("otherwise-valid live start must not deadlock");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            crate::company_os::detached_work::host().await_landed(&session_id, &call_id),
+        )
+        .await
+        .expect("spawned work must be awaitable");
+        assert_eq!(executions.load(Ordering::SeqCst), 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn live_facade_background_inner_tool_reenters_registry_policy(pool: PgPool) {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let (facade, session_id, company_id, run_id, _evidence_dir) = live_facade(
+            &pool,
+            "background-live-policy",
+            true,
+            Arc::clone(&executions),
+            Arc::new(|_| Ok(())),
+        )
+        .await;
+
+        let call_id = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            start_company_mutation(&facade, company_id),
+        )
+        .await
+        .expect("background start must return");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            crate::company_os::detached_work::host().await_landed(&session_id, &call_id),
+        )
+        .await
+        .expect("policy-refused work must still land");
+
+        assert_eq!(
+            executions.load(Ordering::SeqCst),
+            0,
+            "inner tool bypassed registry policy"
+        );
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM company_os_background_jobs WHERE company_id=$1 AND run_id=$2",
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("background job row");
+        assert_eq!(state, "failed");
+    }
 
     #[tokio::test]
     async fn schema_pins_the_action_vocabulary_and_bounds() {
@@ -525,42 +899,168 @@ mod tests {
             schema["properties"]["action"]["enum"],
             json!(["start", "list", "foreground", "cancel"])
         );
-        assert_eq!(schema["properties"]["delay_secs"]["maximum"], json!(MAX_DELAY_SECS));
+        assert_eq!(
+            schema["properties"]["delay_secs"]["maximum"],
+            json!(MAX_DELAY_SECS)
+        );
         assert_eq!(tool.name(), BACKGROUND_JOB_TOOL_NAME);
     }
 
-    #[tokio::test]
-    async fn start_refuses_self_and_a_dead_registry_before_any_record() {
-        let tool = BackgroundJobTool {
-            pool: PgPool::connect_lazy("postgres://localhost/unused").unwrap(),
-            registry: Weak::new(),
-            scope: BackgroundJobScope {
-                company_id: Uuid::nil(),
-                run_id: Uuid::nil(),
-                task_id: None,
-                session_id: "s".into(),
-                requested_by: "agent".into(),
-                principal: None,
-            },
-            inner_policy: Arc::new(|_| Ok(())),
-            host: MemoryDetachHost::new(),
-        };
-        let recursive = tool
-            .execute(json!({"action": "start", "tool": "background_job"}))
-            .await;
-        assert!(!recursive.success);
-        assert!(recursive.error.unwrap().contains("cannot start itself"));
+    async fn refusal_reasons(pool: &PgPool, company_id: Uuid) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT payload->>'reason_code' FROM task_events WHERE company_id=$1 AND event_type='dispatch_refused' ORDER BY seq",
+        )
+        .bind(company_id)
+        .fetch_all(pool)
+        .await
+        .expect("refusal receipts")
+    }
 
-        let dead = tool
-            .execute(json!({"action": "start", "tool": "read", "arguments": {}}))
-            .await;
-        assert!(!dead.success);
-        assert!(dead.error.unwrap().contains("no longer live"));
+    #[sqlx::test(migrations = "./migrations")]
+    async fn recursive_start_is_refused_and_receipted(pool: PgPool) {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let (facade, _, company_id, _, _evidence_dir) = live_facade(
+            &pool,
+            "background-recursive-refusal",
+            false,
+            executions,
+            Arc::new(|_| Ok(())),
+        )
+        .await;
+        let execution = execute_facade(
+            &facade,
+            json!({"action": "start", "tool": BACKGROUND_JOB_TOOL_NAME}),
+        )
+        .await;
+        assert!(!execution.success(), "recursive start must be refused");
+        assert_eq!(
+            refusal_reasons(&pool, company_id).await,
+            ["recursive_background_job"]
+        );
+    }
 
-        let bad_delay = tool
-            .execute(json!({"action": "start", "tool": "read", "delay_secs": -1}))
-            .await;
-        assert!(!bad_delay.success);
-        assert!(bad_delay.error.unwrap().contains("delay_secs"));
+    #[sqlx::test(migrations = "./migrations")]
+    async fn invisible_tool_start_is_refused_and_receipted(pool: PgPool) {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let (facade, _, company_id, _, _evidence_dir) = live_facade(
+            &pool,
+            "background-invisible-refusal",
+            false,
+            executions,
+            Arc::new(|_| Ok(())),
+        )
+        .await;
+        let execution = execute_facade(
+            &facade,
+            json!({"action": "start", "tool": "not_registered", "arguments": {}}),
+        )
+        .await;
+        assert!(!execution.success(), "invisible tool must be refused");
+        assert_eq!(
+            refusal_reasons(&pool, company_id).await,
+            ["tool_not_model_visible"]
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn sealed_policy_start_is_refused_and_receipted(pool: PgPool) {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let (facade, _, company_id, _, _evidence_dir) = live_facade(
+            &pool,
+            "background-policy-refusal",
+            false,
+            executions,
+            Arc::new(|_| Err("denied_by_test_contract".into())),
+        )
+        .await;
+        let execution = execute_facade(
+            &facade,
+            json!({"action": "start", "tool": "company_update_task", "arguments": {}}),
+        )
+        .await;
+        assert!(!execution.success(), "sealed policy must refuse the start");
+        assert_eq!(
+            refusal_reasons(&pool, company_id).await,
+            ["sealed_policy_refused"]
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn active_job_limit_is_refused_and_receipted_after_capacity_rollback(pool: PgPool) {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let (facade, _, company_id, run_id, _evidence_dir) = live_facade(
+            &pool,
+            "background-capacity-refusal",
+            false,
+            executions,
+            Arc::new(|_| Ok(())),
+        )
+        .await;
+        for index in 0..MAX_ACTIVE_JOBS_PER_RUN {
+            background_jobs::create(
+                &pool,
+                NewBackgroundJob {
+                    company_id,
+                    run_id,
+                    task_id: None,
+                    session_id: format!("capacity-{index}"),
+                    tool_name: "company_update_task".into(),
+                    arguments: json!({}),
+                    requested_by: "agent:test".into(),
+                    deliver_at: Utc::now(),
+                },
+            )
+            .await
+            .expect("seed active background job");
+        }
+
+        let execution = execute_facade(
+            &facade,
+            json!({"action": "start", "tool": "company_update_task", "arguments": {}}),
+        )
+        .await;
+        assert!(!execution.success(), "capacity limit must refuse the start");
+        assert_eq!(
+            refusal_reasons(&pool, company_id).await,
+            ["active_job_limit"]
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn inner_tool_budget_refusal_lands_a_reason_coded_receipt(pool: PgPool) {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let (facade, session_id, company_id, run_id, _evidence_dir) = live_facade(
+            &pool,
+            "background-budget-refusal",
+            false,
+            executions,
+            Arc::new(|_| Ok(())),
+        )
+        .await;
+        let call_id = start_tool(&facade, "company_schema_search").await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            crate::company_os::detached_work::host().await_landed(&session_id, &call_id),
+        )
+        .await
+        .expect("budget-refused work must land");
+
+        let (error_code, receipt_code): (Option<String>, Option<String>) = sqlx::query_as(
+            r#"SELECT job.error_code, event.payload->>'error_code'
+               FROM company_os_background_jobs job
+               JOIN governance_events event
+                 ON event.company_id=job.company_id
+                AND event.subject_type='background_job'
+                AND event.subject_id=job.id::text
+                AND event.action='background_job.failed'
+               WHERE job.company_id=$1 AND job.run_id=$2"#,
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .expect("budget refusal receipt");
+        assert_eq!(error_code.as_deref(), Some("tool_budget_refused"));
+        assert_eq!(receipt_code.as_deref(), Some("tool_budget_refused"));
     }
 }

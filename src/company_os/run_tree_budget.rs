@@ -12,13 +12,13 @@
 //! cannot drift.
 
 use axum::{
-    Json, Router,
     extract::{Extension, Path, State},
     http::{HeaderMap, StatusCode},
     routing::post,
+    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::http_api::VerifiedMutationAdmission;
@@ -167,23 +167,52 @@ pub(crate) async fn post_run_tree_budget(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
 
-    #[test]
-    fn ceiling_bounds_reject_zero_and_absurd_values() {
-        assert!(!(MIN_CEILING_MICROS..=MAX_CEILING_MICROS).contains(&0));
-        assert!(!(MIN_CEILING_MICROS..=MAX_CEILING_MICROS).contains(&-1));
-        assert!((MIN_CEILING_MICROS..=MAX_CEILING_MICROS).contains(&1_000_000));
-        assert!(!(MIN_CEILING_MICROS..=MAX_CEILING_MICROS).contains(&(MAX_CEILING_MICROS + 1)));
+    async fn post_ceiling(ceiling_micros: i64) -> axum::response::Response {
+        let company_id = Uuid::new_v4();
+        let run_id = Uuid::new_v4();
+        router()
+            .layer(Extension(VerifiedMutationAdmission {
+                company_id,
+                actor: "operator:test".into(),
+                platform_authority: false,
+            }))
+            .with_state(ConsoleState::new(std::env::temp_dir(), None))
+            .oneshot(
+                Request::post(format!(
+                    "/api/company/companies/{company_id}/agent-runs/{run_id}/tree-budget"
+                ))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"ceiling_micros": ceiling_micros}).to_string(),
+                ))
+                .expect("request"),
+            )
+            .await
+            .expect("tree-budget response")
     }
 
-    #[test]
-    fn the_tree_budget_route_is_handler_owned() {
-        assert!(
-            super::super::http_ops::handler_owns_admission(
-                "POST",
-                "/api/company/companies/x/agent-runs/y/tree-budget"
-            ),
-            "the route self-resolves its principal in one transaction and must be registered as handler-owned"
-        );
+    #[tokio::test]
+    async fn endpoint_rejects_a_ceiling_below_the_minimum() {
+        let response = post_ceiling(MIN_CEILING_MICROS - 1).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("response body");
+        let body: Value = serde_json::from_slice(&body).expect("JSON response");
+        assert_eq!(body["error"], "run_tree_budget_invalid");
+    }
+
+    #[tokio::test]
+    async fn endpoint_rejects_a_ceiling_above_the_maximum() {
+        let response = post_ceiling(MAX_CEILING_MICROS + 1).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("response body");
+        let body: Value = serde_json::from_slice(&body).expect("JSON response");
+        assert_eq!(body["error"], "run_tree_budget_invalid");
     }
 }

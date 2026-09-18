@@ -19,18 +19,49 @@
 //! than queueing an effect nobody can observe.
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Transaction, types::Json as SqlxJson};
+use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::host_model_binding::{HOST_MODEL_BINDING_META_KEY, HostModelBinding};
+use super::host_model_binding::{HostModelBinding, HOST_MODEL_BINDING_META_KEY};
 
 pub const ESCALATION_SCHEMA: &str = "hsm.company_os.model_escalation.v1";
 pub const ESCALATION_PREPARED_ACTION: &str = "model_escalation.prepared";
 pub const ESCALATION_REFUSED_ACTION: &str = "model_escalation.refused";
 pub const ESCALATION_FORKED_ACTION: &str = "model_escalation.forked";
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+pub enum EscalationState {
+    Pending,
+    Forked,
+    Refused,
+    Superseded,
+}
+
+impl EscalationState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Forked => "forked",
+            Self::Refused => "refused",
+            Self::Superseded => "superseded",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        Some(match raw {
+            "pending" => Self::Pending,
+            "forked" => Self::Forked,
+            "refused" => Self::Refused,
+            "superseded" => Self::Superseded,
+            _ => return None,
+        })
+    }
+}
 
 /// What the requester asks for. `effort` is advisory metadata carried into
 /// the escalated branch's budget scope; parity is judged on the model.
@@ -85,7 +116,7 @@ pub struct EscalationRow {
     pub candidate_effort: Option<String>,
     pub baseline_model: Option<String>,
     pub parity_verdict: SqlxJson<Value>,
-    pub state: String,
+    pub state: EscalationState,
     pub requested_by: String,
     pub reason: Option<String>,
     pub fork_id: Option<Uuid>,
@@ -121,19 +152,16 @@ async fn insert_receipt_tx(
     run_id: Uuid,
     payload: Value,
 ) -> Result<Uuid, sqlx::Error> {
-    // Reachable only after the caller's admission (handler-owned route or the
-    // governed tool); trusted receipts opt into system origin explicitly.
-    sqlx::query_scalar(
-        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity, origin)
-           VALUES ($1, $2, $3, 'agent_run', $4, $5, 'info', 'system')
-           RETURNING id"#,
+    super::system_receipts::insert_tx(
+        tx,
+        company_id,
+        actor,
+        action,
+        "agent_run",
+        &run_id.to_string(),
+        payload,
+        "info",
     )
-    .bind(company_id)
-    .bind(actor)
-    .bind(action)
-    .bind(run_id.to_string())
-    .bind(SqlxJson(payload))
-    .fetch_one(&mut **tx)
     .await
 }
 
@@ -213,9 +241,9 @@ pub async fn request_escalation_tx(
         "reason": verdict.reason,
     });
     let (state, action) = if verdict.blocked {
-        ("refused", ESCALATION_REFUSED_ACTION)
+        (EscalationState::Refused, ESCALATION_REFUSED_ACTION)
     } else {
-        ("pending", ESCALATION_PREPARED_ACTION)
+        (EscalationState::Pending, ESCALATION_PREPARED_ACTION)
     };
     let id = Uuid::new_v4();
     let receipt = insert_receipt_tx(
@@ -259,7 +287,7 @@ pub async fn request_escalation_tx(
     .bind(candidate.effort.as_deref())
     .bind(&baseline)
     .bind(SqlxJson(verdict_json))
-    .bind(state)
+    .bind(state.as_str())
     .bind(requested_by)
     .bind(reason)
     .bind(receipt)
@@ -357,7 +385,10 @@ pub async fn fork_pending_escalation(
 
     let branches = vec![
         super::run_fork::ForkBranchSpec {
-            label: format!("incumbent:{}", pending.baseline_model.as_deref().unwrap_or("current")),
+            label: format!(
+                "incumbent:{}",
+                pending.baseline_model.as_deref().unwrap_or("current")
+            ),
             workspace_slug: "incumbent".into(),
             budget_scope: "escalation:incumbent".into(),
         },
@@ -387,15 +418,14 @@ pub async fn fork_pending_escalation(
     .await
     .map_err(EscalationError::Invalid)?;
     let fork_id = prepared.fork.fork_id;
-    let (incumbent_branch_id, escalated_branch_id) =
-        match prepared.fork.branch_ids.as_slice() {
-            [incumbent, escalated, ..] => (*incumbent, *escalated),
-            _ => {
-                return Err(EscalationError::Invalid(
-                    "successor fork returned fewer than two branches".into(),
-                ))
-            }
-        };
+    let (incumbent_branch_id, escalated_branch_id) = match prepared.fork.branch_ids.as_slice() {
+        [incumbent, escalated, ..] => (*incumbent, *escalated),
+        _ => {
+            return Err(EscalationError::Invalid(
+                "successor fork returned fewer than two branches".into(),
+            ))
+        }
+    };
 
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     let receipt = insert_receipt_tx(
@@ -454,13 +484,11 @@ mod tests {
     use super::*;
 
     async fn seed_company(pool: &PgPool, slug: &str) -> Uuid {
-        sqlx::query_scalar(
-            "INSERT INTO companies (slug, display_name) VALUES ($1,$1) RETURNING id",
-        )
-        .bind(slug)
-        .fetch_one(pool)
-        .await
-        .expect("company")
+        sqlx::query_scalar("INSERT INTO companies (slug, display_name) VALUES ($1,$1) RETURNING id")
+            .bind(slug)
+            .fetch_one(pool)
+            .await
+            .expect("company")
     }
 
     async fn seed_eval(pool: &PgPool, company_id: Uuid, model_id: &str, score: f64) {
@@ -490,7 +518,7 @@ mod tests {
             "task_lifecycle_authority": "none",
             HOST_MODEL_BINDING_META_KEY: {
                 "schema": "hsm.company_os.host_model_binding.v1",
-                "provider": "openrouter",
+                "provider": "claude",
                 "model": model,
                 "effective_model": model,
                 "requested_model": model,
@@ -588,7 +616,11 @@ mod tests {
         .expect("request records a verdict");
         tx.commit().await.unwrap();
         assert!(outcome.fresh);
-        assert_eq!(outcome.escalation.state, "refused", "no eval evidence fails closed");
+        assert_eq!(
+            outcome.escalation.state,
+            EscalationState::Refused,
+            "no eval evidence fails closed"
+        );
         assert_eq!(
             receipts(&pool, company_id, run_id).await,
             vec![ESCALATION_REFUSED_ACTION.to_owned()]
@@ -645,7 +677,7 @@ mod tests {
         assert!(first.fresh);
         assert!(!again.fresh, "same run and candidate replays the row");
         assert_eq!(again.escalation.id, first.escalation.id);
-        assert_eq!(first.escalation.state, "pending");
+        assert_eq!(first.escalation.state, EscalationState::Pending);
         assert_eq!(
             first.escalation.baseline_model.as_deref(),
             Some("openai/gpt-4o")
@@ -672,7 +704,7 @@ mod tests {
                 .await
                 .unwrap()
                 .map(|row| row.state),
-            Some("pending".to_owned())
+            Some(EscalationState::Pending)
         );
     }
 
