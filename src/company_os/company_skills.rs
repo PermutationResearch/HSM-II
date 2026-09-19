@@ -27,6 +27,7 @@ pub const COMPANY_SKILL_CONTRACT_VERSION: &str = "hsm.company_skill.v1";
 pub const COMPANY_SKILL_LIFECYCLE_SCHEMA: &str = "hsm.company_skill_lifecycle.v1";
 
 mod expression_pack;
+mod selector;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -288,6 +289,46 @@ struct CanonicalCompanySkillRow {
     updated_at: String,
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct RecommendableCompanySkillRow {
+    id: Uuid,
+    slug: String,
+    name: String,
+    description: String,
+    body: String,
+    version: String,
+    content_sha256: String,
+    governance_class: String,
+    lifecycle: String,
+    metadata: SqlxJson<Value>,
+}
+
+impl RecommendableCompanySkillRow {
+    fn into_candidate(self) -> Option<selector::SkillCandidate> {
+        let enabled = self
+            .metadata
+            .0
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let trusted = self.metadata.0.get("trust_state").and_then(Value::as_str)
+            == Some(SkillTrustState::Trusted.as_str());
+        if self.lifecycle != SkillLifecycle::Promoted.as_str() || !enabled || !trusted {
+            return None;
+        }
+        Some(selector::SkillCandidate {
+            id: self.id,
+            slug: self.slug,
+            name: self.name,
+            description: self.description,
+            body: self.body,
+            version: self.version,
+            content_sha256: self.content_sha256,
+            governance_class: self.governance_class,
+        })
+    }
+}
+
 impl CompanySkillContract {
     pub fn is_runtime_promoted(&self) -> bool {
         self.lifecycle == SkillLifecycle::Promoted
@@ -481,7 +522,12 @@ async fn get_contract() -> Json<Value> {
             "expected_artifacts",
             "eval_fixtures",
             "promotion_evidence"
-        ]
+        ],
+        "advisory_selector": {
+            "endpoint": "POST /api/company/companies/:company_id/company-skills/recommend",
+            "provider": "openjev",
+            "execution_authority": false
+        }
     }))
 }
 
@@ -516,6 +562,60 @@ async fn list_company_skills(
         "schema": COMPANY_SKILL_CONTRACT_VERSION,
         "skills": skills,
     })))
+}
+
+async fn recommend_company_skills(
+    State(st): State<ConsoleState>,
+    Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<selector::SkillSelectionContext>,
+) -> Result<Json<selector::SkillSelectionDecision>, (StatusCode, Json<Value>)> {
+    let Some(ref pool) = st.company_db else {
+        return Err(super::no_db());
+    };
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
+    let rows = sqlx::query_as::<_, RecommendableCompanySkillRow>(
+        r#"SELECT id,slug,name,description,body,version,content_sha256,
+                  governance_class,lifecycle,metadata
+             FROM company_skills
+            WHERE company_id=$1
+              AND lifecycle='promoted'
+              AND metadata->>'trust_state'='trusted'
+              AND COALESCE(metadata->>'enabled','true')='true'
+            ORDER BY lower(slug),id"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":format!("company skill selector lookup failed: {error}")})),
+        )
+    })?;
+    let candidates = rows
+        .into_iter()
+        .filter_map(RecommendableCompanySkillRow::into_candidate)
+        .collect();
+    selector::recommend(request, candidates)
+        .await
+        .map(Json)
+        .map_err(|error| {
+            let status = if error.is_invalid_input() {
+                StatusCode::BAD_REQUEST
+            } else if error.is_unavailable() {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            (
+                status,
+                Json(json!({
+                    "error": error.to_string(),
+                    "advisoryOnly": true,
+                })),
+            )
+        })
 }
 
 async fn validate_contract(
@@ -1105,6 +1205,10 @@ pub fn router() -> Router<ConsoleState> {
             get(list_company_skills).put(put_company_skill),
         )
         .route(
+            "/api/company/companies/:company_id/company-skills/recommend",
+            post(recommend_company_skills),
+        )
+        .route(
             "/api/company/companies/:company_id/company-skills/:slug/lifecycle",
             post(post_skill_lifecycle),
         )
@@ -1242,5 +1346,43 @@ mod tests {
         quarantined.trust_state = SkillTrustState::Quarantined;
         quarantined.enabled = true;
         assert!(quarantined.validate().is_err());
+    }
+
+    fn recommendable_row(
+        lifecycle: &str,
+        trust_state: &str,
+        enabled: bool,
+    ) -> RecommendableCompanySkillRow {
+        RecommendableCompanySkillRow {
+            id: Uuid::nil(),
+            slug: "release-audit".into(),
+            name: "Release audit".into(),
+            description: "Verify a release".into(),
+            body: "Run release verification".into(),
+            version: "1.0.0".into(),
+            content_sha256: "abc123".into(),
+            governance_class: "read_only".into(),
+            lifecycle: lifecycle.into(),
+            metadata: SqlxJson(json!({
+                "trust_state": trust_state,
+                "enabled": enabled,
+            })),
+        }
+    }
+
+    #[test]
+    fn selector_eligibility_excludes_unpromoted_untrusted_and_disabled_skills() {
+        assert!(recommendable_row("promoted", "trusted", true)
+            .into_candidate()
+            .is_some());
+        assert!(recommendable_row("candidate", "trusted", true)
+            .into_candidate()
+            .is_none());
+        assert!(recommendable_row("promoted", "reviewed", true)
+            .into_candidate()
+            .is_none());
+        assert!(recommendable_row("promoted", "trusted", false)
+            .into_candidate()
+            .is_none());
     }
 }

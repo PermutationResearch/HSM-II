@@ -1,16 +1,17 @@
 //! Provider-neutral, confidence-bearing classification.
 //!
-//! JEV is deliberately a *judge* provider rather than an [`super::LlmProvider`]:
-//! its System One API selects an answer from a bounded choice set, and cannot
-//! produce an ordinary chat completion.  Keeping that distinction in the type
-//! system means `HSM_LLM_PROVIDER_ORDER=jev` can never accidentally route an
-//! agent's free-form turn to a classification endpoint.
+//! Open JEV is deliberately a *judge* provider rather than an
+//! [`super::LlmProvider`]: its local decision API selects an answer from a
+//! bounded choice set, and cannot produce an ordinary chat completion. Keeping
+//! that distinction in the type system means `HSM_LLM_PROVIDER_ORDER=openjev`
+//! can never accidentally route an agent's free-form turn to a classification
+//! endpoint.
 //!
 //! Configure the ordered backend chain with `HSM_JUDGE_PROVIDER_ORDER`, for
-//! example `jev,model`.  `jev` (also accepted as `typesafe`) uses
-//! `TYPESAFE_API_KEY`, `TYPESAFE_BASE_URL`, and `TYPESAFE_DEFAULT_MODEL`; the
+//! example `openjev,model`. `openjev` (also accepted as `jev`) uses the local
+//! server from <https://github.com/zhihz/openjev> at `OPENJEV_BASE_URL`; the
 //! `model` backend delegates to the normal LLM provider chain and is useful
-//! when JEV is intentionally unavailable.
+//! when Open JEV is intentionally unavailable.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -24,12 +25,13 @@ use tracing::warn;
 use super::{LlmClient, LlmRequest, Message};
 
 /// The provider that returned a classification.  This is separate from the
-/// generation provider because JEV's output contract is categorically typed.
+/// generation provider because the judge output contract is categorically typed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JudgeProvider {
-    /// TypeSafe's JEV System One decision model.
-    Jev,
+    /// The independent, local Open JEV research preview.
+    #[serde(rename = "openjev")]
+    OpenJev,
     /// A normal Company OS LLM constrained to the judge response envelope.
     Model,
 }
@@ -37,7 +39,7 @@ pub enum JudgeProvider {
 impl JudgeProvider {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Jev => "jev",
+            Self::OpenJev => "openjev",
             Self::Model => "model",
         }
     }
@@ -57,9 +59,9 @@ pub struct JudgeRequest {
 }
 
 impl JudgeRequest {
-    /// Reject invalid choice spaces before dispatch. JEV's documented ceiling
-    /// is 255 choices, and a one-choice classifier cannot communicate a real
-    /// decision or calibrated uncertainty.
+    /// Reject invalid choice spaces before dispatch. Provider adapters can
+    /// impose tighter limits (Open JEV accepts at most eight choices), and a
+    /// one-choice classifier cannot communicate a real decision.
     pub fn validate(&self) -> Result<()> {
         if self.instructions.trim().is_empty() {
             bail!("judge instructions must not be empty");
@@ -81,8 +83,10 @@ impl JudgeRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JudgeResponse {
     pub choice: String,
-    /// Probability mass for the selected answer.  Model fallbacks expose 1.0
-    /// because their text-only protocol cannot prove a calibrated distribution.
+    /// Probability mass for the selected answer. Open JEV explicitly reports
+    /// this as an uncalibrated distribution conditional on supplied candidates.
+    /// Model fallbacks expose 1.0 because their text-only protocol cannot
+    /// provide a candidate distribution.
     pub confidence: f64,
     pub probabilities: BTreeMap<String, f64>,
     pub provider: JudgeProvider,
@@ -94,14 +98,14 @@ pub struct JudgeResponse {
 
 #[derive(Clone)]
 enum JudgeBackend {
-    Jev(JevClient),
+    OpenJev(OpenJevClient),
     Model(LlmClient),
 }
 
 impl JudgeBackend {
     const fn provider(&self) -> JudgeProvider {
         match self {
-            Self::Jev(_) => JudgeProvider::Jev,
+            Self::OpenJev(_) => JudgeProvider::OpenJev,
             Self::Model(_) => JudgeProvider::Model,
         }
     }
@@ -114,9 +118,18 @@ pub struct JudgeClient {
 }
 
 impl JudgeClient {
-    /// Build the configured provider chain.  The default is JEV when its key
-    /// exists, followed by a normal-model fallback when the regular LLM client
-    /// can be initialized.
+    /// Build an Open JEV-only client. Product surfaces that explicitly promise
+    /// Open JEV use this constructor so a normal model fallback cannot be
+    /// mistaken for Open JEV evidence.
+    pub fn openjev_from_env() -> Result<Self> {
+        Ok(Self {
+            backends: vec![JudgeBackend::OpenJev(OpenJevClient::from_env()?)],
+        })
+    }
+
+    /// Build the configured provider chain. The default includes Open JEV when
+    /// its local base URL is explicitly configured, followed by a normal-model
+    /// fallback when the regular LLM client can be initialized.
     pub fn from_env() -> Result<Self> {
         let configured = std::env::var("HSM_JUDGE_PROVIDER_ORDER").ok();
         let tokens: Vec<String> = configured
@@ -130,8 +143,8 @@ impl JudgeClient {
             })
             .unwrap_or_else(|| {
                 let mut defaults = Vec::new();
-                if std::env::var("TYPESAFE_API_KEY").is_ok_and(|key| !key.trim().is_empty()) {
-                    defaults.push("jev".to_owned());
+                if std::env::var("OPENJEV_BASE_URL").is_ok_and(|url| !url.trim().is_empty()) {
+                    defaults.push("openjev".to_owned());
                 }
                 defaults.push("model".to_owned());
                 defaults
@@ -140,20 +153,20 @@ impl JudgeClient {
         let mut backends = Vec::new();
         for token in tokens {
             match token.as_str() {
-                "jev" | "typesafe" => match JevClient::from_env() {
-                    Ok(client) => backends.push(JudgeBackend::Jev(client)),
-                    Err(error) => warn!(%error, "JEV judge provider is unavailable"),
+                "openjev" | "jev" => match OpenJevClient::from_env() {
+                    Ok(client) => backends.push(JudgeBackend::OpenJev(client)),
+                    Err(error) => warn!(%error, "Open JEV judge provider is unavailable"),
                 },
                 "model" | "llm" => match LlmClient::new() {
                     Ok(client) => backends.push(JudgeBackend::Model(client)),
                     Err(error) => warn!(%error, "model judge provider is unavailable"),
                 },
-                unknown => warn!(%unknown, "unknown judge provider; expected jev|model"),
+                unknown => warn!(%unknown, "unknown judge provider; expected openjev|model"),
             }
         }
         if backends.is_empty() {
             bail!(
-                "no judge providers are configured; set TYPESAFE_API_KEY or configure a normal LLM provider"
+                "no judge providers are configured; set OPENJEV_BASE_URL or configure a normal LLM provider"
             );
         }
         Ok(Self { backends })
@@ -167,7 +180,7 @@ impl JudgeClient {
         let mut last_error = None;
         for backend in &self.backends {
             let result = match backend {
-                JudgeBackend::Jev(client) => client.judge(&request).await,
+                JudgeBackend::OpenJev(client) => client.judge(&request).await,
                 JudgeBackend::Model(client) => judge_with_model(client, &request).await,
             };
             match result {
@@ -186,127 +199,146 @@ impl JudgeClient {
 }
 
 #[derive(Clone)]
-struct JevClient {
+struct OpenJevClient {
     http: Client,
-    api_key: String,
     base_url: String,
-    model: String,
 }
 
-impl JevClient {
+impl OpenJevClient {
     fn from_env() -> Result<Self> {
-        let api_key = std::env::var("TYPESAFE_API_KEY")
-            .ok()
-            .filter(|key| !key.trim().is_empty())
-            .context("TYPESAFE_API_KEY is unset")?;
-        let base_url = std::env::var("TYPESAFE_BASE_URL")
-            .unwrap_or_else(|_| "https://api.typesafe.ai".to_owned())
+        let base_url = std::env::var("OPENJEV_BASE_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:8766".to_owned())
             .trim_end_matches('/')
             .to_owned();
         if base_url.is_empty() {
-            bail!("TYPESAFE_BASE_URL must not be empty");
+            bail!("OPENJEV_BASE_URL must not be empty");
         }
-        let model =
-            std::env::var("TYPESAFE_DEFAULT_MODEL").unwrap_or_else(|_| "jev-latest".to_owned());
         let http = Client::builder()
             .timeout(super::http_timeout())
             .redirect(RedirectPolicy::none())
             .build()?;
-        Ok(Self {
-            http,
-            api_key,
-            base_url,
-            model,
-        })
+        Ok(Self { http, base_url })
     }
 
     async fn judge(&self, request: &JudgeRequest) -> Result<JudgeResponse> {
         let started = Instant::now();
         let response = self
             .http
-            .post(format!("{}/v1/systemone", self.base_url))
-            .bearer_auth(&self.api_key)
-            .json(&json!({
-                "state": request.state,
-                "model": self.model,
-                "questions": {
-                    "judge": {
-                        "type": "choice",
-                        "instructions": request.instructions,
-                        "criteria": request.choices,
-                    }
-                }
-            }))
+            .post(format!("{}/decide", self.base_url))
+            .json(&build_openjev_request(request)?)
             .send()
             .await
-            .context("JEV request failed")?;
+            .context("Open JEV request failed")?;
         let status = response.status();
         let body = response
             .text()
             .await
-            .context("could not read JEV response")?;
+            .context("could not read Open JEV response")?;
         if !status.is_success() {
             bail!(
-                "JEV returned HTTP {}: {}",
+                "Open JEV returned HTTP {}: {}",
                 status.as_u16(),
                 body.chars().take(500).collect::<String>()
             );
         }
-        let mut parsed = parse_jev_response(&body, request)?;
+        let mut parsed = parse_openjev_response(&body, request)?;
         parsed.latency_ms = started.elapsed().as_millis() as u64;
         Ok(parsed)
     }
 }
 
-#[derive(Deserialize)]
-struct JevWireResponse {
-    model: String,
-    #[serde(default)]
-    usage: JevWireUsage,
-    answers: BTreeMap<String, JevWireAnswer>,
+fn build_openjev_request(request: &JudgeRequest) -> Result<Value> {
+    if !(2..=8).contains(&request.choices.len()) {
+        bail!(
+            "Open JEV choice count must be between 2 and 8, got {}",
+            request.choices.len()
+        );
+    }
+    if request.instructions.chars().count() > 2_000 {
+        bail!("Open JEV question exceeds 2000 characters");
+    }
+    let state = match &request.state {
+        Value::String(value) => value.clone(),
+        value => serde_json::to_string(value)?,
+    };
+    if state.trim().is_empty() || state.chars().count() > 20_000 {
+        bail!("Open JEV state must contain between 1 and 20000 characters");
+    }
+    let options = request
+        .choices
+        .iter()
+        .map(|(id, criteria)| {
+            if id.chars().count() > 100 {
+                bail!("Open JEV choice id exceeds 100 characters");
+            }
+            let description = match criteria {
+                Value::String(value) => value.clone(),
+                value => serde_json::to_string(value)?,
+            };
+            if description.trim().is_empty() || description.chars().count() > 2_000 {
+                bail!("Open JEV choice description must contain between 1 and 2000 characters");
+            }
+            Ok(json!({ "id": id, "description": description }))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({
+        "state": state,
+        "questions": [{
+            "id": "judge",
+            "type": "choice",
+            "question": request.instructions,
+            "options": options,
+        }]
+    }))
 }
 
-#[derive(Default, Deserialize)]
-struct JevWireUsage {
-    input_tokens: Option<usize>,
-    output_tokens: Option<usize>,
+#[derive(Deserialize)]
+struct OpenJevWireResponse {
+    results: Vec<OpenJevWireResult>,
+    model_revision: Option<String>,
+    artifact_sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct JevWireAnswer {
+struct OpenJevWireResult {
+    id: String,
     #[serde(rename = "type")]
     answer_type: String,
     choice: String,
-    confidence: f64,
     probabilities: BTreeMap<String, f64>,
+    input_tokens: Option<usize>,
 }
 
-fn parse_jev_response(body: &str, request: &JudgeRequest) -> Result<JudgeResponse> {
-    let wire: JevWireResponse = serde_json::from_str(body).context("JEV returned invalid JSON")?;
+fn parse_openjev_response(body: &str, request: &JudgeRequest) -> Result<JudgeResponse> {
+    let wire: OpenJevWireResponse =
+        serde_json::from_str(body).context("Open JEV returned invalid JSON")?;
     let answer = wire
-        .answers
-        .get("judge")
-        .context("JEV response omitted the judge answer")?;
+        .results
+        .iter()
+        .find(|result| result.id == "judge")
+        .context("Open JEV response omitted the judge result")?;
     if answer.answer_type != "choice" {
         bail!(
-            "JEV judge answer has unexpected type {:?}",
+            "Open JEV judge result has unexpected type {:?}",
             answer.answer_type
         );
     }
-    validate_distribution(
-        &answer.choice,
-        answer.confidence,
-        &answer.probabilities,
-        request,
-    )?;
+    let confidence = *answer
+        .probabilities
+        .get(&answer.choice)
+        .context("Open JEV probability missing for selected choice")?;
+    validate_distribution(&answer.choice, confidence, &answer.probabilities, request)?;
     Ok(JudgeResponse {
         choice: answer.choice.clone(),
-        confidence: answer.confidence,
+        confidence,
         probabilities: answer.probabilities.clone(),
-        provider: JudgeProvider::Jev,
-        model: wire.model,
-        input_tokens: wire.usage.input_tokens,
-        output_tokens: wire.usage.output_tokens,
+        provider: JudgeProvider::OpenJev,
+        model: wire
+            .model_revision
+            .or(wire.artifact_sha256)
+            .unwrap_or_else(|| "openjev-local".to_owned()),
+        input_tokens: answer.input_tokens,
+        output_tokens: None,
         latency_ms: 0,
     })
 }
@@ -345,6 +377,10 @@ fn validate_distribution(
         .context("judge probability missing for chosen label")?;
     if (chosen_probability - confidence).abs() > 0.001 {
         bail!("judge confidence contradicts selected-label probability");
+    }
+    let maximum = probabilities.values().copied().fold(0.0_f64, f64::max);
+    if confidence + 0.001 < maximum {
+        bail!("judge selected a choice that is not distribution-maximal");
     }
     Ok(())
 }
@@ -425,25 +461,64 @@ mod tests {
     }
 
     #[test]
-    fn jev_response_preserves_the_calibrated_distribution() {
-        let response = parse_jev_response(
-            r#"{"model":"jev-latest","usage":{"input_tokens":12,"output_tokens":0},"answers":{"judge":{"type":"choice","choice":"unexpected_stop","confidence":0.8,"probabilities":{"completed":0.2,"unexpected_stop":0.8}}}}"#,
+    fn openjev_response_preserves_the_candidate_distribution() {
+        let response = parse_openjev_response(
+            r#"{"results":[{"id":"judge","type":"choice","choice":"unexpected_stop","probabilities":{"completed":0.2,"unexpected_stop":0.8},"input_tokens":12,"calibration":"uncalibrated distribution conditional on supplied candidate labels"}],"elapsed_ms":41.2,"device":"mlx","model_revision":"cdbee75","artifact_sha256":"abc123","protocol_sha256":"def456","status":"instruction_baseline","implementation":"mlx-int8-v1"}"#,
             &request(),
         )
         .unwrap();
-        assert_eq!(response.provider, JudgeProvider::Jev);
+        assert_eq!(response.provider, JudgeProvider::OpenJev);
         assert_eq!(response.choice, "unexpected_stop");
+        assert_eq!(response.confidence, 0.8);
         assert_eq!(response.probabilities["completed"], 0.2);
+        assert_eq!(response.model, "cdbee75");
+        assert_eq!(response.input_tokens, Some(12));
     }
 
     #[test]
     fn malformed_provider_distribution_is_refused() {
-        let error = parse_jev_response(
-            r#"{"model":"jev-latest","answers":{"judge":{"type":"choice","choice":"unexpected_stop","confidence":0.8,"probabilities":{"completed":0.5,"unexpected_stop":0.8}}}}"#,
+        let error = parse_openjev_response(
+            r#"{"results":[{"id":"judge","type":"choice","choice":"unexpected_stop","probabilities":{"completed":0.5,"unexpected_stop":0.8},"input_tokens":12}],"model_revision":"cdbee75"}"#,
             &request(),
         )
         .unwrap_err();
         assert!(error.to_string().contains("sum to 1"));
+    }
+
+    #[test]
+    fn provider_choice_must_match_the_distribution_winner() {
+        let error = parse_openjev_response(
+            r#"{"results":[{"id":"judge","type":"choice","choice":"completed","probabilities":{"completed":0.2,"unexpected_stop":0.8},"input_tokens":12}],"model_revision":"cdbee75"}"#,
+            &request(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("distribution-maximal"));
+    }
+
+    #[test]
+    fn openjev_request_uses_the_local_decide_contract() {
+        let wire = build_openjev_request(&request()).unwrap();
+        assert_eq!(
+            wire["state"],
+            r#"{"event":"tool exited before a final answer"}"#
+        );
+        assert_eq!(wire["questions"][0]["id"], "judge");
+        assert_eq!(wire["questions"][0]["type"], "choice");
+        assert_eq!(wire["questions"][0]["question"], "Classify this stop.");
+        assert_eq!(wire["questions"][0]["options"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn openjev_request_refuses_more_than_eight_candidates() {
+        let request = JudgeRequest {
+            state: json!({}),
+            instructions: "pick".into(),
+            choices: (0..9)
+                .map(|index| (index.to_string(), json!(format!("choice {index}"))))
+                .collect(),
+        };
+        let error = build_openjev_request(&request).unwrap_err();
+        assert!(error.to_string().contains("between 2 and 8"));
     }
 
     #[test]

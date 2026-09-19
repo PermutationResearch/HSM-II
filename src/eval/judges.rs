@@ -1,8 +1,11 @@
-//! Turn-level rubrics: deterministic checks, optional LLM judge, grounding, tool JSON shape.
+//! Turn-level rubrics: deterministic checks, optional semantic judge, grounding, tool JSON shape.
 
-use serde_json::Value;
+use std::collections::BTreeMap;
+
+use serde_json::{json, Value};
 
 use crate::llm::client::{LlmClient, LlmRequest, Message};
+use crate::llm::{JudgeClient, JudgeRequest};
 
 use super::tasks::Turn;
 
@@ -21,9 +24,19 @@ pub fn grounding_pass_threshold() -> f64 {
         .unwrap_or(0.12)
 }
 
-/// Enable extra LLM call per turn for pass/fail (`HSM_EVAL_LLM_JUDGE=1`).
+/// Enable an extra semantic-judge call per turn for pass/fail (`HSM_EVAL_LLM_JUDGE=1`).
 pub fn llm_judge_enabled() -> bool {
     matches_env_truthy("HSM_EVAL_LLM_JUDGE")
+}
+
+fn openjev_eval_judge_configured() -> bool {
+    match std::env::var("HSM_JUDGE_PROVIDER_ORDER") {
+        Ok(order) => order
+            .split(',')
+            .map(str::trim)
+            .any(|provider| matches!(provider.to_ascii_lowercase().as_str(), "openjev" | "jev")),
+        Err(_) => std::env::var("OPENJEV_BASE_URL").is_ok_and(|url| !url.trim().is_empty()),
+    }
 }
 
 fn matches_env_truthy(key: &str) -> bool {
@@ -239,6 +252,53 @@ pub async fn llm_judge_turn(
         return Ok((None, None, 0, 0, 0u32));
     }
     let kws = turn.expected_keywords.join(", ");
+    if openjev_eval_judge_configured() {
+        let judge = JudgeClient::from_env()?;
+        let judged = judge
+            .judge(JudgeRequest {
+                state: json!({
+                    "user_request": turn.user,
+                    "assistant_answer": response,
+                    "reference_keywords": turn.expected_keywords,
+                }),
+                instructions: "Does the assistant answer satisfy the user request? Choose pass or fail. Be lenient about wording; reference keywords are not exhaustive.".into(),
+                choices: BTreeMap::from([
+                    (
+                        "fail".into(),
+                        json!("The answer is off-topic, unhelpful, or does not cover the requested task."),
+                    ),
+                    (
+                        "pass".into(),
+                        json!("The answer is on-topic, helpful, and covers the requested task."),
+                    ),
+                ]),
+            })
+            .await?;
+        let pass = match judged.choice.as_str() {
+            "pass" => true,
+            "fail" => false,
+            choice => {
+                return Err(anyhow::anyhow!(
+                    "judge returned unexpected choice {choice:?}"
+                ))
+            }
+        };
+        let note = format!(
+            "provider={} model={} selected={} score={:.6} probabilities={}",
+            judged.provider.label(),
+            judged.model,
+            judged.choice,
+            judged.confidence,
+            serde_json::to_string(&judged.probabilities)?,
+        );
+        return Ok((
+            Some(pass),
+            Some(note),
+            judged.input_tokens.unwrap_or(0),
+            judged.output_tokens.unwrap_or(0),
+            1u32,
+        ));
+    }
     let sys = "You grade an assistant turn. Reply with ONLY compact JSON: {\"pass\":true|false,\"reason\":\"one short sentence\"}. Pass if the answer is on-topic, helpful, and covers the task; be lenient on wording.";
     let user = format!(
         "User request:\n{}\n\nAssistant answer:\n{}\n\nReference keywords (not exhaustive): {}",
