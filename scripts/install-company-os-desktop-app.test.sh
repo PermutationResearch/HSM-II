@@ -24,33 +24,15 @@ for command in codesign plutil; do
   chmod 755 "$fake_bin/$command"
 done
 
-cat >"$fake_bin/sips" <<'SH'
+cat >"$fake_bin/node" <<'SH'
 #!/bin/sh
-while [ "$#" -gt 0 ]; do
-  if [ "$1" = "--out" ]; then
-    : >"$2"
-    exit 0
-  fi
-  shift
-done
-exit 1
-SH
-cat >"$fake_bin/iconutil" <<'SH'
-#!/bin/sh
-while [ "$#" -gt 0 ]; do
-  if [ "$1" = "-o" ]; then
-    : >"$2"
-    exit 0
-  fi
-  shift
-done
-exit 1
+: >"$3"
 SH
 cat >"$fake_bin/ditto" <<'SH'
 #!/bin/sh
 cp -R "$1" "$2"
 SH
-chmod 755 "$fake_bin/sips" "$fake_bin/iconutil" "$fake_bin/ditto"
+chmod 755 "$fake_bin/node" "$fake_bin/ditto"
 
 install_once() {
   PATH="$fake_bin:$PATH" \
@@ -70,6 +52,9 @@ install_once
 cmp "$console_binary" "$runtime_target/debug/hsm_console"
 cmp "$rtk_binary" "$apps/Company OS.app/Contents/Resources/bin/rtk"
 cmp "$rtk_license" "$apps/Company OS.app/Contents/Resources/licenses/rtk/LICENSE"
+cmp "$ROOT/install.sh" "$apps/Company OS.app/Contents/Resources/company-os-stack/install.sh"
+cmp "$ROOT/docker-compose.company-os.yml" \
+  "$apps/Company OS.app/Contents/Resources/company-os-stack/docker-compose.company-os.yml"
 if find "$runtime_target" -maxdepth 1 -name '.install.*' -print -quit | grep -q .; then
   echo 'installer left a runtime staging directory behind' >&2
   exit 1

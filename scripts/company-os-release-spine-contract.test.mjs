@@ -20,6 +20,8 @@ test("release manifest captures all independently versioned product inputs", () 
   assert.match(manifest.source.sdk.commit, /^[0-9a-f]{40}$/);
   assert.match(manifest.source.tree_digest, /^sha256:[0-9a-f]{64}$/);
   assert.match(manifest.contracts.mcp_lock.sha256, /^sha256:[0-9a-f]{64}$/);
+  assert.match(manifest.contracts.cargo_locks.root.sha256, /^sha256:[0-9a-f]{64}$/);
+  assert.match(manifest.contracts.cargo_locks.desktop.sha256, /^sha256:[0-9a-f]{64}$/);
   assert.match(manifest.contracts.provider_config.sha256, /^sha256:[0-9a-f]{64}$/);
   assert.equal(manifest.contracts.provider_config.provider, "openrouter");
   assert.equal(manifest.contracts.provider_config.model, "openai/gpt-oss-120b:free");

@@ -42,7 +42,12 @@ Any other MCP host uses the same stdio server:
     "env": { "HSM_COMPANY_API_BASE": "http://127.0.0.1:3847" } } } }
 ```
 
-**Docker is the only prerequisite.** Nothing compiles on your machine: this pulls the published image, generates one set of credentials for this install, provisions the five database authority lanes, applies the schema, and verifies the stack answers before it claims to be done. Then the console opens at http://127.0.0.1:3050.
+**Docker is the only prerequisite.** Nothing compiles on your machine: this pulls the published image, generates one set of credentials for this install, provisions the five database authority lanes, applies the schema, and verifies the stack answers before it claims to be done. On macOS arm64, the same command also installs Company OS Desktop once a signed, notarized release is published; an unpublished manifest is skipped rather than treated as an installable build. Then the console opens at http://127.0.0.1:3050.
+
+The same entrypoint owns the complete lifecycle: `--upgrade`, `--rollback`,
+`--uninstall` (preserves data), and explicit `--purge` (removes data). From a
+source checkout the equivalent verbs are `bash scripts/company-os install`,
+`upgrade`, `rollback`, `uninstall`, and `purge`.
 
 Run `bash install.sh --help` for the option list; [docs/QUICKSTART.md](docs/QUICKSTART.md) documents every option and is contract-tested against that help output. To check a running install at any time:
 

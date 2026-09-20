@@ -10,6 +10,8 @@ export const DEFAULT_PROVIDER_CONFIG = "config/company-os-truth.json";
 export const DEFAULT_RUNTIME_POLICY_SOURCE = "config/company_os_harness/active-policy.example.json";
 export const DEFAULT_MCP_LOCK = "services/company-os-mcp-server/package-lock.json";
 export const DEFAULT_VELORA_PACK = "packs/gestion-velora-property-management/manifest.json";
+export const ROOT_CARGO_LOCK = "Cargo.lock";
+export const DESKTOP_CARGO_LOCK = "external/company-os-desktop/Cargo.lock";
 
 function fail(message) {
   throw new Error(message);
@@ -123,6 +125,8 @@ export function buildReleaseManifest({ rootDir = process.cwd(), allowDirty = fal
   const providerConfigDigest = fileDigest(root, DEFAULT_PROVIDER_CONFIG);
   const policyDigest = fileDigest(root, DEFAULT_RUNTIME_POLICY_SOURCE);
   const packDigest = fileDigest(root, DEFAULT_VELORA_PACK);
+  const rootCargoLockDigest = fileDigest(root, ROOT_CARGO_LOCK);
+  const desktopCargoLockDigest = fileDigest(root, DESKTOP_CARGO_LOCK);
   const migration = latestMigration(root);
   const dirty = rootState.dirty || desktopState.dirty || sdkState.dirty;
   const manifest = {
@@ -137,6 +141,10 @@ export function buildReleaseManifest({ rootDir = process.cwd(), allowDirty = fal
       tree_digest: rootTreeDigest(root),
     },
     contracts: {
+      cargo_locks: {
+        root: { path: ROOT_CARGO_LOCK, sha256: rootCargoLockDigest },
+        desktop: { path: DESKTOP_CARGO_LOCK, sha256: desktopCargoLockDigest },
+      },
       mcp_lock: { path: DEFAULT_MCP_LOCK, sha256: mcpLockDigest },
       runtime_policy: {
         path: DEFAULT_RUNTIME_POLICY_SOURCE,

@@ -2,7 +2,17 @@
 
 This is the shortest path to a working Company OS workspace with AgentChat.
 
-Use the friendly launcher first:
+For a customer install, use the published installer. It installs the stack and,
+on macOS arm64, the desktop only after its verified release manifest is published:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/install.sh | bash
+```
+
+The same installer accepts `--upgrade`, `--rollback`, `--uninstall`, and
+`--purge`. Uninstall preserves Company OS data; purge explicitly removes it.
+
+For source development, use the friendly launcher:
 
 ```bash
 cd /path/to/hyper-stigmergic-morphogenesisII
@@ -11,7 +21,10 @@ bash scripts/company-os
 
 The command starts or reuses the local stack, waits for both the API and AgentChat runtime to become healthy, and opens the Workspace start page.
 
-`scripts/company-os-up.sh` remains the canonical low-level stack launcher. `scripts/company-os` is the human-friendly wrapper around it.
+`scripts/company-os-up.sh` remains the canonical low-level development stack
+launcher. `scripts/company-os` is the human-friendly checkout wrapper; its
+`install`, `upgrade`, `rollback`, `uninstall`, and `purge` verbs delegate to the
+same installer contract used by the published command.
 
 ## What Starts
 

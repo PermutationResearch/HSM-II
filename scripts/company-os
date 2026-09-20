@@ -5,6 +5,20 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
+# The checkout and published curl installer share these lifecycle verbs. The
+# no-argument command remains the source-development AgentChat launcher.
+case "${1:-}" in
+  install)
+    shift
+    exec bash "$ROOT/install.sh" "$@"
+    ;;
+  upgrade|rollback|uninstall|purge)
+    action="$1"
+    shift
+    exec bash "$ROOT/install.sh" "--$action" "$@"
+    ;;
+esac
+
 # `pack` is an offline, read/preview/export CLI surface. Keep the existing
 # no-argument and launcher flag contract unchanged for AgentChat.
 if [[ "${1:-}" == "pack" ]]; then

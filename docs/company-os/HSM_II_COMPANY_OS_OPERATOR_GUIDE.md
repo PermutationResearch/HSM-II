@@ -106,7 +106,20 @@ Think of **Company OS** as the **system of record** for work an organization del
 
 ---
 
-## Bring up Company OS (one command)
+## Install Company OS and Desktop (one command)
+
+For users, the canonical command is:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/install.sh | bash
+```
+
+It installs the stack and, on macOS arm64, installs Zeron as Company OS Desktop
+only when the published manifest identifies a signed and notarized release.
+Use the same entrypoint with `--upgrade`, `--rollback`, `--uninstall`, or
+explicit `--purge` for the complete lifecycle.
+
+## Bring up a source checkout
 
 From the **repository root**:
 

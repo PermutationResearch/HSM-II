@@ -80,6 +80,16 @@ try {
     readFileSync(rtkLicense, "utf8"),
     "installed app must carry the RTK license",
   );
+  assert.equal(
+    readFileSync(join(app, "Contents/Resources/company-os-stack/install.sh"), "utf8"),
+    readFileSync(join(root, "install.sh"), "utf8"),
+    "installed app must carry the canonical stack installer inside the signed bundle",
+  );
+  assert.equal(
+    readFileSync(join(app, "Contents/Resources/company-os-stack/docker-compose.company-os.yml"), "utf8"),
+    readFileSync(join(root, "docker-compose.company-os.yml"), "utf8"),
+    "installed app must carry the canonical stack definition",
+  );
 
   const preservedUpdate = run(["--update"], {
     HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS: "",

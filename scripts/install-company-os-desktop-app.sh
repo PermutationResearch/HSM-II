@@ -104,11 +104,17 @@ cleanup() {
 }
 trap cleanup EXIT
 bundle="$bundle_tmp/Company OS.app"
-iconset="$bundle_tmp/company-os.iconset"
 
-mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$iconset"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 install -m 755 "$SOURCE_BINARY" "$bundle/Contents/MacOS/company-os-desktop"
 printf '%s\n' "$HSM_ROOT" >"$bundle/Contents/Resources/hsmii-home"
+mkdir -p "$bundle/Contents/Resources/company-os-stack"
+install -m 755 "$HSM_ROOT/install.sh" \
+  "$bundle/Contents/Resources/company-os-stack/install.sh"
+install -m 644 "$HSM_ROOT/docker-compose.company-os.yml" \
+  "$bundle/Contents/Resources/company-os-stack/docker-compose.company-os.yml"
+install -m 644 "$HSM_ROOT/docker-compose.credential-gateway.yml" \
+  "$bundle/Contents/Resources/company-os-stack/docker-compose.credential-gateway.yml"
 if [[ -n "$SOURCE_RTK_BINARY" || -n "$SOURCE_RTK_LICENSE" ]]; then
   [[ -x "$SOURCE_RTK_BINARY" && -f "$SOURCE_RTK_LICENSE" ]] || {
     echo 'COMPANY_OS_RTK_BINARY and COMPANY_OS_RTK_LICENSE must name an executable and its license together.' >&2
@@ -151,14 +157,9 @@ if [[ -n "$UNPUBLISHED_MIGRATIONS" ]]; then
     -string "$UNPUBLISHED_MIGRATIONS" "$bundle/Contents/Info.plist"
 fi
 
-for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" "$DESKTOP_ROOT/dist/macos/icon-1024.png" \
-    --out "$iconset/icon_${size}x${size}.png" >/dev/null
-  retina=$((size * 2))
-  sips -z "$retina" "$retina" "$DESKTOP_ROOT/dist/macos/icon-1024.png" \
-    --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/company-os.icns"
+node "$DESKTOP_ROOT/scripts/build-icns.mjs" \
+  "$DESKTOP_ROOT/dist/macos/icon-1024.png" \
+  "$bundle/Contents/Resources/company-os.icns"
 codesign --deep --force --sign - "$bundle"
 codesign --verify --deep --strict "$bundle"
 plutil -lint "$bundle/Contents/Info.plist"

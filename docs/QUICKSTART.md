@@ -68,10 +68,15 @@ The public installer options are:
 | `--profile NAME` | Select `companion`, `full`, or `dev`; default is `companion` |
 | `--no-start` | Write configuration without starting the stack; non-development use requires an immutable image reference |
 | `--no-open` | Do not open the browser after startup |
+| `--desktop auto\|on\|off` | Install the verified macOS arm64 desktop automatically after publication, require it, or disable it |
+| `--desktop-manifest URL` | Use an alternate verified desktop release manifest; intended for release validation |
+| `--upgrade` | Upgrade the stack and desktop while preserving one rollback point |
+| `--rollback` | Restore the previous stack configuration and desktop app |
 | `--credential-gateway` | Route the supported native provider through the isolated local gateway |
 | `--provider-key-file PATH` | Supply the private OpenRouter key file for a fresh gateway installation |
 | `--telemetry on\|off` | Share anonymous health telemetry (version, OS, health, error counts — never prompts, memory, or data); a fresh install on a terminal asks once, otherwise the default is off. See `TELEMETRY.md` |
-| `--uninstall` | Stop this installation while retaining its data volumes |
+| `--uninstall` | Stop the stack and remove the desktop app while retaining data volumes |
+| `--purge` | Remove the stack, data volumes, desktop app, and local configuration |
 
 Run `bash install.sh --help` from a checkout for the executable source of this
 option list.
