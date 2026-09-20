@@ -42,8 +42,9 @@ pub mod semantic_quality;
 mod transcript;
 
 pub use deferred::{
-    text_trajectory_misses, DeferredCompactor, DeferredConfig, DeferredOutcome, SummaryProvider,
-    ValidationMode, ValidationReport,
+    text_trajectory_misses, CompactionBoundary, CompactionEconomicReason, CompactionEconomics,
+    CompactionEconomicsReport, CostAwareCompactionPolicy, DeferredCompactor, DeferredConfig,
+    DeferredOutcome, ExtractiveSummaryProvider, SummaryProvider, ValidationMode, ValidationReport,
 };
 pub use estimate::{
     estimate_item_tokens, estimate_items_tokens, truncate_middle_with_token_budget,
@@ -51,8 +52,8 @@ pub use estimate::{
 pub use manager::{
     compose_installed_text, default_pinned_sink_kinds, eviction_receipt, pinned_block_lines,
     pinned_block_text, ClearPolicy, ClearedOutput, CompactionGate, CompactionPlan,
-    CompactionReceipt, CompactionStrategy, ContextConfig, ContextManager, GateDecision,
-    GateMarker, GateMarkerKind, GateProposal, MicrocompactionPlan, MicrocompactionPolicy,
+    CompactionReceipt, CompactionStrategy, ContextConfig, ContextManager, GateDecision, GateMarker,
+    GateMarkerKind, GateProposal, MicrocompactionPlan, MicrocompactionPolicy,
     MicrocompactionReceipt, RestoreHint, CONTEXT_WINDOW_TRUNCATED_OUTPUT_MESSAGE,
     MICROCOMPACTED_OUTPUT_PREFIX, PINNED_EVIDENCE_END, PINNED_EVIDENCE_START,
 };

@@ -20,9 +20,10 @@
 //!   `CycleKey` contract.
 
 use hsm_agent_context::{
-    ClearPolicy, CompactionGate, ContextConfig, ContextManager, DeferredCompactor,
-    DeferredConfig, DeferredOutcome, MessageRole, MicrocompactionPolicy, OutputPart,
-    ProjectionFact, RestoreHint, SummaryProvider, TranscriptItem,
+    ClearPolicy, CompactionBoundary, CompactionEconomics, CompactionGate, ContextConfig,
+    ContextManager, CostAwareCompactionPolicy, DeferredCompactor, DeferredConfig, DeferredOutcome,
+    MessageRole, MicrocompactionPolicy, OutputPart, ProjectionFact, RestoreHint, SummaryProvider,
+    TranscriptItem,
 };
 use hsm_agent_core::{
     AgentError, AgentEventKind, EventSink, Prompt, TurnCancellation, TurnExecutor,
@@ -31,7 +32,7 @@ use hsm_agent_tools::{
     ToolContext, ToolExecution, ToolInput, ToolPolicy, ToolPolicyDecision, ToolProjectionFact,
     Tools,
 };
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use tower::{retry::Retry, Service, ServiceExt};
 
 use crate::{
@@ -41,7 +42,10 @@ use crate::{
     },
     detach::{detached_stub, DetachedWork, DetachedWorkHost, LandedResult},
     retry::{ProviderRetryPolicy, RecoveryCapability},
-    spill::{spill_tool_result, SpillStore},
+    spill::{
+        spill_tool_result, EvidenceReducer, ObservationProjectionPolicy,
+        PendingObservationProjection, SpillStore,
+    },
     tool_loop::{ToolLoopGuard, ToolLoopPolicy},
 };
 
@@ -184,6 +188,7 @@ pub struct DeferredCompactionLane {
     compactor: DeferredCompactor,
     gate: Arc<dyn CompactionGate + Send + Sync>,
     provider: Arc<dyn SummaryProvider + Send + Sync>,
+    economics: Option<(CostAwareCompactionPolicy, CompactionEconomics)>,
 }
 
 impl DeferredCompactionLane {
@@ -197,7 +202,21 @@ impl DeferredCompactionLane {
             compactor: DeferredCompactor::new(config),
             gate,
             provider,
+            economics: None,
         }
+    }
+
+    /// Adds a cache-price/projected-savings gate to normal turn-boundary
+    /// planning. Forced hard-window compaction still bypasses this economic
+    /// preference and retains the semantic admission gate.
+    #[must_use]
+    pub fn cost_aware(
+        mut self,
+        policy: CostAwareCompactionPolicy,
+        economics: CompactionEconomics,
+    ) -> Self {
+        self.economics = Some((policy, economics));
+        self
     }
 }
 
@@ -224,6 +243,8 @@ where
     deferred: Option<DeferredCompactionLane>,
     spill_store: Option<Arc<dyn SpillStore>>,
     spill_preview_bytes: usize,
+    observation_projection_policy: ObservationProjectionPolicy,
+    evidence_reducer: Option<Arc<dyn EvidenceReducer>>,
     turn: u64,
     max_attempts: u32,
     max_model_calls: u32,
@@ -276,6 +297,8 @@ where
             deferred: None,
             spill_store: None,
             spill_preview_bytes: 12 * 1024,
+            observation_projection_policy: ObservationProjectionPolicy::default(),
+            evidence_reducer: None,
             turn: durable_cursor.last_allocated,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
             max_model_calls: DEFAULT_MAX_MODEL_CALLS,
@@ -554,6 +577,23 @@ where
         self
     }
 
+    /// Selects the model-visible projection for oversized results after the
+    /// exact result has been persisted. This never changes journal or spill
+    /// authority and defaults to [`ObservationProjectionPolicy::ImmediatePreview`].
+    #[must_use]
+    pub fn observation_projection_policy(mut self, policy: ObservationProjectionPolicy) -> Self {
+        self.observation_projection_policy = policy;
+        self
+    }
+
+    /// Installs the lower-cost receipt reducer. Its output is advisory: the
+    /// transport still verifies exact source lines, digest, size, and locator.
+    #[must_use]
+    pub fn evidence_reducer(mut self, reducer: Arc<dyn EvidenceReducer>) -> Self {
+        self.evidence_reducer = Some(reducer);
+        self
+    }
+
     /// Installs the deferred-compaction lane. Without it the executor never
     /// compacts — only the receipted truncation paths run.
     #[must_use]
@@ -575,6 +615,15 @@ where
                 lane.gate.as_ref(),
                 lane.provider.as_ref(),
             )
+        } else if let Some((policy, economics)) = lane.economics {
+            lane.compactor.tick_cost_aware(
+                &mut self.context,
+                lane.gate.as_ref(),
+                lane.provider.as_ref(),
+                CompactionBoundary::Plan,
+                &policy,
+                economics,
+            )
         } else {
             lane.compactor.tick(
                 &mut self.context,
@@ -587,6 +636,14 @@ where
             | DeferredOutcome::Observing { .. }
             | DeferredOutcome::NotPlannable => None,
             DeferredOutcome::Planned => Some(serde_json::json!({ "outcome": "planned" })),
+            DeferredOutcome::EconomicallyPlanned { report } => Some(serde_json::json!({
+                "outcome": "economically_planned",
+                "economics": report,
+            })),
+            DeferredOutcome::EconomicallyDeferred { report } => Some(serde_json::json!({
+                "outcome": "economically_deferred",
+                "economics": report,
+            })),
             DeferredOutcome::Repaired { misses } => {
                 Some(serde_json::json!({ "outcome": "repaired", "misses": misses }))
             }
@@ -793,6 +850,7 @@ where
         let mut pending_messages = vec![ChatMessage::text(ChatRole::User, &prompt.instruction)];
         let mut pending_transcript = vec![TranscriptItem::user(prompt.instruction)];
         let mut pending_projection_facts = Vec::new();
+        let mut pending_observations = HashMap::new();
 
         for model_call in 1..=self.max_model_calls {
             if cancellation.is_cancelled() {
@@ -834,8 +892,10 @@ where
                 }));
             }
             let projection = self.context.prompt_projection();
+            let projected_pending =
+                project_pending_observations(&pending_messages, &mut pending_observations);
             let attempt = ProviderAttempt {
-                messages: self.messages_for(&projection.items, &pending_messages),
+                messages: self.messages_for(&projection.items, &projected_pending),
                 tools: self.model_visible_tool_definitions(),
                 recovery_capability: self.recovery_capability,
                 idempotency_key: format!("{}:{}", events.session_id(), self.turn),
@@ -1139,8 +1199,19 @@ where
                                                 "tool result spill could not be persisted: {error}"
                                             ))
                                             })?;
+                                            let observation = PendingObservationProjection::from_spilled_with_reducer(
+                                                self.observation_projection_policy,
+                                                result.output.clone(),
+                                                &spilled,
+                                                result.success(),
+                                                self.evidence_reducer.as_deref(),
+                                            )
+                                            .await;
+                                            let compact = observation.compact_text().to_owned();
+                                            pending_observations
+                                                .insert(call.id.clone(), observation);
                                             ToolExecution {
-                                                output: spilled.model_text(),
+                                                output: compact,
                                                 ..result
                                             }
                                         } else {
@@ -1233,6 +1304,22 @@ where
             self.max_model_calls
         )))
     }
+}
+
+fn project_pending_observations(
+    pending: &[ChatMessage],
+    observations: &mut HashMap<String, PendingObservationProjection>,
+) -> Vec<ChatMessage> {
+    let mut projected = pending.to_vec();
+    for message in &mut projected {
+        let Some(call_id) = message.tool_call_id.as_deref() else {
+            continue;
+        };
+        if let Some(observation) = observations.get_mut(call_id) {
+            message.content = observation.next_text();
+        }
+    }
+    projected
 }
 
 /// Delivers detached results that landed since the last model call as

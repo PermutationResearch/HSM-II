@@ -22,12 +22,16 @@ use hsm_agent_transport::{
 };
 use tower::Service;
 
-#[path = "stack/execution_contract.rs"]
-mod execution_contract;
+#[path = "stack/cost_aware_compaction.rs"]
+mod cost_aware_compaction;
 #[path = "stack/detach.rs"]
 mod detach;
+#[path = "stack/execution_contract.rs"]
+mod execution_contract;
 #[path = "stack/microcompaction.rs"]
 mod microcompaction;
+#[path = "stack/observation_projection.rs"]
+mod observation_projection;
 
 /// Scripted base provider service: pops one result per call and records what
 /// each dispatch actually carried.

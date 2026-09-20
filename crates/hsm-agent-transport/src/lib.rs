@@ -66,7 +66,9 @@ pub use replay::{
 pub use retry::{ProviderRetryPolicy, RecoveryCapability};
 pub use route::{ProviderRouteError, ProviderRoutePolicy, ProviderRouter, ReversionPolicy};
 pub use spill::{
-    recall_tool_result, spill_tool_result, MemorySpillStore, RecallError, RecallStore, SpillError,
-    SpillScope, SpillStore, SpilledToolResult,
+    compare_observation_projection_policies, recall_tool_result, spill_tool_result,
+    DeterministicEvidenceReducer, EvidenceReducer, EvidenceReduction, MemorySpillStore,
+    ObservationProjectionComparison, ObservationProjectionMeasurement, ObservationProjectionPolicy,
+    RecallError, RecallStore, SpillError, SpillScope, SpillStore, SpilledToolResult,
 };
 pub use tool_loop::{ToolLoopError, ToolLoopGuard, ToolLoopPolicy, ToolLoopToken};

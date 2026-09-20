@@ -5081,6 +5081,7 @@ mod tests {
                 effect: Some("code_execution".into()),
                 permissions: vec!["subprocess:execute".into()],
                 approval: Some("none".into()),
+                compaction: None,
             }
         }
 

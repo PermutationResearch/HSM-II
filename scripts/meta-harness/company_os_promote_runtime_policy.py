@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """
-Promote eval/meta-harness best_config.json into a RuntimePolicyDelta (Phase 2 producer).
+Promote an eval winner or eligible runtime-research record to RuntimePolicyDelta.
 
 Usage:
   python3 scripts/meta-harness/company_os_promote_runtime_policy.py \\
     --company-id <uuid> \\
     --best-config runs/run_2026/best_config.json \\
     [--title "GEPA week-1 winner"] \\
+    [--post]
+
+  python3 scripts/meta-harness/company_os_promote_runtime_policy.py \\
+    --company-id <uuid> \\
+    --research-record runs/runtime-research/receipt-v1.record.json \\
     [--post]
 
 Requires HSM_CONSOLE_URL and HSM_COMPANY_API_BEARER for --post.
@@ -23,6 +28,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from runtime_policy_research import RECORD_SCHEMA_VERSION, artifact_digest
+
 MAX_JSON_BYTES = 4 * 1024 * 1024
 
 
@@ -37,7 +44,11 @@ def read_json(path: Path) -> Any:
 
 
 def console_base() -> str:
-    return (os.environ.get("HSM_CONSOLE_URL") or os.environ.get("HSM_URL") or "http://127.0.0.1:3847").rstrip("/")
+    return (
+        os.environ.get("HSM_CONSOLE_URL")
+        or os.environ.get("HSM_URL")
+        or "http://127.0.0.1:3847"
+    ).rstrip("/")
 
 
 def bearer() -> str:
@@ -87,6 +98,61 @@ def build_delta_payload(
     }
 
 
+def build_research_delta_payload(
+    *,
+    research_record_path: Path,
+    research_record: dict[str, Any],
+    title: str,
+    source_ref: str,
+) -> dict[str, Any]:
+    """Map an eligible research record into the review-only governance inbox."""
+    if research_record.get("schema_version") != RECORD_SCHEMA_VERSION:
+        raise ValueError("unsupported runtime-policy research record schema")
+    unsigned = dict(research_record)
+    declared_digest = unsigned.pop("record_sha256", None)
+    if declared_digest != artifact_digest(unsigned):
+        raise ValueError("runtime-policy research record digest mismatch")
+    if (
+        research_record.get("decision") != "eligible_for_human_review"
+        or research_record.get("promotion_status") != "review_required"
+        or research_record.get("activation_authorized") is not False
+    ):
+        raise ValueError(
+            "runtime-policy research record is not eligible for human review"
+        )
+    delta = research_record.get("runtime_policy_delta")
+    if not isinstance(delta, dict) or (
+        delta.get("apply_policy") != "review_only"
+        or delta.get("human_approval_required") is not True
+        or delta.get("activation_authorized") is not False
+    ):
+        raise ValueError("runtime-policy research delta is not review-only")
+
+    evidence_block = research_record.get("evidence", {})
+    return {
+        "source": "meta_harness_runtime_research",
+        "source_ref": source_ref,
+        "title": title,
+        "rationale": f"Governed runtime-mechanism candidate from {research_record_path.name}",
+        "delta": delta,
+        "evidence": {
+            "record_sha256": declared_digest,
+            "proposal_sha256": research_record.get("proposal_sha256"),
+            "research_contract_sha256": research_record.get("research_contract_sha256"),
+            "search_sha256": evidence_block.get("search_sha256"),
+            "held_out_sha256": evidence_block.get("held_out_sha256"),
+            "release_matrix_sha256": evidence_block.get("release_matrix_sha256"),
+            "lineage": research_record.get("lineage"),
+            "failure_tags": research_record.get("failure_tags"),
+            "rollback_evidence": research_record.get("rollback_evidence"),
+            "decision": research_record.get("decision"),
+            "promotion_status": research_record.get("promotion_status"),
+            "activation_authorized": False,
+        },
+        "proposed_by": "meta_harness_runtime_research",
+    }
+
+
 def post_delta(company_id: str, body: dict[str, Any]) -> tuple[int, str]:
     token = bearer()
     if not token:
@@ -97,7 +163,10 @@ def post_delta(company_id: str, body: dict[str, Any]) -> tuple[int, str]:
         url,
         data=data,
         method="POST",
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {token}",
+        },
     )
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
@@ -107,29 +176,51 @@ def post_delta(company_id: str, body: dict[str, Any]) -> tuple[int, str]:
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="Promote best_config.json to RuntimePolicyDelta")
+    p = argparse.ArgumentParser(
+        description="Promote an eligible artifact to RuntimePolicyDelta"
+    )
     p.add_argument("--company-id", required=True)
-    p.add_argument("--best-config", type=Path, required=True)
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--best-config", type=Path)
+    source.add_argument(
+        "--research-record",
+        type=Path,
+        help="Eligible hsm.runtime_policy_research_candidate.v1 artifact",
+    )
     p.add_argument("--title", default="Eval best_config promotion")
     p.add_argument("--post", action="store_true", help="POST delta to hsm_console")
     p.add_argument("--out", type=Path, help="Write delta JSON to file")
     args = p.parse_args()
 
-    if not args.best_config.is_file():
-        print(f"error: not found: {args.best_config}", file=sys.stderr)
+    artifact_path = args.research_record or args.best_config
+    assert artifact_path is not None
+    if not artifact_path.is_file():
+        print(f"error: not found: {artifact_path}", file=sys.stderr)
         return 1
 
-    best = read_json(args.best_config)
-    if not isinstance(best, dict):
-        print("error: best_config must be a JSON object", file=sys.stderr)
+    artifact = read_json(artifact_path)
+    if not isinstance(artifact, dict):
+        print("error: input artifact must be a JSON object", file=sys.stderr)
         return 1
-
-    body = build_delta_payload(
-        best_config_path=args.best_config,
-        best_config=best,
-        title=args.title,
-        source_ref=str(args.best_config.resolve()),
-    )
+    try:
+        if args.research_record:
+            body = build_research_delta_payload(
+                research_record_path=args.research_record,
+                research_record=artifact,
+                title=args.title,
+                source_ref=str(args.research_record.resolve()),
+            )
+        else:
+            assert args.best_config is not None
+            body = build_delta_payload(
+                best_config_path=args.best_config,
+                best_config=artifact,
+                title=args.title,
+                source_ref=str(args.best_config.resolve()),
+            )
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
 
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

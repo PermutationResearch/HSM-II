@@ -34,7 +34,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    estimate::is_model_generated,
+    estimate::{estimate_items_tokens, is_model_generated},
     manager::{
         compose_installed_text, eviction_receipt, CompactionGate, CompactionPlan,
         CompactionReceipt, CompactionStrategy, ContextManager, GateMarker, GateProposal,
@@ -42,12 +42,157 @@ use crate::{
     transcript::{OutputPart, TranscriptItem},
 };
 
+/// Zero-model-cost summary provider for live Company OS compaction. It keeps
+/// every deterministically inventoried marker verbatim, while the deferred
+/// trajectory validator repairs any path evidence actually used after the
+/// plan. The rollback pointer is supplied by the host and should identify the
+/// durable run/journal that still owns the uncompacted evidence.
+#[derive(Clone, Debug)]
+pub struct ExtractiveSummaryProvider {
+    rollback_prefix: String,
+}
+
+impl ExtractiveSummaryProvider {
+    #[must_use]
+    pub fn new(rollback_prefix: impl Into<String>) -> Self {
+        Self {
+            rollback_prefix: rollback_prefix.into(),
+        }
+    }
+
+    fn markers(plan: &CompactionPlan) -> Vec<GateMarker> {
+        let turns = plan.summarized.iter().map(|item| match item {
+            TranscriptItem::Message { role, content, .. } => {
+                let role = match role {
+                    crate::MessageRole::System => "system",
+                    crate::MessageRole::User => "user",
+                    crate::MessageRole::Assistant => "assistant",
+                };
+                (role, content.as_str())
+            }
+            TranscriptItem::ToolCall {
+                name, arguments, ..
+            } => (
+                "assistant",
+                if arguments.is_empty() {
+                    name.as_str()
+                } else {
+                    arguments.as_str()
+                },
+            ),
+            TranscriptItem::ToolOutput { parts, .. } => {
+                let text = parts.iter().find_map(|part| match part {
+                    OutputPart::Text { text } => Some(text.as_str()),
+                    _ => None,
+                });
+                ("tool", text.unwrap_or_default())
+            }
+            TranscriptItem::Compaction { summary } => ("assistant", summary.as_str()),
+        });
+        crate::semantic_quality::inventory_markers(turns)
+            .into_iter()
+            .map(|marker| GateMarker {
+                kind: serde_json::from_value(
+                    serde_json::to_value(marker.kind).expect("marker kind serializes"),
+                )
+                .expect("marker kinds share the same serde vocabulary"),
+                evidence: marker.evidence,
+            })
+            .collect()
+    }
+}
+
+impl SummaryProvider for ExtractiveSummaryProvider {
+    fn summarize(&self, plan: &CompactionPlan) -> String {
+        let markers = Self::markers(plan);
+        let mut summary = String::from("[deterministic extractive compaction]");
+        for marker in markers {
+            summary.push_str("\n- ");
+            summary.push_str(&marker.evidence);
+        }
+        summary
+    }
+
+    fn inventory(&self, plan: &CompactionPlan) -> Vec<GateMarker> {
+        Self::markers(plan)
+    }
+
+    fn rollback_pointer(&self, plan: &CompactionPlan) -> String {
+        format!("{}:items-{}", self.rollback_prefix, plan.summarized.len())
+    }
+}
+
 /// Configuration for the deferred lane.
 #[derive(Clone, Debug)]
 pub struct DeferredConfig {
     /// Model-generated items (assistant messages or tool calls) that must be
     /// observed after planning before validation runs.
     pub validation_observation_turns: usize,
+}
+
+/// Boundary at which a normal (non-forced) compaction decision is evaluated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionBoundary {
+    /// A committed plan/turn boundary where history may be rewritten safely.
+    Plan,
+    /// Any intermediate point inside an in-flight plan or tool cycle.
+    InFlight,
+}
+
+/// Frozen economic thresholds for admitting normal deferred compaction.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CostAwareCompactionPolicy {
+    /// Required net savings after paying the compaction cost.
+    pub min_projected_net_savings_usd: f64,
+    /// Required absolute reduction in estimated input tokens.
+    pub min_projected_token_savings: u64,
+    /// Required fractional reduction in the current input context.
+    pub min_token_savings_ratio: f64,
+}
+
+/// Immutable pricing and reuse assumptions for one boundary decision.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CompactionEconomics {
+    /// Expected future model calls that would reuse the compacted context.
+    pub projected_future_model_calls: u32,
+    /// Provider price for uncached input tokens, in USD per million tokens.
+    pub uncached_input_usd_per_million: f64,
+    /// Provider price for cached input tokens, in USD per million tokens.
+    pub cached_input_usd_per_million: f64,
+    /// Expected cache-hit ratio for the removed prefix, in `[0, 1]`.
+    pub projected_cache_hit_ratio: f64,
+    /// One-time cost of producing and validating the compacted form.
+    pub compaction_cost_usd: f64,
+}
+
+/// Reason-coded result of the economic admission check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionEconomicReason {
+    Proceed,
+    NotPlanBoundary,
+    InvalidEconomics,
+    NoProjectedModelCalls,
+    TokenSavingsBelowFloor,
+    TokenSavingsRatioBelowFloor,
+    NetSavingsBelowFloor,
+}
+
+/// Auditable economics for one compaction decision.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CompactionEconomicsReport {
+    pub reason: CompactionEconomicReason,
+    pub proceed: bool,
+    pub estimated_tokens_before: u64,
+    pub estimated_tokens_after: u64,
+    pub projected_token_savings: u64,
+    pub projected_token_savings_ratio: f64,
+    pub projected_future_model_calls: u32,
+    pub blended_input_usd_per_million: f64,
+    pub projected_gross_savings_usd: f64,
+    pub compaction_cost_usd: f64,
+    pub projected_net_savings_usd: f64,
 }
 
 impl Default for DeferredConfig {
@@ -81,7 +226,7 @@ pub enum ValidationMode {
 }
 
 /// Validation evidence carried alongside the compaction receipt.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ValidationReport {
     pub mode: ValidationMode,
     /// Model-generated items observed between planning and installation.
@@ -90,6 +235,8 @@ pub struct ValidationReport {
     pub misses: Vec<String>,
     /// Whether a targeted repair widened the summary before installation.
     pub repaired: bool,
+    /// Economic admission evidence for cost-aware candidates.
+    pub economics: Option<CompactionEconomicsReport>,
 }
 
 /// One tick's outcome. `Installed` and `Refused` terminate the candidate;
@@ -102,6 +249,11 @@ pub enum DeferredOutcome {
     NotPlannable,
     /// A candidate was planned this tick; execution continues uncompacted.
     Planned,
+    /// A candidate passed the plan-boundary economic gate and was planned.
+    EconomicallyPlanned { report: CompactionEconomicsReport },
+    /// Planning was skipped because its projected economics missed a frozen
+    /// gate. History is untouched and no candidate remains pending.
+    EconomicallyDeferred { report: CompactionEconomicsReport },
     /// Candidate pending; not enough observed model steps to validate.
     Observing { observed_turns: usize },
     /// Validation found misses; the summary was widened once. Still pending.
@@ -126,6 +278,7 @@ struct PendingCandidate {
     planned_at_item_count: usize,
     rollback_pointer: String,
     repaired: bool,
+    economics: Option<CompactionEconomicsReport>,
 }
 
 /// Driver for the deferred lane. Owns only the pending candidate; the
@@ -176,6 +329,41 @@ impl DeferredCompactor {
         self.validate_and_settle(manager, gate, ValidationMode::Deferred, observed_turns)
     }
 
+    /// Normal drive with a plan-boundary and cache-aware savings gate. A
+    /// pending candidate continues through the existing validation path; the
+    /// economic decision is made only once, before a new candidate is kept.
+    pub fn tick_cost_aware(
+        &mut self,
+        manager: &mut ContextManager,
+        gate: &dyn CompactionGate,
+        provider: &dyn SummaryProvider,
+        boundary: CompactionBoundary,
+        policy: &CostAwareCompactionPolicy,
+        economics: CompactionEconomics,
+    ) -> DeferredOutcome {
+        if self.candidate.is_some() {
+            return self.tick(manager, gate, provider);
+        }
+        if !manager.should_compact() {
+            return DeferredOutcome::Idle;
+        }
+        if boundary != CompactionBoundary::Plan {
+            return DeferredOutcome::EconomicallyDeferred {
+                report: boundary_refusal_report(manager, economics),
+            };
+        }
+        let Some(mut candidate) = Self::build_candidate(manager, provider) else {
+            return DeferredOutcome::NotPlannable;
+        };
+        let report = evaluate_compaction_economics(manager, &candidate, policy, economics);
+        if !report.proceed {
+            return DeferredOutcome::EconomicallyDeferred { report };
+        }
+        candidate.economics = Some(report.clone());
+        self.candidate = Some(candidate);
+        DeferredOutcome::EconomicallyPlanned { report }
+    }
+
     /// Hard-threshold drive: plan if needed, repair best-effort, install now.
     pub fn force(
         &mut self,
@@ -200,8 +388,19 @@ impl DeferredCompactor {
         manager: &ContextManager,
         provider: &dyn SummaryProvider,
     ) -> DeferredOutcome {
-        let Some(mut plan) = manager.plan_compaction() else {
+        let Some(candidate) = Self::build_candidate(manager, provider) else {
             return DeferredOutcome::NotPlannable;
+        };
+        self.candidate = Some(candidate);
+        DeferredOutcome::Planned
+    }
+
+    fn build_candidate(
+        manager: &ContextManager,
+        provider: &dyn SummaryProvider,
+    ) -> Option<PendingCandidate> {
+        let Some(mut plan) = manager.plan_compaction() else {
+            return None;
         };
         let markers = provider.inventory(&plan);
         let rollback_pointer = provider.rollback_pointer(&plan);
@@ -213,15 +412,15 @@ impl DeferredCompactor {
             CompactionStrategy::Summarize => provider.summarize(&plan),
             CompactionStrategy::EvictWithSinks => eviction_receipt(&plan, &rollback_pointer),
         };
-        self.candidate = Some(PendingCandidate {
+        Some(PendingCandidate {
             planned_at_item_count: manager.items().len(),
             plan,
             summary,
             markers,
             rollback_pointer,
             repaired: false,
-        });
-        DeferredOutcome::Planned
+            economics: None,
+        })
     }
 
     /// Verifies the planned window still prefixes the live history and
@@ -315,6 +514,7 @@ impl DeferredCompactor {
                     observed_turns,
                     misses,
                     repaired: candidate.repaired,
+                    economics: candidate.economics,
                 },
             },
             Err(err) => DeferredOutcome::Refused {
@@ -322,6 +522,106 @@ impl DeferredCompactor {
             },
         }
     }
+}
+
+fn boundary_refusal_report(
+    manager: &ContextManager,
+    economics: CompactionEconomics,
+) -> CompactionEconomicsReport {
+    let before = estimate_items_tokens(manager.items());
+    CompactionEconomicsReport {
+        reason: CompactionEconomicReason::NotPlanBoundary,
+        proceed: false,
+        estimated_tokens_before: before,
+        estimated_tokens_after: before,
+        projected_token_savings: 0,
+        projected_token_savings_ratio: 0.0,
+        projected_future_model_calls: economics.projected_future_model_calls,
+        blended_input_usd_per_million: 0.0,
+        projected_gross_savings_usd: 0.0,
+        compaction_cost_usd: finite_nonnegative(economics.compaction_cost_usd).unwrap_or(0.0),
+        projected_net_savings_usd: 0.0,
+    }
+}
+
+fn evaluate_compaction_economics(
+    manager: &ContextManager,
+    candidate: &PendingCandidate,
+    policy: &CostAwareCompactionPolicy,
+    economics: CompactionEconomics,
+) -> CompactionEconomicsReport {
+    let before = estimate_items_tokens(manager.items());
+    let mut installed = Vec::with_capacity(
+        candidate.plan.retained.len()
+            + candidate.plan.canonical_context.len()
+            + candidate.plan.recent.len()
+            + 1,
+    );
+    installed.extend(candidate.plan.retained.iter().cloned());
+    installed.extend(candidate.plan.canonical_context.iter().cloned());
+    installed.push(TranscriptItem::Compaction {
+        summary: candidate.summary.clone(),
+    });
+    installed.extend(candidate.plan.recent.iter().cloned());
+    let after = estimate_items_tokens(&installed);
+    let token_savings = before.saturating_sub(after);
+    let savings_ratio = if before == 0 {
+        0.0
+    } else {
+        token_savings as f64 / before as f64
+    };
+
+    let valid = finite_nonnegative(policy.min_projected_net_savings_usd).is_some()
+        && finite_nonnegative(policy.min_token_savings_ratio).is_some_and(|value| value <= 1.0)
+        && finite_nonnegative(economics.uncached_input_usd_per_million).is_some()
+        && finite_nonnegative(economics.cached_input_usd_per_million).is_some()
+        && finite_nonnegative(economics.projected_cache_hit_ratio)
+            .is_some_and(|value| value <= 1.0)
+        && finite_nonnegative(economics.compaction_cost_usd).is_some();
+    let cache_hit_ratio = finite_nonnegative(economics.projected_cache_hit_ratio)
+        .filter(|value| *value <= 1.0)
+        .unwrap_or(0.0);
+    let uncached_price =
+        finite_nonnegative(economics.uncached_input_usd_per_million).unwrap_or(0.0);
+    let cached_price = finite_nonnegative(economics.cached_input_usd_per_million).unwrap_or(0.0);
+    let compaction_cost = finite_nonnegative(economics.compaction_cost_usd).unwrap_or(0.0);
+    let blended_price =
+        uncached_price.mul_add(1.0 - cache_hit_ratio, cached_price * cache_hit_ratio);
+    let gross_savings =
+        token_savings as f64 * f64::from(economics.projected_future_model_calls) * blended_price
+            / 1_000_000.0;
+    let net_savings = gross_savings - compaction_cost;
+    let reason = if !valid {
+        CompactionEconomicReason::InvalidEconomics
+    } else if economics.projected_future_model_calls == 0 {
+        CompactionEconomicReason::NoProjectedModelCalls
+    } else if token_savings < policy.min_projected_token_savings {
+        CompactionEconomicReason::TokenSavingsBelowFloor
+    } else if savings_ratio < policy.min_token_savings_ratio {
+        CompactionEconomicReason::TokenSavingsRatioBelowFloor
+    } else if net_savings < policy.min_projected_net_savings_usd {
+        CompactionEconomicReason::NetSavingsBelowFloor
+    } else {
+        CompactionEconomicReason::Proceed
+    };
+
+    CompactionEconomicsReport {
+        reason,
+        proceed: reason == CompactionEconomicReason::Proceed,
+        estimated_tokens_before: before,
+        estimated_tokens_after: after,
+        projected_token_savings: token_savings,
+        projected_token_savings_ratio: savings_ratio,
+        projected_future_model_calls: economics.projected_future_model_calls,
+        blended_input_usd_per_million: blended_price,
+        projected_gross_savings_usd: gross_savings,
+        compaction_cost_usd: compaction_cost,
+        projected_net_savings_usd: net_savings,
+    }
+}
+
+fn finite_nonnegative(value: f64) -> Option<f64> {
+    (value.is_finite() && value >= 0.0).then_some(value)
 }
 
 /// Path-like references used by the observed steps that occur in the
@@ -468,6 +768,136 @@ mod tests {
             .items()
             .iter()
             .any(|item| matches!(item, TranscriptItem::Compaction { .. }))
+    }
+
+    #[test]
+    fn extractive_provider_preserves_inventory_verbatim_and_mints_rollback_pointer() {
+        let plan = CompactionPlan {
+            summarized: vec![
+                TranscriptItem::user("Objective: ship the governed adapter"),
+                TranscriptItem::assistant("Decision: keep authority host-minted"),
+                TranscriptItem::tool_output_text("tests", "tests: 12 passed"),
+            ],
+            canonical_context: Vec::new(),
+            retained: Vec::new(),
+            recent: Vec::new(),
+            preserved_recent_turns: 0,
+            pinned_evidence: Vec::new(),
+        };
+        let provider = ExtractiveSummaryProvider::new("run:abc123");
+
+        let markers = provider.inventory(&plan);
+        let summary = provider.summarize(&plan);
+
+        assert!(!markers.is_empty(), "tagged evidence must be inventoried");
+        for marker in &markers {
+            assert!(
+                summary.contains(&marker.evidence),
+                "extractive summary dropped {:?}: {}",
+                marker.kind,
+                marker.evidence
+            );
+        }
+        assert_eq!(provider.rollback_pointer(&plan), "run:abc123:items-3");
+    }
+
+    #[test]
+    fn plan_boundary_defers_when_projected_net_savings_miss_the_floor() {
+        let mut manager = manager_with_turns(5);
+        let before = manager.items().to_vec();
+        let mut compactor = DeferredCompactor::default();
+        let provider = FixedSummary("compact summary");
+        let policy = CostAwareCompactionPolicy {
+            min_projected_net_savings_usd: 0.01,
+            min_projected_token_savings: 1,
+            min_token_savings_ratio: 0.0,
+        };
+        let economics = CompactionEconomics {
+            projected_future_model_calls: 1,
+            uncached_input_usd_per_million: 1.0,
+            cached_input_usd_per_million: 0.1,
+            projected_cache_hit_ratio: 1.0,
+            compaction_cost_usd: 0.0,
+        };
+
+        let outcome = compactor.tick_cost_aware(
+            &mut manager,
+            &AdmitAll,
+            &provider,
+            CompactionBoundary::Plan,
+            &policy,
+            economics,
+        );
+        let DeferredOutcome::EconomicallyDeferred { report } = outcome else {
+            panic!("expected economic deferral, got {outcome:?}");
+        };
+
+        assert_eq!(
+            report.reason,
+            CompactionEconomicReason::NetSavingsBelowFloor
+        );
+        assert!(report.estimated_tokens_before > report.estimated_tokens_after);
+        assert!(report.projected_net_savings_usd < policy.min_projected_net_savings_usd);
+        assert_eq!(
+            manager.items(),
+            before.as_slice(),
+            "history must stay untouched"
+        );
+        assert!(
+            !compactor.has_pending(),
+            "a deferred plan must not stay pending"
+        );
+    }
+
+    #[test]
+    fn profitable_plan_boundary_keeps_semantic_validation_and_receipts_economics() {
+        let mut manager = manager_with_turns(5);
+        let mut compactor = DeferredCompactor::default();
+        let provider = FixedSummary("compact summary");
+        let policy = CostAwareCompactionPolicy {
+            min_projected_net_savings_usd: 0.0,
+            min_projected_token_savings: 1,
+            min_token_savings_ratio: 0.0,
+        };
+        let economics = CompactionEconomics {
+            projected_future_model_calls: 10,
+            uncached_input_usd_per_million: 1_000.0,
+            cached_input_usd_per_million: 100.0,
+            projected_cache_hit_ratio: 0.5,
+            compaction_cost_usd: 0.0,
+        };
+
+        let planned = compactor.tick_cost_aware(
+            &mut manager,
+            &AdmitAll,
+            &provider,
+            CompactionBoundary::Plan,
+            &policy,
+            economics,
+        );
+        let DeferredOutcome::EconomicallyPlanned { report } = planned else {
+            panic!("expected economic admission, got {planned:?}");
+        };
+        assert!(report.proceed);
+        assert_eq!(report.reason, CompactionEconomicReason::Proceed);
+
+        manager.record_items([
+            TranscriptItem::assistant("working"),
+            TranscriptItem::assistant("done"),
+        ]);
+        let installed = compactor.tick_cost_aware(
+            &mut manager,
+            &AdmitAll,
+            &provider,
+            CompactionBoundary::Plan,
+            &policy,
+            economics,
+        );
+        let DeferredOutcome::Installed { validation, .. } = installed else {
+            panic!("expected semantic-gate installation, got {installed:?}");
+        };
+        assert_eq!(validation.economics, Some(report));
+        assert!(contains_compaction(&manager));
     }
 
     #[test]

@@ -853,6 +853,39 @@ async def auto_propose_and_apply(
     return proposal
 
 
+def propose_runtime_mechanism(
+    *,
+    taxonomy_path: Path,
+    research_contract_path: Path,
+    candidate_id: str,
+    parent_candidate_id: str | None,
+    generation: int,
+) -> dict[str, Any]:
+    """Emit an inert runtime-policy candidate instead of mutating source code."""
+    from runtime_policy_research import propose_runtime_policy_delta
+
+    taxonomy = json.loads(taxonomy_path.read_text(encoding="utf-8"))
+    contract = json.loads(research_contract_path.read_text(encoding="utf-8"))
+    failure_tags = {
+        str(taxonomy.get("dominant_failure") or "").strip(),
+        *(
+            str(row.get("failure_type") or "").strip()
+            for row in taxonomy.get("classifications", [])
+            if isinstance(row, dict)
+        ),
+    }
+    failure_tags.discard("")
+    failure_tags.discard("PASS")
+    failure_tags.discard("UNKNOWN")
+    return propose_runtime_policy_delta(
+        contract=contract,
+        candidate_id=candidate_id,
+        parent_candidate_id=parent_candidate_id,
+        generation=generation,
+        failure_tags=failure_tags,
+    )
+
+
 # ── CLI ──────────────────────────────────────────────────────────────────────
 
 async def _cli_main():
@@ -867,7 +900,51 @@ async def _cli_main():
     ap.add_argument("--generation", type=int, default=0, help="GEPA generation number")
     ap.add_argument("--no-llm", action="store_true", help="Use template-only mode (no LLM)")
     ap.add_argument("--apply", action="store_true", help="Apply mutation directly to harness")
+    ap.add_argument(
+        "--proposal-kind",
+        choices=("prompt-mutation", "runtime-policy"),
+        default="prompt-mutation",
+        help="Emit a source mutation or a governed RuntimePolicyDelta",
+    )
+    ap.add_argument(
+        "--research-contract",
+        default="",
+        help="Sealed runtime-policy research contract (required for runtime-policy)",
+    )
+    ap.add_argument("--candidate-id", default="", help="Stable runtime-policy candidate id")
+    ap.add_argument("--parent-candidate-id", default="", help="Optional parent candidate id")
     args = ap.parse_args()
+
+    if args.proposal_kind == "runtime-policy":
+        if args.apply:
+            print(
+                "error: runtime-policy proposals cannot be applied by the proposer; "
+                "they require separate human review and promotion",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        if not args.research_contract:
+            ap.error("--research-contract is required for --proposal-kind runtime-policy")
+        if not args.candidate_id.strip():
+            ap.error("--candidate-id is required for --proposal-kind runtime-policy")
+        try:
+            runtime_proposal = propose_runtime_mechanism(
+                taxonomy_path=Path(args.taxonomy),
+                research_contract_path=Path(args.research_contract),
+                candidate_id=args.candidate_id.strip(),
+                parent_candidate_id=args.parent_candidate_id.strip() or None,
+                generation=args.generation,
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            print(f"error: could not build runtime-policy proposal: {error}", file=sys.stderr)
+            sys.exit(2)
+        output = json.dumps(runtime_proposal, indent=2)
+        if args.output:
+            Path(args.output).write_text(output + "\n", encoding="utf-8")
+            print(f"[proposer] Written to {args.output}")
+        else:
+            print(output)
+        return
 
     logs_dir = Path(args.logs_dir) if args.logs_dir else None
 

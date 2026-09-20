@@ -21,6 +21,8 @@
 //! types here.
 
 pub mod control_plane;
+pub mod company_op;
+pub mod contract_pack;
 pub mod extension;
 pub mod extension_policy;
 pub mod extension_provider_resolution;
@@ -31,6 +33,8 @@ pub mod prepared_knowledge;
 pub mod tasks;
 
 pub use control_plane::*;
+pub use company_op::*;
+pub use contract_pack::*;
 pub use extension::*;
 pub use extension_provider_resolution::*;
 pub use gateway::{Attachment, Message, Platform};

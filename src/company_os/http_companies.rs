@@ -5248,6 +5248,12 @@ async fn post_agent_chat(
             })
             .collect();
         let guardrail_contract = gateway.guardrail_contract.clone();
+        let observation_projection =
+            super::effective_guardrails::observation_projection_policy_from_contract(
+                &guardrail_contract,
+            );
+        let deferred_compaction =
+            super::effective_guardrails::live_deferred_compaction_lane(run_id)?;
         let service = super::agent_transport_adapter::HttpChatService::with_company_gateway(
             transport_config,
             dispatch_journal,
@@ -5279,6 +5285,9 @@ async fn post_agent_chat(
             spill_store,
             super::agent_transport_adapter::governed_spill_preview_bytes(),
         )
+        .observation_projection_policy(observation_projection)
+        .evidence_reducer(Arc::new(hsm_agent_transport::DeterministicEvidenceReducer))
+        .deferred_compaction(deferred_compaction)
         // Detach/undetach controls and landed results are keyed by the same
         // session id this executor runs under; the host outlives the executor.
         .detach_host(Arc::new(super::detached_work::host()))
