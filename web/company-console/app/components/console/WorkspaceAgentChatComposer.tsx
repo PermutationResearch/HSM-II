@@ -1,11 +1,13 @@
 "use client";
 
-import type { Ref } from "react";
+import { useState, type Ref } from "react";
 import { Mic, Send, Sparkles, Square } from "lucide-react";
 
 import { AgentChatRefinementPreview } from "@/app/components/console/AgentChatRefinementPreview";
 import { Textarea } from "@/app/components/ui/textarea";
 import { cn } from "@/app/lib/utils";
+import type { AgentChatSkillSelectionNotice } from "@/app/lib/agent-chat-client-stream";
+import type { AgentChatSkillSelectionMode } from "@/app/lib/agent-chat-turn-contract";
 
 export type AgentChatRefinement = {
   original: string;
@@ -28,6 +30,9 @@ type WorkspaceAgentChatComposerProps = {
   sending: boolean;
   /** A turn is streaming: the composer stays closed and Send becomes Stop. */
   thinking: boolean;
+  skillSelectionMode: AgentChatSkillSelectionMode;
+  skillSelection: AgentChatSkillSelectionNotice | null;
+  onSkillSelectionModeChange: (mode: AgentChatSkillSelectionMode) => void;
   refining: boolean;
   refinement: AgentChatRefinement | null;
   refinementUndo: string | null;
@@ -48,6 +53,9 @@ export function WorkspaceAgentChatComposer({
   sendError,
   sending,
   thinking,
+  skillSelectionMode,
+  skillSelection,
+  onSkillSelectionModeChange,
   refining,
   refinement,
   refinementUndo,
@@ -60,10 +68,23 @@ export function WorkspaceAgentChatComposer({
   onAcceptRefinement,
   onUndoRefinement,
 }: WorkspaceAgentChatComposerProps) {
+  const [showSkillRouting, setShowSkillRouting] = useState(false);
   const hasDraft = draft.trim().length > 0;
   /** One turn per session: nothing is editable or sendable until the current turn settles. */
   const turnInFlight = sending || thinking;
   const locked = turnInFlight || refining;
+  const skillName = skillSelection?.selectedSkill?.name;
+  const routingLabel = skillSelection?.status === "loaded" && skillName
+    ? `Using: ${skillName} · trusted guidance for this turn`
+    : skillSelection?.status === "recommended" && skillName
+      ? `Suggested: ${skillName} · trusted playbook`
+      : skillSelectionMode === "off"
+        ? "Playbook routing off"
+        : skillSelection?.status === "selection_failed"
+          ? "Playbook suggestion unavailable · normal chat continues"
+          : skillSelection?.status === "abstained"
+            ? "No playbook used"
+            : "Trusted playbook suggestions on";
   return (
     <div className="chat-composer">
       {sendError ? <p className="mb-2 font-sans text-[12px] text-[#c45a5a]">{sendError}</p> : null}
@@ -76,6 +97,49 @@ export function WorkspaceAgentChatComposer({
           onAccept={onAcceptRefinement}
         />
       ) : null}
+      <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[#2c2c2e] pb-2 font-sans text-[10px] leading-4">
+        <span className={cn(
+          "size-1.5 rounded-full",
+          skillSelection?.status === "loaded" ? "bg-[#65b68a]" : "bg-[#5a83ad]",
+        )} />
+        <span className="text-[#9aafc2]">{routingLabel}</span>
+        <button
+          type="button"
+          className="text-[#6797ca] transition-colors hover:text-[#b9d2ea]"
+          aria-expanded={showSkillRouting}
+          onClick={() => setShowSkillRouting((open) => !open)}
+        >
+          Change
+        </button>
+        {showSkillRouting ? (
+          <>
+            <span className="basis-full text-[#63788d]">Guidance only — does not grant tools or approvals.</span>
+            <div className="flex items-center gap-1" role="group" aria-label="Company Skill routing mode">
+              {([
+                ["off", "Off"],
+                ["recommend", "Suggest"],
+                ["auto_load", "Use when confident"],
+              ] as const).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  disabled={turnInFlight}
+                  aria-pressed={skillSelectionMode === mode}
+                  onClick={() => onSkillSelectionModeChange(mode)}
+                  className={cn(
+                    "rounded border px-1.5 py-0.5 transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                    skillSelectionMode === mode
+                      ? "border-[#5b8bbd] bg-[#1b2a38] text-[#b9d2ea]"
+                      : "border-[#303b46] text-[#70869a] hover:border-[#4b6680] hover:text-[#a7c1d8]",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </>
+        ) : null}
+      </div>
       <div className="relative">
         <Textarea
           ref={inputRef}

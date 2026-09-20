@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import {
   AGENT_CHAT_MAX_REQUEST_BYTES,
   AgentChatRequestBodyTooLargeError,
+  parseAgentChatTurnRequest,
   readAgentChatRequestBody,
 } from "../app/lib/agent-chat-turn-request.ts";
 
@@ -53,6 +54,25 @@ test("bounded AgentChat body reader cancels and rejects a chunked body one byte 
     readAgentChatRequestBody(request),
     (error) => error instanceof AgentChatRequestBodyTooLargeError,
   );
+});
+
+test("AgentChat skill routing defaults to advisory recommend and validates the closed mode set", () => {
+  const base = { companyId: "company-1", taskId: "task-1", persona: "Maya", notes: [] };
+  const defaulted = parseAgentChatTurnRequest(base);
+  assert.equal(defaulted.ok, true);
+  assert.equal(defaulted.ok && defaulted.request.skillSelectionMode, "recommend");
+
+  const autoLoad = parseAgentChatTurnRequest({ ...base, skill_selection_mode: "auto_load" });
+  assert.equal(autoLoad.ok, true);
+  assert.equal(autoLoad.ok && autoLoad.request.skillSelectionMode, "auto_load");
+
+  const rejected = parseAgentChatTurnRequest({ ...base, skillSelectionMode: "execute_everything" });
+  assert.deepEqual(rejected, {
+    ok: false,
+    status: 400,
+    code: "agent_chat_skill_selection_mode_invalid",
+    message: "skillSelectionMode must be off, recommend, or auto_load",
+  });
 });
 
 test("AgentChat routes and worker/provider seams carry the request abort signal", async () => {

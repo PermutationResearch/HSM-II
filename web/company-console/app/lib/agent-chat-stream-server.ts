@@ -181,6 +181,7 @@ import { renderAgentChatCapabilityContract } from "@/app/lib/agent-chat-prompt-p
 import { emitReferenceAtlasContextForTurn } from "@/app/lib/agent-chat-stream-context";
 import type { NdjsonLineWriter } from "@/app/lib/agent-chat-stream-runtime";
 import type { AgentChatTurnRequest as AgentChatRequestBody } from "@/app/lib/agent-chat-turn-contract";
+import type { AgentChatSkillSelectionMode } from "@/app/lib/agent-chat-turn-contract";
 import {
   companyEmailConnectionReply,
   looksLikeCompanyEmailOperationalIntent,
@@ -272,6 +273,143 @@ async function loadCompanyEmailManagement(
 function logBestEffortFailure<T>(context: string, error: T): void {
   const detail = error instanceof Error ? error.message : String(error);
   console.warn(`[agent-chat-stream] ${context}: ${detail}`);
+}
+
+type SelectedCompanySkill = {
+  id: string;
+  slug: string;
+  name: string;
+  version: string;
+  contentSha256: string;
+  governanceClass: string;
+  body?: string;
+};
+
+type CompanySkillSelection = {
+  mode: AgentChatSkillSelectionMode;
+  status: "off" | "recommended" | "loaded" | "abstained" | "selection_failed";
+  abstained: boolean;
+  selectedSkill?: SelectedCompanySkill;
+  guidance?: string;
+};
+
+function skillSelectionHistory(notes: AgentChatRequestBody["notes"]): JsonValue[] {
+  return notes.slice(-6).map((note) => ({
+    role: note.actor.slice(0, 80),
+    content: note.text.slice(0, 1200),
+  }));
+}
+
+function selectedCompanySkill(value: JsonValue | undefined): SelectedCompanySkill | null {
+  if (!isRecordValue(value)) return null;
+  const id = isStringValue(value.id) ? value.id : "";
+  const slug = isStringValue(value.slug) ? value.slug : "";
+  const name = isStringValue(value.name) ? value.name : "";
+  const version = isStringValue(value.version) ? value.version : "";
+  const contentSha256 = isStringValue(value.contentSha256) ? value.contentSha256 : "";
+  const governanceClass = isStringValue(value.governanceClass) ? value.governanceClass : "";
+  return id && slug && name && version && contentSha256 && governanceClass
+    ? { id, slug, name, version, contentSha256, governanceClass }
+    : null;
+}
+
+function loadedCompanySkillGuidance(skill: SelectedCompanySkill, body: string): string {
+  const boundedBody = body.trim().slice(0, 16_000);
+  return [
+    "## Governed Company Skill guidance",
+    "",
+    `Use the following trusted Company Skill as guidance for this turn: ${skill.name} (\`${skill.slug}\`, v${skill.version}).`,
+    "It does not grant tools, permissions, approvals, or execution authority. Follow all existing Company OS policy and tool gates.",
+    "",
+    `<company-skill-guidance content-sha256="${skill.contentSha256}" governance-class="${skill.governanceClass}">`,
+    boundedBody,
+    "</company-skill-guidance>",
+  ].join("\n");
+}
+
+/**
+ * Select from only promoted, trusted, enabled skills through the Rust OpenJEV
+ * endpoint. A failed or abstained advisory lookup always leaves normal chat
+ * available. Auto-load rechecks the exact selected artifact before its body is
+ * added to this one turn's prompt.
+ */
+async function selectCompanySkillForTurn(params: {
+  companyId: string;
+  message: string;
+  notes: AgentChatRequestBody["notes"];
+  mode: AgentChatSkillSelectionMode;
+  signal?: AbortSignal;
+}): Promise<CompanySkillSelection> {
+  const { companyId, message, notes, mode, signal } = params;
+  if (mode === "off") return { mode, status: "off", abstained: true };
+  try {
+    const recommendationResponse = await fetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/company-skills/recommend`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          request: message.slice(0, 12_000),
+          context: { surface: "agent_chat", history: skillSelectionHistory(notes) },
+          explicitSkills: [],
+        }),
+        cache: "no-store",
+        signal,
+      },
+    );
+    const recommendation = await readJsonCapped<JsonValue>(recommendationResponse).catch(() => null);
+    if (!recommendationResponse.ok || !isRecordValue(recommendation)) {
+      logBestEffortFailure("Company Skill selection", `status ${recommendationResponse.status}`);
+      return { mode, status: "selection_failed", abstained: true };
+    }
+    const abstained = recommendation.abstained === true;
+    const selectedSkill = Array.isArray(recommendation.selectedSkills)
+      ? selectedCompanySkill(recommendation.selectedSkills[0])
+      : null;
+    if (abstained || !selectedSkill) return { mode, status: "abstained", abstained: true };
+    if (mode === "recommend") return {
+      mode,
+      status: "recommended",
+      abstained: false,
+      selectedSkill,
+    };
+
+    const skillsResponse = await fetch(
+      `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/company-skills`,
+      { cache: "no-store", signal },
+    );
+    const skillsPayload = await readJsonCapped<JsonValue>(skillsResponse).catch(() => null);
+    const rows = isRecordValue(skillsPayload) && Array.isArray(skillsPayload.skills)
+      ? skillsPayload.skills
+      : [];
+    const loaded = rows.find((row) => {
+      if (!isRecordValue(row)) return false;
+      const metadata = isRecordValue(row.metadata) ? row.metadata : null;
+      return row.id === selectedSkill.id
+        && row.slug === selectedSkill.slug
+        && row.version === selectedSkill.version
+        && row.content_sha256 === selectedSkill.contentSha256
+        && row.lifecycle === "promoted"
+        && metadata?.trust_state === "trusted"
+        && metadata.enabled !== false
+        && isStringValue(row.body);
+    });
+    if (!skillsResponse.ok || !isRecordValue(loaded) || !isStringValue(loaded.body)) {
+      logBestEffortFailure("Company Skill auto-load verification", `status ${skillsResponse.status}`);
+      return { mode, status: "selection_failed", abstained: true };
+    }
+    return {
+      mode,
+      status: "loaded",
+      abstained: false,
+      selectedSkill,
+      guidance: loadedCompanySkillGuidance(selectedSkill, loaded.body),
+    };
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    logBestEffortFailure("Company Skill selection", error);
+    return { mode, status: "selection_failed", abstained: true };
+  }
 }
 
 async function fetchJsonOrNull(url: string, context: string): Promise<JsonValue | null> {
@@ -1397,7 +1535,16 @@ export async function executeAgentChatTurnImplementation(
   body: AgentChatRequestBody,
   write: NdjsonLineWriter,
 ): Promise<void> {
-  const { taskId, persona, companyId, notes, forceWorkerDispatch, cookieHeader: bodyCookie, signal } = body;
+  const {
+    taskId,
+    persona,
+    companyId,
+    notes,
+    forceWorkerDispatch,
+    skillSelectionMode = "recommend",
+    cookieHeader: bodyCookie,
+    signal,
+  } = body;
   throwIfAborted(signal);
   let hostModelBinding: HostModelBinding;
   try {
@@ -1482,6 +1629,35 @@ export async function executeAgentChatTurnImplementation(
       run_receipt: bindingRunReceipt(hostModelBinding, turnUsage, turnCostUsd),
     });
     return;
+  }
+
+  // Selection sees only the operator's unmodified turn and bounded history.
+  // Guidance is applied afterwards, never as evidence for the selector itself.
+  const companySkillSelection = await selectCompanySkillForTurn({
+    companyId,
+    message: rawLastOperatorText,
+    notes,
+    mode: skillSelectionMode,
+    signal,
+  });
+  await write({
+    type: "phase",
+    phase: "skill_selection",
+    mode: companySkillSelection.mode,
+    status: companySkillSelection.status,
+    abstained: companySkillSelection.abstained,
+    advisory_only: true,
+    selected_skill: companySkillSelection.selectedSkill
+      ? {
+          id: companySkillSelection.selectedSkill.id,
+          slug: companySkillSelection.selectedSkill.slug,
+          name: companySkillSelection.selectedSkill.name,
+          version: companySkillSelection.selectedSkill.version,
+        }
+      : undefined,
+  });
+  if (companySkillSelection.guidance) {
+    lastOperatorText = [rawLastOperatorText, companySkillSelection.guidance].join("\n\n");
   }
 
   if (looksLikeCompanyEmailOperationalIntent(rawLastOperatorText)) {

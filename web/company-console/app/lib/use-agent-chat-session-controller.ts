@@ -33,6 +33,7 @@ import type {
   WorkspaceStigNote as StigNote,
 } from "@/app/components/console/WorkspaceAgentTranscript";
 import { useAgentChatStreamController } from "@/app/lib/use-agent-chat-stream-controller";
+import type { AgentChatSkillSelectionMode } from "@/app/lib/agent-chat-turn-contract";
 
 export type AgentChatSessionRunStart = {
   runId: string;
@@ -51,6 +52,7 @@ export type AgentChatSessionSelection = {
   title?: string | null;
   role?: string | null;
   registryId?: string | null;
+  skillSelectionMode: AgentChatSkillSelectionMode;
   invalidateOperatorThread: boolean;
 };
 
@@ -211,6 +213,7 @@ async function openTurnStream(
       title: selection.title,
       role: selection.role,
       notes,
+      skillSelectionMode: selection.skillSelectionMode,
       host_model_binding: hostModelBinding,
     }),
   });

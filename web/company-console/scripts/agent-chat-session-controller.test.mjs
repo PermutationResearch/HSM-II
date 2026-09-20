@@ -87,6 +87,7 @@ function selection(overrides = {}) {
     title: "Builder",
     role: "Engineer",
     registryId: "agent-1",
+    skillSelectionMode: "recommend",
     invalidateOperatorThread: true,
     ...overrides,
   };

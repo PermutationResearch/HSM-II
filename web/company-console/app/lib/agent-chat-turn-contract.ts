@@ -8,6 +8,9 @@ export type AgentChatNote = {
   text: string;
 };
 
+/** Operator-selected Company Skill behavior for one AgentChat turn. */
+export type AgentChatSkillSelectionMode = "off" | "recommend" | "auto_load";
+
 export type AgentChatTurnRequest = {
   taskId: string;
   persona: string;
@@ -15,6 +18,8 @@ export type AgentChatTurnRequest = {
   title?: string;
   role?: string;
   notes: AgentChatNote[];
+  /** Advisory by default; auto-load adds one verified skill's guidance for this turn only. */
+  skillSelectionMode?: AgentChatSkillSelectionMode;
   forceWorkerDispatch?: boolean;
   /** Immutable host authority supplied by the attended host or Company fallback. */
   hostModelBinding?: HostModelBinding;

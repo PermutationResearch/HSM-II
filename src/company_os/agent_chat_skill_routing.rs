@@ -426,11 +426,14 @@ async fn resolve_mode(
         match AgentChatSkillMode::parse(&value) {
             Some(mode) => return (mode, warnings),
             None => warnings.push(format!(
-                "invalid HSM_AGENT_CHAT_SKILL_SELECTION_MODE {value:?}; using off"
+                "invalid HSM_AGENT_CHAT_SKILL_SELECTION_MODE {value:?}; using recommend"
             )),
         }
     }
-    (AgentChatSkillMode::Off, warnings)
+    // Recommendation is the safe product default: it is advisory and does
+    // not add prompt guidance, tools, permissions, or approvals. Operators
+    // must explicitly choose auto_load for one-turn guidance projection.
+    (AgentChatSkillMode::Recommend, warnings)
 }
 
 fn selected_skill_markdown(skills: &[SelectedCompanySkillGuidance]) -> String {
@@ -710,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn mode_parser_is_closed_and_defaults_off() {
+    fn mode_parser_is_closed() {
         assert_eq!(
             AgentChatSkillMode::parse("off"),
             Some(AgentChatSkillMode::Off)

@@ -3,6 +3,20 @@ import type { ContextWindowUsage } from "@/app/lib/hsm-api-types";
 import { isNumberValue, isRecordValue, isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 import type { NotebookSource } from "@/app/lib/notebook-sources";
 import { operatorFacingAgentChatFailure } from "@/app/lib/agent-chat-stream-policy.mjs";
+import type { AgentChatSkillSelectionMode } from "@/app/lib/agent-chat-turn-contract";
+
+export type AgentChatSkillSelectionNotice = {
+  mode: AgentChatSkillSelectionMode;
+  status: string;
+  abstained: boolean;
+  advisoryOnly: boolean;
+  selectedSkill?: {
+    id: string;
+    slug: string;
+    name: string;
+    version: string;
+  };
+};
 
 export type AgentChatReplyState = {
   ok: boolean;
@@ -38,7 +52,8 @@ export type AgentChatClientStreamEffect =
     }
   | { kind: "usage"; contextWindowUsage: ContextWindowUsage }
   | { kind: "compaction"; notesCompacted: number; notesKept: number }
-  | { kind: "slash_command"; command: string; skill?: string };
+  | { kind: "slash_command"; command: string; skill?: string }
+  | { kind: "skill_selection"; selection: AgentChatSkillSelectionNotice };
 
 export type AgentChatClientStreamState = {
   lineBuffer: string;
@@ -192,7 +207,35 @@ function eventEffect(type: string, event: JsonObject): AgentChatClientStreamEffe
       skill: isStringValue(event.skill) ? event.skill : undefined,
     };
   }
+  if (type === "phase" && event.phase === "skill_selection") {
+    const selection = parseSkillSelectionNotice(event);
+    return selection ? { kind: "skill_selection", selection } : null;
+  }
   return null;
+}
+
+function parseSkillSelectionMode(value: JsonValue | undefined): AgentChatSkillSelectionMode | null {
+  return value === "off" || value === "recommend" || value === "auto_load" ? value : null;
+}
+
+function parseSkillSelectionNotice(event: JsonObject): AgentChatSkillSelectionNotice | null {
+  const mode = parseSkillSelectionMode(event.mode);
+  if (!mode || !isStringValue(event.status)) return null;
+  const selected = isRecordValue(event.selected_skill) ? event.selected_skill : null;
+  const selectedSkill = selected
+    && isStringValue(selected.id)
+    && isStringValue(selected.slug)
+    && isStringValue(selected.name)
+    && isStringValue(selected.version)
+    ? { id: selected.id, slug: selected.slug, name: selected.name, version: selected.version }
+    : undefined;
+  return {
+    mode,
+    status: event.status,
+    abstained: event.abstained === true,
+    advisoryOnly: event.advisory_only !== false,
+    selectedSkill,
+  };
 }
 
 function parseContextWindowUsage(value: JsonValue | undefined): ContextWindowUsage | null {

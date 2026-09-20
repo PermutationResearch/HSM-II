@@ -77,10 +77,11 @@ the selector does not create a parallel feedback or personalization ledger.
 
 ### AgentChat integration
 
-AgentChat can use the same selector before every responding turn. It defaults
-to `off`, so existing deployments make no selector call. Set the mode per
-request, as company metadata, or as a process default (first matching value
-wins):
+AgentChat uses the same selector before every responding turn. The product
+default is `recommend`: it makes an advisory recommendation but keeps the
+prompt unchanged. Operators can switch a turn to `off` or `auto_load`; a
+per-request value takes precedence over a company metadata value, then a
+process default, then this fallback:
 
 ```json
 {

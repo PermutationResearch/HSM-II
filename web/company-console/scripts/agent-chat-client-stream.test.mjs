@@ -32,6 +32,15 @@ test("client stream reducer maps UI effects without coupling them to React", () 
     { type: "runtime", label: "Company runtime", small_model_demo: true },
     { type: "phase", phase: "execution_lane", lane: "worker", profile_label: "Deep", blocked: null },
     { type: "phase", phase: "context_compaction", notes_compacted: 4, notes_kept: 8 },
+    {
+      type: "phase",
+      phase: "skill_selection",
+      mode: "recommend",
+      status: "recommended",
+      abstained: false,
+      advisory_only: true,
+      selected_skill: { id: "skill-1", slug: "release-audit", name: "Release audit", version: "1.0.0" },
+    },
     { type: "notebook_sources", sources: [{ id: "s1", index: 1, title: "Source", excerpt: "Proof" }] },
   ].map((line) => JSON.stringify(line)).join("\n") + "\n";
 
@@ -41,8 +50,19 @@ test("client stream reducer maps UI effects without coupling them to React", () 
     "runtime_badge",
     "execution_lane",
     "compaction",
+    "skill_selection",
     "notebook_sources",
   ]);
+  assert.deepEqual(reduced.effects[3], {
+    kind: "skill_selection",
+    selection: {
+      mode: "recommend",
+      status: "recommended",
+      abstained: false,
+      advisoryOnly: true,
+      selectedSkill: { id: "skill-1", slug: "release-audit", name: "Release audit", version: "1.0.0" },
+    },
+  });
 });
 
 test("client stream reducer ignores malformed lines and preserves typed errors", () => {

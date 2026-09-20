@@ -2,7 +2,11 @@ import { serverForceWorkerDispatch } from "@/app/lib/agent-chat-server";
 import { parseHostModelBinding } from "@/app/lib/host-model-binding";
 import { isStringValue, type JsonObject, type JsonValue } from "@/app/lib/json-value";
 import { asObject } from "@/app/lib/runtime-contract";
-import type { AgentChatNote, AgentChatTurnRequest } from "@/app/lib/agent-chat-turn-contract";
+import type {
+  AgentChatNote,
+  AgentChatSkillSelectionMode,
+  AgentChatTurnRequest,
+} from "@/app/lib/agent-chat-turn-contract";
 
 export const AGENT_CHAT_MAX_NOTES = 500;
 export const AGENT_CHAT_MAX_REQUEST_BYTES = 2 * 1024 * 1024;
@@ -79,6 +83,15 @@ function parseNotes(value: JsonObject["notes"]): AgentChatNote[] {
   });
 }
 
+function parseSkillSelectionMode(value: JsonValue | undefined): AgentChatSkillSelectionMode | null {
+  if (value === undefined) return "recommend";
+  if (!isStringValue(value)) return null;
+  const normalized = value.trim().toLowerCase();
+  return normalized === "off" || normalized === "recommend" || normalized === "auto_load"
+    ? normalized
+    : null;
+}
+
 export function parseAgentChatTurnRequest(body: JsonObject): AgentChatTurnRequestParseResult {
   const taskId = isStringValue(body.taskId) ? body.taskId : "";
   const persona = isStringValue(body.persona) ? body.persona : "";
@@ -110,6 +123,17 @@ export function parseAgentChatTurnRequest(body: JsonObject): AgentChatTurnReques
     };
   }
 
+  const rawSkillSelectionMode = body.skill_selection_mode ?? body.skillSelectionMode;
+  const skillSelectionMode = parseSkillSelectionMode(rawSkillSelectionMode);
+  if (!skillSelectionMode) {
+    return {
+      ok: false,
+      status: 400,
+      code: "agent_chat_skill_selection_mode_invalid",
+      message: "skillSelectionMode must be off, recommend, or auto_load",
+    };
+  }
+
   const rawBinding = body.host_model_binding ?? body.hostModelBinding;
   const hostModelBinding = rawBinding === undefined ? undefined : parseHostModelBinding(rawBinding);
   if (rawBinding !== undefined && !hostModelBinding) {
@@ -130,6 +154,7 @@ export function parseAgentChatTurnRequest(body: JsonObject): AgentChatTurnReques
       title: isStringValue(body.title) ? body.title : undefined,
       role: isStringValue(body.role) ? body.role : undefined,
       notes,
+      skillSelectionMode,
       hostModelBinding: hostModelBinding ?? undefined,
       forceWorkerDispatch: serverForceWorkerDispatch(body.forceWorkerDispatch === true),
       idempotencyKey: isStringValue(body.idempotency_key) ? body.idempotency_key : undefined,

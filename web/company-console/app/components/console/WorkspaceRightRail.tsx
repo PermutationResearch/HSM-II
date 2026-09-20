@@ -74,7 +74,9 @@ import {
 } from "@/app/lib/claude-stream-shape";
 import {
   type AgentChatClientStreamEffect,
+  type AgentChatSkillSelectionNotice,
 } from "@/app/lib/agent-chat-client-stream";
+import type { AgentChatSkillSelectionMode } from "@/app/lib/agent-chat-turn-contract";
 import {
   useAgentChatSessionController,
   type AgentChatSessionSelection,
@@ -290,6 +292,7 @@ type AgentChatClientStreamHandlers = {
   usage: (usage: ContextWindowUsage) => void;
   compaction: (value: { notesCompacted: number; notesKept: number }) => void;
   slashCommand: (value: { command: string; skill?: string }) => void;
+  skillSelection: (selection: AgentChatSkillSelectionNotice) => void;
 };
 
 function applyAgentChatClientStreamEffect(
@@ -306,6 +309,7 @@ function applyAgentChatClientStreamEffect(
     case "usage": handlers.usage(effect.contextWindowUsage); break;
     case "compaction": handlers.compaction(effect); break;
     case "slash_command": handlers.slashCommand(effect); break;
+    case "skill_selection": handlers.skillSelection(effect.selection); break;
   }
 }
 
@@ -674,6 +678,7 @@ function buildAgentChatSessionSelection(params: {
   tasks: HsmTaskRow[];
   selectedRow?: AgentRow;
   propertiesKind?: string;
+  skillSelectionMode: AgentChatSkillSelectionMode;
 }): AgentChatSessionSelection {
   const persona = (params.focusedPersona || params.fallbackPersona).trim();
   const taskId = persona
@@ -688,6 +693,7 @@ function buildAgentChatSessionSelection(params: {
     title: params.selectedRow?.title,
     role: params.selectedRow?.role,
     registryId: params.selectedRow?.registryId,
+    skillSelectionMode: params.skillSelectionMode,
     invalidateOperatorThread: params.propertiesKind === "agent" && Boolean(params.companyId),
   };
 }
@@ -1482,6 +1488,8 @@ export function WorkspaceRightRail() {
   const [refinementPreview, setRefinementPreview] = useState<AgentChatRefinement | null>(null);
   const [refinementUndo, setRefinementUndo] = useState<string | null>(null);
   const [thinking, setThinking] = useState(false);
+  const [skillSelectionMode, setSkillSelectionMode] = useState<AgentChatSkillSelectionMode>("recommend");
+  const [skillSelection, setSkillSelection] = useState<AgentChatSkillSelectionNotice | null>(null);
   const [thinkingLabel, setThinkingLabel] = useState<string | null>(null);
   const [liveRuntime, setLiveRuntime] = useState<{ label: string; demoLine?: string; smallModelDemo?: boolean } | null>(null);
   /** Token / partial assistant text from NDJSON stream (OpenRouter deltas or future worker tokens). */
@@ -2524,6 +2532,7 @@ export function WorkspaceRightRail() {
           ts_ms: Date.now(),
         });
       },
+      skillSelection: setSkillSelection,
     };
     applyAgentChatClientStreamEffect(effect, handlers);
   }, [ingestAgentChatRuntimePayload, resetStreamAppend, scheduleStreamAppend]);
@@ -2538,6 +2547,7 @@ export function WorkspaceRightRail() {
     tasks,
     selectedRow,
     propertiesKind: propertiesSelection?.kind,
+    skillSelectionMode,
   });
   const { sendHandoff, stopHandoff } = useAgentChatSessionController(
     agentChatSessionSelection,
@@ -2560,6 +2570,7 @@ export function WorkspaceRightRail() {
       flushStreamText: flushStreamAppendNow,
       beginTurn: () => {
         setSendErr(null);
+        setSkillSelection(null);
         setSending(true);
         if (pollingRef.current) clearInterval(pollingRef.current);
         setThinking(false);
@@ -3299,6 +3310,9 @@ export function WorkspaceRightRail() {
             sendError={sendErr}
             sending={sending}
             thinking={thinking}
+            skillSelectionMode={skillSelectionMode}
+            skillSelection={skillSelection}
+            onSkillSelectionModeChange={setSkillSelectionMode}
             refining={refining}
             refinement={refinementPreview}
             refinementUndo={refinementUndo}
