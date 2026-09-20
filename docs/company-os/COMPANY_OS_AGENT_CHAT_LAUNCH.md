@@ -94,6 +94,18 @@ More context:
 - Eval/meta-harness: `docs/EVAL_AND_META_HARNESS.md`
 - Product truth map: `config/company-os-truth.json`
 
+## Optional skill selection
+
+AgentChat has an optional, disabled-by-default Open JEV selector for choosing
+one trusted Company Skill before a responding turn. Set
+`HSM_AGENT_CHAT_SKILL_SELECTION_MODE=recommend` to return recommendations, or
+`HSM_AGENT_CHAT_SKILL_SELECTION_MODE=auto_load` to add selected skill guidance
+to the prompt. `off` is the default. Configure the local Open JEV provider as
+described in [JEV_JUDGE_PROVIDER.md](./JEV_JUDGE_PROVIDER.md).
+
+This selector is advisory: it does not add tools or authority, and if it is
+unavailable AgentChat still handles the request normally.
+
 ## Block To Paste Into An LLM
 
 ```text

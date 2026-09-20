@@ -19,7 +19,7 @@ const MAX_JEV_SKILLS: usize = 7;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct SkillSelectionContext {
+pub(crate) struct SkillSelectionContext {
     /// The current user request or task that needs capabilities.
     pub request: String,
     /// Bounded, caller-supplied workspace/session context. This is evidence,
@@ -34,7 +34,7 @@ pub(super) struct SkillSelectionContext {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SkillCandidate {
+pub(crate) struct SkillCandidate {
     pub id: Uuid,
     pub slug: String,
     pub name: String,
@@ -48,7 +48,7 @@ pub(super) struct SkillCandidate {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SkillCandidateEvidence {
+pub(crate) struct SkillCandidateEvidence {
     pub id: Uuid,
     pub slug: String,
     pub name: String,
@@ -61,7 +61,7 @@ pub(super) struct SkillCandidateEvidence {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct RankedSkill {
+pub(crate) struct RankedSkill {
     pub id: Uuid,
     pub slug: String,
     pub name: String,
@@ -76,7 +76,7 @@ pub(super) struct RankedSkill {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SkillSelectionDecision {
+pub(crate) struct SkillSelectionDecision {
     pub schema: &'static str,
     pub mode: &'static str,
     pub advisory_only: bool,
@@ -104,7 +104,7 @@ pub(super) struct SkillSelectionDecision {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum SkillSelectorError {
+pub(crate) enum SkillSelectorError {
     #[error("{0}")]
     InvalidInput(String),
     #[error("Open JEV selector is unavailable: {0}")]
@@ -114,11 +114,11 @@ pub(super) enum SkillSelectorError {
 }
 
 impl SkillSelectorError {
-    pub(super) fn is_invalid_input(&self) -> bool {
+    pub(crate) fn is_invalid_input(&self) -> bool {
         matches!(self, Self::InvalidInput(_))
     }
 
-    pub(super) fn is_unavailable(&self) -> bool {
+    pub(crate) fn is_unavailable(&self) -> bool {
         matches!(self, Self::Unavailable(_))
     }
 }
@@ -132,7 +132,7 @@ struct ScoredCandidate {
 
 /// Recommend governed skills through Open JEV. Explicit skill requests and an
 /// empty eligible roster return before constructing a judge client.
-pub(super) async fn recommend(
+pub(crate) async fn recommend(
     request: SkillSelectionContext,
     candidates: Vec<SkillCandidate>,
 ) -> Result<SkillSelectionDecision, SkillSelectorError> {

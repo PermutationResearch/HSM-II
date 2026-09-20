@@ -27,7 +27,7 @@ pub const COMPANY_SKILL_CONTRACT_VERSION: &str = "hsm.company_skill.v1";
 pub const COMPANY_SKILL_LIFECYCLE_SCHEMA: &str = "hsm.company_skill_lifecycle.v1";
 
 mod expression_pack;
-mod selector;
+pub(crate) mod selector;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -329,6 +329,94 @@ impl RecommendableCompanySkillRow {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct SelectedCompanySkillGuidance {
+    pub id: Uuid,
+    pub slug: String,
+    pub name: String,
+    pub version: String,
+    pub content_sha256: String,
+    pub governance_class: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CompanySkillRecommendation {
+    pub decision: selector::SkillSelectionDecision,
+    pub selected_guidance: Vec<SelectedCompanySkillGuidance>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CompanySkillRecommendationError {
+    #[error("company skill selector lookup failed: {0}")]
+    Database(#[source] sqlx::Error),
+    #[error(transparent)]
+    Selector(#[from] selector::SkillSelectorError),
+}
+
+impl CompanySkillRecommendationError {
+    fn http_status(&self) -> StatusCode {
+        match self {
+            Self::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Selector(error) if error.is_invalid_input() => StatusCode::BAD_REQUEST,
+            Self::Selector(error) if error.is_unavailable() => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Selector(_) => StatusCode::BAD_GATEWAY,
+        }
+    }
+}
+
+pub(crate) async fn recommend_for_company(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    request: selector::SkillSelectionContext,
+) -> Result<CompanySkillRecommendation, CompanySkillRecommendationError> {
+    let rows = sqlx::query_as::<_, RecommendableCompanySkillRow>(
+        r#"SELECT id,slug,name,description,body,version,content_sha256,
+                  governance_class,lifecycle,metadata
+             FROM company_skills
+            WHERE company_id=$1
+              AND lifecycle='promoted'
+              AND metadata->>'trust_state'='trusted'
+              AND COALESCE(metadata->>'enabled','true')='true'
+            ORDER BY lower(slug),id"#,
+    )
+    .bind(company_id)
+    .fetch_all(pool)
+    .await
+    .map_err(CompanySkillRecommendationError::Database)?;
+    let candidates = rows
+        .into_iter()
+        .filter_map(RecommendableCompanySkillRow::into_candidate)
+        .collect::<Vec<_>>();
+    let guidance_by_id = candidates
+        .iter()
+        .map(|candidate| {
+            (
+                candidate.id,
+                SelectedCompanySkillGuidance {
+                    id: candidate.id,
+                    slug: candidate.slug.clone(),
+                    name: candidate.name.clone(),
+                    version: candidate.version.clone(),
+                    content_sha256: candidate.content_sha256.clone(),
+                    governance_class: candidate.governance_class.clone(),
+                    body: candidate.body.clone(),
+                },
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let decision = selector::recommend(request, candidates).await?;
+    let selected_guidance = decision
+        .selected_skills
+        .iter()
+        .filter_map(|selected| guidance_by_id.get(&selected.id).cloned())
+        .collect();
+    Ok(CompanySkillRecommendation {
+        decision,
+        selected_guidance,
+    })
+}
+
 impl CompanySkillContract {
     pub fn is_runtime_promoted(&self) -> bool {
         self.lifecycle == SkillLifecycle::Promoted
@@ -574,42 +662,12 @@ async fn recommend_company_skills(
         return Err(super::no_db());
     };
     super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
-    let rows = sqlx::query_as::<_, RecommendableCompanySkillRow>(
-        r#"SELECT id,slug,name,description,body,version,content_sha256,
-                  governance_class,lifecycle,metadata
-             FROM company_skills
-            WHERE company_id=$1
-              AND lifecycle='promoted'
-              AND metadata->>'trust_state'='trusted'
-              AND COALESCE(metadata->>'enabled','true')='true'
-            ORDER BY lower(slug),id"#,
-    )
-    .bind(company_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":format!("company skill selector lookup failed: {error}")})),
-        )
-    })?;
-    let candidates = rows
-        .into_iter()
-        .filter_map(RecommendableCompanySkillRow::into_candidate)
-        .collect();
-    selector::recommend(request, candidates)
+    recommend_for_company(pool, company_id, request)
         .await
-        .map(Json)
+        .map(|recommendation| Json(recommendation.decision))
         .map_err(|error| {
-            let status = if error.is_invalid_input() {
-                StatusCode::BAD_REQUEST
-            } else if error.is_unavailable() {
-                StatusCode::SERVICE_UNAVAILABLE
-            } else {
-                StatusCode::BAD_GATEWAY
-            };
             (
-                status,
+                error.http_status(),
                 Json(json!({
                     "error": error.to_string(),
                     "advisoryOnly": true,

@@ -1,3 +1,4 @@
+use super::agent_chat_skill_routing::AgentChatSkillMode;
 use super::host_model_binding::HostModelBinding;
 use super::http_ops::*;
 use super::http_worker::{
@@ -578,9 +579,19 @@ mod governed_agent_chat_prompt_tests {
         assert!(!route.contains("/agent "));
 
         let admission = route.find("agent_chat_admitted").unwrap();
+        let enqueue = route.find("if operation == \"enqueue\"").unwrap();
+        let selector = route
+            .find("agent_chat_skill_routing::prepare(")
+            .expect("responding turns prepare optional skill routing");
         let start_receipt = route.find("start_agent_chat_run(").unwrap();
         let runtime = route.find("ProviderTurnExecutor::new(").unwrap();
-        assert!(admission < start_receipt && start_receipt < runtime);
+        let episode = route
+            .find(".open_decision_episode(")
+            .expect("record a decision after the run receipt");
+        assert!(admission < enqueue && enqueue < selector);
+        assert!(selector < start_receipt && start_receipt < episode && episode < runtime);
+        assert!(route.contains("skill_routing.prompt_markdown()"));
+        assert!(route.contains(".record_terminal_outcome("));
     }
 
     #[test]
@@ -4238,6 +4249,14 @@ struct AgentChatBody {
     /// to maintain conversation history as context.
     #[serde(default)]
     thread_id: Option<Uuid>,
+    /// Optional per-turn mode for governed Company Skill selection. The
+    /// default is off; aliases keep Console callers on camelCase JSON.
+    #[serde(default, alias = "skillSelectionMode")]
+    skill_selection_mode: Option<AgentChatSkillMode>,
+    /// Explicit requested Company Skill slugs. They are still limited to the
+    /// promoted, trusted, enabled roster and never add authority.
+    #[serde(default, alias = "explicitSkills")]
+    explicit_skills: Vec<String>,
 }
 
 /// Build a company-level context prefix for agent-chat (no task_id required).
@@ -4909,6 +4928,18 @@ async fn post_agent_chat(
         .execute(pool)
         .await;
     }
+    // Queue-only writes deliberately return before this point. Responding and
+    // obtaining turns first ask the bounded, advisory selector which trusted
+    // skill (if any) fits the assembled turn.
+    let mut skill_routing = super::agent_chat_skill_routing::prepare(
+        pool,
+        company_id,
+        &message,
+        &agent_history,
+        body.skill_selection_mode,
+        body.explicit_skills,
+    )
+    .await;
     // This legacy Company Console route has no Codex/Claude/Zeron host
     // authority attached to its request.  Treat it as unattended Company OS
     // work and bind it explicitly to the parity-gated company model; never
@@ -4927,6 +4958,7 @@ async fn post_agent_chat(
                         "error": "host_model_authority_lookup_failed",
                         "message": error.to_string(),
                         "thread_id": thread_id,
+                        "skill_selection": skill_routing.response_json(),
                     })),
                 )
                     .into_response();
@@ -4939,6 +4971,7 @@ async fn post_agent_chat(
                 "error": "host_model_authority_missing",
                 "message": "Company Console work requires an adopted Company model when no attended host binding is present",
                 "thread_id": thread_id,
+                "skill_selection": skill_routing.response_json(),
             })),
         )
             .into_response();
@@ -4953,6 +4986,7 @@ async fn post_agent_chat(
                     "error": "host_model_authority_invalid",
                     "message": error,
                     "thread_id": thread_id,
+                    "skill_selection": skill_routing.response_json(),
                 })),
             )
                 .into_response();
@@ -4967,6 +5001,7 @@ async fn post_agent_chat(
                 Json(json!({
                     "error": "too many concurrent LLM gateway runs; retry shortly",
                     "thread_id": thread_id,
+                    "skill_selection": skill_routing.response_json(),
                 })),
             )
                 .into_response();
@@ -4986,7 +5021,10 @@ async fn post_agent_chat(
     .await;
 
     // Build rich company context prefix
-    let context = build_company_chat_context(pool, company_id, &actor).await;
+    let mut context = build_company_chat_context(pool, company_id, &actor).await;
+    if let Some(skill_guidance) = skill_routing.prompt_markdown() {
+        context.push_str(&skill_guidance);
+    }
 
     let prompt_raw = format!("{context}\n---\n\n## Message from {actor}\n\n{message}");
     let (prompt, controller_stats) = apply_typed_combinator_controller(&prompt_raw);
@@ -5035,10 +5073,21 @@ async fn post_agent_chat(
             Json(json!({
                 "error": format!("agent chat start receipt failed: {error}"),
                 "thread_id": thread_id,
+                "skill_selection": skill_routing.response_json(),
             })),
         )
             .into_response();
     }
+    skill_routing
+        .open_decision_episode(
+            pool,
+            company_id,
+            run_id,
+            thread_id,
+            &actor,
+            &turn_context.governance,
+        )
+        .await;
     let gateway = match self::model_gateway::enter_company_llm_scope(
         pool,
         st.company_db_executor.as_ref(),
@@ -5059,6 +5108,16 @@ async fn post_agent_chat(
             if !queued_inputs.is_empty() {
                 let _ = super::agent_chat_queue::release(pool, company_id, thread_id, run_id).await;
             }
+            skill_routing
+                .record_terminal_outcome(
+                    pool,
+                    company_id,
+                    run_id,
+                    &actor,
+                    &turn_context.governance,
+                    false,
+                )
+                .await;
             if let Err(settlement_error) =
                 super::prompt_receipts::settle_agent_chat_run(pool, company_id, run_id, "error")
                     .await
@@ -5070,13 +5129,18 @@ async fn post_agent_chat(
                             "agent chat gateway admission failed ({error}) and its terminal receipt failed: {settlement_error}"
                         ),
                         "thread_id": thread_id,
+                        "skill_selection": skill_routing.response_json(),
                     })),
                 )
                     .into_response();
             }
             return (
                 StatusCode::TOO_MANY_REQUESTS,
-                Json(json!({ "error": error, "thread_id": thread_id })),
+                Json(json!({
+                    "error": error,
+                    "thread_id": thread_id,
+                    "skill_selection": skill_routing.response_json(),
+                })),
             )
                 .into_response();
         }
@@ -5159,9 +5223,8 @@ async fn post_agent_chat(
         let dispatch_journal = Arc::new(
             super::agent_transport_adapter::RunScopeDispatchJournal::new(run_scope.clone()),
         );
-        let tool_journal = Arc::new(
-            super::agent_transport_adapter::RunScopeToolExecutionJournal::new(run_scope),
-        );
+        let tool_journal =
+            Arc::new(super::agent_transport_adapter::RunScopeToolExecutionJournal::new(run_scope));
         let spill_store: Arc<dyn hsm_agent_transport::SpillStore> = Arc::new(
             super::agent_transport_adapter::CompanyOsSpillStore::new(
                 (*pool).clone(),
@@ -5178,7 +5241,9 @@ async fn post_agent_chat(
             .iter()
             .filter_map(|(role, content)| match role.as_str() {
                 "user" => Some(hsm_agent_context::TranscriptItem::user(content.clone())),
-                "assistant" => Some(hsm_agent_context::TranscriptItem::assistant(content.clone())),
+                "assistant" => Some(hsm_agent_context::TranscriptItem::assistant(
+                    content.clone(),
+                )),
                 _ => None,
             })
             .collect();
@@ -5232,11 +5297,7 @@ async fn post_agent_chat(
                 )
                 .map_err(|error| error.to_string())?;
                 match runtime
-                    .run_turn_with_cancel(
-                        prompt,
-                        |_| Ok(()),
-                        tokio::time::sleep(timeout),
-                    )
+                    .run_turn_with_cancel(prompt, |_| Ok(()), tokio::time::sleep(timeout))
                     .await
                     .map_err(|error| error.to_string())?
                 {
@@ -5261,11 +5322,22 @@ async fn post_agent_chat(
                         pool, company_id, run_id, "error",
                     )
                     .await;
+                    skill_routing
+                        .record_terminal_outcome(
+                            pool,
+                            company_id,
+                            run_id,
+                            &actor,
+                            &turn_context.governance,
+                            false,
+                        )
+                        .await;
                     return (
                         StatusCode::INTERNAL_SERVER_ERROR,
                         Json(json!({
                             "error": format!("agent chat input settlement failed: {error}"),
                             "thread_id": thread_id,
+                            "skill_selection": skill_routing.response_json(),
                         })),
                     )
                         .into_response();
@@ -5275,15 +5347,36 @@ async fn post_agent_chat(
                 super::prompt_receipts::settle_agent_chat_run(pool, company_id, run_id, "success")
                     .await
             {
+                skill_routing
+                    .record_terminal_outcome(
+                        pool,
+                        company_id,
+                        run_id,
+                        &actor,
+                        &turn_context.governance,
+                        false,
+                    )
+                    .await;
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({
                         "error": format!("agent chat success receipt failed: {error}"),
                         "thread_id": thread_id,
+                        "skill_selection": skill_routing.response_json(),
                     })),
                 )
                     .into_response();
             }
+            skill_routing
+                .record_terminal_outcome(
+                    pool,
+                    company_id,
+                    run_id,
+                    &actor,
+                    &turn_context.governance,
+                    true,
+                )
+                .await;
             // Store assistant reply and update thread timestamp
             let _ = sqlx::query(
                 r#"INSERT INTO chat_thread_messages (thread_id, role, content)
@@ -5305,6 +5398,7 @@ async fn post_agent_chat(
                 "actor": actor,
                 "company_id": company_id,
                 "thread_id": thread_id,
+                "skill_selection": skill_routing.response_json(),
                 "host_model_binding": host_model_binding,
                 "typed_controller": {
                     "plan": "Split -> Filter -> Reduce",
@@ -5326,6 +5420,16 @@ async fn post_agent_chat(
                 super::prompt_receipts::settle_agent_chat_run(pool, company_id, run_id, "error")
                     .await
             {
+                skill_routing
+                    .record_terminal_outcome(
+                        pool,
+                        company_id,
+                        run_id,
+                        &actor,
+                        &turn_context.governance,
+                        false,
+                    )
+                    .await;
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({
@@ -5333,13 +5437,28 @@ async fn post_agent_chat(
                             "agent chat failed ({e}) and its terminal receipt failed: {error}"
                         ),
                         "thread_id": thread_id,
+                        "skill_selection": skill_routing.response_json(),
                     })),
                 )
                     .into_response();
             }
+            skill_routing
+                .record_terminal_outcome(
+                    pool,
+                    company_id,
+                    run_id,
+                    &actor,
+                    &turn_context.governance,
+                    false,
+                )
+                .await;
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e, "thread_id": thread_id })),
+                Json(json!({
+                    "error": e,
+                    "thread_id": thread_id,
+                    "skill_selection": skill_routing.response_json(),
+                })),
             )
                 .into_response()
         }
