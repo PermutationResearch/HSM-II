@@ -907,12 +907,18 @@ async fn upsert_analytics_store(
 async fn list_entities(
     State(st): State<ConsoleState>,
     Path((company_id, entity_kind)): Path<(Uuid, String)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    verify_company(pool, company_id).await?;
     let entity_kind = normalize_allowed(&entity_kind, ENTITY_KINDS, "entity_kind")?;
+    let mut tx = company_os_core::database::begin_read_only_tenant_transaction(pool, company_id)
+        .await
+        .map_err(|error| db_err("business_data.entities_begin", error))?;
+    super::http_ops::require_company_read_principal_tx(&mut tx, company_id, &headers).await?;
+    super::enterprise_context::ensure_entity_read_permitted_tx(&mut tx, company_id, &entity_kind)
+        .await?;
     let sql = match entity_kind.as_str() {
         "customers" => {
             "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.updated_at DESC), '[]'::jsonb) FROM (SELECT id, external_id, name, email, segment, status, lifetime_value, updated_at FROM company_customers WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 100) x"
@@ -936,10 +942,13 @@ async fn list_entities(
     };
     let rows = sqlx::query_scalar::<_, SqlxJson<Value>>(sql)
         .bind(company_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| db_err("business_data.entities", e))?
         .0;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("business_data.entities_commit", error))?;
     Ok(Json(json!({ "entity_kind": entity_kind, "rows": rows })))
 }
 

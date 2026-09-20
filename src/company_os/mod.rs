@@ -140,6 +140,7 @@ pub mod dsh_adaptation_catalog;
 pub mod dynamic_workflow;
 pub mod effective_guardrails;
 pub mod email_control_plane;
+mod enterprise_context;
 mod env_flags;
 mod eval_harness;
 mod eval_packs;

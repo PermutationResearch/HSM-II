@@ -20,6 +20,27 @@ pub(crate) struct AdmissionGuardrailEvidence<'a> {
     pub requested_provider: Option<&'a str>,
 }
 
+/// Read-only tools that are safe to expose without a separately admitted
+/// execution capability. Writes, shell access, network access, and background
+/// execution must be named by a governed policy/capability binding.
+const BASELINE_READ_ONLY_TOOLS: &[&str] = &[
+    "company_list_tasks",
+    "company_memory_search",
+    "company_tool_describe",
+    "company_tool_discover",
+    "find",
+    "grep",
+    "list_directory",
+    "read",
+];
+
+fn baseline_tool_policy() -> BTreeMap<String, ToolDisposition> {
+    BASELINE_READ_ONLY_TOOLS
+        .iter()
+        .map(|tool| ((*tool).to_owned(), ToolDisposition::Allow))
+        .collect()
+}
+
 pub(crate) fn resolve_admission_contract(
     evidence: AdmissionGuardrailEvidence<'_>,
 ) -> Result<EffectiveGuardrailContract, String> {
@@ -57,7 +78,7 @@ pub(crate) fn resolve_admission_contract(
         }
         .into(),
         allowed_providers: Some(configured_providers),
-        tool_policy: BTreeMap::from([("*".into(), ToolDisposition::Allow)]),
+        tool_policy: baseline_tool_policy(),
         context: ContextThresholds {
             window_tokens: 272_000,
             compact_at_percent: 90,
@@ -197,17 +218,13 @@ pub(crate) async fn resolve_and_seal_existing_run_tx(
     Ok(contract)
 }
 
-/// The sealed contract's typed contribution for an exact tool. Exact names
-/// narrow the deployment wildcard; absence fails closed for older malformed
-/// contracts rather than inferring authority from a registry.
+/// The sealed contract's typed contribution for an exact tool. Absent entries
+/// fail closed; no policy wildcard can grant tool authority.
 pub(crate) fn tool_decision_from_contract(
     contract: &EffectiveGuardrailContract,
     tool_name: &str,
 ) -> hsm_agent_tools::ToolPolicyDecision {
-    let disposition = contract
-        .tool_policy
-        .get(tool_name)
-        .or_else(|| contract.tool_policy.get("*"));
+    let disposition = contract.tool_policy.get(tool_name);
     match disposition {
         Some(ToolDisposition::Allow) => hsm_agent_tools::ToolPolicyDecision::allow(
             "company_os.effective_guardrails",
@@ -291,6 +308,11 @@ mod tests {
             contract.tool_policy["shell"],
             company_os_core::guardrail_contract::ToolDisposition::Deny
         );
+        assert_eq!(
+            contract.tool_policy["read"],
+            company_os_core::guardrail_contract::ToolDisposition::Allow
+        );
+        assert!(!contract.tool_policy.contains_key("*"));
         assert_eq!(contract.sources.len(), 4);
         let context = context_config_from_contract(&contract).unwrap();
         assert_eq!(context.context_window_tokens, 272_000);

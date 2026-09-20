@@ -381,6 +381,9 @@ fn verify_contract(contract: &EffectiveGuardrailContract) -> Result<(), String> 
     if contract.schema != EFFECTIVE_GUARDRAIL_SCHEMA {
         return Err("effective guardrail schema is unsupported".into());
     }
+    // Revalidate the sealed policy as well as its digest. This prevents an
+    // older persisted wildcard grant from becoming a compatibility bypass.
+    validate_tool_policy(&contract.tool_policy)?;
     let expected = effective_digest(
         &contract.sources,
         &contract.limits,
@@ -1101,6 +1104,14 @@ fn validate_tool_policy(policy: &BTreeMap<String, ToolDisposition>) -> Result<()
     if policy.len() > 4096 || policy.keys().any(|tool| invalid_key(tool)) {
         return Err("tool policy contains an invalid tool identity".into());
     }
+    if matches!(
+        policy.get("*"),
+        Some(ToolDisposition::Allow | ToolDisposition::Prompt)
+    ) {
+        return Err(
+            "wildcard tool policy may only deny; grants require exact tool bindings".into(),
+        );
+    }
     Ok(())
 }
 
@@ -1364,7 +1375,10 @@ mod tree_spend_tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(under.root_run_id, root_run, "the child resolves to its root");
+        assert_eq!(
+            under.root_run_id, root_run,
+            "the child resolves to its root"
+        );
         assert_eq!(under.spent_micros, 700_000);
         assert!(!under.refused);
         tx.commit().await.unwrap();
@@ -1381,7 +1395,10 @@ mod tree_spend_tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(root_verdict.refused, "the root is refused once the tree is over");
+        assert!(
+            root_verdict.refused,
+            "the root is refused once the tree is over"
+        );
         assert!(
             child_verdict.refused,
             "the child is refused too, although its own task spent only 0.60"
@@ -1414,6 +1431,16 @@ mod tree_spend_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wildcard_tool_grants_are_rejected() {
+        let policy = BTreeMap::from([("*".into(), ToolDisposition::Allow)]);
+        assert!(validate_tool_policy(&policy).is_err());
+        let policy = BTreeMap::from([("*".into(), ToolDisposition::Prompt)]);
+        assert!(validate_tool_policy(&policy).is_err());
+        let policy = BTreeMap::from([("*".into(), ToolDisposition::Deny)]);
+        assert!(validate_tool_policy(&policy).is_ok());
+    }
     use std::collections::{BTreeMap, BTreeSet};
     use uuid::Uuid;
 

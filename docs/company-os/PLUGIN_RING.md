@@ -55,7 +55,7 @@ recording the change in the map's `gate_level`.
 | `review-intelligence` | R2b | `review_delivery_store`, `review_artifacts`, `review_calibration_store`, `review_intelligence`, `review_maps`, `review_readiness_store`, `review_annotation_store` | |
 | `decision-calibration` | R2b | `decision_calibration`, `decision_episodes_http`, `decision_outcomes_http`, `decision_action_bindings_http` | |
 | `scenario-lab` | R2b | `scenario_lab`, `company_resilience`, `company_navigator`, `workflow_economics`, `outcome_radar`, `outcome_quality` | `company_scenario_run` tool; `economics_backfill` binary |
-| `radars` | R2b | `paperclip_parity`, `investor_demo`, `dead_star`, `sentinel`, `board`, `gepa_service`, `intelligence_signals`, `intelligence_operator`, `goal_graph`, `risk_posture`, `handoff_brief`, `ccir_registry`, `business_data`, `db_intelligence` | |
+| `radars` | R2b | `paperclip_parity`, `investor_demo`, `dead_star`, `sentinel`, `board`, `gepa_service`, `intelligence_signals`, `intelligence_operator`, `goal_graph`, `risk_posture`, `handoff_brief`, `ccir_registry`, `business_data`, `enterprise_context`, `db_intelligence` | |
 | `execution-lanes` | R2c | `rlm_tools_bridge`, `rlm_repl`, `code_mode_driver`, `code_mode_session`, `ttsr_runtime`, `ttsr`, `run_fork_execution`, `run_fork`, `trace_router`, `hitl_scheduler`, `validation_broker` | `company_validation_*` tools (5) |
 
 Rings: R2a wraps an external system (plugin by transport); R2b reads ledgers

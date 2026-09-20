@@ -213,6 +213,7 @@
         "handoff_brief",
         "ccir_registry",
         "business_data",
+        "enterprise_context",
         "db_intelligence"
       ],
       "summary": "Demos, intelligence signals, radars and dashboards that read the ledger and propose.",

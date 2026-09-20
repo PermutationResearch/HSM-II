@@ -67,6 +67,61 @@ financial understanding, including unresolved exceptions; faster numbers alone
 do not establish it. Company OS must not claim that capability from these
 operational primitives alone.
 
+### ERP and enterprise-context boundary
+
+For ERP- or SAP-backed workflows, Company OS is the governed operational control
+plane around enterprise context. It is not the ERP system of record and it is not,
+today, the complete enterprise semantic and lineage layer. The intended boundary
+is:
+
+```text
+ERP / SAP systems of record
+        ↓
+Enterprise semantic + lineage layer
+        ↓
+Company OS: governed decisions, accountable execution, learning, and audit
+        ↓
+People / agents / tools
+        ↓
+Governed actions, receipts, and outcome evidence
+        └───────────────────────────────→ Company OS
+```
+
+The semantic and lineage layer preserves business meaning across source systems:
+canonical entities and mappings, metric definitions, source lineage, quality and
+reconciliation state, and permitted uses. Company OS uses that governed context
+to make and review decisions, admit and settle actions, retain receipts and
+outcomes, and promote verified learning. People and agents remain accountable
+actors at the edge; their completed work returns evidence to Company OS rather
+than becoming untracked chat or tool history.
+
+Implementing this end to end still requires ERP connectors, canonical mappings
+for business domains such as customers, products, invoices, inventory, and the
+general ledger, versioned metric definitions, source snapshots or reproducible
+references, reconciliation workflows, and enforced data-access policies. These
+are requirements and direction, not a claim that Company OS currently delivers
+the full layer.
+
+### Enterprise-context data plane v1
+
+The source foundation now exists in the `radars` product family. The
+[`20260918010000__enterprise_context_data_plane.sql`](../../migrations/20260918010000__enterprise_context_data_plane.sql)
+migration adds tenant-bound, append-only source snapshots, lineage records,
+canonical entity mappings, versioned metric-definition and access-policy streams,
+and reconciliation events. The
+[`enterprise_context.rs`](../../src/company_os/enterprise_context.rs) routes
+record each mutation under Company OS admission and a governance receipt.
+
+Business-data sync receipts can now name the exact source snapshot used for an
+ingest. The existing entity read endpoint requires a tenant-bound company-agent
+principal, evaluates the active policy and the entity read in one tenant
+transaction, and uses the server-owned `operations` purpose rather than a
+caller parameter. That enforcement is deliberately narrow: it does not yet map
+each admitted run/tool capability to a data-use purpose, protect every model or
+tool path, provide an SAP connector, or establish a complete customer/product/
+invoice/inventory/general-ledger model. Those remain the next implementation
+slices rather than implicit product claims.
+
 ### The broader opportunity: reusable institutional machinery
 
 The user's further clarification on 2026-09-09 extends this thesis beyond

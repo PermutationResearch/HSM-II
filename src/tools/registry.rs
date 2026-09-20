@@ -4333,10 +4333,10 @@ impl Default for ToolRegistry {
     }
 }
 
-/// Resolve the sealed contract's disposition for one tool: an exact entry
-/// wins, then the `*` wildcard; a tool the contract says nothing about is
-/// refused. `Prompt` means a human must be asked, which an unattended
-/// execution path cannot do, so it is refused here with that reason.
+/// Resolve the sealed contract's disposition for one tool. A tool the contract
+/// says nothing about is refused. `Prompt` means a human must be asked, which
+/// an unattended execution path cannot do, so it is refused here with that
+/// reason.
 pub(crate) fn sealed_tool_policy_refusal(
     tool_policy: &std::collections::BTreeMap<
         String,
@@ -4345,11 +4345,7 @@ pub(crate) fn sealed_tool_policy_refusal(
     tool_name: &str,
 ) -> Option<String> {
     use company_os_core::guardrail_contract::ToolDisposition;
-    match tool_policy
-        .get(tool_name)
-        .or_else(|| tool_policy.get("*"))
-        .copied()
-    {
+    match tool_policy.get(tool_name).copied() {
         Some(ToolDisposition::Allow) => None,
         Some(ToolDisposition::Prompt) => Some(format!(
             "tool `{tool_name}` requires an attended prompt and this run cannot ask"
@@ -4367,14 +4363,18 @@ pub(crate) fn sealed_tool_policy_refusal(
 mod tests {
 
     #[test]
-    fn sealed_tool_policy_exact_beats_wildcard_and_silence_fails_closed() {
+    fn sealed_tool_policy_requires_an_exact_allow_and_silence_fails_closed() {
         use company_os_core::guardrail_contract::ToolDisposition;
         use std::collections::BTreeMap;
         let mut policy = BTreeMap::new();
-        policy.insert("*".to_string(), ToolDisposition::Allow);
+        policy.insert("*".to_string(), ToolDisposition::Deny);
+        policy.insert("read_file".to_string(), ToolDisposition::Allow);
         policy.insert("shell".to_string(), ToolDisposition::Deny);
         policy.insert("git_push".to_string(), ToolDisposition::Prompt);
         assert_eq!(sealed_tool_policy_refusal(&policy, "read_file"), None);
+        assert!(sealed_tool_policy_refusal(&policy, "unlisted")
+            .unwrap()
+            .contains("no disposition"));
         assert!(sealed_tool_policy_refusal(&policy, "shell")
             .unwrap()
             .contains("denied"));

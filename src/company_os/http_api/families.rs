@@ -214,6 +214,7 @@ pub(super) fn radar_routes() -> Router<ConsoleState> {
         .merge(os::board::router())
         .merge(os::intelligence_operator::router())
         .merge(os::business_data::router())
+        .merge(os::enterprise_context::router())
         .merge(os::db_intelligence::router())
         .merge(os::paperclip_parity::router())
         .merge(os::goal_graph::router())
