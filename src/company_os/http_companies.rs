@@ -2365,6 +2365,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "task", "methods": ["POST"], "path": "/api/company/tasks/{task_id}/stigmergic-note", "summary": "Append task handoff note (context_notes); shown in llm-context" },
         { "scope": "task", "methods": ["POST"], "path": "/api/company/tasks/{task_id}/harness-overlay", "summary": "Apply or clear reversible continual-harness overlay on context_notes (llm-context)" },
         { "scope": "task", "methods": ["GET", "POST"], "path": "/api/company/tasks/{task_id}/context-packets", "summary": "Create or read the latest durable, digest-bound handoff context packet" },
+        { "scope": "task", "methods": ["GET"], "path": "/api/company/companies/{company_id}/tasks/{task_id}/context-projection.md", "summary": "Generate an authenticated, read-only Markdown review projection from canonical Postgres rows; Git is operator review only" },
         { "scope": "task", "methods": ["POST"], "path": "/api/company/tasks/{task_id}/evidence-packets", "summary": "Record a typed verification/evidence packet in the governance ledger" },
         { "scope": "task", "methods": ["GET"], "path": "/api/company/tasks/{task_id}/company", "summary": "Minimal task-to-company ownership binding for authenticated server proxy decisions" },
         { "scope": "task", "methods": ["GET"], "path": "/api/company/tasks/{task_id}/llm-context", "summary": "LLM: company context + resolved universal pack context + document branding/invoice profile + vision alignment + shared memories + task spec/attachments + agent profile" },

@@ -96,6 +96,8 @@ pub mod run_tree_budget;
 pub mod task_state;
 // Append-only receipts of what the context compiler gave each run.
 pub mod context_manifest_ledger;
+// Generated, outbound-only Markdown review artifacts; Postgres remains authoritative.
+pub(crate) mod context_projection;
 // Read surface over the trigger-written skill version history.
 pub(crate) mod shared_packages;
 pub mod skill_version_history;

@@ -12,6 +12,7 @@ This contract turns the scattered memory surfaces into one deterministic runtime
 | `memory_artifacts` / `memory_chunks` | Ingest provenance, chunking, summaries, embeddings | Derived from canonical memory/artifacts |
 | `memory_edges` / JSON-LD / hypergraph exports | Relationship graph and federation view | Derived from canonical rows |
 | Vector indexes | Retrieval acceleration | Rebuildable derived layer |
+| Read-only Markdown / Git context projections | Human review, diff, and operator-held archival copies | Derived outbound view; never imported or read as runtime authority |
 | Local files and run artifacts | Evidence and historical records | Inputs to promotion, not runtime truth by default |
 | `agent_run_traces` / eval traces | Behavioral evidence | Inputs to promotion, not memory until verified |
 | pgrust / bf-tree style substrates | Future storage/index adapters | Behind this contract only |
@@ -47,6 +48,7 @@ This contract turns the scattered memory surfaces into one deterministic runtime
 - A worker run should cite the active runtime policy version in telemetry.
 - Promotion and rollback must be governance events.
 - No eval, trace, embedding, hypergraph, or file artifact becomes runtime memory without an explicit promotion row or memory write.
+- A Markdown or Git projection may be reviewed or committed by an operator, but it must be generated from canonical rows and have no back-sync, import, or runtime-read path.
 
 ## Substrate decision
 

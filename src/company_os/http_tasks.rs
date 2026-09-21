@@ -1,8 +1,10 @@
 //! Task CRUD, queue, checkout, spawn, and handoff HTTP handlers.
 
 use axum::{
+    body::Body,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
+    response::Response,
     routing::{delete, get, patch, post},
     Json, Router,
 };
@@ -472,9 +474,53 @@ pub fn router() -> Router<ConsoleState> {
             get(get_latest_context_packet).post(post_context_packet),
         )
         .route(
+            "/api/company/companies/:company_id/tasks/:task_id/context-projection.md",
+            get(get_task_context_projection_markdown),
+        )
+        .route(
             "/api/company/tasks/:task_id/evidence-packets",
             post(post_evidence_packet),
         )
+}
+
+/// Render a task's current canonical rows as a Markdown review artifact.
+///
+/// The request is intentionally an authenticated, read-only tenant snapshot:
+/// no Markdown or Git content is accepted, and generating the file cannot
+/// create a task, memory, governance, or context-manifest write.
+async fn get_task_context_projection_markdown(
+    State(state): State<ConsoleState>,
+    Path((company_id, task_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let mut tx = begin_task_verification_read(&state, company_id, &headers).await?;
+    let projection = super::context_projection::render_task_context_projection_tx(
+        &mut tx, company_id, task_id,
+    )
+    .await
+    .map_err(task_db_err)?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"task not found for company"})),
+        )
+    })?;
+    tx.commit().await.map_err(task_db_err)?;
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/markdown; charset=utf-8")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=CONTEXT_PACKET-{task_id}.md"),
+        )
+        .body(Body::from(projection.markdown))
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":error.to_string()})),
+            )
+        })
 }
 
 async fn post_context_packet(
