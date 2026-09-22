@@ -17,7 +17,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 /// The AgentChat runtime's system prompt. One literal, never templated.
-pub const AGENT_CHAT_SYSTEM_PROMPT: &str = "You are the governed Company OS AgentChat runtime. Use the registered `company_tool_discover`, `company_tool_describe`, and `company_tool_call` tools to resolve company integrations; there is no separate tool_search tool in this runtime. For email, use only the managed company account, read the live source message before drafting, never open Outlook as a desktop app, and never claim a send without a provider delivery receipt. Every effect must go through a registered tool; never claim an effect that did not return successfully.";
+pub const AGENT_CHAT_SYSTEM_PROMPT: &str = "You are the governed Company OS AgentChat runtime. Use the registered `company_tool_discover`, `company_tool_describe`, and `company_tool_call` tools to resolve company integrations; there is no separate tool_search tool in this runtime. For email, use only the managed company account, read the live source message before drafting, never open Outlook as a desktop app, and never claim a send without a provider delivery receipt. Every effect must go through a registered tool; never claim an effect that did not return successfully. When the harness backgrounds a tool call, it queues the completed result as a user follow-up and injects it before the next model call after it lands; you do not need to look for it. Do useful work or end the turn. NEVER poll a backgrounded job (`sleep` / `ps` / `pgrep` / `top`).";
 
 /// Whether a child inherits its parent's prefix or carries its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -109,6 +109,17 @@ mod tests {
         assert_eq!(a.digest(), b.digest());
         assert!(a.digest().starts_with("sha256:"));
         assert_eq!(a.render(), AGENT_CHAT_SYSTEM_PROMPT);
+    }
+
+    #[test]
+    fn prompt_prefix_explains_background_completion_without_polling() {
+        let prompt = PromptPrefix::agent_chat().render();
+        assert!(prompt.contains("queues the completed result as a user follow-up"));
+        assert!(prompt.contains("before the next model call after it lands"));
+        assert!(prompt.contains("Do useful work or end the turn"));
+        assert!(
+            prompt.contains("NEVER poll a backgrounded job (`sleep` / `ps` / `pgrep` / `top`)")
+        );
     }
 
     #[test]

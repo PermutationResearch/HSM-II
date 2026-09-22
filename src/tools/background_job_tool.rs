@@ -42,6 +42,8 @@ pub const BACKGROUND_JOB_TOOL_NAME: &str = "background_job";
 const DEFAULT_FOREGROUND_WAIT_SECS: u64 = 20;
 const MAX_FOREGROUND_WAIT_SECS: u64 = 60;
 const LIST_LIMIT: i64 = 50;
+const NO_BACKGROUND_POLL_GUIDANCE: &str =
+    "Do useful work or end the turn. NEVER poll a backgrounded job (`sleep` / `ps` / `pgrep` / `top`).";
 
 /// Execution scope minted by the host after run admission.
 #[derive(Clone, Debug)]
@@ -381,8 +383,9 @@ impl BackgroundJobTool {
         });
         let mut view = row.model_view();
         view["note"] = json!(format!(
-            "The result will arrive later as a user message tagged [detached result call_id={}]. \
-             Continue with other work; use background_job foreground to wait on it.",
+            "When this job finishes, the harness queues its result as a user message tagged \
+             [detached result call_id={}] and injects it before the next model call after it lands. \
+             You do not need to look for it. {NO_BACKGROUND_POLL_GUIDANCE}",
             row.call_id
         ));
         ToolOutput::success(view.to_string()).with_metadata(json!({
@@ -491,7 +494,8 @@ impl BackgroundJobTool {
         view["note"] = json!(if landed {
             "The result is delivered as a [detached result] message before your next reply."
         } else {
-            "Still running; the next model call waits for it. Call foreground again to keep waiting."
+            "Still running; the next model call waits for it and receives its [detached result]. \
+             Do not call foreground again to poll it."
         });
         ToolOutput::success(view.to_string())
     }
@@ -553,7 +557,8 @@ impl Tool for BackgroundJobTool {
         "Run a registered tool in the background of this run, optionally after a delay, and manage \
          those jobs. Actions: start (tool, arguments, optional delay_secs), list, foreground (job_id, \
          optional timeout_secs), cancel (job_id). A job's result arrives later as a user message \
-         tagged [detached result call_id=bg-<job_id>]; it is never returned by start."
+         tagged [detached result call_id=bg-<job_id>]; it is never returned by start. \
+         Do useful work or end the turn. NEVER poll a backgrounded job (`sleep` / `ps` / `pgrep` / `top`)."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -904,6 +909,7 @@ mod tests {
             json!(MAX_DELAY_SECS)
         );
         assert_eq!(tool.name(), BACKGROUND_JOB_TOOL_NAME);
+        assert!(tool.description().contains(NO_BACKGROUND_POLL_GUIDANCE));
     }
 
     async fn refusal_reasons(pool: &PgPool, company_id: Uuid) -> Vec<String> {

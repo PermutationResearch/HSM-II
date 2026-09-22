@@ -70,9 +70,11 @@ pub fn detached_stub(call_id: &str, tool_name: &str, reason: &str) -> ToolExecut
         "tool": tool_name,
         "reason": reason,
         "note": format!(
-            "This call keeps running in the background. Its result will arrive later as a \
-             user message tagged [detached result call_id={call_id}]. Continue with other work; \
-             do not call the tool again for the same purpose."
+            "This call keeps running in the background. When it finishes, the harness queues its \
+             result as a user message tagged [detached result call_id={call_id}] and injects it \
+             before the next model call after it lands. You do not need to look for it. Do useful \
+             work or end the turn. NEVER poll a backgrounded job (`sleep` / `ps` / `pgrep` / \
+             `top`); do not call the tool again for the same purpose."
         ),
     }))
 }

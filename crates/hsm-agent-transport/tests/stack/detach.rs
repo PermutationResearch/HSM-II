@@ -159,6 +159,13 @@ async fn detached_tool_call_leaves_a_stub_and_the_turn_continues() {
         .expect("stub tool_result for c1");
     assert!(stub.content.contains("\"status\":\"detached\""), "{}", stub.content);
     assert!(stub.content.contains("call_id=c1"));
+    assert!(stub.content.contains("before the next model call after it lands"));
+    assert!(stub.content.contains("You do not need to look for it"));
+    assert!(stub.content.contains("Do useful work or end the turn"));
+    assert!(
+        stub.content
+            .contains("NEVER poll a backgrounded job (`sleep` / `ps` / `pgrep` / `top`)")
+    );
 
     // The stub is what the durable journal holds for c1.
     {
