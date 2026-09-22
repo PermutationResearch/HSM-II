@@ -71,6 +71,7 @@ pub use bundle::ToolBundle;
 pub mod company_validation_tools;
 pub mod company_web_extract;
 pub mod company_work_package_tools;
+pub mod compatibility_tools;
 pub mod firecrawl_tool;
 pub mod web_ingest;
 pub mod web_run;
@@ -108,6 +109,9 @@ pub use company_work_package_tools::{
     CompanyContextCanvasBranchTool, CompanyDaemonInstallTool, CompanyDaemonValidateTool,
     CompanyDaemonWakeTool, CompanyHaloTraceReportTool, CompanyWorkflowCompileTool,
     CompanyWorkflowDoctorTool, CompanyWorkflowTriggerTool,
+};
+pub use compatibility_tools::{
+    AskUserQuestionTool, GlobTool, PresentTool, ReadImageTool, TodoWriteTool, WebFetchTool,
 };
 pub use descriptive_statistics_tool::DescriptiveStatisticsTool;
 pub use file_tools::{EditTool, ReadTool, WriteTool};
@@ -370,6 +374,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "ls"
         | "grep"
         | "find"
+        | "glob"
         | "search_files"
         | "git_status"
         | "git_log"
@@ -411,6 +416,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "read_operations"
         | "list_tickets"
         | "finalize_response"
+        | "present"
         | "worktree_swarm_plan"
         | "edit_preview_create"
         | "check_feature_flag"
@@ -463,7 +469,8 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "lsp_bridge_request"
         | "company_sandbox_exec"
         | "workspace_colgrep"
-        | "company_ocr_extract" => "code_execution",
+        | "company_ocr_extract"
+        | "read_image" => "code_execution",
         "http" | "fetch" | "curl" | "http_request" => {
             if is_schema {
                 return "external_mutation";
@@ -487,6 +494,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_web_search"
         | "company_web_run"
         | "company_web_extract"
+        | "web_fetch"
         | "company_integration_discover"
         | "company_wideband_search"
         | "browser_navigate"
@@ -512,6 +520,8 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "company_halo_trace_report"
         | "company_context_canvas_branch"
         | "company_plan_materialize"
+        | "todo_write"
+        | "ask_user_question"
         | "company_tool_call"
         | "company_tools_batch"
         | "baselayer_browser_session"
@@ -560,6 +570,7 @@ fn canonical_tool_permissions(tool_name: &str, effect: &str) -> Vec<&'static str
             | "ls"
             | "grep"
             | "find"
+            | "glob"
             | "search_files"
             | "git_status"
             | "git_log"
@@ -573,6 +584,7 @@ fn canonical_tool_permissions(tool_name: &str, effect: &str) -> Vec<&'static str
             | "edit_preview_create" => {
                 vec!["filesystem:read"]
             }
+            "present" => vec!["filesystem:read"],
             "company_beads_insight"
             | "company_persona_sidecar_status"
             | "company_daemon_validate"
@@ -1265,6 +1277,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(WebSearchTool::new()));
     registry.register(Arc::new(FirecrawlScrapeTool::new()));
     registry.register(Arc::new(CompanyWebExtractTool::new()));
+    registry.register(Arc::new(WebFetchTool::new()));
     registry.register(Arc::new(ReadTool));
     registry.register(Arc::new(WriteTool));
     registry.register(Arc::new(EditTool));
@@ -1272,6 +1285,8 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(AppleContainerSandboxExecTool::new()));
     registry.register(Arc::new(GrepTool));
     registry.register(Arc::new(FindTool));
+    registry.register(Arc::new(GlobTool::new()));
+    registry.register(Arc::new(PresentTool::new()));
     registry.register(Arc::new(ExecuteToolsBatchTool::new()));
     registry.register(Arc::new(FinalizeResponseTool::new()));
     // Coding-agent primitives: company_uri_resolve, lsp_bridge_request,
@@ -1311,6 +1326,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
 
     // API tools
     registry.register(Arc::new(HttpRequestTool::new()));
+    registry.register(Arc::new(AskUserQuestionTool::new()));
     registry.register(Arc::new(CompanyTaskRequiresHumanTool::new()));
     registry.register(Arc::new(CompanyToolDiscoverTool::new()));
     registry.register(Arc::new(CompanyIntegrationDiscoverTool::new()));
@@ -1325,6 +1341,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyHaloTraceReportTool::new()));
     registry.register(Arc::new(CompanyContextCanvasBranchTool::new()));
     registry.register(Arc::new(CompanyPlanMaterializeTool::new()));
+    registry.register(Arc::new(TodoWriteTool::new()));
     // Plugin-ring tools are HTTP clients of their family's routes and register
     // only with the family, so a core-only composition never advertises a tool
     // whose endpoint it does not serve (docs/company-os/PLUGIN_RING.md).
@@ -1369,6 +1386,7 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(decision_engine_tools::CompanyDecisionSolveTool::new()));
     registry.register(Arc::new(CompanyWidebandSearchTool::new()));
     registry.register(Arc::new(CompanyOcrExtractTool::new()));
+    registry.register(Arc::new(ReadImageTool::new()));
     registry.register(Arc::new(CompanyBrowserSnapshotCaptureTool::new()));
     registry.register(Arc::new(CompanyWebSearchTool::new()));
     #[cfg(feature = "desktop-control")]

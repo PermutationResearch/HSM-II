@@ -3469,6 +3469,7 @@ fn company_worker_exec_identity_markdown_with_risk(
          - `company_update_task` — change task state (done/blocked/open) or append a stigmergic note\n\
          - `company_memory_search` / `company_memory_append` — shared + private memory pool\n\
          - `company_task_requires_human` — escalate to human inbox when blocked\n\
+         - Compatibility aliases: `ask_user_question`, `glob`, `web_fetch`, `todo_write`, `present`, `read_image` — ergonomic names backed by governed Company OS tools\n\
          - `company_tool_discover` / `company_tool_describe` / `company_tool_call` — tool catalog\n\
          - `company_schema_catalog` / `company_schema_search` / `company_schema_describe` / `company_sql_query` / `company_schema_evolution` — Postgres schema + safe read-only SQL\n\
          - `company_memory_ingest_file` / `company_memory_ingest_web` / `company_memory_list_artifacts` + `company_memory_search` — document sources (NotebookLM-style)\n\

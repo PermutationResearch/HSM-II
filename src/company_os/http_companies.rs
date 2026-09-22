@@ -4522,6 +4522,7 @@ async fn build_company_chat_context(pool: &PgPool, company_id: Uuid, actor: &str
          - `company_memory_search` — search company shared memory pool\n\
          - `company_memory_append` — write to shared or private memory\n\
          - `company_task_requires_human` — escalate a task to the human inbox\n\
+         - Compatibility aliases: `ask_user_question`, `glob`, `web_fetch`, `todo_write`, `present`, `read_image` — ergonomic names backed by governed Company OS tools\n\
          - `company_tool_discover` / `company_tool_describe` / `company_tool_call` — tool catalog\n\
          - Plus 60+ general tools: bash, read_file, write_file, web_search, git_*, http_request, …\n\n",
     ));
@@ -4555,6 +4556,12 @@ fn agent_chat_tool_names(registry: &crate::tools::ToolRegistry, prompt: &str) ->
         "bash",
         "list_directory",
         "search_files",
+        "ask_user_question",
+        "glob",
+        "web_fetch",
+        "todo_write",
+        "present",
+        "read_image",
         "background_job",
     ];
     let mut selected = Vec::new();

@@ -266,6 +266,7 @@ fn required_principal_scope_for_tool(tool_name: &str, params: &Value) -> Option<
             | "company_delegate_subagent"
             | "company_update_task"
             | "company_task_requires_human"
+            | "ask_user_question"
             | "company_papercut"
             | "company_run_feedback_append"
             | "company_promote_feedback_to_task"
@@ -275,6 +276,13 @@ fn required_principal_scope_for_tool(tool_name: &str, params: &Value) -> Option<
     );
     if tasks {
         return Some("company_os:tasks");
+    }
+
+    // `todo_write` is the ergonomic name for the goal-graph materializer;
+    // retain that canonical tool's umbrella Company OS scope rather than
+    // silently treating it as an unscoped local todo list.
+    if name == "todo_write" {
+        return Some(PRINCIPAL_SCOPE_TOOLS);
     }
 
     let memory = matches!(
@@ -1360,6 +1368,8 @@ fn registry_filesystem_targets(
     tool_name: &str,
     params: &Value,
 ) -> Option<Result<Vec<FilesystemTarget>, String>> {
+    const MAX_PRESENT_TARGETS: usize = 20;
+    const MAX_PRESENT_PATH_CHARS: usize = 2_000;
     let read_path = || {
         required_filesystem_string(params, "path", tool_name).map(|path| {
             vec![FilesystemTarget {
@@ -1376,10 +1386,82 @@ fn registry_filesystem_targets(
             }]
         })
     };
+    let read_path_or_workspace = || {
+        let path = match params.get("path") {
+            None => ".",
+            Some(Value::String(path)) if !path.trim().is_empty() => path.as_str(),
+            Some(Value::String(_)) => ".",
+            Some(_) => {
+                return Err(format!(
+                    "SEB denied: tool '{tool_name}' requires filesystem target 'path' to be a string"
+                ));
+            }
+        };
+        Ok(vec![FilesystemTarget {
+            access: FilesystemAccess::Read,
+            path: path.to_string(),
+        }])
+    };
 
     match tool_name.to_ascii_lowercase().as_str() {
         "read" | "read_file" | "file_view" | "file_info" | "list_directory" | "ls" | "grep"
         | "find" | "search_files" => Some(read_path()),
+        "glob" => Some(read_path_or_workspace()),
+        "read_image" => Some(read_path()),
+        "present" => Some((|| {
+            let mut targets = Vec::new();
+            for key in ["files", "paths"] {
+                match params.get(key) {
+                    None => {}
+                    Some(Value::Array(values)) => {
+                        for value in values {
+                            let path = value.as_str().filter(|path| !path.trim().is_empty()).ok_or_else(|| {
+                                format!(
+                                    "SEB denied: tool '{tool_name}' requires every filesystem target in '{key}' to be a non-empty string"
+                                )
+                            })?;
+                            if path.chars().count() > MAX_PRESENT_PATH_CHARS {
+                                return Err(format!(
+                                    "SEB denied: tool '{tool_name}' filesystem target in '{key}' exceeds {MAX_PRESENT_PATH_CHARS} characters"
+                                ));
+                            }
+                            targets.push(FilesystemTarget {
+                                access: FilesystemAccess::Read,
+                                path: path.to_string(),
+                            });
+                        }
+                    }
+                    Some(_) => {
+                        return Err(format!(
+                            "SEB denied: tool '{tool_name}' requires filesystem target '{key}' to be an array"
+                        ));
+                    }
+                }
+            }
+            if params.get("path").is_some() {
+                let path = required_filesystem_string(params, "path", tool_name)?;
+                if path.chars().count() > MAX_PRESENT_PATH_CHARS {
+                    return Err(format!(
+                        "SEB denied: tool '{tool_name}' filesystem target 'path' exceeds {MAX_PRESENT_PATH_CHARS} characters"
+                    ));
+                }
+                targets.push(FilesystemTarget {
+                    access: FilesystemAccess::Read,
+                    path: path.to_string(),
+                });
+            }
+            if targets.is_empty() {
+                return Err(format!(
+                    "SEB denied: tool '{tool_name}' requires filesystem target 'files', 'paths', or 'path'"
+                ));
+            }
+            if targets.len() > MAX_PRESENT_TARGETS {
+                return Err(format!(
+                    "SEB denied: tool '{tool_name}' accepts at most {MAX_PRESENT_TARGETS} filesystem targets"
+                ));
+            }
+            Ok(targets)
+        })()),
         "write" | "write_file" | "edit" | "edit_file" => Some(write_path()),
         "archive_extract" => Some((|| {
             let archive = required_filesystem_string(params, "archive", tool_name)?;
@@ -4670,6 +4752,14 @@ mod tests {
         assert_eq!(
             required_principal_scope("company_list_tasks", &json!({})),
             None
+        );
+        assert_eq!(
+            required_principal_scope("ask_user_question", &json!({})),
+            Some("company_os:tasks")
+        );
+        assert_eq!(
+            required_principal_scope("todo_write", &json!({})),
+            Some("company_os:tools")
         );
     }
 
