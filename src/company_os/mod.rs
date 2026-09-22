@@ -24,6 +24,8 @@ mod agent_hooks;
 mod agent_runs;
 mod agent_runtime;
 pub mod agent_transport_adapter;
+#[cfg(feature = "agent-substrate")]
+pub(crate) mod agent_substrate_state;
 mod agents;
 pub mod asupersync_region;
 #[cfg(unix)]

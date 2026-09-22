@@ -2174,7 +2174,13 @@ impl ToolRegistry {
             .get(&call.name)
             .map(|tool| tool.descriptor().annotations)
             .unwrap_or_else(|| super::ToolAnnotations::for_tool(&call.name, &call.parameters));
-        if call_sensitive_external_tool(&call.name) || call.name.eq_ignore_ascii_case("env") {
+        if call.name.eq_ignore_ascii_case("company_agent_substrate") {
+            annotations = self
+                .tools
+                .get(&call.name)
+                .map(|tool| tool.annotations_for_call(&call.parameters))
+                .unwrap_or_else(|| super::ToolAnnotations::for_tool(&call.name, &call.parameters));
+        } else if call_sensitive_external_tool(&call.name) || call.name.eq_ignore_ascii_case("env") {
             annotations = merge_call_sensitive_annotations(
                 annotations,
                 super::ToolAnnotations::for_tool(&call.name, &call.parameters),
@@ -3717,6 +3723,10 @@ impl ToolRegistry {
                 &call.name,
                 call.parameters.clone(),
             );
+            let execution_context = private_tool_cycle
+                .clone()
+                .map(|scope| super::ToolExecutionContext::for_company_call(scope, &call.call_id))
+                .unwrap_or_default();
             let timeout_output = || {
                 ToolOutput::error(format!(
                     "Tool '{}' timed out after {} ms after execution started; outcome is unknown and cancellation is cooperative, so it must not be replayed implicitly",
@@ -3725,14 +3735,18 @@ impl ToolRegistry {
                 ))
             };
             let mut timed_out = false;
-            let mut result =
-                match tokio::time::timeout_at(deadline, tool.execute(exec_params.clone())).await {
-                    Ok(output) => output,
-                    Err(_) => {
-                        timed_out = true;
-                        timeout_output()
-                    }
-                };
+            let mut result = match tokio::time::timeout_at(
+                deadline,
+                tool.execute_with_context(exec_params.clone(), &execution_context),
+            )
+            .await
+            {
+                Ok(output) => output,
+                Err(_) => {
+                    timed_out = true;
+                    timeout_output()
+                }
+            };
             let mut retries = 0u32;
             while !timed_out
                 && runtime_preflight.effect == RuntimeToolEffect::ReadOnly
@@ -3751,8 +3765,11 @@ impl ToolRegistry {
                     result = timeout_output();
                     break;
                 }
-                result = match tokio::time::timeout_at(deadline, tool.execute(exec_params.clone()))
-                    .await
+                result = match tokio::time::timeout_at(
+                    deadline,
+                    tool.execute_with_context(exec_params.clone(), &execution_context),
+                )
+                .await
                 {
                     Ok(output) => output,
                     Err(_) => {

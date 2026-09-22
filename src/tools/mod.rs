@@ -82,6 +82,8 @@ pub mod web_search;
 // New comprehensive tool modules
 pub mod agent_channel_tool;
 pub mod agent_tools_facade;
+#[cfg(feature = "agent-substrate")]
+pub mod agent_substrate;
 pub mod api_tools;
 pub mod background_job_tool;
 pub mod apple_container_tool;
@@ -144,6 +146,8 @@ pub use api_tools::{
     Base64Tool, CsvGenerateTool, CsvParseTool, HttpRequestTool, JsonParseTool, JsonValidateTool,
     MarkdownTool, UrlTool, WebhookSendTool,
 };
+#[cfg(feature = "agent-substrate")]
+pub use agent_substrate::CompanyAgentSubstrateTool;
 pub use apple_container_tool::{AppleContainerProvider, AppleContainerSandboxExecTool};
 
 // Calculation tools
@@ -243,6 +247,13 @@ pub trait Tool: Send + Sync {
         ToolAnnotations::for_tool(self.name(), &self.parameters_schema())
     }
 
+    /// Call-sensitive policy metadata. Tools whose operation family spans
+    /// different effects override this; the registry remains the enforcement
+    /// point and never accepts annotations from model arguments.
+    fn annotations_for_call(&self, params: &Value) -> ToolAnnotations {
+        ToolAnnotations::for_tool(self.name(), params)
+    }
+
     /// Canonical, schema-rich description of this tool. Existing tools receive a
     /// backward-compatible descriptor without needing to change their implementation.
     fn descriptor(&self) -> ToolDescriptor {
@@ -257,6 +268,48 @@ pub trait Tool: Send + Sync {
 
     /// Execute the tool with given parameters
     async fn execute(&self, params: Value) -> ToolOutput;
+
+    /// Execute with host-authenticated Company OS context. Existing tools keep
+    /// their behavior through the default implementation; authority-sensitive
+    /// tools override this and fail closed when the context is absent.
+    async fn execute_with_context(
+        &self,
+        params: Value,
+        _context: &ToolExecutionContext,
+    ) -> ToolOutput {
+        self.execute(params).await
+    }
+}
+
+/// Host-only authority supplied by [`ToolRegistry`](crate::tools::ToolRegistry).
+/// Fields are private so model-authored arguments and external tool callers
+/// cannot manufacture Company OS ownership.
+#[derive(Clone, Default)]
+pub struct ToolExecutionContext {
+    company_scope: Option<crate::company_os::tool_cycle_journal::ToolCycleJournalCallScope>,
+    call_id: Option<String>,
+}
+
+impl ToolExecutionContext {
+    pub(crate) fn for_company_call(
+        scope: crate::company_os::tool_cycle_journal::ToolCycleJournalCallScope,
+        call_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            company_scope: Some(scope),
+            call_id: Some(call_id.into()),
+        }
+    }
+
+    pub(crate) fn company_scope(
+        &self,
+    ) -> Option<&crate::company_os::tool_cycle_journal::ToolCycleJournalCallScope> {
+        self.company_scope.as_ref()
+    }
+
+    pub(crate) fn call_id(&self) -> Option<&str> {
+        self.call_id.as_deref()
+    }
 }
 
 fn canonical_tool_input_schema(tool_name: &str, mut schema: Value) -> Value {
@@ -458,6 +511,31 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         // command ledger; their declared side effects range up to external
         // systems, so the tool is classified at that ceiling.
         "company_os_command" => "external_mutation",
+        "company_agent_substrate" => {
+            if is_schema {
+                return "external_mutation";
+            }
+            match params_or_schema
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "status" | "read" => "network_request",
+                "process" => match params_or_schema
+                    .get("process_action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("status")
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "status" | "logs" => "network_request",
+                    _ => "external_mutation",
+                },
+                _ => "external_mutation",
+            }
+        }
         "write" | "write_file" | "edit" | "edit_file" | "archive_create" | "archive_extract"
         | "git_add" | "git_commit" | "git_checkout" | "git_merge" | "git_reset" | "git_stash"
         | "git_branch" | "git_clone" | "git_pull" | "edit_resolve_apply" => "file_modification",
@@ -1284,6 +1362,8 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(EditTool));
     registry.register(Arc::new(BashTool));
     registry.register(Arc::new(AppleContainerSandboxExecTool::new()));
+    #[cfg(feature = "agent-substrate")]
+    registry.register(Arc::new(CompanyAgentSubstrateTool::new()));
     registry.register(Arc::new(GrepTool));
     registry.register(Arc::new(FindTool));
     registry.register(Arc::new(GlobTool::new()));

@@ -124,7 +124,9 @@ rand_distr = "0.4"
 ollama-rs = { version = "0.2", features = ["stream"], optional = true }
 quick-xml = "0.38"
 reqwest = { version = "0.12", features = ["json", "stream"] }
+prost = { version = "0.13.5", optional = true }
 rust-s3 = { version = "0.37.2", default-features = false, features = ["tokio-rustls-tls"], optional = true }
+tonic = { version = "0.12.3", features = ["tls"], optional = true }
 
 # Utilities
 anyhow = "1.0"
@@ -244,6 +246,7 @@ scenario-lab = []
 self-improvement = []
 vcs-broker = []
 # ---- Legacy, research and optional integrations ------------------------
+agent-substrate = ["dep:prost", "dep:tonic"]
 legacy-roodb = ["dep:mysql_async"]
 legacy-binaries = ["legacy-roodb", "ollama-provider", "tui-surfaces", "paperclip-experiments"]
 s3-object-storage = ["dep:rust-s3"]

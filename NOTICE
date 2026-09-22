@@ -61,3 +61,19 @@ Files derived from nanocodex:
       crates/nanocodex-tools/src/code_mode/mod.rs
   services/executor/src/code-mode-runtime.mjs
       derived from crates/nanocodex-tools/src/code_mode/runtime.js
+
+================================================================================
+Agent Substrate protocol
+================================================================================
+
+The optional Agent Substrate transport implements the public Environment API
+protocol published by Google LLC and the Agent Substrate Authors:
+
+  https://github.com/agent-substrate/env
+  https://github.com/wolfiesch/pi-agent-substrate
+
+The first-party implementation in src/tools/agent_substrate/ was written for
+Company OS from the published Protocol Buffers schema at the pinned protocol
+revision documented in that upstream project. It is not a vendored copy of the
+Pi extension. The published protocol is licensed under Apache-2.0; the source
+attribution and license notices are retained in the transport source.
