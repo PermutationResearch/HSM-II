@@ -127,7 +127,7 @@ async fn replay_persists_exact_candidate_effect_and_requires_it_to_pass(pool: Pg
     assert_eq!(result["report"]["candidate_effect"]["passed"], true);
     assert_eq!(
         result["report"]["candidate_effect"]["raw_outputs_omitted"],
-        true
+        false
     );
     assert_eq!(
         requests.lock().unwrap().len(),
@@ -145,6 +145,13 @@ async fn replay_persists_exact_candidate_effect_and_requires_it_to_pass(pool: Pg
     .unwrap();
     assert!(persisted.0);
     assert_eq!(persisted.1["candidate_digest"].as_str().unwrap().len(), 64);
+    let evidence = super::candidate_effect::replay::verify_report(
+        &persisted.1, persisted.1["candidate_digest"].as_str().unwrap(),
+    ).expect("persisted output bytes replay without another model");
+    assert_eq!(evidence.fixture.candidate[0].output, "PASS");
+    let error = sqlx::query("UPDATE si_eval_runs SET passed=false WHERE proposal_id=$1 AND stage='candidate_effect'")
+        .bind(proposal_id).execute(&pool).await.expect_err("settled evaluation is immutable");
+    assert!(error.to_string().contains("append-only"), "{error}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

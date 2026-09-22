@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Executor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -31,8 +32,16 @@ pub struct MemoryWriteProvenance {
 }
 
 /// Canonical write request — durable memory inserts should go through this helper.
+/// This is host-owned execution metadata and is deliberately not deserializable.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemoryWriteAdmission {
+    RequireReview,
+    AttestedHumanAssertion,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MemoryWriteRequest {
+    pub admission: MemoryWriteAdmission,
     pub company_id: Uuid,
     pub scope: String,
     pub company_agent_id: Option<Uuid>,
@@ -105,6 +114,7 @@ impl MemoryWriteRequest {
                 written_by: Some(actor.into()),
                 ..Default::default()
             },
+            admission: MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
         }
@@ -142,6 +152,7 @@ impl MemoryWriteRequest {
                 written_by: Some(verifier.into()),
                 ..Default::default()
             },
+            admission: MemoryWriteAdmission::RequireReview,
             is_latest: Some(true),
             ingest: None,
         }
@@ -177,6 +188,7 @@ impl MemoryWriteRequest {
                 written_by: Some(verifier.into()),
                 ..Default::default()
             },
+            admission: MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
         }
@@ -224,6 +236,7 @@ impl MemoryWriteRequest {
                 written_by,
                 ..Default::default()
             },
+            admission: MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
         }
@@ -260,6 +273,7 @@ impl MemoryWriteRequest {
                 written_by: Some(promoted_by.into()),
                 ..Default::default()
             },
+            admission: MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
         }
@@ -305,6 +319,7 @@ impl MemoryWriteRequest {
                 written_by: Some(promoted_by.into()),
                 ..Default::default()
             },
+            admission: MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
         }
@@ -345,6 +360,7 @@ impl MemoryWriteRequest {
                 written_by: Some(actor.into()),
                 ..Default::default()
             },
+            admission: MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
         }
@@ -384,6 +400,7 @@ impl MemoryWriteRequest {
                 written_by: Some("bundle_import".into()),
                 ..Default::default()
             },
+            admission: MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
         }
@@ -419,6 +436,7 @@ impl MemoryWriteRequest {
                 written_by: Some("context_repo".into()),
                 ..Default::default()
             },
+            admission: MemoryWriteAdmission::RequireReview,
             is_latest: Some(true),
             ingest: None,
         }
@@ -453,6 +471,7 @@ impl MemoryWriteRequest {
                 written_by: Some(written_by.into()),
                 ..Default::default()
             },
+            admission: MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
         }
@@ -461,11 +480,69 @@ impl MemoryWriteRequest {
 
 #[derive(Clone, Debug)]
 struct WorkerMemoryEntry {
+    id: Uuid,
     title: String,
     body: String,
     source: String,
     written_by: Option<String>,
     policy_version: Option<String>,
+}
+
+pub(crate) const WORKER_MEMORY_INJECTION_SCHEMA: &str = "hsm.company_os.worker_memory_injection.v1";
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct WorkerMemoryInjectionEvidence {
+    pub schema: String,
+    pub status: String,
+    pub memory_ids: Vec<Uuid>,
+    pub rendered_digest: Option<String>,
+    pub omission_reason: Option<String>,
+}
+
+impl WorkerMemoryInjectionEvidence {
+    pub(crate) fn omitted(reason: impl Into<String>) -> Self {
+        Self {
+            schema: WORKER_MEMORY_INJECTION_SCHEMA.into(),
+            status: "explicitly_omitted".into(),
+            memory_ids: Vec::new(),
+            rendered_digest: None,
+            omission_reason: Some(reason.into()),
+        }
+    }
+
+    fn bound(memory_ids: Vec<Uuid>, rendered: &str) -> Self {
+        Self {
+            schema: WORKER_MEMORY_INJECTION_SCHEMA.into(),
+            status: "bound".into(),
+            memory_ids,
+            rendered_digest: Some(format!("sha256:{:x}", Sha256::digest(rendered.as_bytes()))),
+            omission_reason: None,
+        }
+    }
+
+    pub(crate) fn is_valid(&self) -> bool {
+        self.schema == WORKER_MEMORY_INJECTION_SCHEMA
+            && match self.status.as_str() {
+                "bound" => {
+                    !self.memory_ids.is_empty()
+                        && self.rendered_digest.as_deref().is_some_and(|digest| {
+                            digest.len() == 71
+                                && digest.starts_with("sha256:")
+                                && digest[7..].bytes().all(|byte| byte.is_ascii_hexdigit())
+                        })
+                        && self.omission_reason.is_none()
+                }
+                "explicitly_omitted" => {
+                    self.memory_ids.is_empty()
+                        && self.rendered_digest.is_none()
+                        && self
+                            .omission_reason
+                            .as_deref()
+                            .is_some_and(|reason| !reason.trim().is_empty())
+                }
+                _ => false,
+            }
+    }
 }
 
 pub fn memory_body_byte_budget() -> usize {
@@ -492,7 +569,7 @@ fn memory_storage_bytes(req: &MemoryWriteRequest) -> i64 {
     bytes as i64 + 1024
 }
 
-async fn memory_storage_budget_allows(
+pub(super) async fn memory_storage_budget_allows(
     tx: &mut Transaction<'_, Postgres>,
     req: &MemoryWriteRequest,
 ) -> Result<bool, sqlx::Error> {
@@ -508,8 +585,11 @@ async fn memory_storage_budget_allows(
                  + COALESCE(octet_length(summary_l0), 0)
                  + COALESCE(octet_length(summary_l1), 0)
                ), 0)::bigint
-           FROM company_memory_entries_stored
-           WHERE company_id = $1"#,
+           FROM (
+               SELECT title,body,source,tags,summary_l0,summary_l1 FROM company_memory_entries_stored WHERE company_id=$1
+               UNION ALL
+               SELECT title,body,source,tags,summary_l0,summary_l1 FROM company_memory_quarantine WHERE company_id=$1
+           ) retained"#,
     )
     .bind(req.company_id)
     .fetch_one(&mut **tx)
@@ -1010,7 +1090,7 @@ async fn persist_admission_receipt_tx(
     Ok(())
 }
 
-async fn insert_memory<'e, E>(
+pub(super) async fn insert_memory<'e, E>(
     executor: E,
     req: &mut MemoryWriteRequest,
 ) -> Result<Uuid, sqlx::Error>
@@ -1225,13 +1305,28 @@ async fn admit_and_insert_memory_tx(
     let candidate_id = Uuid::new_v4();
     let mut receipt = evaluate_memory_admission_tx(tx, req, candidate_id, consolidation).await?;
 
+    // A content/source hash proves identity, not the truth of generated prose.
+    // Retain these attempts outside retrieval until an authenticated reviewer
+    // supplies settled evidence and the replay predicate actually passes.
+    let compared_ids = parse_memory_ids(&receipt.evaluated_candidate_ids)?;
+    let touches_committed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM memory_revs WHERE company_id=$1 AND memory_id=ANY($2))",
+    ).bind(req.company_id).bind(&compared_ids).fetch_one(&mut **tx).await?;
+    if (requires_evidence_review(req) || touches_committed) && receipt.action != AdmissionAction::Reject {
+        receipt.action = AdmissionAction::Quarantine;
+        receipt.reason_code = "evidence_review_required".into();
+        receipt.requires_human_review = true;
+    }
+
     if matches!(
         receipt.action,
-        AdmissionAction::Admit | AdmissionAction::Supersede | AdmissionAction::Contradict
+        AdmissionAction::Admit | AdmissionAction::Supersede | AdmissionAction::Contradict | AdmissionAction::Quarantine
     ) && !memory_storage_budget_allows(tx, req).await?
     {
         receipt.action = AdmissionAction::Reject;
         receipt.reason_code = "company_storage_budget_exceeded".into();
+        receipt.target_memory_ids.clear();
+        receipt.requires_human_review = false;
     }
 
     match receipt.action {
@@ -1360,6 +1455,11 @@ async fn admit_and_insert_memory_tx(
     }
 }
 
+fn requires_evidence_review(req: &MemoryWriteRequest) -> bool {
+    req.admission == MemoryWriteAdmission::RequireReview
+        || super::memory_admission::requires_evidence_review(req.source_type.as_deref(),&req.source,req.source_uri.as_deref())
+}
+
 /// Convert a rejected or quarantined admission receipt into the stable SQLx
 /// error surfaced by memory-write callers after they have durably disposed of
 /// the receipt.
@@ -1403,14 +1503,20 @@ async fn persist_quarantine_payload_tx(
     held: &QuarantinedMemory,
 ) -> Result<(), sqlx::Error> {
     let req = &held.request;
+    let writer_principal_id = match req.provenance.written_by.as_deref() {
+        Some(actor) => super::work_package_governance::principal_identity_ref_tx(
+            tx, req.company_id, actor,
+        ).await?.map(|(_, id)| id),
+        None => None,
+    };
     sqlx::query(
         r#"INSERT INTO company_memory_quarantine (
                company_id, candidate_id, reason_code, conflicting_memory_ids,
                scope, company_agent_id, project_id, title, body, tags, source,
                kind, context_key, artifact_type, summary_l0, summary_l1,
                source_type, source_uri, entity_type, entity_id,
-               written_by, writer_model, policy_version, run_id)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
+               written_by, writer_model, policy_version, run_id, writer_principal_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
            ON CONFLICT (company_id, candidate_id) DO NOTHING"#,
     )
     .bind(req.company_id)
@@ -1437,6 +1543,7 @@ async fn persist_quarantine_payload_tx(
     .bind(req.provenance.writer_model.as_deref())
     .bind(req.provenance.policy_version.as_deref())
     .bind(req.provenance.run_id)
+    .bind(writer_principal_id)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -1459,6 +1566,20 @@ pub async fn persist_memory_denial_receipt(
         sqlx::Error::Protocol(format!("memory admission tenant UUID invalid: {error}"))
     })?;
     set_memory_tenant_context_tx(&mut receipt_tx, company_id).await?;
+    if let Some(held) = &denial.quarantined {
+        // The caller's rollback released its budget lock; reacquire and check
+        // capacity before independently retaining the claim.
+        if !memory_storage_budget_allows(&mut receipt_tx,&held.request).await? {
+            let mut receipt=denial.receipt.clone();
+            receipt.action=AdmissionAction::Reject;
+            receipt.reason_code="company_storage_budget_exceeded".into();
+            receipt.target_memory_ids.clear();
+            receipt.requires_human_review=false;
+            persist_admission_receipt_tx(&mut receipt_tx,&receipt).await?;
+            receipt_tx.commit().await?;
+            return Err(memory_denial_error(&receipt));
+        }
+    }
     persist_admission_receipt_tx(&mut receipt_tx, &denial.receipt).await?;
     if let Some(held) = &denial.quarantined {
         let candidate_id = Uuid::parse_str(&denial.receipt.candidate_id).map_err(|error| {
@@ -1514,7 +1635,19 @@ fn minimize_memory_request(req: &mut MemoryWriteRequest) {
 }
 
 /// Insert with provenance; triggers async embedding refresh.
-pub async fn write_memory(pool: &PgPool, mut req: MemoryWriteRequest) -> Result<Uuid, sqlx::Error> {
+/// Outcome of a pool-owned write once its receipt is durable. A retained
+/// review candidate is an expected disposition for generated prose, not a
+/// failure; genuine rejections still surface as errors.
+#[derive(Clone, Debug)]
+pub enum MemoryWriteDisposition {
+    Stored { memory_id: Uuid },
+    Candidate { candidate_id: Uuid, receipt: AdmissionReceipt },
+}
+
+pub async fn write_memory_disposition(
+    pool: &PgPool,
+    mut req: MemoryWriteRequest,
+) -> Result<MemoryWriteDisposition, sqlx::Error> {
     if req.provenance.policy_version.is_none() {
         req.provenance.policy_version = active_policy_version_label(pool, req.company_id).await;
     }
@@ -1531,21 +1664,40 @@ pub async fn write_memory(pool: &PgPool, mut req: MemoryWriteRequest) -> Result<
                 // Embed sanitized values, never the caller's pre-minimization payload.
                 spawn_memory_embed(pool, memory_id, req.title.clone(), req.body.clone());
             }
-            Ok(memory_id)
+            Ok(MemoryWriteDisposition::Stored { memory_id })
         }
         MemoryWriteTxOutcome::Denied { denial } => {
             // This helper owns a clean transaction, so committing the denial
             // cannot accidentally publish unrelated outer effects.
             persist_admission_receipt_tx(&mut tx, &denial.receipt).await?;
+            let mut retained_candidate = None;
             if let Some(held) = &denial.quarantined {
                 let candidate_id = Uuid::parse_str(&denial.receipt.candidate_id).map_err(|e| {
                     sqlx::Error::Protocol(format!("memory admission candidate UUID invalid: {e}"))
                 })?;
                 persist_quarantine_payload_tx(&mut tx, candidate_id, held).await?;
+                retained_candidate = Some(candidate_id);
             }
             tx.commit().await?;
-            Err(denial.error())
+            match retained_candidate {
+                Some(candidate_id) if denial.receipt.action == AdmissionAction::Quarantine => {
+                    Ok(MemoryWriteDisposition::Candidate {
+                        candidate_id,
+                        receipt: denial.receipt.clone(),
+                    })
+                }
+                _ => Err(denial.error()),
+            }
         }
+    }
+}
+
+/// Compatibility surface: a retained candidate is reported as the same
+/// `evidence_review_required` denial error callers already handle.
+pub async fn write_memory(pool: &PgPool, req: MemoryWriteRequest) -> Result<Uuid, sqlx::Error> {
+    match write_memory_disposition(pool, req).await? {
+        MemoryWriteDisposition::Stored { memory_id } => Ok(memory_id),
+        MemoryWriteDisposition::Candidate { receipt, .. } => Err(memory_denial_error(&receipt)),
     }
 }
 
@@ -1565,11 +1717,27 @@ pub async fn write_memory_tx(
     tx: &mut Transaction<'_, Postgres>,
     req: &mut MemoryWriteRequest,
 ) -> Result<MemoryWriteTxOutcome, sqlx::Error> {
+    set_memory_tenant_context_tx(tx, req.company_id).await?;
     if req.provenance.policy_version.is_none() {
         req.provenance.policy_version =
             active_policy_version_label_tx(&mut **tx, req.company_id).await?;
     }
     admit_and_insert_memory_tx(tx, req, None).await
+}
+
+/// Retain an optional derived memory as a candidate without treating it as a
+/// published memory. Callers must return this candidate ID separately and own
+/// the transaction commit; malformed/rejected requests are still errors.
+pub async fn retain_memory_candidate_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    denial: &MemoryDenial,
+) -> Result<Uuid, sqlx::Error> {
+    let held = denial.quarantined.as_ref().ok_or_else(|| denial.error())?;
+    let candidate_id = Uuid::parse_str(&denial.receipt.candidate_id)
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+    persist_admission_receipt_tx(tx,&denial.receipt).await?;
+    persist_quarantine_payload_tx(tx,candidate_id,held).await?;
+    Ok(candidate_id)
 }
 
 /// Compatibility path for workflows that intentionally commit a failed outer
@@ -1733,6 +1901,7 @@ async fn fetch_worker_memory_entries(
 
     #[derive(sqlx::FromRow)]
     struct MemRow {
+        id: Uuid,
         title: String,
         body: String,
         source: String,
@@ -1742,7 +1911,7 @@ async fn fetch_worker_memory_entries(
 
     let rows: Vec<MemRow> = if let Some(aid) = agent_uuid {
         sqlx::query_as::<_, MemRow>(
-            "SELECT title, LEFT(body, 400) as body, source, written_by, policy_version
+            "SELECT id,title, LEFT(body, 400) as body, source, written_by, policy_version
              FROM company_memory_entries
              WHERE company_id = $1 AND (company_agent_id = $2 OR scope = 'shared')
              ORDER BY updated_at DESC LIMIT 12",
@@ -1754,7 +1923,7 @@ async fn fetch_worker_memory_entries(
         .unwrap_or_default()
     } else {
         sqlx::query_as::<_, MemRow>(
-            "SELECT title, LEFT(body, 400) as body, source, written_by, policy_version
+            "SELECT id,title, LEFT(body, 400) as body, source, written_by, policy_version
              FROM company_memory_entries
              WHERE company_id = $1 AND scope = 'shared'
              ORDER BY updated_at DESC LIMIT 8",
@@ -1767,6 +1936,7 @@ async fn fetch_worker_memory_entries(
 
     rows.into_iter()
         .map(|m| WorkerMemoryEntry {
+            id: m.id,
             title: m.title,
             body: m.body.trim().to_string(),
             source: m.source,
@@ -1777,33 +1947,58 @@ async fn fetch_worker_memory_entries(
 }
 
 /// Append provenance-aware memory section to worker context prefix.
-pub async fn append_worker_memory_section(
+pub(crate) async fn append_worker_memory_section(
     out: &mut String,
     pool: &PgPool,
     company_id: Uuid,
     actor: &str,
-) {
+) -> WorkerMemoryInjectionEvidence {
     let entries = fetch_worker_memory_entries(pool, company_id, actor).await;
     if entries.is_empty() {
-        return;
+        return WorkerMemoryInjectionEvidence::omitted("no_admitted_memory");
     }
-    out.push_str("## Agent memory\n\n");
-    let formatted: Vec<_> = entries
-        .iter()
-        .map(|m| {
-            (
-                m.title.clone(),
-                m.body.clone(),
-                m.source.clone(),
-                m.written_by.clone(),
-                m.policy_version.clone(),
-            )
-        })
-        .collect();
-    out.push_str(&format_memory_block(
-        &formatted,
-        worker_context_memory_byte_budget(),
-    ));
+    let (rendered, evidence) =
+        render_worker_memory_entries(entries, worker_context_memory_byte_budget());
+    out.push_str(&rendered);
+    evidence
+}
+
+fn render_worker_memory_entries(
+    entries: Vec<WorkerMemoryEntry>,
+    max_bytes: usize,
+) -> (String, WorkerMemoryInjectionEvidence) {
+    let mut formatted = String::new();
+    let mut included_ids = Vec::new();
+    let mut used = 0usize;
+    for entry in entries {
+        let provenance = match (entry.written_by.as_deref(), entry.policy_version.as_deref()) {
+            (Some(writer), Some(policy)) => {
+                format!(
+                    " · source=`{}` · by `{writer}` · policy `{policy}`",
+                    entry.source
+                )
+            }
+            (Some(writer), None) => format!(" · source=`{}` · by `{writer}`", entry.source),
+            (None, Some(policy)) => format!(" · source=`{}` · policy `{policy}`", entry.source),
+            _ => format!(" · source=`{}`", entry.source),
+        };
+        let block = format!("### {}{provenance}\n{}\n\n", entry.title, entry.body);
+        if used + block.len() > max_bytes {
+            break;
+        }
+        used += block.len();
+        formatted.push_str(&block);
+        included_ids.push(entry.id);
+    }
+    if included_ids.is_empty() {
+        return (
+            String::new(),
+            WorkerMemoryInjectionEvidence::omitted("memory_context_byte_budget_exhausted"),
+        );
+    }
+    let rendered = format!("## Agent memory\n\n{formatted}");
+    let evidence = WorkerMemoryInjectionEvidence::bound(included_ids, &rendered);
+    (rendered, evidence)
 }
 
 pub fn format_memory_block(
@@ -1832,6 +2027,49 @@ pub fn format_memory_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_memory_injection_evidence_validates_bound_and_omitted_shapes() {
+        let memory_id = Uuid::new_v4();
+        let bound = WorkerMemoryInjectionEvidence::bound(vec![memory_id], "bytes");
+        assert!(bound.is_valid());
+        assert!(WorkerMemoryInjectionEvidence::omitted("state_first_context").is_valid());
+
+        let mut invalid_bound = bound.clone();
+        invalid_bound.memory_ids.clear();
+        assert!(!invalid_bound.is_valid());
+
+        let mut invalid_omission = WorkerMemoryInjectionEvidence::omitted("legacy_envelope");
+        invalid_omission.omission_reason = None;
+        assert!(!invalid_omission.is_valid());
+    }
+
+    #[test]
+    fn worker_memory_evidence_names_only_entries_emitted_within_byte_budget() {
+        let first_id = Uuid::new_v4();
+        let second_id = Uuid::new_v4();
+        let entry = |id, title: &str| WorkerMemoryEntry {
+            id,
+            title: title.into(),
+            body: "fact".into(),
+            source: "test".into(),
+            written_by: None,
+            policy_version: None,
+        };
+        let first_block = "### first · source=`test`\nfact\n\n";
+        let (rendered, evidence) = render_worker_memory_entries(
+            vec![entry(first_id, "first"), entry(second_id, "second")],
+            first_block.len(),
+        );
+
+        assert_eq!(evidence.memory_ids, vec![first_id]);
+        assert_eq!(rendered, format!("## Agent memory\n\n{first_block}"));
+        assert_eq!(
+            evidence.rendered_digest,
+            Some(format!("sha256:{:x}", Sha256::digest(rendered.as_bytes())))
+        );
+        assert!(evidence.is_valid());
+    }
 
     #[test]
     fn canonical_memory_body_matches_the_admission_pipeline() {
@@ -1880,6 +2118,7 @@ mod tests {
                 policy_version: Some("test-policy-v1".to_string()),
                 run_id: None,
             },
+            admission: MemoryWriteAdmission::AttestedHumanAssertion,
             is_latest: None,
             ingest: None,
         }
@@ -1914,6 +2153,7 @@ mod tests {
                     policy_version: Some("test-policy-v1".to_string()),
                     run_id: None,
                 },
+                admission: MemoryWriteAdmission::AttestedHumanAssertion,
                 is_latest: None,
                 ingest: None,
             },
@@ -2722,65 +2962,29 @@ mod tests {
         assert_eq!(key(&ladybug(Some("   "))), (None, None));
     }
 
-    /// A task re-run's completion summary replaces the earlier one through
-    /// the same-key path — lineage, `is_latest`, and a `supersedes` edge —
-    /// while another task's summary is admitted independently.
+    /// Successful execution does not prove every claim in a final model reply.
     #[sqlx::test(migrations = "./migrations")]
-    async fn repeated_task_completion_supersedes_through_its_entity_key(pool: PgPool) {
-        let company_id = admission_test_company(&pool, "memory-admission-task-key").await;
+    async fn task_completions_remain_candidates_until_evidence_review(pool: PgPool) {
+        let company_id = admission_test_company(&pool, "memory-task-candidate").await;
         let task_id = Uuid::new_v4();
-        let completion = |task_id: Uuid, body: &str| {
-            MemoryWriteRequest::shared_task_completion(
-                company_id,
-                task_id,
-                "Task completed: ship release",
-                body,
-                "native-worker",
-            )
-        };
-        let first = write_memory(&pool, completion(task_id, "Shipped v1"))
-            .await
-            .expect("first completion admitted");
-        let second = write_memory(&pool, completion(task_id, "Shipped v1 plus hotfix"))
-            .await
-            .expect("re-run completion supersedes");
-        let other = write_memory(&pool, completion(Uuid::new_v4(), "Unrelated task"))
-            .await
-            .expect("other task admitted");
-        assert_ne!(first, second);
-
-        let mut rows: Vec<(Uuid, bool, Option<Uuid>)> = sqlx::query_as(
-            "SELECT id, is_latest, supersedes_memory_id FROM company_memory_entries
-             WHERE company_id = $1 AND id = ANY($2)",
-        )
-        .bind(company_id)
-        .bind(vec![first, second, other])
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        rows.sort_by_key(|(id, _, _)| {
-            [first, second, other]
-                .iter()
-                .position(|candidate| candidate == id)
-        });
-        assert_eq!(
-            rows,
-            vec![
-                (first, false, None),
-                (second, true, Some(first)),
-                (other, true, None),
-            ],
-            "same-task rewrite supersedes; other task is untouched"
-        );
-
-        let edges: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
-            "SELECT from_memory_id, to_memory_id, relation_type FROM memory_edges
-             WHERE company_id = $1",
-        )
-        .bind(company_id)
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        assert_eq!(edges, vec![(second, first, "supersedes".to_string())]);
+        for body in ["Shipped v1", "Shipped v1 plus hotfix"] {
+            let request = MemoryWriteRequest::shared_task_completion(
+                company_id, task_id, "Task completed", body, "native-worker",
+            );
+            let error = write_memory(&pool,request).await.expect_err("final replies cannot self-commit");
+            assert!(error.to_string().contains("evidence_review_required"));
+        }
+        let live:i64 = sqlx::query_scalar("SELECT count(*) FROM company_memory_entries WHERE company_id=$1")
+            .bind(company_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(live,0,"unreviewed completions must not enter retrieval");
+        let held:Vec<(String,String)> = sqlx::query_as(
+            "SELECT body,review_state FROM company_memory_quarantine WHERE company_id=$1 ORDER BY created_at,candidate_id",
+        ).bind(company_id).fetch_all(&pool).await.unwrap();
+        assert_eq!(held.len(),2,"both original claims must survive for review");
+        assert!(held.iter().all(|(_,state)|state=="pending"));
+        let receipts:i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_memory_admission_receipts WHERE company_id=$1 AND decision='quarantine' AND requires_human_review",
+        ).bind(company_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(receipts,2,"each refusal must retain its admission receipt");
     }
 }

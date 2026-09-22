@@ -35,6 +35,9 @@ use super::workspace_publish_journal::{
 
 pub const MAX_RUNTIME_CHILD_DEPTH: usize = 8;
 
+mod replay;
+pub use replay::replay_executable_plan;
+
 /// Async host seam for effectful leaves and child-plan lookup.  Implementors
 /// are expected to perform authority admission before executing a CompanyOp;
 /// this scheduler only materializes the typed operation and persists the
@@ -149,6 +152,7 @@ pub struct ExecutablePlanRunResult {
 #[serde(rename_all = "camelCase")]
 pub struct PlanSuspension {
     pub node_id: String,
+    pub invocation_key: String,
     pub approval_key: String,
     pub prompt: String,
     pub checkpoint_digest: String,
@@ -269,7 +273,7 @@ struct RuntimeState {
     /// never ambient data that later gates can consume merely because the
     /// keys happen to match.
     resume_approval_available: bool,
-    resume_target_node_id: Option<String>,
+    resume_target_invocation_key: Option<String>,
 }
 
 /// A deterministic identity for one *occurrence* of a static graph node.
@@ -355,6 +359,11 @@ impl RuntimeState {
                 ));
             }
             checkpoint.validate().map_err(PlanRuntimeError::Contract)?;
+            if checkpoint.status == "suspended" && checkpoint.next_invocation_key.is_none() {
+                return Err(PlanRuntimeError::Contract(
+                    "suspended history lacks an occurrence identity; reconciliation required".into(),
+                ));
+            }
             let bindings = checkpoint
                 .bindings
                 .as_object()
@@ -380,12 +389,13 @@ impl RuntimeState {
                 status: PlanTerminalStatus::Suspended,
                 suspension: checkpoint.approval_key.as_ref().map(|key| PlanSuspension {
                     node_id: checkpoint.next_node_id.clone().unwrap_or_default(),
+                    invocation_key: checkpoint.next_invocation_key.clone().unwrap_or_default(),
                     approval_key: key.clone(),
                     prompt: checkpoint.suspend_prompt.clone().unwrap_or_default(),
                     checkpoint_digest: checkpoint.checkpoint_digest.clone(),
                 }),
                 resume_approval_available: request.resume_approval.is_some(),
-                resume_target_node_id: checkpoint.next_node_id.clone(),
+                resume_target_invocation_key: checkpoint.next_invocation_key.clone(),
             });
         }
         let mut bindings = BTreeMap::new();
@@ -397,7 +407,7 @@ impl RuntimeState {
             status: PlanTerminalStatus::Succeeded,
             suspension: None,
             resume_approval_available: false,
-            resume_target_node_id: None,
+            resume_target_invocation_key: None,
         })
     }
 
@@ -445,18 +455,12 @@ pub async fn execute_executable_plan(
     executor: &dyn ExecutablePlanEffectExecutor,
 ) -> Result<ExecutablePlanRunResult, PlanRuntimeError> {
     let lock = lock_plan_run(pool, plan, request).await?;
-    if execution_log::latest_executable_plan_checkpoint(
-        pool,
-        request.task_id,
-        plan.company_id,
-        request.run_id,
-        &plan.plan_digest,
-    )
+    if replay_executable_plan(pool, plan, request.task_id, request.run_id)
     .await?
     .is_some()
     {
         return Err(PlanRuntimeError::Contract(
-            "this plan/run already has a checkpoint; use authoritative recovery".into(),
+            "this plan/run already has admitted events; use authoritative recovery".into(),
         ));
     }
     let result = execute_inner(pool, plan, request, executor, None, None, 0).await;
@@ -489,7 +493,7 @@ async fn lock_plan_run<'a>(
     Ok(tx)
 }
 
-/// Resume from the authoritative latest suspended checkpoint in `task_events`.
+/// Resume by folding settled events in sequence order; checkpoints are caches.
 /// A caller may supply only the approval value and key; it cannot replace the
 /// cursor or bindings with a fabricated model-side snapshot.
 pub async fn resume_executable_plan(
@@ -511,17 +515,9 @@ async fn resume_executable_plan_at_depth(
     executor: &dyn ExecutablePlanEffectExecutor,
     child_depth: usize,
 ) -> Result<ExecutablePlanRunResult, PlanRuntimeError> {
-    let checkpoints = execution_log::executable_plan_checkpoint_history(
-        pool,
-        request.task_id,
-        plan.company_id,
-        request.run_id,
-        &plan.plan_digest,
-    )
-    .await?;
-    let (_, checkpoint) = checkpoints.last().ok_or_else(|| {
-        PlanRuntimeError::Contract("no persisted checkpoint exists for this run".into())
-    })?;
+    let checkpoint = replay_executable_plan(pool, plan, request.task_id, request.run_id)
+        .await?.ok_or_else(|| PlanRuntimeError::Contract(
+            "no admitted event history exists for this run".into()))?;
     if !matches!(checkpoint.status.as_str(), "suspended" | "running") {
         return Err(PlanRuntimeError::Contract(
             "the latest checkpoint is not suspended or running and cannot be resumed".into(),
@@ -544,16 +540,13 @@ async fn resume_executable_plan_at_depth(
             return Err(PlanRuntimeError::Contract("running plan has no crash-safe start protocol, or an unexpected approval; reconciliation required".into()));
         }
     }
-    let completed_outputs = merge_checkpoint_outputs(
-        checkpoints.iter().map(|(_, checkpoint)| checkpoint),
-        checkpoint,
-    )?;
+    let completed_outputs = checkpoint.completed_node_outputs.clone();
     execute_inner(
         pool,
         plan,
         &request,
         executor,
-        Some(checkpoint),
+        Some(&checkpoint),
         Some(completed_outputs),
         child_depth,
     )
@@ -1013,7 +1006,7 @@ fn run_node<'a>(
                         status: state.status,
                         suspension: None,
                         resume_approval_available: state.resume_approval_available,
-                        resume_target_node_id: state.resume_target_node_id.clone(),
+                        resume_target_invocation_key: state.resume_target_invocation_key.clone(),
                     })
                     .collect::<Vec<_>>();
                 let max_concurrency = usize::from(*max_concurrency);
@@ -1203,18 +1196,14 @@ fn run_node<'a>(
                 prompt,
                 result_binding,
             } => {
-                if state.resume_approval_available {
+                if state.resume_approval_available
+                    && state.resume_target_invocation_key.as_deref() == Some(invocation_key.as_str())
+                {
                     let approval = request.resume_approval.as_ref().ok_or_else(|| {
                         NodeError::Contract(
                             "resume state advertised an approval without a supplied value".into(),
                         )
                     })?;
-                    if state.resume_target_node_id.as_deref() != Some(node_id.as_str()) {
-                        return Err(NodeError::Contract(
-                            "resume approval is bound to a different persisted suspension node"
-                                .into(),
-                        ));
-                    }
                     if approval.approval_key != *approval_key {
                         return Err(NodeError::Contract(
                             "resume approval key does not match the suspend node".into(),
@@ -1227,7 +1216,7 @@ fn run_node<'a>(
                     state.status = PlanTerminalStatus::Succeeded;
                     state.suspension = None;
                     state.resume_approval_available = false;
-                    state.resume_target_node_id = None;
+                    state.resume_target_invocation_key = None;
                     if let Some(binding) = result_binding {
                         state
                             .bindings
@@ -1251,6 +1240,7 @@ fn run_node<'a>(
                         request,
                         state,
                         Some(node_id),
+                        Some(&invocation_key),
                         Some(approval_key),
                         Some(prompt),
                         false,
@@ -1258,6 +1248,7 @@ fn run_node<'a>(
                     .map_err(NodeError::Contract)?;
                     let suspension = PlanSuspension {
                         node_id: node_id.clone(),
+                        invocation_key: invocation_key.clone(),
                         approval_key: approval_key.clone(),
                         prompt: prompt.clone(),
                         checkpoint_digest: checkpoint.checkpoint_digest.clone(),
@@ -1305,7 +1296,13 @@ fn run_node<'a>(
                     // A child suspension is projected through the parent's
                     // durable gate. On the next parent invocation, the same
                     // approved value is consumed by the child cursor.
-                    resume_approval: request.resume_approval.clone(),
+                    resume_approval: if state.resume_approval_available
+                        && state.resume_target_invocation_key.as_deref() == Some(invocation_key.as_str())
+                    {
+                        request.resume_approval.clone()
+                    } else {
+                        None
+                    },
                 };
                 let child_result = run_or_recover_child_plan(
                     pool,
@@ -1317,13 +1314,13 @@ fn run_node<'a>(
                 .await?;
                 let output = child_result.output.clone();
                 if child_result.status != PlanTerminalStatus::Suspended
-                    && state.resume_target_node_id.as_deref() == Some(node_id.as_str())
+                    && state.resume_target_invocation_key.as_deref() == Some(invocation_key.as_str())
                 {
                     // This parent cursor represented the child's gate. The
                     // approval must not leak onward to a later, coincidentally
                     // named suspend node after the child settles.
                     state.resume_approval_available = false;
-                    state.resume_target_node_id = None;
+                    state.resume_target_invocation_key = None;
                 }
                 match child_result.status {
                     PlanTerminalStatus::Succeeded => {}
@@ -1340,6 +1337,7 @@ fn run_node<'a>(
                             request,
                             state,
                             node_id,
+                            &invocation_key,
                             child_suspension,
                         )?));
                     }
@@ -1450,14 +1448,8 @@ async fn run_or_recover_child_plan(
     executor: &dyn ExecutablePlanEffectExecutor,
     child_depth: usize,
 ) -> Result<ExecutablePlanRunResult, NodeError> {
-    let checkpoint = execution_log::latest_executable_plan_checkpoint(
-        pool,
-        child_request.task_id,
-        child.company_id,
-        child_request.run_id,
-        &child.plan_digest,
-    )
-    .await?;
+    let checkpoint = replay_executable_plan(pool, child, child_request.task_id, child_request.run_id)
+        .await.map_err(child_runtime_error)?;
     match checkpoint {
         None => {
             let mut initial_child_request = child_request.clone();
@@ -1476,7 +1468,7 @@ async fn run_or_recover_child_plan(
             .await
             .map_err(child_runtime_error)
         }
-        Some((_, checkpoint)) => match checkpoint.status.as_str() {
+        Some(checkpoint) => match checkpoint.status.as_str() {
             "suspended" | "running" => resume_executable_plan_at_depth(
                 pool,
                 child,
@@ -1618,6 +1610,7 @@ fn parent_suspension_for_child(
     request: &ExecutablePlanRunRequest,
     state: &RuntimeState,
     node_id: &str,
+    invocation_key: &str,
     child_suspension: &PlanSuspension,
 ) -> Result<PlanSuspension, NodeError> {
     let mut suspended_state = state.clone();
@@ -1627,6 +1620,7 @@ fn parent_suspension_for_child(
         request,
         &suspended_state,
         Some(node_id),
+        Some(invocation_key),
         Some(&child_suspension.approval_key),
         Some(&child_suspension.prompt),
         false,
@@ -1634,6 +1628,7 @@ fn parent_suspension_for_child(
     .map_err(NodeError::Contract)?;
     Ok(PlanSuspension {
         node_id: node_id.to_owned(),
+        invocation_key: invocation_key.to_owned(),
         approval_key: child_suspension.approval_key.clone(),
         prompt: child_suspension.prompt.clone(),
         checkpoint_digest: checkpoint.checkpoint_digest,
@@ -1667,40 +1662,6 @@ fn restore_completed_node_bindings(
         state.bindings.insert(binding.clone(), output.clone());
     }
     Ok(())
-}
-
-/// Fold all persisted checkpoints for one run into the set of settled node
-/// occurrences. Branches publish their own cursors concurrently, so the last
-/// cursor alone may not contain an earlier branch's completion. Every source
-/// envelope has already been host-written and digest-verified; conflicting
-/// outputs are a hard integrity failure rather than a guessed retry.
-fn merge_checkpoint_outputs<'a>(
-    checkpoints: impl IntoIterator<Item = &'a ExecutablePlanCheckpointV1>,
-    latest: &ExecutablePlanCheckpointV1,
-) -> Result<BTreeMap<String, Value>, PlanRuntimeError> {
-    let mut outputs = BTreeMap::new();
-    for checkpoint in checkpoints {
-        checkpoint.validate().map_err(PlanRuntimeError::Contract)?;
-        if checkpoint.task_id != latest.task_id
-            || checkpoint.run_id != latest.run_id
-            || checkpoint.plan_digest != latest.plan_digest
-            || checkpoint.input_digest != latest.input_digest
-        {
-            return Err(PlanRuntimeError::Contract(
-                "checkpoint history mixes plan, input, task, or run identity".into(),
-            ));
-        }
-        for (invocation_key, output) in &checkpoint.completed_node_outputs {
-            if let Some(existing) = outputs.insert(invocation_key.clone(), output.clone()) {
-                if existing != *output {
-                    return Err(PlanRuntimeError::Contract(format!(
-                        "checkpoint history has conflicting outputs for invocation {invocation_key:?}"
-                    )));
-                }
-            }
-        }
-    }
-    Ok(outputs)
 }
 
 async fn settle_control(
@@ -1905,7 +1866,7 @@ async fn settle_effect(
     settled_state
         .record_completed(invocation_key, node_output)
         .map_err(NodeError::Contract)?;
-    let checkpoint = checkpoint_value(plan, request, &settled_state, None, None, None, false)
+    let checkpoint = checkpoint_value(plan, request, &settled_state, None, None, None, None, false)
         .map_err(NodeError::Contract)?;
     execution_log::append_executable_plan_checkpoint_tx(
         &mut tx,
@@ -1924,6 +1885,7 @@ fn checkpoint_value(
     request: &ExecutablePlanRunRequest,
     state: &RuntimeState,
     next_node_id: Option<&str>,
+    next_invocation_key: Option<&str>,
     approval_key: Option<&str>,
     suspend_prompt: Option<&str>,
     terminal: bool,
@@ -1938,6 +1900,7 @@ fn checkpoint_value(
         completed_node_outputs: state.completed_node_outputs.clone(),
         bindings: state.bindings_value(),
         next_node_id: next_node_id.map(str::to_owned),
+        next_invocation_key: next_invocation_key.map(str::to_owned),
         status: match (terminal, state.status) {
             (false, PlanTerminalStatus::Succeeded) => "running",
             (_, PlanTerminalStatus::Succeeded) => "succeeded",
@@ -1965,6 +1928,7 @@ async fn persist_checkpoint(
         request,
         state,
         suspension.map(|value| value.node_id.as_str()),
+        suspension.map(|value| value.invocation_key.as_str()),
         suspension.map(|value| value.approval_key.as_str()),
         suspension.map(|value| value.prompt.as_str()),
         false,
@@ -1992,6 +1956,7 @@ async fn persist_suspension(
         request,
         state,
         Some(&suspension.node_id),
+        Some(&suspension.invocation_key),
         Some(&suspension.approval_key),
         Some(&suspension.prompt),
         false,
@@ -2011,8 +1976,15 @@ async fn persist_suspension(
         plan.company_id,
         EXECUTABLE_PLAN_SUSPENDED_EVENT,
         &request.actor,
-        serde_json::to_value(suspension)
-            .map_err(|error| sqlx::Error::Protocol(error.to_string().into()))?,
+        json!({
+            "planDigest": plan.plan_digest,
+            "inputDigest": plan.input_digest,
+            "runId": request.run_id,
+            "nodeId": suspension.node_id,
+            "invocationKey": suspension.invocation_key,
+            "approvalKey": suspension.approval_key,
+            "prompt": suspension.prompt,
+        }),
     )
     .await?;
     if let Some(identity) = &journal_identity {
@@ -2052,6 +2024,10 @@ async fn persist_terminal(
             .suspension
             .as_ref()
             .map(|value| value.node_id.as_str()),
+        state
+            .suspension
+            .as_ref()
+            .map(|value| value.invocation_key.as_str()),
         state
             .suspension
             .as_ref()
@@ -2100,6 +2076,7 @@ async fn persist_terminal(
             "workspaceJournalId": journal_identity.as_ref().map(|identity| &identity.journal_id),
             "output": output,
             "completedNodeIds": state.completed_node_ids,
+            "bindings": state.bindings_value(),
         }),
     )
     .await?;
@@ -2255,6 +2232,7 @@ mod tests {
             ]),
             bindings: json!({"inputs": {}}),
             next_node_id: None,
+            next_invocation_key: None,
             status: "running".into(),
             approval_key: None,
             suspend_prompt: None,
@@ -2326,44 +2304,6 @@ mod tests {
     }
 
     #[test]
-    fn checkpoint_history_unions_independent_fanout_completions() {
-        let task_id = Uuid::new_v4();
-        let run_id = Uuid::new_v4();
-        let plan_digest = format!("sha256:{}", "a".repeat(64));
-        let input_digest = format!("sha256:{}", "b".repeat(64));
-        let base = |outputs: BTreeMap<String, Value>| {
-            ExecutablePlanCheckpointV1 {
-                schema: execution_log::EXECUTABLE_PLAN_CHECKPOINT_SCHEMA_V1.into(),
-                plan_digest: plan_digest.clone(),
-                input_digest: input_digest.clone(),
-                task_id,
-                run_id,
-                completed_node_ids: outputs.keys().cloned().collect(),
-                completed_node_outputs: outputs,
-                bindings: json!({"inputs": {}}),
-                next_node_id: None,
-                status: "running".into(),
-                approval_key: None,
-                suspend_prompt: None,
-                checkpoint_digest: String::new(),
-            }
-            .seal()
-            .expect("checkpoint")
-        };
-        let first = base(BTreeMap::from([("item-0".into(), json!("first"))]));
-        let second = base(BTreeMap::from([("item-1".into(), json!("second"))]));
-
-        let merged = merge_checkpoint_outputs([&first, &second], &second).expect("merge");
-        assert_eq!(
-            merged,
-            BTreeMap::from([
-                ("item-0".into(), json!("first")),
-                ("item-1".into(), json!("second")),
-            ])
-        );
-    }
-
-    #[test]
     fn a_completed_leaf_restores_its_declared_binding() {
         let node = ExecutablePlanNode::Let {
             node_id: "load-answer".into(),
@@ -2377,7 +2317,7 @@ mod tests {
             status: PlanTerminalStatus::Succeeded,
             suspension: None,
             resume_approval_available: false,
-            resume_target_node_id: None,
+            resume_target_invocation_key: None,
         };
 
         restore_completed_node_bindings(&node, &mut state, &json!(42)).expect("restore");
@@ -2468,6 +2408,7 @@ mod tests {
             completed_node_outputs: BTreeMap::new(),
             bindings: json!({"inputs": {}, "answer": true, "__plan_output": true}),
             next_node_id: None,
+            next_invocation_key: None,
             status: "succeeded".into(),
             approval_key: None,
             suspend_prompt: None,
@@ -2483,6 +2424,158 @@ mod tests {
         assert_eq!(restored.output, json!(true));
         assert_eq!(restored.bindings.get("answer"), Some(&json!(true)));
         assert!(!restored.bindings.contains_key("__plan_output"));
+    }
+
+    async fn assert_each_loop_occurrence_requires_approval(pool: PgPool, child_gate: bool) {
+        let (company_id, task_id) =
+            seed_task(&pool, &format!("loop-approval-{}", Uuid::new_v4())).await;
+        let gate = ExecutablePlanNode::Suspend {
+            node_id: "gate".into(),
+            approval_key: "owner".into(),
+            prompt: "Approve this item".into(),
+            result_binding: None,
+        };
+        let child = ExecutablePlanV1::new(
+            Uuid::new_v4(),
+            company_id,
+            Some(task_id),
+            json!({}),
+            gate.clone(),
+            WorkspacePublishSemantics::ExplicitlyPartial,
+        )
+        .expect("child gate");
+        let body = if child_gate {
+            ExecutablePlanNode::ChildPlan {
+                node_id: "child-gate".into(),
+                plan_digest: child.plan_digest.clone(),
+                inputs: hsm_api_contract::PlanExpression::Literal { value: json!({}) },
+                result_binding: None,
+            }
+        } else {
+            gate
+        };
+        let gate_node_id = body.node_id().to_owned();
+        let plan = ExecutablePlanV1::new(
+            Uuid::new_v4(),
+            company_id,
+            Some(task_id),
+            json!({}),
+            ExecutablePlanNode::ForEach {
+                node_id: "items".into(),
+                items: hsm_api_contract::PlanExpression::Literal {
+                    value: json!([1, 2]),
+                },
+                binder: "item".into(),
+                body: Box::new(body),
+                max_items: 2,
+                max_concurrency: 2,
+                result_binding: None,
+            },
+            WorkspacePublishSemantics::ExplicitlyPartial,
+        )
+        .expect("loop plan");
+        let executor = ChildPlanExecutor { child };
+        let mut request = ExecutablePlanRunRequest::new(task_id, Uuid::new_v4(), "worker:test");
+        let first = execute_executable_plan(&pool, &plan, &request, &executor)
+            .await
+            .expect("initial suspension");
+        assert_eq!(first.status, PlanTerminalStatus::Suspended);
+        let first_key = InvocationPath::root()
+            .for_each_item("items", 0)
+            .key_for(&gate_node_id);
+        let second_key = InvocationPath::root()
+            .for_each_item("items", 1)
+            .key_for(&gate_node_id);
+        assert_eq!(first.suspension.unwrap().invocation_key, first_key);
+
+        request.resume_approval = Some(PlanResumeApproval {
+            approval_key: "owner".into(),
+            value: json!("first approval"),
+        });
+        let second = resume_executable_plan(&pool, &plan, request.clone(), &executor)
+            .await
+            .expect("one approved occurrence");
+        assert_eq!(
+            second.status,
+            PlanTerminalStatus::Suspended,
+            "one approval must not release every concurrent occurrence of the same node"
+        );
+        assert_eq!(second.suspension.unwrap().invocation_key, second_key);
+        assert!(second.completed_node_ids.contains(&first_key));
+        assert!(!second.completed_node_ids.contains(&second_key));
+
+        request.resume_approval.as_mut().unwrap().value = json!("second approval");
+        let done = resume_executable_plan(&pool, &plan, request, &executor)
+            .await
+            .expect("separately approved second occurrence");
+        assert_eq!(done.status, PlanTerminalStatus::Succeeded);
+        assert_eq!(done.output, json!(["first approval", "second approval"]));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_loop_gates_consume_separate_occurrence_approvals(pool: PgPool) {
+        assert_each_loop_occurrence_requires_approval(pool, false).await;
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn concurrent_child_gates_receive_only_the_target_occurrence_approval(pool: PgPool) {
+        assert_each_loop_occurrence_requires_approval(pool, true).await;
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn legacy_unscoped_suspension_requires_reconciliation_without_checkpoint(pool: PgPool) {
+        let (company_id, task_id) =
+            seed_task(&pool, &format!("legacy-suspend-{}", Uuid::new_v4())).await;
+        let plan = ExecutablePlanV1::new(
+            Uuid::new_v4(),
+            company_id,
+            Some(task_id),
+            json!({}),
+            ExecutablePlanNode::Suspend {
+                node_id: "gate".into(),
+                approval_key: "owner".into(),
+                prompt: "Approve this step".into(),
+                result_binding: None,
+            },
+            WorkspacePublishSemantics::ExplicitlyPartial,
+        )
+        .expect("plan");
+        let run_id = Uuid::new_v4();
+        execution_log::append(
+            &pool,
+            task_id,
+            company_id,
+            execution_log::EXECUTABLE_PLAN_EFFECT_STARTED_EVENT,
+            "worker:test",
+            json!({"kind":"runtime","protocol":1,"planDigest":plan.plan_digest,
+                "inputDigest":plan.input_digest,"runId":run_id}),
+        )
+        .await
+        .expect("runtime admission");
+        execution_log::append(
+            &pool,
+            task_id,
+            company_id,
+            EXECUTABLE_PLAN_SUSPENDED_EVENT,
+            "worker:test",
+            json!({"nodeId":"gate","approvalKey":"owner","prompt":"Approve this step",
+                "checkpointDigest":canonical_input_digest(&json!({}))}),
+        )
+        .await
+        .expect("legacy suspension");
+        let error = replay_executable_plan(&pool, &plan, task_id, run_id)
+            .await
+            .expect_err("an unattributable suspension must not disappear during replay");
+        assert!(
+            matches!(error, PlanRuntimeError::Contract(message) if message.contains("reconciliation required"))
+        );
+        assert!(
+            replay_executable_plan(&pool, &plan, task_id, Uuid::new_v4())
+                .await
+                .expect("unadmitted run lookup")
+                .is_none(),
+            "legacy rows must not claim authority over an unrelated unadmitted run"
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -2954,7 +3047,7 @@ mod tests {
     struct LostEffectOutcome(std::sync::atomic::AtomicUsize);
 
     #[sqlx::test(migrations = "./migrations")]
-    async fn running_plan_restores_settled_steps_and_continues_unstarted_steps(pool: PgPool) {
+    async fn running_plan_restores_settled_steps_after_checkpoint_deletion(pool: PgPool) {
         let (company_id, task_id) =
             seed_task(&pool, &format!("partial-plan-{}", Uuid::new_v4())).await;
         let plan = ExecutablePlanV1::new(
@@ -3001,6 +3094,12 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+        // Checkpoints are disposable. Remove only the derived rows in this
+        // isolated test database; leave admissions, results, and evidence intact.
+        sqlx::raw_sql("ALTER TABLE task_events DISABLE TRIGGER USER;
+            DELETE FROM task_events WHERE event_type='executable_plan_checkpoint';
+            ALTER TABLE task_events ENABLE TRIGGER USER;")
+            .execute(&pool).await.unwrap();
         let result = resume_executable_plan(&pool, &plan, request, &executor)
             .await
             .unwrap();
@@ -3116,6 +3215,7 @@ mod tests {
             completed_node_outputs: BTreeMap::new(),
             bindings: json!({"inputs": {}}),
             next_node_id: None,
+            next_invocation_key: None,
             status: "failed".into(),
             approval_key: None,
             suspend_prompt: None,

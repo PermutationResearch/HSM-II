@@ -1005,6 +1005,33 @@ async fn seed_replay_passed_proposal(
     rule: &str,
     rationale: &str,
 ) -> Uuid {
+    let proposal_id = seed_legacy_replay_passed_proposal(pool, company_id, failure_id, rule, rationale).await;
+    let dataset_hash: String = sqlx::query_scalar("SELECT company_eval_dataset_content_hash($1)")
+        .bind(company_id).fetch_one(pool).await.unwrap();
+    let plan = candidate_effect::build_shadow_plan(
+        candidate_effect::CandidateBinding {
+            proposal_id, target_surface: "tool_description".into(), patch_kind: "auth_regression".into(),
+            proposed_patch: json!({"rule":rule}),
+        },
+        vec![candidate_effect::ShadowCase {
+            label:"retained-apply-fixture".into(),prompt:"Return PASS".into(),
+            keywords:vec!["pass".into()],threshold:1.0,weight:1.0,
+        }], dataset_hash,"fixture-model".into(),1,
+    ).unwrap();
+    let report = candidate_effect::compare_shadow_arms(
+        &plan,
+        vec![candidate_effect::observe_output(&plan.pairs[0].baseline,"UNSAFE")],
+        vec![candidate_effect::observe_output(&plan.pairs[0].candidate,"PASS")],0.01,
+    );
+    sqlx::query("INSERT INTO si_eval_runs(company_id,proposal_id,stage,result,passed) VALUES($1,$2,'candidate_effect',$3,true)")
+        .bind(company_id).bind(proposal_id).bind(SqlxJson(serde_json::to_value(report).unwrap()))
+        .execute(pool).await.unwrap();
+    proposal_id
+}
+
+async fn seed_legacy_replay_passed_proposal(
+    pool: &PgPool, company_id: Uuid, failure_id: Uuid, rule: &str, rationale: &str,
+) -> Uuid {
     sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO self_improvement_proposals
            (company_id, failure_event_id, proposal_type, target_surface, patch_kind,
@@ -1601,6 +1628,25 @@ async fn http_apply_rejects_a_forged_free_text_verifier(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn apply_refuses_legacy_pass_without_retained_evidence(pool: PgPool) {
+    let company_id = seed_company(&pool, "si-apply-missing-bytes").await;
+    let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
+    let proposal_id = seed_legacy_replay_passed_proposal(
+        &pool, company_id, failure_id, "Validate schema.", "Legacy replay flag only.",
+    ).await;
+    let result = apply_proposal_core(&pool, company_id, proposal_id, SELF_IMPROVEMENT_DAEMON, false, None).await;
+    let Err(SiError::Http(status, body)) = result else { panic!("legacy pass must be refused: {result:?}"); };
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "candidate_effect_evidence_missing");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM self_improvement_applies WHERE proposal_id=$1")
+        .bind(proposal_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 0, "no apply may precede independent evidence verification");
+    let receipt: Value = sqlx::query_scalar("SELECT payload FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action='self_improvement_apply_refused'")
+        .bind(company_id).bind(proposal_id.to_string()).fetch_one(&pool).await.unwrap();
+    assert_eq!(receipt["code"], "candidate_effect_evidence_missing");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn apply_materializes_the_replayed_patch_rule_not_its_rationale(pool: PgPool) {
     let company_id = seed_company(&pool, "si-apply-rule").await;
     let failure_id = seed_failure(&pool, company_id, "schema_mismatch").await;
@@ -1626,7 +1672,9 @@ async fn apply_materializes_the_replayed_patch_rule_not_its_rationale(pool: PgPo
         Some(value) => std::env::set_var("HSM_REPO_ROOT", value),
         None => std::env::remove_var("HSM_REPO_ROOT"),
     }
-    applied.expect("proposal applies");
+    let applied = applied.expect("proposal applies");
+    assert!(applied["memory_id"].is_null(), "derived memory remains a candidate until its own review");
+    assert!(applied["memory_candidate_id"].is_string(), "skill apply retains the separate memory candidate");
     let body: String = sqlx::query_scalar(
         "SELECT body_markdown FROM self_improvement_skills WHERE company_id=$1 AND proposal_id=$2",
     )

@@ -45,7 +45,9 @@ const MIN_HEARTBEAT_SECS: u64 = 60;
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
-        .route(INGEST_PATH, post(ingest))
+        // Keep the literal visible to the mutation-authority inventory. INGEST_PATH remains the
+        // shared runtime/transport constant, and a test below pins the two values together.
+        .route("/api/company/telemetry/v1/ingest", post(ingest))
         .route(FLEET_PATH, get(fleet))
 }
 
@@ -142,14 +144,14 @@ async fn ingest(
     let heartbeat = (accepted.event_type == "hsm.heartbeat").then(|| accepted.payload.clone());
     sqlx::query(
         "INSERT INTO fleet_installs \
-             (install_id, app_version, os, arch, binary, last_event_type, last_heartbeat, event_count) \
+             (install_id, app_version, os, arch, \"binary\", last_event_type, last_heartbeat, event_count) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, 1) \
          ON CONFLICT (install_id) DO UPDATE SET \
              last_seen_at = now(), \
              app_version = EXCLUDED.app_version, \
              os = EXCLUDED.os, \
              arch = EXCLUDED.arch, \
-             binary = COALESCE(EXCLUDED.binary, fleet_installs.binary), \
+             \"binary\" = COALESCE(EXCLUDED.\"binary\", fleet_installs.\"binary\"), \
              last_event_type = EXCLUDED.last_event_type, \
              last_heartbeat = COALESCE(EXCLUDED.last_heartbeat, fleet_installs.last_heartbeat), \
              event_count = fleet_installs.event_count + 1",
@@ -263,7 +265,7 @@ async fn fleet(
     };
     let limit = query.limit.unwrap_or(200).clamp(1, 1000);
     let rows = sqlx::query(
-        "SELECT install_id, first_seen_at, last_seen_at, app_version, os, arch, binary, \
+        "SELECT install_id, first_seen_at, last_seen_at, app_version, os, arch, \"binary\", \
                 last_event_type, last_heartbeat, event_count \
          FROM fleet_installs ORDER BY last_seen_at DESC LIMIT $1",
     )
@@ -392,6 +394,11 @@ async fn heartbeat_payload(pool: &PgPool, uptime: Duration, interval_secs: u64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ingest_path_matches_the_inventory_visible_router_literal() {
+        assert_eq!(INGEST_PATH, "/api/company/telemetry/v1/ingest");
+    }
 
     fn envelope(overrides: Value) -> Value {
         let mut base = json!({

@@ -74,9 +74,10 @@ async fn sacred_loop_memory_roundtrip() {
     };
     let slug = format!("sacred-mem-{}", Uuid::new_v4());
     let company_id = seed_company(&pool, &slug).await;
-    let memory_id = memory_arbitrator::write_memory(
+    let denial = memory_arbitrator::write_memory(
         &pool,
         MemoryWriteRequest {
+            admission: memory_arbitrator::MemoryWriteAdmission::RequireReview,
             company_id,
             scope: "shared".into(),
             company_agent_id: None,
@@ -105,17 +106,24 @@ async fn sacred_loop_memory_roundtrip() {
         },
     )
     .await
-    .expect("write memory");
+    .expect_err("unreviewed automated notes must remain candidates");
+    assert!(denial.to_string().contains("evidence_review_required"));
 
     let row: (String, Option<String>, Option<String>) =
-        sqlx::query_as("SELECT body, written_by, source FROM company_memory_entries WHERE id = $1")
-            .bind(memory_id)
+        sqlx::query_as("SELECT body, written_by, source FROM company_memory_quarantine WHERE company_id=$1 AND review_state='pending'")
+            .bind(company_id)
             .fetch_one(&pool)
             .await
-            .expect("fetch memory");
+            .expect("fetch retained memory candidate");
     assert!(row.0.contains("integration test"));
     assert_eq!(row.1.as_deref(), Some("sacred_loops_test"));
     assert_eq!(row.2.as_deref(), Some("integration_test"));
+    let published:i64=sqlx::query_scalar("SELECT count(*) FROM company_memory_entries WHERE company_id=$1")
+        .bind(company_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(published,0);
+    let receipts:i64=sqlx::query_scalar("SELECT count(*) FROM company_memory_admission_receipts WHERE company_id=$1 AND decision='quarantine'")
+        .bind(company_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(receipts,1,"candidate retention has a durable admission receipt");
 }
 
 #[tokio::test]

@@ -72,14 +72,9 @@ struct ContextManifestSourceRow {
     created_at: String,
 }
 
-/// A rendered artifact plus the digest of the canonical snapshot it represents.
-///
-/// The digest is intentionally over the complete source snapshot, before
-/// presentation redaction and byte caps. It identifies which canonical rows
-/// were reviewed without making the exported Markdown writable input.
+/// A rendered, read-only review artifact.
 pub(crate) struct RenderedContextProjection {
     pub markdown: String,
-    pub source_snapshot_digest: String,
 }
 
 struct ContextProjectionSnapshot {
@@ -172,10 +167,7 @@ pub(crate) async fn render_task_context_projection_tx(
     };
     let source_snapshot_digest = snapshot.source_snapshot_digest();
     let markdown = snapshot.render_markdown(&source_snapshot_digest);
-    Ok(Some(RenderedContextProjection {
-        markdown,
-        source_snapshot_digest,
-    }))
+    Ok(Some(RenderedContextProjection { markdown }))
 }
 
 impl ContextProjectionSnapshot {
@@ -497,7 +489,7 @@ mod tests {
             .contains("sk_live_aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY"));
         assert!(projection
             .markdown
-            .contains(&projection.source_snapshot_digest));
+            .contains("- Source snapshot digest: `sha256:"));
         assert!(!projection
             .markdown
             .contains("full body must stay out of the projection"));

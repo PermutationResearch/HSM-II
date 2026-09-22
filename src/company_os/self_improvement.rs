@@ -1170,7 +1170,9 @@ async fn replay_proposal_core_tx(
         ));
     };
 
-    if !matches!(row.status.as_str(), "proposed" | "replay_failed") {
+    // A legacy passed report may lack retained output bytes. Re-evaluation
+    // appends fresh evidence without rewriting the earlier result.
+    if !matches!(row.status.as_str(), "proposed" | "replay_failed" | "replay_passed") {
         return Err(SiError::http(
             StatusCode::CONFLICT,
             json!({"error": format!("cannot replay proposal in status '{}'", row.status)}),
@@ -1464,7 +1466,7 @@ async fn persist_apply_artifacts_tx(
     patch_kind: &str,
     rule: &str,
     actor: &str,
-) -> Result<Uuid, sqlx::Error> {
+) -> Result<(Option<Uuid>, Option<Uuid>), sqlx::Error> {
     let mut mem_req = MemoryWriteRequest::self_improvement_proposal(
         company_id,
         proposal_id,
@@ -1473,8 +1475,17 @@ async fn persist_apply_artifacts_tx(
         rule,
         actor,
     );
-    let memory_id =
-        memory_arbitrator::write_memory_tx_legacy_receipt_in_transaction(tx, &mut mem_req).await?;
+    let (memory_id, memory_candidate_id) =
+        match memory_arbitrator::write_memory_tx(tx, &mut mem_req).await? {
+            memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => {
+                (Some(memory_id), None)
+            }
+            memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
+                let candidate_id =
+                    memory_arbitrator::retain_memory_candidate_tx(tx, &denial).await?;
+                (None, Some(candidate_id))
+            }
+        };
 
     let skill_slug = format!(
         "self-improve-{}",
@@ -1502,7 +1513,7 @@ async fn persist_apply_artifacts_tx(
     .bind(target_surface)
     .execute(&mut **tx)
     .await?;
-    Ok(memory_id)
+    Ok((memory_id, memory_candidate_id))
 }
 
 async fn post_apply_proposal(
@@ -1565,6 +1576,46 @@ async fn admit_apply_proposal(
     tx.commit()
         .await
         .map_err(|error| db_err("self-improvement apply admission commit", error))
+}
+
+async fn require_retained_candidate_effect_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    proposal_id: Uuid,
+    binding: &candidate_effect::CandidateBinding,
+) -> Result<(Uuid, candidate_effect::replay::Evidence), SiError> {
+    let candidate_eval: Option<(Uuid, SqlxJson<Value>)> = sqlx::query_as(
+        r#"SELECT id,result FROM si_eval_runs
+           WHERE company_id=$1 AND proposal_id=$2 AND stage='candidate_effect'
+           ORDER BY created_at DESC,id DESC LIMIT 1 FOR SHARE"#,
+    )
+    .bind(company_id)
+    .bind(proposal_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let (candidate_eval_id, candidate_report) = candidate_eval.ok_or_else(|| SiError::http(
+        StatusCode::CONFLICT,
+        json!({"code":"candidate_effect_evidence_missing","error":"replay with retained evidence before applying"}),
+    ))?;
+    let replay_evidence = candidate_effect::replay::verify_report(
+        &candidate_report.0, &candidate_effect::binding_digest(binding),
+    ).map_err(|code| SiError::http(
+        StatusCode::CONFLICT,
+        json!({"code":code,"error":"candidate effect cannot be independently replayed; rerun evaluation"}),
+    ))?;
+    let current_dataset_hash: String =
+        sqlx::query_scalar("SELECT company_eval_dataset_content_hash($1)")
+            .bind(company_id)
+            .fetch_one(&mut **tx)
+            .await?;
+    if replay_evidence.fixture.dataset_hash != current_dataset_hash {
+        return Err(SiError::http(
+            StatusCode::CONFLICT,
+            json!({"code":"candidate_effect_dataset_changed","error":"eval dataset changed; replay before applying"}),
+        ));
+    }
+
+    Ok((candidate_eval_id, replay_evidence))
 }
 
 /// Apply a replay-passed proposal: materialize the patch as memory + a learned
@@ -1678,6 +1729,35 @@ async fn apply_proposal_core(
             )
         })?;
 
+    // A saved pass flag is not evidence: replay immutable outputs before any
+    // apply artifacts are written. Refusals leave a receipt outside that work.
+    let binding = candidate_effect::CandidateBinding {
+        proposal_id,
+        target_surface: target_surface.clone(),
+        patch_kind: patch_kind.clone(),
+        proposed_patch: proposed_patch.0.clone(),
+    };
+    let (candidate_eval_id, replay_evidence) = match require_retained_candidate_effect_tx(
+        &mut tx,
+        company_id,
+        proposal_id,
+        &binding,
+    )
+    .await
+    {
+        Ok(evidence) => evidence,
+        Err(SiError::Http(status, body)) => {
+            sqlx::query(
+                "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin) \
+                 VALUES($1,$2,'self_improvement_apply_refused','self_improvement_proposal',$3,$4,'warn','system')",
+            ).bind(company_id).bind(&approved_by).bind(proposal_id.to_string())
+                .bind(SqlxJson(body.clone())).execute(&mut *tx).await?;
+            tx.commit().await?;
+            return Err(SiError::Http(status, body));
+        }
+        Err(error) => return Err(error),
+    };
+
     // Snapshot 7-day failure count for this class before applying — stored for later
     // effectiveness measurement by the check-effectiveness endpoint.
     let pre_failure_count: i32 = if !failure_class.is_empty() {
@@ -1755,14 +1835,15 @@ async fn apply_proposal_core(
     .bind(proposal_id)
     .bind(&approved_by)
     .bind(SqlxJson(
-        json!({"auto_apply_eligible": auto_apply_eligible, "target_surface": &target_surface}),
+        json!({"auto_apply_eligible": auto_apply_eligible, "target_surface": &target_surface,
+            "candidate_effect_eval_id":candidate_eval_id,"candidate_effect_evidence_sha256":replay_evidence.sha256}),
     ))
     .bind(pre_failure_count)
     .fetch_one(&mut *tx)
     .await?;
 
     let actor = approved_by.as_str();
-    let memory_id = match persist_apply_artifacts_tx(
+    let (memory_id, memory_candidate_id) = match persist_apply_artifacts_tx(
         &mut tx,
         company_id,
         proposal_id,
@@ -1816,6 +1897,10 @@ async fn apply_proposal_core(
         "target_surface": &target_surface,
         "patch_kind": &patch_kind,
         "failure_class": &failure_class,
+        "candidate_effect_eval_id": candidate_eval_id,
+        "candidate_effect_evidence_sha256": replay_evidence.sha256,
+        "memory_id": memory_id,
+        "memory_candidate_id": memory_candidate_id,
     })))
     .execute(&mut *tx)
     .await?;
@@ -1826,7 +1911,9 @@ async fn apply_proposal_core(
     let embed_body = format!(
         "Applied proposal `{proposal_id}`.\nTarget surface: `{target_surface}`.\nRule: {rule}"
     );
-    memory_arbitrator::spawn_memory_embed(pool, memory_id, embed_title, embed_body);
+    if let Some(memory_id) = memory_id {
+        memory_arbitrator::spawn_memory_embed(pool, memory_id, embed_title, embed_body);
+    }
 
     // Compound phase: write the applied proposal to docs/company-os/decisions/
     // as a git commit. Non-fatal — the Postgres record is authoritative.
@@ -1839,7 +1926,10 @@ async fn apply_proposal_core(
     )
     .await;
 
-    Ok(json!({ "proposal_id": proposal_id, "status": "applied", "apply_id": apply_id }))
+    Ok(
+        json!({ "proposal_id": proposal_id, "status": "applied", "apply_id": apply_id,
+        "memory_id":memory_id,"memory_candidate_id":memory_candidate_id }),
+    )
 }
 
 async fn authenticate_apply_principal_tx(

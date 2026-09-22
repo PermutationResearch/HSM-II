@@ -1111,7 +1111,8 @@ async fn persist_memory_from_artifact(
             written_by: Some("memory_engine".into()),
             ..Default::default()
         },
-        is_latest: None,
+        admission: crate::company_os::memory_arbitrator::MemoryWriteAdmission::RequireReview,
+            is_latest: None,
         ingest: Some(super::memory_arbitrator::MemoryIngestExtra {
             document_date: payload.document_date,
             event_date: payload.event_date,

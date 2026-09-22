@@ -21,9 +21,8 @@ use hsm_api_contract::{canonical_input_digest, PlanStepEvidenceV1};
 
 use super::no_db;
 
-/// Canonical checkpoint envelope for the executable-plan scheduler. It is
-/// stored as an append-only task event, so replay walks `task_events ORDER BY
-/// seq` rather than trusting a mutable projection.
+/// Derived checkpoint envelope for the executable-plan scheduler. Recovery
+/// folds settled result/evidence and control events, never this cached cursor.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExecutablePlanCheckpointV1 {
@@ -39,6 +38,10 @@ pub struct ExecutablePlanCheckpointV1 {
     pub completed_node_outputs: BTreeMap<String, Value>,
     pub bindings: Value,
     pub next_node_id: Option<String>,
+    /// The exact graph occurrence that owns an approval. Missing on legacy
+    /// envelopes; such envelopes remain readable but cannot authorize resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_invocation_key: Option<String>,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_key: Option<String>,
@@ -127,7 +130,11 @@ impl ExecutablePlanCheckpointV1 {
                 "checkpoint completed node outputs must exactly match completed node ids".into(),
             );
         }
+        if self.next_invocation_key.as_deref().is_some_and(|key| key.trim().is_empty()) {
+            return Err("checkpoint suspension occurrence must be non-empty when present".into());
+        }
         let has_suspension_data = self.next_node_id.is_some()
+            || self.next_invocation_key.is_some()
             || self.approval_key.is_some()
             || self.suspend_prompt.is_some();
         if self.status == "suspended" {
@@ -1126,6 +1133,7 @@ mod tests {
             completed_node_outputs: BTreeMap::new(),
             bindings: json!({"inputs": {}}),
             next_node_id: None,
+            next_invocation_key: None,
             status: "running".into(),
             approval_key: None,
             suspend_prompt: None,

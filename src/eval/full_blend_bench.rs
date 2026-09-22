@@ -83,6 +83,7 @@ pub async fn ingest_pooled_corpus(
             entity_type: Some("longmemeval_session".into()),
             entity_id: Some(session.session_id.clone()),
             provenance: Default::default(),
+            admission: crate::company_os::memory_arbitrator::MemoryWriteAdmission::RequireReview,
             is_latest: None,
             ingest: None,
         };

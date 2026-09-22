@@ -31,6 +31,9 @@ use super::work_package_governance::{
 
 const MEMORY_GOVERNANCE_SCOPE: &str = "company_os:memory";
 
+#[path = "memory_review.rs"]
+mod memory_review;
+
 fn db_err_json(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -65,6 +68,7 @@ async fn enforce_memory_delegation_tx(
 
 pub fn router() -> Router<ConsoleState> {
     Router::new()
+        .merge(memory_review::router())
         .route(
             "/api/company/companies/:company_id/memory",
             get(list_memory).post(create_memory),
@@ -192,7 +196,8 @@ async fn get_memory(
             Json(json!({ "error": "memory entry not found" })),
         ));
     };
-    Ok(Json(json!({ "entry": entry })))
+    let provenance = memory_review::metadata(pool, company_id, memory_id).await.map_err(db_err_json)?;
+    Ok(Json(json!({ "entry": entry, "provenance": provenance })))
 }
 
 #[derive(Deserialize)]
@@ -363,6 +368,7 @@ async fn list_memory(
                     )
                 })?;
                 let evidence = memory_search_evidence(&matches);
+                let rows = memory_review::annotate_rows(pool,company_id,rows).await.map_err(db_err_json)?;
                 return Ok(Json(json!({
                     "entries": rows,
                     "evidence": evidence,
@@ -528,6 +534,7 @@ async fn list_memory(
             )
         })?;
 
+    let rows = memory_review::annotate_rows(pool,company_id,rows).await.map_err(db_err_json)?;
     Ok(Json(json!({ "entries": rows, "scope_filter": mode })))
 }
 
@@ -871,6 +878,9 @@ async fn create_memory(
         Some(actor.clone()),
     );
     req.project_id = body.project_id;
+    if memory_review::attested_human_assertion(&mut tx,company_id,&actor,&governance).await? {
+        req.admission = super::memory_arbitrator::MemoryWriteAdmission::AttestedHumanAssertion;
+    }
     if let Some((entity_type, entity_id)) = entity {
         req.entity_type = Some(entity_type);
         req.entity_id = Some(entity_id);
@@ -882,6 +892,16 @@ async fn create_memory(
     {
         super::memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
         super::memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
+            if denial.receipt().action == super::memory_admission::AdmissionAction::Quarantine {
+                let candidate_id = super::memory_arbitrator::retain_memory_candidate_tx(&mut tx,&denial)
+                    .await.map_err(db_err_json)?;
+                write_memory_governance_receipt(&mut tx,company_id,&actor,"memory_candidate_retained",
+                    "memory_candidate",candidate_id,json!({"candidate_id":candidate_id}),&governance)
+                    .await.map_err(db_err_json)?;
+                tx.commit().await.map_err(db_err_json)?;
+                return Ok((StatusCode::ACCEPTED,Json(json!({"candidate_id":candidate_id,
+                    "memory_id":null,"evidence_state":"candidate","governance":governance}))));
+            }
             let denial_error = denial.error();
             super::memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, denial)
                 .await
@@ -942,7 +962,7 @@ async fn create_memory(
 
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "entry": row, "governance": governance })),
+        Json(json!({ "entry": row, "governance": governance, "provenance":{"evidence_state":"asserted","revision":null} })),
     ))
 }
 
@@ -995,6 +1015,36 @@ async fn patch_memory(
         body.actor.as_deref().unwrap_or("operator"),
     )
     .await?;
+    if let Err(error) = memory_review::refuse_committed_patch(&mut tx,company_id,memory_id).await {
+        let _ = tx.rollback().await;
+        // The refusal receipt must survive the refused mutation transaction.
+        let _ = sqlx::query(
+            "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+             VALUES($1,$2,'memory_committed_patch_refused','memory',$3,$4,'warning','system')",
+        ).bind(company_id).bind(&actor).bind(memory_id.to_string())
+            .bind(json!({"reason_code":"verified_memory_immutable","refusal":error.1.0,"governance":governance}))
+            .execute(pool).await;
+        return Err(error);
+    }
+    if !memory_review::attested_human_assertion(&mut tx,company_id,&actor,&governance).await? {
+        let candidate_id=match memory_review::retain_patch_candidate(&mut tx,company_id,memory_id,&actor,&body).await {
+            Ok(candidate_id)=>candidate_id,
+            Err(error)=>{
+                let _=tx.rollback().await;
+                let _=sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                    VALUES($1,$2,'memory_patch_candidate_refused','memory',$3,$4,'warning','system')")
+                    .bind(company_id).bind(&actor).bind(memory_id.to_string())
+                    .bind(json!({"reason_code":"candidate_retention_refused","refusal":error.1.0,"governance":governance}))
+                    .execute(pool).await;
+                return Err(error);
+            }
+        };
+        write_memory_governance_receipt(&mut tx,company_id,&actor,"memory_patch_candidate_retained",
+            "memory_candidate",candidate_id,json!({"candidate_id":candidate_id,"target_memory_id":memory_id}),&governance)
+            .await.map_err(db_err_json)?;
+        tx.commit().await.map_err(db_err_json)?;
+        return Ok(Json(json!({"candidate_id":candidate_id,"memory_id":null,"evidence_state":"candidate"})));
+    }
     let body_upd = body
         .body
         .as_ref()
@@ -1075,7 +1125,7 @@ async fn patch_memory(
             hybrid::embed_row_after_write(pool_e, mid, t, b).await;
         });
     }
-    Ok(Json(json!({ "entry": row })))
+    Ok(Json(json!({ "entry": row, "provenance":{"evidence_state":"asserted","revision":null} })))
 }
 
 /// Same as [`delete_memory`] for clients that cannot send `DELETE` through a proxy.
@@ -1098,6 +1148,7 @@ async fn delete_memory(
     let mut tx = pool.begin().await.map_err(db_err_json)?;
     let (actor, governance) =
         memory_mutation_guard_tx(&mut tx, company_id, &headers, "operator").await?;
+    memory_review::archive_committed(&mut tx,company_id,memory_id,&actor).await?;
     let deleted: Option<CompanyMemoryRow> = sqlx::query_as(
         r#"DELETE FROM company_memory_entries WHERE id=$1 AND company_id=$2
            RETURNING id, company_id, scope, company_agent_id, title, body, tags, source,
@@ -2072,6 +2123,7 @@ mod governance_adoption_tests {
         );
         let secret = "aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY";
         let headers = delegated_headers(&pool, company_id, "memory-governance-create").await;
+        memory_review::tests::attest_human(&pool,company_id).await;
 
         let created = create_memory(
             State(state),
@@ -2150,6 +2202,7 @@ mod governance_adoption_tests {
         );
         let secret = "sk_live_aB3dE9fG2hJ8kL4mN7pQ1rS5tU0vW6xY";
         let headers = delegated_headers(&pool, company_id, "memory-patch-governance").await;
+        memory_review::tests::attest_human(&pool,company_id).await;
         let response = patch_memory(
             State(state),
             Path((company_id, memory_id)),
@@ -2359,8 +2412,9 @@ mod governance_adoption_tests {
             .expect("matching memory delegation permits mutation")
             .1;
         assert_eq!(created["governance"]["delegation"]["mode"], "delegated");
+        assert_eq!(created["evidence_state"],"candidate","delegation cannot self-commit an agent claim");
         let origin: String = sqlx::query_scalar(
-            "SELECT origin FROM governance_events WHERE company_id=$1 AND action='memory_created' ORDER BY created_at DESC LIMIT 1",
+            "SELECT origin FROM governance_events WHERE company_id=$1 AND action='memory_candidate_retained' ORDER BY created_at DESC LIMIT 1",
         )
         .bind(company_id)
         .fetch_one(&pool)

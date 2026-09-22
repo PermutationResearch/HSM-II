@@ -79,6 +79,14 @@ function assertGateRejects(fixture, expected) {
   )
 }
 
+test('memory candidate publication cannot retain handler-owned status without its transaction guard', () => {
+  withFixture(({ fixture, patch }) => {
+    patch('src/company_os/memory_review.rs', (source) =>
+      source.replace('memory_mutation_guard_tx(&mut tx,', 'unreviewed_memory_guard(&mut tx,'))
+    assertGateRejects(fixture, 'review_candidate_tx')
+  })
+})
+
 test('gate fails closed when tenant authority is allowed to reach a global route', () => {
   withFixture(({ fixture, patch }) => {
     // Restores the older, weaker contract in which a delegated wildcard sufficed for a global
@@ -239,6 +247,19 @@ test('gate fails closed when the trace-promotion guard stops enforcing delegatio
         'if trace_delegation_was_not_enforced(company_id)',
       ))
     assertGateRejects(fixture, 'trace_mutation_guard_tx')
+  })
+})
+
+test('gate fails closed when the trace-rerun guard stops revalidating admission', () => {
+  withFixture(({ fixture, patch }) => {
+    // The route wraps its inner handler to retain refusals. That extra call
+    // boundary must not let an unguarded inner handler retain its authority.
+    patch('src/company_os/trace_skill_promotion.rs', (source) =>
+      source.replace(
+        'let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(',
+        'let (actor, governance) = admission_was_not_revalidated(',
+      ))
+    assertGateRejects(fixture, 'revalidation class trace-rerun-admission no longer holds')
   })
 })
 

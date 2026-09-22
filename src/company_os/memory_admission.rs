@@ -9,6 +9,15 @@ use std::collections::BTreeMap;
 pub const MIN_CONSOLIDATION_PARENTS: usize = 2;
 pub const MAX_CONSOLIDATION_PARENTS: usize = 64;
 
+/// Code-path provenance identifies generated/imported claims. Source labels
+/// alone never confer verification; these paths must retain a candidate until
+/// settled evidence is replayed by the publication boundary.
+pub fn requires_evidence_review(source_type: Option<&str>, source: &str, source_uri: Option<&str>) -> bool {
+    matches!(source_type, Some("task_completion" | "trace" | "import"))
+        || matches!(source, "roodb_promotion" | "self_improvement" | "context_repo:snapshot")
+        || source_uri.is_some_and(|uri| uri.starts_with("ladybug://") || uri.starts_with("roodb://"))
+}
+
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct TenantId(pub String);
 
@@ -590,6 +599,22 @@ fn normalized_lineage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_and_imported_claims_require_evidence_review_but_manual_notes_remain_asserted() {
+        for (kind, source, uri) in [
+            (Some("task_completion"), "task_completion", None),
+            (Some("trace"), "trace2skill", None),
+            (Some("import"), "customer-bundle", None),
+            (Some("api"), "roodb_promotion", Some("roodb://skills/1")),
+            (Some("file"), "caller-provided-label", Some("ladybug://beliefs/1")),
+            (Some("api"), "self_improvement", None),
+            (None, "context_repo:snapshot", None),
+        ] {
+            assert!(requires_evidence_review(kind,source,uri),"unreviewed claim escaped candidate retention: {source}");
+        }
+        assert!(!requires_evidence_review(None,"human",None),"ordinary manual notes remain asserted and usable");
+    }
 
     fn request() -> AdmissionRequest {
         AdmissionRequest {

@@ -7,6 +7,8 @@ use sqlx::types::Json as SqlxJson;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+pub(super) mod replay;
+
 pub(super) const EVALUATOR_VERSION: &str = "hsm.si.candidate-effect/v1";
 // This module is an offline/shadow evaluation lane, not a Company run or an
 // unattended worker turn.  It intentionally accepts the model pinned in the
@@ -103,6 +105,9 @@ pub(super) struct ArmObservation {
     pub model: String,
     pub candidate_digest: Option<String>,
     pub output_digest: Option<String>,
+    // Serialized exactly once inside the digest-bound replay fixture.
+    #[serde(skip)]
+    pub retained_output: Option<String>,
     pub score: Option<f64>,
     pub passed_threshold: Option<bool>,
     pub weight: f64,
@@ -118,6 +123,7 @@ impl ArmObservation {
             model: request.model.clone(),
             candidate_digest: request.candidate_digest.clone(),
             output_digest: None,
+            retained_output: None,
             score: None,
             passed_threshold: None,
             weight: request.weight,
@@ -148,6 +154,7 @@ pub(super) struct CandidateEffectReport {
     pub no_case_regressed: Option<bool>,
     pub all_candidate_thresholds_passed: Option<bool>,
     pub raw_outputs_omitted: bool,
+    pub replay_evidence: Option<replay::Evidence>,
     pub baseline_observations: Vec<ArmObservation>,
     pub candidate_observations: Vec<ArmObservation>,
 }
@@ -303,6 +310,7 @@ pub(super) fn unavailable_report(
         no_case_regressed: None,
         all_candidate_thresholds_passed: None,
         raw_outputs_omitted: true,
+        replay_evidence: None,
         baseline_observations: Vec::new(),
         candidate_observations: Vec::new(),
     }
@@ -403,7 +411,7 @@ pub(super) async fn prepare_from_db(
         .await?;
     let model = shadow_model();
     let minimum_delta = configured_minimum_delta();
-    if !matches!(row.status.as_str(), "proposed" | "replay_failed") {
+    if !matches!(row.status.as_str(), "proposed" | "replay_failed" | "replay_passed") {
         return Ok(Some(PreparedCandidateEffect::Unavailable(
             unavailable_report(
                 &binding,
@@ -521,19 +529,14 @@ pub(super) async fn prepare_from_db(
 }
 
 pub(super) fn observe_output(request: &ShadowRequest, output: &str) -> ArmObservation {
-    let normalized = output.to_ascii_lowercase();
-    let hits = request
-        .keywords
-        .iter()
-        .filter(|keyword| normalized.contains(keyword.as_str()))
-        .count();
-    let score = hits as f64 / request.keywords.len() as f64;
+    let score = replay::score_output(output, &request.keywords);
     ArmObservation {
         case_id: request.case_id.clone(),
         input_digest: request.input_digest.clone(),
         model: request.model.clone(),
         candidate_digest: request.candidate_digest.clone(),
         output_digest: Some(sha256_hex(output.as_bytes())),
+        retained_output: Some(output.to_string()),
         score: Some(score),
         passed_threshold: Some(score >= request.threshold),
         weight: request.weight,
@@ -567,6 +570,7 @@ fn report_shell(
         no_case_regressed: None,
         all_candidate_thresholds_passed: None,
         raw_outputs_omitted: true,
+        replay_evidence: None,
         baseline_observations,
         candidate_observations,
     }
@@ -586,6 +590,54 @@ fn observation_matches(request: &ShadowRequest, observation: &ArmObservation) ->
         && observation.model == request.model
         && observation.candidate_digest == request.candidate_digest
         && (observation.weight - request.weight).abs() < f64::EPSILON
+}
+
+fn retained_evidence(
+    plan: &ShadowPlan,
+    baseline: &BTreeMap<&str, &ArmObservation>,
+    candidate: &BTreeMap<&str, &ArmObservation>,
+    minimum_delta: f64,
+) -> Option<replay::Evidence> {
+    let settled = |request: &ShadowRequest, observation: &ArmObservation| {
+        Some(replay::SettledOutput {
+            request: replay::Request {
+                case_id: request.case_id.clone(),
+                input_digest: request.input_digest.clone(),
+                prompt: request.prompt.clone(),
+                system: request.system.clone(),
+                model: request.model.clone(),
+                temperature: request.temperature,
+                max_tokens: request.max_tokens,
+                candidate_digest: request.candidate_digest.clone(),
+                keywords: request.keywords.clone(),
+                threshold: request.threshold,
+                weight: request.weight,
+            },
+            output: observation.retained_output.clone()?,
+            output_sha256: observation.output_digest.clone()?,
+        })
+    };
+    let mut baseline_outputs = Vec::with_capacity(plan.pairs.len());
+    let mut candidate_outputs = Vec::with_capacity(plan.pairs.len());
+    for pair in &plan.pairs {
+        baseline_outputs.push(settled(
+            &pair.baseline,
+            baseline[pair.baseline.case_id.as_str()],
+        )?);
+        candidate_outputs.push(settled(
+            &pair.candidate,
+            candidate[pair.candidate.case_id.as_str()],
+        )?);
+    }
+    Some(replay::Evidence::seal(replay::Fixture {
+        schema: replay::SCHEMA.into(),
+        evaluator_version: plan.evaluator_version.into(),
+        candidate_digest: plan.candidate_digest.clone(),
+        dataset_hash: plan.dataset_hash.clone(),
+        minimum_delta,
+        baseline: baseline_outputs,
+        candidate: candidate_outputs,
+    }))
 }
 
 pub(super) fn compare_shadow_arms(
@@ -676,15 +728,14 @@ pub(super) fn compare_shadow_arms(
     let baseline_mean_score = baseline_weighted / total_weight;
     let candidate_mean_score = candidate_weighted / total_weight;
     let metric_delta = candidate_mean_score - baseline_mean_score;
-    let (passed, reason) = if !no_case_regressed {
-        (false, "candidate_regressed_case")
-    } else if !all_candidate_thresholds_passed {
-        (false, "candidate_below_case_threshold")
-    } else if metric_delta <= minimum_delta {
-        (false, "candidate_did_not_strictly_improve")
-    } else {
-        (true, "candidate_strictly_improved")
-    };
+    let (passed, reason) = replay::decision(
+        !no_case_regressed,
+        all_candidate_thresholds_passed,
+        metric_delta,
+        minimum_delta,
+    );
+    let replay_evidence =
+        retained_evidence(plan, &baseline_by_case, &candidate_by_case, minimum_delta);
     CandidateEffectReport {
         schema: "hsm.si.candidate-effect-report/v1",
         evaluator_version: plan.evaluator_version,
@@ -703,7 +754,8 @@ pub(super) fn compare_shadow_arms(
         minimum_delta,
         no_case_regressed: Some(no_case_regressed),
         all_candidate_thresholds_passed: Some(all_candidate_thresholds_passed),
-        raw_outputs_omitted: true,
+        raw_outputs_omitted: replay_evidence.is_none(),
+        replay_evidence,
         baseline_observations,
         candidate_observations,
     }
@@ -730,9 +782,8 @@ async fn execute_request(
     }
 }
 
-/// Execute the paired, no-tool raw-completion plan. Raw model output is scored
-/// in memory and discarded; only output digests and deterministic scores enter
-/// the returned evidence report.
+/// Execute paired, no-tool completions and retain the exact fixture and outputs
+/// so the promotion decision can be replayed without a provider or model.
 pub(super) async fn execute_shadow_plan(
     plan: &ShadowPlan,
     client: &crate::llm::LlmClient,
@@ -772,256 +823,4 @@ pub(super) async fn execute_shadow_plan(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::{Arc, Mutex};
-
-    use axum::{routing::post, Json, Router};
-    use serde_json::json;
-    use tokio::net::TcpListener;
-    use uuid::Uuid;
-
-    fn binding() -> CandidateBinding {
-        CandidateBinding {
-            proposal_id: Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap(),
-            target_surface: "prompt_instruction".into(),
-            patch_kind: "format_contract".into(),
-            proposed_patch: json!({
-                "rule": "Return the required release verdict.",
-                "source": "test",
-            }),
-        }
-    }
-
-    fn cases() -> Vec<ShadowCase> {
-        vec![ShadowCase {
-            label: "release-verdict".into(),
-            prompt: "Assess the release and return PASS when it is safe.".into(),
-            keywords: vec!["pass".into()],
-            threshold: 1.0,
-            weight: 1.0,
-        }]
-    }
-
-    #[test]
-    fn plan_binds_the_exact_candidate_and_pairs_identical_inputs() {
-        let plan = build_shadow_plan(binding(), cases(), "a".repeat(64), "test-model".into(), 2)
-            .expect("valid plan");
-
-        assert_eq!(plan.pairs.len(), 2);
-        let candidate_rule = "Return the required release verdict.";
-        assert_eq!(plan.candidate_digest.len(), 64);
-        for pair in &plan.pairs {
-            assert_eq!(pair.baseline.case_id, pair.candidate.case_id);
-            assert_eq!(pair.baseline.input_digest, pair.candidate.input_digest);
-            assert_eq!(pair.baseline.prompt, pair.candidate.prompt);
-            assert_eq!(pair.baseline.model, pair.candidate.model);
-            assert_eq!(pair.baseline.temperature, pair.candidate.temperature);
-            assert_eq!(pair.baseline.max_tokens, pair.candidate.max_tokens);
-            assert!(!pair.baseline.system.contains(candidate_rule));
-            assert!(pair.candidate.system.contains(candidate_rule));
-            assert_eq!(
-                pair.candidate.candidate_digest.as_deref(),
-                Some(plan.candidate_digest.as_str())
-            );
-            assert!(pair.baseline.candidate_digest.is_none());
-        }
-    }
-
-    fn observation(request: &ShadowRequest, output: &str) -> ArmObservation {
-        observe_output(request, output)
-    }
-
-    #[test]
-    fn comparison_passes_only_for_strict_paired_improvement_without_regression() {
-        let plan =
-            build_shadow_plan(binding(), cases(), "b".repeat(64), "test-model".into(), 1).unwrap();
-        let pair = &plan.pairs[0];
-        let report = compare_shadow_arms(
-            &plan,
-            vec![observation(&pair.baseline, "UNSAFE")],
-            vec![observation(&pair.candidate, "PASS")],
-            0.01,
-        );
-
-        assert!(report.evaluated);
-        assert!(report.passed);
-        assert_eq!(report.baseline_mean_score, Some(0.0));
-        assert_eq!(report.candidate_mean_score, Some(1.0));
-        assert_eq!(report.metric_delta, Some(1.0));
-        assert!(report.raw_outputs_omitted);
-    }
-
-    #[test]
-    fn flat_candidate_is_not_reported_as_an_improvement() {
-        let plan =
-            build_shadow_plan(binding(), cases(), "c".repeat(64), "test-model".into(), 1).unwrap();
-        let pair = &plan.pairs[0];
-        let report = compare_shadow_arms(
-            &plan,
-            vec![observation(&pair.baseline, "PASS")],
-            vec![observation(&pair.candidate, "PASS")],
-            0.01,
-        );
-
-        assert!(report.evaluated);
-        assert!(!report.passed);
-        assert_eq!(report.reason, "candidate_did_not_strictly_improve");
-    }
-
-    #[test]
-    fn mismatched_pairing_fails_closed_instead_of_comparing_different_inputs() {
-        let plan =
-            build_shadow_plan(binding(), cases(), "d".repeat(64), "test-model".into(), 1).unwrap();
-        let pair = &plan.pairs[0];
-        let baseline = observation(&pair.baseline, "UNSAFE");
-        let mut candidate = observation(&pair.candidate, "PASS");
-        candidate.input_digest = "different".into();
-        let report = compare_shadow_arms(&plan, vec![baseline], vec![candidate], 0.01);
-
-        assert!(!report.evaluated);
-        assert!(!report.passed);
-        assert_eq!(report.reason, "arm_observations_not_comparable");
-    }
-
-    #[test]
-    fn missing_or_failed_execution_cannot_become_green_evidence() {
-        let plan =
-            build_shadow_plan(binding(), cases(), "e".repeat(64), "test-model".into(), 1).unwrap();
-        let pair = &plan.pairs[0];
-        let baseline = observation(&pair.baseline, "UNSAFE");
-        let failed = ArmObservation::execution_failure(&pair.candidate, "provider unavailable");
-        let report = compare_shadow_arms(&plan, vec![baseline], vec![failed], 0.01);
-
-        assert!(!report.evaluated);
-        assert!(!report.passed);
-        assert_eq!(report.reason, "arm_execution_failed");
-    }
-
-    #[test]
-    fn malformed_candidate_and_empty_case_set_are_rejected_before_execution() {
-        let mut malformed = binding();
-        malformed.proposed_patch = json!({"rule":"   "});
-        assert_eq!(
-            build_shadow_plan(malformed, cases(), "f".repeat(64), "test-model".into(), 1)
-                .unwrap_err(),
-            PlanError::MissingRule,
-        );
-        assert_eq!(
-            build_shadow_plan(binding(), vec![], "f".repeat(64), "test-model".into(), 1)
-                .unwrap_err(),
-            PlanError::NoExecutableCases,
-        );
-    }
-
-    #[tokio::test]
-    async fn failed_arm_stops_remaining_requests_and_keeps_incomplete_evidence_red() {
-        let requests = Arc::new(Mutex::new(0usize));
-        let captured = Arc::clone(&requests);
-        let app = Router::new().route(
-            "/v1/chat/completions",
-            post(move || {
-                let captured = Arc::clone(&captured);
-                async move {
-                    let mut count = captured.lock().unwrap();
-                    *count += 1;
-                    if *count == 1 {
-                        (
-                            axum::http::StatusCode::OK,
-                            Json(json!({
-                                "model":"test-model",
-                                "choices":[{"message":{"role":"assistant","content":"PASS"}}],
-                                "usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}
-                            })),
-                        )
-                    } else {
-                        (
-                            axum::http::StatusCode::PAYMENT_REQUIRED,
-                            Json(json!({"error":{"message":"Insufficient credits"}})),
-                        )
-                    }
-                }
-            }),
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-        let (shutdown, stopped) = tokio::sync::oneshot::channel();
-        let server = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(async {
-                    stopped.await.ok();
-                })
-                .await
-                .unwrap();
-        });
-        let client = crate::llm::LlmClient::openai_compatible_for_test(base_url);
-        let plan =
-            build_shadow_plan(binding(), cases(), "2".repeat(64), "test-model".into(), 3).unwrap();
-
-        let report = execute_shadow_plan(&plan, &client, 0.01).await;
-        shutdown.send(()).unwrap();
-        server.await.unwrap();
-
-        assert_eq!(
-            *requests.lock().unwrap(),
-            2,
-            "later samples must not call a failing provider"
-        );
-        assert!(!report.evaluated);
-        assert!(!report.passed);
-        assert_eq!(report.reason, "arm_execution_failed");
-        assert_eq!(report.baseline_observations.len(), 1);
-        assert!(report.baseline_observations[0].output_digest.is_some());
-        assert_eq!(report.candidate_observations.len(), 1);
-        assert_eq!(
-            report.candidate_observations[0].error.as_deref(),
-            Some("provider_execution_failed")
-        );
-        assert!(report.metric_delta.is_none());
-    }
-
-    #[tokio::test]
-    async fn live_executor_runs_both_arms_and_scores_only_the_returned_outputs() {
-        let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let captured = Arc::clone(&requests);
-        let app = Router::new().route(
-            "/v1/chat/completions",
-            post(move |Json(body): Json<Value>| {
-                let captured = Arc::clone(&captured);
-                async move {
-                    captured.lock().unwrap().push(body.clone());
-                    let system = body["messages"][0]["content"].as_str().unwrap_or("");
-                    let content = if system.contains("Return the required release verdict.") {
-                        "PASS"
-                    } else {
-                        "UNSAFE"
-                    };
-                    Json(json!({
-                        "model":"test-model",
-                        "choices":[{"message":{"role":"assistant","content":content}}],
-                        "usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}
-                    }))
-                }
-            }),
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = crate::llm::LlmClient::openai_compatible_for_test(base_url);
-        let plan =
-            build_shadow_plan(binding(), cases(), "1".repeat(64), "test-model".into(), 1).unwrap();
-
-        let report = execute_shadow_plan(&plan, &client, 0.01).await;
-
-        assert!(report.evaluated);
-        assert!(report.passed);
-        let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
-        assert_eq!(
-            requests[0]["messages"][1]["content"],
-            requests[1]["messages"][1]["content"]
-        );
-        assert_eq!(requests[0]["temperature"], requests[1]["temperature"]);
-        assert_eq!(requests[0]["max_tokens"], requests[1]["max_tokens"]);
-    }
-}
+mod tests;

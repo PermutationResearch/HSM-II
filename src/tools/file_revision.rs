@@ -266,32 +266,6 @@ impl PublicationGuard {
         ))
     }
 
-    /// Publish a Unix mode through the same held directory/target descriptor
-    /// used to fence content publication.  A path-level `set_permissions`
-    /// after a prior `lstat` could chmod a replacement or a symlink target.
-    #[cfg(unix)]
-    pub fn set_unix_mode(&self, mode: u32) -> Result<(), RevisionError> {
-        use std::os::fd::AsRawFd;
-
-        if mode > 0o7777 {
-            return Err(refusal(
-                "file_revision_invalid",
-                "Unix mode must fit within 0o7777",
-            ));
-        }
-        let file = self
-            .open_current_regular_file()?
-            .ok_or_else(|| refusal("file_revision_conflict", "publication target is absent"))?;
-        if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 {
-            return Err(io_error(io::Error::last_os_error()));
-        }
-        // Detect a non-cooperating replacement after the descriptor mutation.
-        // The old inode may have been changed, but we must not claim that the
-        // visible workspace target received the requested mode.
-        self.ensure_descriptor_is_current(&file)?;
-        Ok(())
-    }
-
     /// Re-read the held regular-file descriptor, verify the supplied content
     /// revision, then change its mode. This closes the gap between an async
     /// policy check and the descriptor-level chmod: a replacement with other
@@ -347,14 +321,6 @@ impl PublicationGuard {
         _expected_digest: &str,
         _mode: u32,
     ) -> Result<(), RevisionError> {
-        Err(refusal(
-            "file_revision_unsupported",
-            "descriptor-safe metadata publication requires Unix",
-        ))
-    }
-
-    #[cfg(not(unix))]
-    pub fn set_unix_mode(&self, _mode: u32) -> Result<(), RevisionError> {
         Err(refusal(
             "file_revision_unsupported",
             "descriptor-safe metadata publication requires Unix",

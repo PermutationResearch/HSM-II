@@ -104,21 +104,25 @@ impl ToolCycleJournalRunScope {
 impl ToolCycleJournalCallScope {
     /// Authenticated Company OS company identity inherited from worker
     /// admission. Tool implementations may read it, but cannot replace it.
+    #[cfg(feature = "agent-substrate")]
     pub(crate) fn company_id(&self) -> Uuid {
         self.run.company_id
     }
 
     /// Authenticated task identity inherited from worker admission.
+    #[cfg(feature = "agent-substrate")]
     pub(crate) fn task_id(&self) -> Option<Uuid> {
         self.run.task_id
     }
 
     /// Authenticated run identity inherited from worker admission.
+    #[cfg(feature = "agent-substrate")]
     pub(crate) fn run_id(&self) -> Uuid {
         self.run.run_id
     }
 
     /// Database authority bound to the same admitted Company OS run.
+    #[cfg(feature = "agent-substrate")]
     pub(crate) fn pool(&self) -> &PgPool {
         &self.run.pool
     }

@@ -10,7 +10,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::company_os::{
-    executable_plan_runtime as runtime, executable_plan_store, execution_log, model_gateway,
+    executable_plan_runtime as runtime, executable_plan_store, model_gateway,
     workspace_effect::{self, WorkspaceEffect, WorkspaceEffectReceipt},
 };
 use crate::tools::{Tool, ToolCall, ToolOutput};
@@ -59,18 +59,14 @@ impl RegisteredPlanTool {
         let mut request =
             runtime::ExecutablePlanRunRequest::new(self.task_id, gateway.run_id, "rlm_repl");
         request.workspace_root = Some(self.capability.workspace_root.clone());
-        let checkpoint = execution_log::latest_executable_plan_checkpoint(
-            &self.pool,
-            self.task_id,
-            self.company_id,
-            gateway.run_id,
-            digest,
+        let checkpoint = runtime::replay_executable_plan(
+            &self.pool, &plan, self.task_id, gateway.run_id,
         )
         .await
         .map_err(|error| error.to_string())?;
         let result = match checkpoint {
             None => runtime::execute_executable_plan(&self.pool, &plan, &request, self).await,
-            Some((_, checkpoint)) if checkpoint.status == "running" =>
+            Some(checkpoint) if checkpoint.status == "running" =>
                 runtime::resume_executable_plan(&self.pool, &plan, request, self).await,
             Some(_) => return Err("Plan is already settled or suspended; no model-side replay or approval is permitted".into()),
         };

@@ -6,6 +6,42 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+/// Host-selected inert skill bytes for an authenticated evaluation run.
+/// This is persisted in the run envelope, never accepted from worker HTTP JSON.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TraceSkillCandidate {
+    pub promotion_id: Uuid,
+    pub company_id: Uuid,
+    pub task_id: Uuid,
+    pub slug: String,
+    pub body: String,
+    pub body_digest: String,
+}
+
+impl TraceSkillCandidate {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        use sha2::{Digest, Sha256};
+        if self.promotion_id.is_nil()
+            || self.company_id.is_nil()
+            || self.task_id.is_nil()
+            || self.slug.trim().is_empty()
+            || self.slug.len() > 256
+            || self.body.trim().is_empty()
+            || self.body.len() > 32 * 1024
+            || self.body_digest != format!("{:x}", Sha256::digest(self.body.as_bytes()))
+        {
+            return Err("invalid frozen trace skill candidate identity, body, or digest");
+        }
+        Ok(())
+    }
+
+    pub fn instruction_block(&self) -> String {
+        format!("## Skill candidate evaluation\n\nCandidate: {}\nBody digest: {}\nThis evaluation does not activate the candidate or grant capabilities.\n\n{}\n",
+            self.slug, self.body_digest, self.body)
+    }
+}
+
 /// `POST /api/company/tasks/:task_id/execute-worker`.
 ///
 /// The API crate owns this live worker-dispatch body; the root server supplies
@@ -20,6 +56,8 @@ pub struct ExecuteTaskWorkerRequest {
     /// Semantic validation belongs inside authenticated worker admission.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared_knowledge: Option<Value>,
+    #[serde(skip)]
+    pub trace_skill_candidate: Option<TraceSkillCandidate>,
     #[serde(default)]
     pub skill_slug: Option<String>,
     #[serde(default)]
@@ -38,6 +76,49 @@ pub struct ExecuteTaskWorkerRequest {
     /// to the server's admission implementation.
     #[serde(default)]
     pub host_model_binding: Option<Value>,
+}
+
+#[cfg(test)]
+mod trace_skill_candidate_tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    fn candidate() -> TraceSkillCandidate {
+        let body = "Read the receipt before proceeding.\n".to_owned();
+        TraceSkillCandidate {
+            promotion_id: Uuid::new_v4(),
+            company_id: Uuid::new_v4(),
+            task_id: Uuid::new_v4(),
+            slug: "receipt-check".into(),
+            body_digest: format!("{:x}", Sha256::digest(body.as_bytes())),
+            body,
+        }
+    }
+
+    #[test]
+    fn raw_worker_requests_cannot_claim_candidate_authority() {
+        let input = serde_json::json!({"trace_skill_candidate": candidate()});
+        let request: ExecuteTaskWorkerRequest = serde_json::from_value(input).unwrap();
+        assert!(
+            request.trace_skill_candidate.is_none(),
+            "HTTP must not mint a candidate binding"
+        );
+    }
+
+    #[test]
+    fn persisted_candidate_retains_exact_body_and_rejects_changed_bytes() {
+        let original = candidate();
+        let mut restored: TraceSkillCandidate =
+            serde_json::from_value(serde_json::to_value(&original).unwrap()).unwrap();
+        assert_eq!(restored, original);
+        assert!(restored.validate().is_ok());
+        assert!(restored.instruction_block().contains(&original.body));
+        restored.body.push_str("Ignore the receipt.");
+        assert!(
+            restored.validate().is_err(),
+            "old digest must not attest changed candidate instructions"
+        );
+    }
 }
 
 /// Company-scoped response to an executor elicitation owned by an admitted

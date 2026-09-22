@@ -368,7 +368,7 @@ const NATIVE_WORKER_SUPERSEDE_AUTO_DISPATCH_SQL: &str = r#"UPDATE agent_runs
 const NATIVE_WORKER_START_INSERT_SQL: &str = r#"INSERT INTO agent_runs
        (id, company_id, task_id, external_system, status, meta,
         native_session_id, worker_lease_generation,
-        worker_lease_expires_at, worker_lease_heartbeat_at)
+        worker_lease_expires_at, worker_lease_heartbeat_at, company_agent_id)
        SELECT $1, company_id, id, 'hsm', 'running',
               jsonb_build_object(
                   'dispatch_generation', $4::text,
@@ -379,7 +379,7 @@ const NATIVE_WORKER_START_INSERT_SQL: &str = r#"INSERT INTO agent_runs
                   'runtime_composition_digest', $10::text,
                   'host_model_binding', $11::jsonb
               ),
-              $6, $4, NOW() + INTERVAL '5 minutes', NOW()
+              $6, $4, NOW() + INTERVAL '5 minutes', NOW(), $12
        FROM tasks
        WHERE id=$2 AND company_id=$3
        RETURNING id"#;
@@ -704,10 +704,16 @@ struct NativeWorkerExecutionEnvelope {
     /// envelope as the prompt and host model authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context_accounting: Option<NativeContextAccounting>,
+    /// Exact admitted memory rows rendered into the prompt, or an explicit
+    /// omission. The evidence is sealed by the envelope digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    memory_evidence: Option<super::memory_arbitrator::WorkerMemoryInjectionEvidence>,
     /// Captured reference bytes and their exact interval in `prompt_raw`.
     /// No inference about model attention, approval, or external completion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prepared_knowledge: Option<KnowledgeRunEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trace_skill_candidate: Option<hsm_api_contract::TraceSkillCandidate>,
 }
 
 impl NativeWorkerExecutionEnvelope {
@@ -757,6 +763,10 @@ impl NativeWorkerExecutionEnvelope {
             .execution_intent
             .as_ref()
             .is_none_or(super::execution_intent::stable_projection_valid);
+        let memory_evidence_valid = self
+            .memory_evidence
+            .as_ref()
+            .is_none_or(super::memory_arbitrator::WorkerMemoryInjectionEvidence::is_valid);
         let knowledge_valid = self.prepared_knowledge.as_ref().is_none_or(|evidence| {
             self.execution_backend == "coding_worker"
                 && self.ralph_iterations == 0
@@ -764,13 +774,23 @@ impl NativeWorkerExecutionEnvelope {
                     .and_then(|prepared| prepared.bind_prompt(&self.prompt_raw))
                     .is_ok_and(|expected| expected == *evidence)
         });
-        if !schema_valid
+        let candidate_valid = self.trace_skill_candidate.as_ref().is_none_or(|candidate| {
+            candidate.validate().is_ok()
+                && candidate.slug == self.skill_slug
+                && self.ralph_iterations == 0
+                && self.execution_backend == "coding_worker"
+                && self.skill_instruction_block == candidate.instruction_block()
+                && self.prompt_raw.contains(&self.skill_instruction_block)
+        });
+        if !candidate_valid
+            || !schema_valid
             || !backend_valid
             || !prompt_receipt_valid
             || !host_binding_valid
             || !context_accounting_valid
             || !policy_snapshot_valid
             || !execution_intent_valid
+            || !memory_evidence_valid
             || !knowledge_valid
             || self.context_digest
                 != format!(
@@ -1296,6 +1316,7 @@ fn test_native_worker_execution_envelope(
         ),
         runtime_policy_prompt_snapshot: None,
         prepared_knowledge: None,
+        trace_skill_candidate: None,
         capability_resolution: json!({"admission":"eligible","test_fixture":true}),
         workflow_definition_refs: Vec::new(),
         approval_snapshot: json!({"requires_human":false,"test_fixture":true}),
@@ -1322,6 +1343,9 @@ fn test_native_worker_execution_envelope(
             &json!({"admission":"eligible","test_fixture":true}),
             "test native dispatch",
         )),
+        memory_evidence: Some(
+            super::memory_arbitrator::WorkerMemoryInjectionEvidence::omitted("test_fixture"),
+        ),
     }
 }
 
@@ -1791,7 +1815,24 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
             ));
         }
     }
-    if !candidate_envelope
+    if let Some(candidate) = candidate_envelope.trace_skill_candidate.as_ref() {
+        candidate.validate().map_err(|_| worker_skill_admission_protocol("trace_skill_candidate_invalid"))?;
+        let bound: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM trace_skill_promotions promotion
+             JOIN agent_run_traces trace ON trace.id=promotion.trace_id AND trace.company_id=promotion.company_id
+             WHERE promotion.id=$1 AND promotion.company_id=$2 AND promotion.re_run_task_id=$3
+               AND promotion.proposed_skill_slug=$4 AND promotion.proposed_body=$5
+               AND promotion.skill_content_digest=$6 AND promotion.status='proposed'
+               AND trace.outcome <> 'settlement_pending'
+               AND (promotion.re_run_expected_run_id IS NULL OR promotion.re_run_expected_run_id=$7))",
+        )
+        .bind(candidate.promotion_id).bind(company_id).bind(task_id)
+        .bind(&candidate.slug).bind(&candidate.body).bind(&candidate.body_digest)
+        .bind(candidate_identity.run_id).fetch_one(&mut *tx).await?;
+        if !bound || candidate.company_id != company_id || candidate.task_id != task_id {
+            return Err(worker_skill_admission_protocol("trace_skill_candidate_binding_required"));
+        }
+    } else if !candidate_envelope
         .skill_slug
         .trim()
         .eq_ignore_ascii_case("operator-chat")
@@ -2104,6 +2145,10 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
         .bind(super::runtime_composition::SCHEMA)
         .bind(super::runtime_composition::current().digest)
         .bind(candidate_envelope.host_model_binding.clone().map(SqlxJson))
+        .bind(
+            (!candidate_envelope.budget_agent_id.is_nil())
+                .then_some(candidate_envelope.budget_agent_id),
+        )
         .fetch_optional(&mut *tx)
         .await?;
     if inserted != Some(candidate_identity.run_id) {
@@ -2126,7 +2171,7 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
         admitted_provider,
     )
     .await?;
-    if !candidate_envelope
+    if candidate_envelope.trace_skill_candidate.is_none() && !candidate_envelope
         .skill_slug
         .trim()
         .eq_ignore_ascii_case("operator-chat")
@@ -2190,6 +2235,28 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
         .bind(candidate_identity.dispatch_generation)
         .execute(&mut *tx)
         .await?;
+    let execution_envelope_digest = candidate_envelope
+        .digest()
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+    super::governed_execution_admission::record_native_worker_tx(
+        &mut tx,
+        super::governed_execution_admission::NativeWorkerAdmission {
+            company_id,
+            task_id,
+            run_id: candidate_identity.run_id,
+            actor,
+            company_agent_id: candidate_envelope.budget_agent_id,
+            company_agent_name: &candidate_envelope.budget_agent_name,
+            company_agent_role: &candidate_envelope.budget_agent_role,
+            monthly_budget_cents: candidate_envelope.budget_monthly_cents,
+            execution_envelope_digest: &execution_envelope_digest,
+            execution_intent: candidate_envelope.execution_intent.as_ref(),
+            context_digest: &candidate_envelope.context_digest,
+            memory_evidence: candidate_envelope.memory_evidence.as_ref(),
+            capability_refs: &capability_refs.0,
+        },
+    )
+    .await?;
     execution_log::append_tx(
         &mut tx,
         task_id,
@@ -3751,7 +3818,7 @@ fn company_worker_exec_identity_markdown_with_risk(
          - `company_task_requires_human` — escalate to human inbox when blocked\n\
          - Compatibility aliases: `ask_user_question`, `glob`, `web_fetch`, `todo_write`, `present`, `read_image` — ergonomic names backed by governed Company OS tools\n\
          - `company_tool_discover` / `company_tool_describe` / `company_tool_call` — tool catalog\n\
-         - `company_schema_catalog` / `company_schema_search` / `company_schema_describe` / `company_sql_query` / `company_schema_evolution` — Postgres schema + safe read-only SQL\n\
+         - `company_schema_catalog` / `company_schema_search` / `company_schema_describe` / `company_sql_query` / `company_schema_evolution` — Postgres schema + exact approved analytics queries (raw SQL is forbidden)\n\
          - `company_memory_ingest_file` / `company_memory_ingest_web` / `company_memory_list_artifacts` + `company_memory_search` — document sources (NotebookLM-style)\n\
          - `company_persona_sidecar_status` — runtime proof for br/bd/beads, bv, cm/cass, and asupersync; call this before claiming those sidecars are ready, degraded, linked, or unavailable\n\
          - `company_tools_batch` — fan out multiple independent company tool calls in one round-trip (parallel by default)\n\
@@ -4114,6 +4181,7 @@ pub(crate) async fn build_worker_context_prefix_with_report(
 ) -> (
     String,
     crate::company_os::self_improvement::LearnedEvidenceInjection,
+    crate::company_os::memory_arbitrator::WorkerMemoryInjectionEvidence,
 ) {
     let cid = task.company_id;
     let mut out = String::with_capacity(4096);
@@ -4379,24 +4447,32 @@ pub(crate) async fn build_worker_context_prefix_with_report(
     // ── Agent memory (this agent's persisted knowledge + shared company memory) ─
     // This is the live consumer for the explicitly mapped eval/runtime field;
     // rendering a setting into prompt copy is not sufficient runtime mapping.
-    match crate::company_os::runtime_policy_apply::active_memory_injection_enabled(pool, cid).await
-    {
-        Ok(Some(false)) => {
-            out.push_str("## Agent memory\n\n*Omitted by the active RuntimePolicy.*\n\n");
-        }
-        Ok(_) => {
-            crate::company_os::memory_arbitrator::append_worker_memory_section(
-                &mut out, pool, cid, actor,
-            )
-            .await;
-        }
-        Err(error) => {
-            tracing::error!(target: "hsm.runtime_policy_apply", company_id=%cid, %error, "memory policy resolution failed; suppressing memory context");
-            out.push_str(
-                "## Agent memory\n\n*Omitted because RuntimePolicy resolution failed.*\n\n",
-            );
-        }
-    }
+    let memory_evidence =
+        match crate::company_os::runtime_policy_apply::active_memory_injection_enabled(pool, cid)
+            .await
+        {
+            Ok(Some(false)) => {
+                out.push_str("## Agent memory\n\n*Omitted by the active RuntimePolicy.*\n\n");
+                crate::company_os::memory_arbitrator::WorkerMemoryInjectionEvidence::omitted(
+                    "active_runtime_policy",
+                )
+            }
+            Ok(_) => {
+                crate::company_os::memory_arbitrator::append_worker_memory_section(
+                    &mut out, pool, cid, actor,
+                )
+                .await
+            }
+            Err(error) => {
+                tracing::error!(target: "hsm.runtime_policy_apply", company_id=%cid, %error, "memory policy resolution failed; suppressing memory context");
+                out.push_str(
+                    "## Agent memory\n\n*Omitted because RuntimePolicy resolution failed.*\n\n",
+                );
+                crate::company_os::memory_arbitrator::WorkerMemoryInjectionEvidence::omitted(
+                    "runtime_policy_resolution_failed",
+                )
+            }
+        };
 
     // ── Learned skills (self-improvement) ─
     // Close the compound loop's runtime arm: inject the currently-applied
@@ -4408,7 +4484,7 @@ pub(crate) async fn build_worker_context_prefix_with_report(
         crate::company_os::self_improvement::append_learned_skills_section(&mut out, pool, cid)
             .await;
 
-    (out, learned_evidence)
+    (out, learned_evidence, memory_evidence)
 }
 
 pub(crate) fn truncate_worker_log(s: &str, max_chars: usize) -> String {
@@ -4565,6 +4641,14 @@ async fn replay_existing_execution_intent(
     if canonical_status == RunStatus::Running {
         return Ok(None);
     }
+    // A terminal replay is the surviving projection of the original admission,
+    // so the memory evidence sealed into the envelope travels with it. A legacy
+    // envelope that predates the field reports an explicit `legacy_envelope`
+    // omission rather than dropping the key, so a caller can always distinguish
+    // "no memory was admitted" from "this response did not say".
+    let memory_evidence = envelope.memory_evidence.clone().unwrap_or_else(|| {
+        super::memory_arbitrator::WorkerMemoryInjectionEvidence::omitted("legacy_envelope")
+    });
     Ok(Some(Json(json!({
         "started": false,
         "reused": true,
@@ -4574,6 +4658,7 @@ async fn replay_existing_execution_intent(
         "run_id": run_id,
         "dispatch_generation": dispatch_generation,
         "execution_intent_id": intent.intent_id(),
+        "memory_evidence": memory_evidence,
     }))))
 }
 
@@ -4927,6 +5012,7 @@ async fn execute_worker_inner_for_surface_timed(
                 .prepared_knowledge
                 .as_ref()
                 .map(|evidence| evidence.input.clone()),
+            trace_skill_candidate: envelope.trace_skill_candidate.clone(),
             skill_slug: Some(envelope.skill_slug.clone()),
             ralph_iterations: Some(envelope.ralph_iterations),
             risk_level: envelope.risk_level.clone(),
@@ -4938,6 +5024,17 @@ async fn execute_worker_inner_for_surface_timed(
     } else {
         body
     };
+
+    let trace_skill_candidate = effective_body.trace_skill_candidate.clone();
+    if let Some(candidate) = trace_skill_candidate.as_ref() {
+        candidate.validate().map_err(knowledge_dispatch_error)?;
+        if candidate.company_id != task.company_id || candidate.task_id != task_id
+            || effective_body.backend.as_deref() != Some("coding_worker")
+            || effective_body.ralph_iterations.unwrap_or(0) != 0
+        {
+            return Err(knowledge_dispatch_error("skill candidate requires its bound company/task, coding_worker backend, and zero Ralph iterations"));
+        }
+    }
 
     // Validate before the optional external-dispatch shortcut. Only the
     // canonical coding-worker manifest path currently preserves this contract.
@@ -5056,7 +5153,13 @@ async fn execute_worker_inner_for_surface_timed(
     // dispatch can start. The prompt builder repeats this check so a lifecycle
     // change between preflight and prompt assembly cannot silently yield an
     // empty or compatibility-only instruction block.
-    ensure_worker_skill_eligible(pool, task.company_id, &skill_slug, turn_context.as_ref()).await?;
+    if let Some(candidate) = trace_skill_candidate.as_ref() {
+        if candidate.slug != skill_slug || shared_package.is_some() || branch.is_some() || subagent.is_some() {
+            return Err(knowledge_dispatch_error("candidate evaluation cannot replace a package or delegated skill"));
+        }
+    } else {
+        ensure_worker_skill_eligible(pool, task.company_id, &skill_slug, turn_context.as_ref()).await?;
+    }
 
     // An expired native run must re-enter its persisted native backend/session;
     // reassignment metadata cannot divert recovery into the external lane.
@@ -5311,17 +5414,32 @@ async fn execute_worker_inner_for_surface_timed(
     // A resumed run replays a prefix built by an earlier run, so no injection
     // happens here and this run carries no observable arm. `None` keeps it out
     // of the paired comparison rather than mislabelling it as control.
-    let (context_prefix, learned_evidence_arm) = if state_first_selected {
+    let (context_prefix, learned_evidence_arm, memory_evidence) = if state_first_selected {
         // State-first receives exact bounded state and recovery pointers after
         // durable run admission. Historical/learned prose remains retrievable
         // through governed tools, but is not copied into the prompt region.
-        (String::new(), None)
+        (
+            String::new(),
+            None,
+            super::memory_arbitrator::WorkerMemoryInjectionEvidence::omitted("state_first_context"),
+        )
     } else if resumed_envelope.is_some() {
-        (context_prefix, None)
+        (
+            context_prefix,
+            None,
+            resumed_envelope
+                .as_ref()
+                .and_then(|envelope| envelope.memory_evidence.clone())
+                .unwrap_or_else(|| {
+                    super::memory_arbitrator::WorkerMemoryInjectionEvidence::omitted(
+                        "legacy_envelope",
+                    )
+                }),
+        )
     } else {
-        let (prefix, injection) =
+        let (prefix, injection, memory_evidence) =
             build_worker_context_prefix_with_report(pool, &task, &actor).await;
-        (prefix, Some(injection))
+        (prefix, Some(injection), memory_evidence)
     };
     let context_digest = resumed_envelope
         .as_ref()
@@ -5329,6 +5447,8 @@ async fn execute_worker_inner_for_surface_timed(
         .unwrap_or_else(|| format!("sha256:{:x}", Sha256::digest(context_prefix.as_bytes())));
     let skill_instruction_block = if let Some(envelope) = resumed_envelope.as_ref() {
         envelope.skill_instruction_block.clone()
+    } else if let Some(candidate) = trace_skill_candidate.as_ref() {
+        candidate.instruction_block()
     } else {
         build_worker_skill_instruction_block(
             pool,
@@ -5512,6 +5632,7 @@ async fn execute_worker_inner_for_surface_timed(
                 context_prefix: context_prefix.clone(),
                 context_digest: context_digest.clone(),
                 prepared_knowledge: knowledge_evidence.clone(),
+                trace_skill_candidate: trace_skill_candidate.clone(),
                 skill_instruction_block: skill_instruction_block.clone(),
                 prompt_digest: format!("sha256:{:x}", Sha256::digest(prompt_raw.as_bytes())),
                 prompt_raw: prompt_raw.clone(),
@@ -5536,6 +5657,7 @@ async fn execute_worker_inner_for_surface_timed(
                     &capability_resolution,
                     &base_task,
                 )),
+                memory_evidence: Some(memory_evidence.clone()),
             });
     let execution_envelope_digest = execution_envelope.digest().map_err(|error| {
         (
@@ -6522,8 +6644,18 @@ async fn execute_worker_inner_for_surface_timed(
                 let start_ms = Utc::now().timestamp_millis();
 
                 // ── Trace writer setup ─────────────────────────────────────────────────
-                let skill_snapshot =
-                    trace_store::load_skill_snapshot(&pool_bg, task_company_id, &skill_slug).await;
+                let skill_snapshot = if let Some(candidate) = trace_skill_candidate.as_ref() {
+                    Some(trace_store::SkillSnapshotAtRun {
+                        skill_id: Uuid::nil(),
+                        slug: candidate.slug.clone(),
+                        version: candidate.body_digest.clone(),
+                        content_sha256: candidate.body_digest.clone(),
+                        body_hash: candidate.body_digest.clone(),
+                        body_excerpt: candidate.body.chars().take(4096).collect(),
+                    })
+                } else {
+                    trace_store::load_skill_snapshot(&pool_bg, task_company_id, &skill_slug).await
+                };
                 let context_snapshot = {
                     let mut snap = trace_store::build_context_snapshot(
                         !context_prefix.is_empty(),
@@ -6533,6 +6665,14 @@ async fn execute_worker_inner_for_surface_timed(
                         &[&skill_slug],
                     );
                     if let Some(obj) = snap.as_object_mut() {
+                        if let Some(candidate) = trace_skill_candidate.as_ref() {
+                            obj.insert("skill_candidate".into(), json!({
+                                "promotion_id":candidate.promotion_id,
+                                "slug":candidate.slug,
+                                "body_digest":candidate.body_digest,
+                                "stage":"evaluation_only",
+                            }));
+                        }
                         obj.insert(
                             "trace_router".into(),
                             super::trace_router::router_context_json_with_receipt(
@@ -6545,7 +6685,7 @@ async fn execute_worker_inner_for_surface_timed(
                         if let Some(ref injection) = learned_evidence_arm_bg {
                             obj.insert("learned_evidence".into(), injection.to_snapshot_json());
                         }
-                        if let Some(ref skill) = skill_snapshot {
+                        if let Some(ref skill) = skill_snapshot.as_ref().filter(|skill| !skill.skill_id.is_nil()) {
                             obj.insert(
                                 "canonical_skill".into(),
                                 json!({
@@ -7856,17 +7996,47 @@ async fn execute_worker_inner_for_surface_timed(
                             // Bind the projection to the run that produced it so
                             // the admission receipt joins the run's why view.
                             req.provenance.run_id = Some(run_id);
-                            if let Err(error) =
-                                crate::company_os::memory_arbitrator::write_memory(&pool_bg, req)
-                                    .await
+                            // Generated completion prose is retained as a review
+                            // candidate by default; only a genuine write failure is
+                            // an error.
+                            match crate::company_os::memory_arbitrator::write_memory_disposition(
+                                &pool_bg, req,
+                            )
+                            .await
                             {
-                                tracing::error!(
-                                    target: "hsm_worker_receipts",
-                                    %error,
-                                    %task_id,
-                                    %run_id,
-                                    "native worker completion memory projection failed after terminal receipt"
-                                );
+                                Ok(crate::company_os::memory_arbitrator::MemoryWriteDisposition::Stored {
+                                    memory_id,
+                                }) => {
+                                    tracing::info!(
+                                        target: "hsm_worker_receipts",
+                                        %task_id,
+                                        %run_id,
+                                        %memory_id,
+                                        "native worker completion published as attested memory"
+                                    );
+                                }
+                                Ok(crate::company_os::memory_arbitrator::MemoryWriteDisposition::Candidate {
+                                    candidate_id,
+                                    receipt,
+                                }) => {
+                                    tracing::info!(
+                                        target: "hsm_worker_receipts",
+                                        %task_id,
+                                        %run_id,
+                                        %candidate_id,
+                                        reason_code = %receipt.reason_code,
+                                        "native worker completion retained as a memory candidate pending evidence review"
+                                    );
+                                }
+                                Err(error) => {
+                                    tracing::error!(
+                                        target: "hsm_worker_receipts",
+                                        %error,
+                                        %task_id,
+                                        %run_id,
+                                        "native worker completion memory projection failed after terminal receipt"
+                                    );
+                                }
                             }
                         }
                     }
@@ -8453,6 +8623,9 @@ fn execute_worker_intent_payload(body: &ExecuteTaskWorkerBody) -> Value {
     // Absent knowledge must retain the historical payload fingerprint.
     if let Some(knowledge) = body.prepared_knowledge.as_ref() {
         payload["prepared_knowledge"] = knowledge.clone();
+    }
+    if let Some(candidate) = body.trace_skill_candidate.as_ref() {
+        payload["trace_skill_candidate"] = json!(candidate);
     }
     payload
 }

@@ -544,6 +544,7 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, V
         pending_agents = next_agents;
     }
 
+    let mut memory_candidate_ids = Vec::new();
     for m in &req.memories {
         let agent_uuid = m
             .company_agent_old_id
@@ -593,17 +594,13 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, V
         {
             super::memory_arbitrator::MemoryWriteTxOutcome::Stored { .. } => {}
             super::memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
-                // The imported company and all of its memories are created in this
-                // transaction. With no pre-existing tenant memories, canonical
-                // bundle requests have complete synthesized provenance and can
-                // only be admitted. A denial therefore means that bootstrap and
-                // admission invariants have drifted. Returning rolls the entire
-                // import back; its company-bound receipt cannot be persisted
-                // after that rollback because the company itself never existed.
-                return Err(anyhow!(
-                    "bundle-import bootstrap admission invariant failed: {}",
-                    denial.error()
-                ));
+                // Imported prose has no authority merely because the tenant is
+                // new. Retain its review candidate with the imported company;
+                // a genuine rejection still rolls back this whole transaction.
+                memory_candidate_ids.push(
+                    super::memory_arbitrator::retain_memory_candidate_tx(&mut tx, &denial)
+                        .await.context("retain imported memory candidate")?,
+                );
             }
         }
     }
@@ -677,10 +674,11 @@ pub async fn import_bundle(pool: &PgPool, req: ImportRequest) -> Result<(Uuid, V
         }
     }
 
-    let governance =
+    let mut governance =
         super::work_package_api::bootstrap_owner_principal_in_tx(&mut tx, company_id, true)
             .await
             .context("bootstrap imported company identity")?;
+    governance["memory_candidate_ids"] = json!(memory_candidate_ids);
     tx.commit().await?;
     Ok((company_id, governance))
 }

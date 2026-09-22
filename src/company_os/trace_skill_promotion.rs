@@ -468,6 +468,41 @@ async fn re_run_trace_skill_promotion(
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<ReRunTraceSkillPromotionBody>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let result = re_run_trace_skill_promotion_inner(
+        st.clone(),
+        company_id,
+        promotion_id,
+        headers,
+        admission,
+        &body,
+    )
+    .await;
+    if let Err((status, Json(error))) = &result {
+        if status.is_client_error() {
+            super::http_worker::record_dispatch_refusal(
+                &st,
+                company_id,
+                body.task_id,
+                body.actor.clone(),
+                hsm_agent_runtime::RuntimeSurface::Console,
+                *status,
+                error,
+                None,
+            )
+            .await;
+        }
+    }
+    result
+}
+
+async fn re_run_trace_skill_promotion_inner(
+    st: ConsoleState,
+    company_id: Uuid,
+    promotion_id: Uuid,
+    headers: HeaderMap,
+    admission: super::http_api::VerifiedMutationAdmission,
+    body: &ReRunTraceSkillPromotionBody,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
@@ -490,6 +525,28 @@ async fn re_run_trace_skill_promotion(
             Json(json!({"error": "task not found for company"})),
         ));
     }
+
+    let candidate_row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT proposed_skill_slug, proposed_body, skill_content_digest
+         FROM trace_skill_promotions WHERE id=$1 AND company_id=$2 FOR UPDATE",
+    )
+    .bind(promotion_id).bind(company_id).fetch_optional(&mut *tx).await.map_err(db_err)?;
+    let Some((slug, candidate_body, body_digest)) = candidate_row else {
+        return Err((StatusCode::NOT_FOUND, Json(json!({"error":"promotion not found"}))));
+    };
+    if body.skill_slug.as_deref().is_some_and(|requested| requested.trim() != slug) {
+        return Err((StatusCode::CONFLICT, Json(json!({
+            "error":"re-run must use the stored candidate skill",
+            "code":"trace_skill_candidate_override_refused",
+        }))));
+    }
+    let candidate = hsm_api_contract::TraceSkillCandidate {
+        promotion_id, company_id, task_id: body.task_id,
+        slug, body: candidate_body, body_digest,
+    };
+    candidate.validate().map_err(|message| (StatusCode::CONFLICT, Json(json!({
+        "error":message, "code":"trace_skill_candidate_invalid",
+    }))))?;
 
     match claim_trace_rerun_tx(&mut tx, company_id, promotion_id, body.task_id)
         .await
@@ -537,27 +594,21 @@ async fn re_run_trace_skill_promotion(
         &actor,
         promotion_id,
         "trace_skill_rerun_claimed",
-        json!({"task_id":body.task_id}),
+        json!({"task_id":body.task_id,"skill_slug":candidate.slug,"skill_content_digest":candidate.body_digest}),
         &governance,
     )
     .await?;
     tx.commit().await.map_err(db_err)?;
 
-    let skill_slug = body
-        .skill_slug
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-
     let worker_body = super::ExecuteTaskWorkerBody {
         actor: Some(actor.clone()),
         prompt: None,
         prepared_knowledge: None,
-        skill_slug,
-        ralph_iterations: None,
+        trace_skill_candidate: Some(candidate.clone()),
+        skill_slug: Some(candidate.slug.clone()),
+        ralph_iterations: Some(0),
         risk_level: None,
-        backend: None,
+        backend: Some("coding_worker".into()),
         worker_lane: None,
         resume_if_stale: false,
         host_model_binding: None,
@@ -671,7 +722,7 @@ async fn re_run_trace_skill_promotion(
         &actor,
         promotion_id,
         "trace_skill_rerun_started",
-        json!({"task_id":body.task_id,"run_id":expected_run_id}),
+        json!({"task_id":body.task_id,"run_id":expected_run_id,"skill_content_digest":candidate.body_digest}),
         &governance,
     )
     .await?;
@@ -822,8 +873,17 @@ async fn verify_trace_skill_promotion(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     use crate::control_loop_metrics::{Phase, PhaseOutcome, PhaseTimer};
     let timer = PhaseTimer::start(Phase::Gate);
+    let receipt_state = st.clone();
     let result =
         verify_trace_skill_promotion_inner(st, company_id, promotion_id, headers, body).await;
+    if let Err((status, Json(error))) = &result {
+        if status.is_client_error() {
+            super::http_worker::record_governance_refusal(
+                &receipt_state, company_id, "company-os-admission", "trace_skill_promotion_refused",
+                "trace_skill_promotion", promotion_id.to_string(), *status, error,
+            ).await;
+        }
+    }
     timer.finish(if result.is_ok() {
         PhaseOutcome::Ok
     } else {
@@ -1099,6 +1159,8 @@ async fn verify_trace_skill_promotion_inner(
                        WHERE trace.id=$1 AND trace.company_id=$2
                          AND trace.task_id=$3 AND trace.run_id=$4
                          AND trace.outcome='success'
+                         AND trace.skill_snapshot_slug=$5
+                         AND trace.skill_snapshot_body_hash=$6
                          AND run.status='success' AND run.finished_at IS NOT NULL
                        FOR SHARE OF trace,run"#,
             )
@@ -1106,6 +1168,8 @@ async fn verify_trace_skill_promotion_inner(
             .bind(company_id)
             .bind(task_id)
             .bind(run_id)
+            .bind(&row.proposed_skill_slug)
+            .bind(&row.skill_content_digest)
             .fetch_optional(&mut *tx)
             .await
             .map_err(db_err)?
@@ -1116,7 +1180,7 @@ async fn verify_trace_skill_promotion_inner(
             return Err((
                 StatusCode::CONFLICT,
                 Json(json!({
-                    "error":"re-run success is not bound to the exact same-company task, run, and public trace",
+                    "error":"re-run success is not bound to the exact task, run, and candidate skill snapshot",
                     "code":"trace_rerun_exact_binding_required",
                     "re_run_task_id":row.re_run_task_id,
                     "re_run_expected_run_id":row.re_run_expected_run_id,
@@ -1142,6 +1206,8 @@ async fn verify_trace_skill_promotion_inner(
               AND evidence.skill_content_digest=$3
               AND evidence.status IN ('proposed','verified','promoted')
               AND trace.outcome='success'
+              AND trace.skill_snapshot_slug=$2
+              AND trace.skill_snapshot_body_hash=$3
               AND trace.task_id IS NOT NULL
             ORDER BY trace.task_id, trace.id"#,
     )
@@ -2473,7 +2539,7 @@ mod governance_adoption_tests {
         .await
         .unwrap();
         let trace_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO agent_run_traces(company_id,task_id,actor,prompt_hash,outcome) VALUES($1,$2,'worker','one-evidence','success') RETURNING id",
+            "INSERT INTO agent_run_traces(company_id,task_id,actor,prompt_hash,outcome,skill_snapshot_slug,skill_snapshot_body_hash) VALUES($1,$2,'worker','one-evidence','success','repeatable-skill',encode(sha256('exact candidate body'::bytea),'hex')) RETURNING id",
         )
         .bind(company_id)
         .bind(task_id)
@@ -2629,6 +2695,26 @@ mod governance_adoption_tests {
         .await
         .unwrap();
 
+        // A successful rerun of the right task/run still proves nothing about
+        // candidate exposure when its host snapshot is absent.
+        let missing_snapshot = verify_trace_skill_promotion(
+            State(state.clone()), Path((company_id, promotion_id)), headers.clone(), Json(approve(None)),
+        ).await.unwrap_err();
+        assert_eq!(missing_snapshot.1 .0["code"], json!("trace_rerun_exact_binding_required"));
+        let refusal_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action='trace_skill_promotion_refused' AND payload->'detail'->>'code'='trace_rerun_exact_binding_required'",
+        ).bind(company_id).bind(promotion_id.to_string()).fetch_one(&pool).await.unwrap();
+        assert_eq!(refusal_count, 1, "candidate exposure refusal must survive the rolled-back approval transaction");
+        // Record a new immutable observed rerun, rather than editing history.
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id,external_system,status,started_at,finished_at) VALUES($1,$2,'hsm','success',now(),now()) RETURNING id",
+        ).bind(company_id).bind(task_id).fetch_one(&pool).await.unwrap();
+        let rerun_trace_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_run_traces(company_id,task_id,run_id,actor,prompt_hash,outcome,skill_snapshot_slug,skill_snapshot_body_hash) VALUES($1,$2,$3,'worker','candidate-rerun','success','repeatable-skill',$4) RETURNING id",
+        ).bind(company_id).bind(task_id).bind(run_id).bind(skill_body_digest("exact candidate body")).fetch_one(&pool).await.unwrap();
+        sqlx::query("UPDATE trace_skill_promotions SET re_run_expected_run_id=$2,re_run_trace_id=$3 WHERE id=$1")
+            .bind(promotion_id).bind(run_id).bind(rerun_trace_id).execute(&pool).await.unwrap();
+
         let one_evidence = verify_trace_skill_promotion(
             State(state.clone()),
             Path((company_id, promotion_id)),
@@ -2642,6 +2728,7 @@ mod governance_adoption_tests {
             json!("trace_skill_distinct_task_evidence_required")
         );
 
+        let mut additional_tasks = Vec::new();
         for display_number in 2..=3 {
             let evidence_task_id: Uuid = sqlx::query_scalar(
                 "INSERT INTO tasks(company_id,title,display_number) VALUES($1,$2,$3) RETURNING id",
@@ -2652,8 +2739,9 @@ mod governance_adoption_tests {
             .fetch_one(&pool)
             .await
             .unwrap();
+            additional_tasks.push(evidence_task_id);
             let evidence_trace_id: Uuid = sqlx::query_scalar(
-                "INSERT INTO agent_run_traces(company_id,task_id,actor,prompt_hash,outcome) VALUES($1,$2,'worker',$3,'success') RETURNING id",
+                "INSERT INTO agent_run_traces(company_id,task_id,actor,prompt_hash,outcome,skill_snapshot_slug,skill_snapshot_body_hash) VALUES($1,$2,'worker',$3,'success','repeatable-skill',repeat('b',64)) RETURNING id",
             )
             .bind(company_id)
             .bind(evidence_task_id)
@@ -2669,6 +2757,20 @@ mod governance_adoption_tests {
             .execute(&pool)
             .await
             .unwrap();
+        }
+
+        let wrong_revision_evidence = verify_trace_skill_promotion(
+            State(state.clone()), Path((company_id, promotion_id)), headers.clone(), Json(approve(None)),
+        ).await.unwrap_err();
+        assert_eq!(wrong_revision_evidence.1 .0["code"], json!("trace_skill_distinct_task_evidence_required"));
+        assert_eq!(wrong_revision_evidence.1 .0["observed_task_count"], json!(1),
+            "matching proposal text must not launder traces that observed a different revision");
+        for evidence_task_id in additional_tasks {
+            let evidence_trace_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO agent_run_traces(company_id,task_id,actor,prompt_hash,outcome,skill_snapshot_slug,skill_snapshot_body_hash) VALUES($1,$2,'worker','candidate-exposed','success','repeatable-skill',$3) RETURNING id",
+            ).bind(company_id).bind(evidence_task_id).bind(skill_body_digest("exact candidate body")).fetch_one(&pool).await.unwrap();
+            sqlx::query("INSERT INTO trace_skill_promotions(company_id,trace_id,proposed_skill_slug,proposed_body) VALUES($1,$2,'repeatable-skill','exact candidate body')")
+                .bind(company_id).bind(evidence_trace_id).execute(&pool).await.unwrap();
         }
 
         let eval_required = verify_trace_skill_promotion(

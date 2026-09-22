@@ -2912,6 +2912,7 @@ async fn import_legacy_agent_data(
     .await?;
     let mut imported_skills = 0usize;
     let mut imported_memories = 0usize;
+    let mut memory_candidate_ids = Vec::new();
     if !dry_run {
         for skill in body.skills.iter() {
             let slug = skill.slug.trim().to_ascii_lowercase();
@@ -2996,6 +2997,7 @@ async fn import_legacy_agent_data(
                 None,
                 None,
             );
+            mem_req.provenance.written_by = Some(actor.clone());
             match super::memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
                 .await
                 .map_err(|e| db_err("import_legacy_agent_data.memory", &e))?
@@ -3003,13 +3005,11 @@ async fn import_legacy_agent_data(
                 super::memory_arbitrator::MemoryWriteTxOutcome::Stored { .. } => {
                     imported_memories += 1;
                 }
-                super::memory_arbitrator::MemoryWriteTxOutcome::Denied { .. } => {
-                    return Err((
-                        StatusCode::FAILED_DEPENDENCY,
-                        Json(
-                            json!({"error":"legacy memory import denied by memory admission policy"}),
-                        ),
-                    ));
+                super::memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
+                    memory_candidate_ids.push(
+                        super::memory_arbitrator::retain_memory_candidate_tx(&mut tx, &denial)
+                            .await.map_err(|e| db_err("import_legacy_agent_data.candidate", &e))?,
+                    );
                 }
             }
         }
@@ -3024,6 +3024,7 @@ async fn import_legacy_agent_data(
             "source": source,
             "skills": imported_skills,
             "memories": imported_memories,
+            "memory_candidate_ids": memory_candidate_ids,
             "command_allowlist_count": body.command_allowlist.len(),
         })))
         .execute(&mut *tx)
@@ -3041,7 +3042,9 @@ async fn import_legacy_agent_data(
         "memories_received": body.memories.len(),
         "command_allowlist_count": body.command_allowlist.len(),
         "skills_imported": imported_skills,
-        "memories_imported": imported_memories
+        "memories_imported": imported_memories,
+        "memory_candidate_ids": memory_candidate_ids,
+        "memories_retained_for_review": memory_candidate_ids.len()
     })))
 }
 

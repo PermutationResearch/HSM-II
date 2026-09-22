@@ -201,6 +201,7 @@ pub mod governance_revisions;
 mod governed_analytics;
 pub mod governed_diff_review;
 pub(crate) mod governed_effect;
+pub(crate) mod governed_execution_admission;
 pub mod governed_prompt;
 mod grounded_answer;
 pub(crate) mod handoff_brief;

@@ -14,6 +14,8 @@ use uuid::Uuid;
 /// Skill identity captured at run start for Reflex pairing and exact exposure proof.
 #[derive(Clone, Debug, Default)]
 pub struct SkillSnapshotAtRun {
+    /// Nil only for inert candidate evaluation; persisted as SQL NULL because
+    /// the candidate has no activated company_skills identity.
     pub skill_id: Uuid,
     pub slug: String,
     pub version: String,
@@ -309,7 +311,7 @@ impl TraceWriter {
             .bind(self.skill_snapshot.as_ref().map(|s| s.slug.as_str()))
             .bind(self.skill_snapshot.as_ref().map(|s| s.body_hash.as_str()))
             .bind(self.skill_snapshot.as_ref().map(|s| s.body_excerpt.as_str()))
-            .bind(self.skill_snapshot.as_ref().map(|s| s.skill_id))
+            .bind(self.skill_snapshot.as_ref().filter(|s| !s.skill_id.is_nil()).map(|s| s.skill_id))
             .bind(self.skill_snapshot.as_ref().map(|s| s.version.as_str()))
             .bind(self.skill_snapshot.as_ref().map(|s| s.content_sha256.as_str()))
             .bind(SqlxJson(&self.derivation_policy))
@@ -541,7 +543,7 @@ impl TraceWriter {
             .bind(skill_snapshot.as_ref().map(|s| s.slug.as_str()))
             .bind(skill_snapshot.as_ref().map(|s| s.body_hash.as_str()))
             .bind(skill_excerpt)
-            .bind(skill_snapshot.as_ref().map(|s| s.skill_id))
+            .bind(skill_snapshot.as_ref().filter(|s| !s.skill_id.is_nil()).map(|s| s.skill_id))
             .bind(skill_snapshot.as_ref().map(|s| s.version.as_str()))
             .bind(skill_snapshot.as_ref().map(|s| s.content_sha256.as_str()))
             .bind(SqlxJson(&error_taxonomy))
@@ -897,6 +899,43 @@ pub async fn known_total_tokens(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn candidate_trace_retains_exposure_without_a_catalog_skill(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('candidate-trace','Candidate trace') RETURNING id",
+        ).fetch_one(&pool).await.unwrap();
+        let hash = crate::company_os::trace2skill_bridge::sha256_hex("candidate body");
+        let mut writer = TraceWriter::new(
+            pool.clone(),
+            company_id,
+            None,
+            None,
+            "candidate-worker".into(),
+            "candidate body",
+            json!({"skill_candidate":{"stage":"evaluation_only"}}),
+            Some(SkillSnapshotAtRun {
+                skill_id: Uuid::nil(),
+                slug: "candidate".into(),
+                version: hash.clone(),
+                content_sha256: hash.clone(),
+                body_hash: hash.clone(),
+                body_excerpt: "candidate body".into(),
+            }),
+        );
+        writer
+            .record_step_durable(TraceStep::tool_start(1, "read", None))
+            .await
+            .unwrap();
+        let stored: (Option<Uuid>, Option<String>) = sqlx::query_as(
+            "SELECT skill_snapshot_skill_id,skill_snapshot_body_hash FROM agent_run_traces WHERE id=$1",
+        ).bind(writer.trace_id.unwrap()).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            stored,
+            (None, Some(hash)),
+            "an inert candidate has exposure bytes, not a fabricated catalog skill identity"
+        );
+    }
 
     #[test]
     fn usage_totals_require_complete_receipts_and_accept_provider_names() {

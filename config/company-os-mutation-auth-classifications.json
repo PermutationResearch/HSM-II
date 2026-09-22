@@ -5,6 +5,20 @@
   "routes": [
     {
       "method": "POST",
+      "path": "/api/company/telemetry/v1/ingest",
+      "handler": "ingest",
+      "classification": "transport_bootstrap",
+      "reason": "Fleet reporters are installations rather than Company OS principals. The collector is explicitly opt-in, may require its own constant-time shared bearer, validates and bounds every envelope, rate-limits each install, and commits telemetry only inside its dedicated collector transaction. The generic tenant-principal guard cannot apply because the route has no tenant company identity.",
+      "evidence": [
+        "ingest_enabled()",
+        "ingest_key()",
+        "MAX_BODY_BYTES",
+        "MAX_EVENTS_PER_MINUTE",
+        "tx.commit()"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/company/cli-auth/refresh",
       "handler": "refresh",
       "classification": "specialized_auth",
@@ -185,6 +199,18 @@
     },
     {
       "method": "POST",
+      "path": "/api/company/companies/:company_id/company-skills/recommend",
+      "handler": "recommend_company_skills",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "Skill recommendation authenticates a read principal, loads already-promoted trusted skills, and sends those candidates to the advisory selector. It performs no Company OS DML, and its selector result grants no execution authority, so retaining the mutation guard across the potentially remote recommendation call would only hold the company lock during external latency.",
+      "evidence": [
+        "require_company_read_principal(pool, company_id, &headers)",
+        "recommend_for_company(pool, company_id, request)",
+        "\"advisoryOnly\": true"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/company/companies/:company_id/company-skills/validate",
       "handler": "validate_contract",
       "classification": "read_only_operation",
@@ -246,6 +272,18 @@
       "evidence": [
         "gepa_service_url",
         "reqwest::Client"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/company/companies/:company_id/optimizers/:optimizer_id/optimize",
+      "handler": "optimize_with_provider",
+      "classification": "external_effect_no_db_mutation",
+      "reason": "The provider-neutral optimizer endpoint verifies the company and request, calls the configured optimizer service, and returns its response without mutating Company OS state. There is no database write for the company authority lock to serialize, while holding that lock across the bounded provider request would create avoidable contention.",
+      "evidence": [
+        "verify_company(pool, company_id).await?",
+        "reqwest::Client::builder()",
+        ".post(&url)"
       ]
     },
     {

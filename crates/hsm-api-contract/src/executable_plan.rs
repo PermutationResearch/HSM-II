@@ -15,8 +15,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 mod evidence;
+mod replay;
 
 pub use evidence::*;
+pub use replay::*;
 
 pub const EXECUTABLE_PLAN_SCHEMA_V1: &str = "hsm.company_os.executable_plan.v1";
 pub const MAX_PLAN_COLLECTION_ITEMS: u8 = 10;

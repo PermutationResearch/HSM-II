@@ -5040,15 +5040,19 @@ async fn run_admitted_agent_chat_inner(
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    // Load prior turns (last 20) as context
+    // Load the most recent 20 prior turns as context, oldest first. Ordering
+    // ascending before the LIMIT would select the earliest 20 rows of a long
+    // thread and drop the turns the reply is actually answering.
     #[derive(sqlx::FromRow)]
     struct ThreadMsg {
         role: String,
         content: String,
     }
     let prior = sqlx::query_as::<_, ThreadMsg>(
-        r#"SELECT role, content FROM chat_thread_messages
-           WHERE thread_id=$1 ORDER BY created_at ASC LIMIT 20"#,
+        r#"SELECT role, content FROM (
+               SELECT role, content, created_at, id FROM chat_thread_messages
+               WHERE thread_id=$1 ORDER BY created_at DESC, id DESC LIMIT 20
+           ) recent ORDER BY created_at ASC, id ASC"#,
     )
     .bind(thread_id)
     .fetch_all(pool)

@@ -85,8 +85,8 @@ pub mod agent_tools_facade;
 #[cfg(feature = "agent-substrate")]
 pub mod agent_substrate;
 pub mod api_tools;
-pub mod background_job_tool;
 pub mod apple_container_tool;
+pub mod background_job_tool;
 pub mod browser_tools;
 pub mod browser_use_tool;
 pub mod calculation_tools;
@@ -198,10 +198,10 @@ pub mod company_goal_tools;
 pub use company_goal_tools::CompanyPlanMaterializeTool;
 mod company_os_command_tool;
 pub mod company_os_tools;
-pub mod decision_engine_tools;
 /// Company OS human inbox + memory pool HTTP tools.
 pub mod company_papercut;
 pub(crate) mod company_tool_http;
+pub mod decision_engine_tools;
 pub use company_os_command_tool::CompanyOsCommandTool;
 pub use company_os_tools::{
     BaseLayerBrowserSessionTool, CompanyAgentMailAckTool, CompanyAgentMailInboxTool,
@@ -286,7 +286,9 @@ pub trait Tool: Send + Sync {
 /// cannot manufacture Company OS ownership.
 #[derive(Clone, Default)]
 pub struct ToolExecutionContext {
+    #[cfg(feature = "agent-substrate")]
     company_scope: Option<crate::company_os::tool_cycle_journal::ToolCycleJournalCallScope>,
+    #[cfg(feature = "agent-substrate")]
     call_id: Option<String>,
 }
 
@@ -295,18 +297,28 @@ impl ToolExecutionContext {
         scope: crate::company_os::tool_cycle_journal::ToolCycleJournalCallScope,
         call_id: impl Into<String>,
     ) -> Self {
-        Self {
-            company_scope: Some(scope),
-            call_id: Some(call_id.into()),
+        #[cfg(feature = "agent-substrate")]
+        {
+            Self {
+                company_scope: Some(scope),
+                call_id: Some(call_id.into()),
+            }
+        }
+        #[cfg(not(feature = "agent-substrate"))]
+        {
+            let _ = (scope, call_id);
+            Self {}
         }
     }
 
+    #[cfg(feature = "agent-substrate")]
     pub(crate) fn company_scope(
         &self,
     ) -> Option<&crate::company_os::tool_cycle_journal::ToolCycleJournalCallScope> {
         self.company_scope.as_ref()
     }
 
+    #[cfg(feature = "agent-substrate")]
     pub(crate) fn call_id(&self) -> Option<&str> {
         self.call_id.as_deref()
     }
@@ -1464,7 +1476,9 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(CompanyDynamicWorkflowRunTool::new()));
     #[cfg(feature = "scenario-lab")]
     registry.register(Arc::new(CompanyScenarioRunTool::new()));
-    registry.register(Arc::new(decision_engine_tools::CompanyDecisionSolveTool::new()));
+    registry.register(Arc::new(
+        decision_engine_tools::CompanyDecisionSolveTool::new(),
+    ));
     registry.register(Arc::new(CompanyWidebandSearchTool::new()));
     registry.register(Arc::new(CompanyOcrExtractTool::new()));
     registry.register(Arc::new(ReadImageTool::new()));

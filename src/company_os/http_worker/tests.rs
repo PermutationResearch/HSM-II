@@ -65,6 +65,61 @@ fn execution_intent_identity_includes_prepared_knowledge_only_when_supplied() {
     assert_ne!(first, execute_worker_intent_payload(&body));
 }
 
+#[test]
+fn candidate_evaluation_envelope_preserves_exact_exposure_on_recovery() {
+    let body = "Use the settled receipt.\n".to_owned();
+    let candidate = hsm_api_contract::TraceSkillCandidate {
+        promotion_id: Uuid::new_v4(),
+        company_id: Uuid::new_v4(),
+        task_id: Uuid::new_v4(),
+        slug: "receipt-candidate".into(),
+        body_digest: format!("{:x}", Sha256::digest(body.as_bytes())),
+        body,
+    };
+    let mut envelope = test_native_worker_execution_envelope(
+        "operator",
+        "coding_worker",
+        super::super::worker_lane::WorkerLane::Full,
+    );
+    envelope.skill_slug = candidate.slug.clone();
+    envelope.skill_instruction_block = candidate.instruction_block();
+    envelope.prompt_raw = format!("Task\n{}", envelope.skill_instruction_block);
+    envelope.prompt_digest = format!(
+        "sha256:{:x}",
+        Sha256::digest(envelope.prompt_raw.as_bytes())
+    );
+    envelope.effective_prompt_receipt = Some(
+        super::super::prompt_receipts::EffectivePromptReceipt::new(
+            "native_worker",
+            envelope.prompt_raw.as_bytes(),
+            &[],
+        )
+        .unwrap(),
+    );
+    envelope.trace_skill_candidate = Some(candidate.clone());
+    let restored: NativeWorkerExecutionEnvelope =
+        serde_json::from_value(serde_json::to_value(&envelope).unwrap()).unwrap();
+    assert_eq!(
+        restored.trace_skill_candidate,
+        Some(candidate.clone()),
+        "run envelope must survive the request's HTTP-only serde skip"
+    );
+    restored.validate(&restored.digest().unwrap()).unwrap();
+    envelope.skill_instruction_block = "later catalog revision".into();
+    assert!(
+        envelope.validate(&envelope.digest().unwrap()).is_err(),
+        "a freshly hashed envelope must still prove exact candidate prompt exposure"
+    );
+    let mut request = ExecuteTaskWorkerBody::default();
+    let ordinary = execute_worker_intent_payload(&request);
+    request.trace_skill_candidate = Some(candidate);
+    assert_ne!(
+        ordinary,
+        execute_worker_intent_payload(&request),
+        "candidate bytes must participate in dispatch replay identity"
+    );
+}
+
 fn test_worker_execution_intent(
     company_id: Uuid,
     task_id: Uuid,
@@ -616,6 +671,77 @@ pub(super) async fn seed_native_receipt_task(pool: &PgPool, slug: &str) -> (Uuid
     (company_id, task_id)
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn native_dispatch_records_one_cross_domain_governed_admission(pool: PgPool) {
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "native-governed-execution-admission").await;
+    let agent_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO company_agents(company_id,name,role,status) \
+         VALUES($1,'worker-test','operator','active') RETURNING id",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed accountable agent");
+    sqlx::query("UPDATE tasks SET owner_persona='worker-test' WHERE id=$1 AND company_id=$2")
+        .bind(task_id)
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("assign accountable agent");
+
+    begin_native_worker_dispatch_for_test(&pool, task_id, company_id, "worker-test")
+        .await
+        .expect("start governed native execution");
+
+    let evidence: SqlxJson<Value> = sqlx::query_scalar(
+        "SELECT evidence FROM company_governed_execution_admissions \
+         WHERE company_id=$1 AND task_id=$2",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("load cross-domain admission receipt");
+
+    assert_eq!(
+        evidence.0["schema"],
+        "hsm.company_os.governed_execution_admission.v1"
+    );
+    assert_eq!(evidence.0["tenant"]["company_id"], json!(company_id));
+    assert_eq!(evidence.0["tenant"]["task_id"], json!(task_id));
+    assert_eq!(evidence.0["work_state"]["projection"], "in_sync");
+    assert_eq!(
+        evidence.0["accountability"]["company_agent_id"],
+        json!(agent_id)
+    );
+    let run_agent_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT company_agent_id FROM agent_runs WHERE company_id=$1 AND task_id=$2",
+    )
+    .bind(company_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("load run accountability binding");
+    assert_eq!(run_agent_id, Some(agent_id));
+    assert_eq!(evidence.0["human_gate"]["status"], "cleared");
+    assert_eq!(evidence.0["budget"]["status"], "enforced");
+    assert_eq!(evidence.0["provenance"]["status"], "recorded");
+    assert!(matches!(
+        evidence.0["memory"]["status"].as_str(),
+        Some("bound" | "explicitly_omitted")
+    ));
+    assert_eq!(
+        evidence.0["memory"]["injection_evidence"]["schema"],
+        super::super::memory_arbitrator::WORKER_MEMORY_INJECTION_SCHEMA
+    );
+    assert!(matches!(
+        evidence.0["enterprise_context"]["status"].as_str(),
+        Some("bound" | "explicitly_omitted")
+    ));
+    assert_eq!(evidence.0["economics"]["status"], "stream_bound");
+}
+
 fn test_native_host_model_binding() -> Value {
     json!({
         "schema": super::super::host_model_binding::HOST_MODEL_BINDING_SCHEMA_V1,
@@ -810,6 +936,7 @@ fn native_worker_required_receipt_start_sql_has_exact_task_and_generation_guard(
     assert!(NATIVE_WORKER_TASK_START_SQL.contains("RETURNING id"));
     assert!(NATIVE_WORKER_START_INSERT_SQL.contains("WHERE id=$2 AND company_id=$3"));
     assert!(NATIVE_WORKER_START_INSERT_SQL.contains("dispatch_generation"));
+    assert!(NATIVE_WORKER_START_INSERT_SQL.contains("company_agent_id"));
     assert!(NATIVE_WORKER_TERMINAL_UPDATE_SQL.contains("id=$1"));
     assert!(NATIVE_WORKER_TERMINAL_UPDATE_SQL.contains("task_id=$2"));
     assert!(NATIVE_WORKER_TERMINAL_UPDATE_SQL.contains("company_id=$3"));
@@ -2777,6 +2904,16 @@ async fn exact_terminal_intent_retry_returns_the_original_run(pool: PgPool) {
     assert_eq!(replay.0["reused"], true);
     assert_eq!(replay.0["run_id"], identity.run_id.to_string());
     assert_eq!(replay.0["terminal"], true);
+    // The replay must carry the sealed memory projection from the original
+    // envelope rather than silently dropping it.
+    assert_eq!(
+        replay.0["memory_evidence"]["status"], "explicitly_omitted",
+        "the replay must project the envelope's sealed memory evidence"
+    );
+    assert_eq!(
+        replay.0["memory_evidence"]["omission_reason"], "test_fixture",
+        "the replayed evidence must be the original envelope's projection"
+    );
 
     let runs: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM agent_runs WHERE company_id=$1 AND task_id=$2 AND external_system='hsm'",
@@ -2993,6 +3130,7 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
         ),
         runtime_policy_prompt_snapshot: None,
         prepared_knowledge: None,
+        trace_skill_candidate: None,
         host_model_binding: Some(json!({
             "schema": super::super::host_model_binding::HOST_MODEL_BINDING_SCHEMA_V1,
             "provider": "codex",
@@ -3009,6 +3147,11 @@ async fn native_reclaim_preserves_persisted_execution_envelope_and_rejects_corru
             &json!({"admission":"eligible","tool":"custom-tool"}),
             "custom base task",
         )),
+        memory_evidence: Some(
+            super::super::memory_arbitrator::WorkerMemoryInjectionEvidence::omitted(
+                "test_fixture",
+            ),
+        ),
     };
     let expected_digest = envelope.digest().expect("digest custom envelope");
     let first_identity = NativeWorkerDispatchIdentity::new();

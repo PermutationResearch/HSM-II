@@ -739,6 +739,20 @@ const eitherProperty = (...patterns) => ({
 
 const REVALIDATION_CLASSES = [
   {
+    name: 'trace-rerun-admission',
+    // The refusal-receipting handler delegates to an inner handler, which owns
+    // this transaction-taking guard. Verify the guard's authority properties
+    // instead of losing them at the wrapper's second call boundary.
+    helpers: ['trace_rerun_admission_tx'],
+    requires: [
+      /lock_mutation_authority_tx\s*\(/,
+      /revalidate_mutation_admission_tx\s*\(/,
+      /governance\.get\("auth_mode"\)[\s\S]*!=\s*Some\("principal_token"\)/,
+      /claimed_actor\s*!=\s*"operator"\s*&&\s*claimed_actor\s*!=\s*actor/,
+    ],
+    describe: 'canonical locked admission plus principal-token and claimed-actor binding',
+  },
+  {
     name: 'run-capability-online',
     helpers: ['validate_live_grant_tx'],
     requires: [
@@ -1010,6 +1024,9 @@ const discoveredLockingHelpers = new Set(discoveredLockingHelperSites.keys())
 // authority model and lock lifetime are reviewed. `begin_write` deliberately
 // has two reviewed implementations.
 const REVIEWED_LOCKING_HELPER_SITES = new Map([
+  // Enterprise-context mutation routes share one helper that opens the transaction, takes the
+  // canonical company lock, and revalidates before handing that transaction back to the handler.
+  ['begin_mutation', ['src/company_os/enterprise_context.rs']],
   ['admit_apply_proposal', ['src/company_os/self_improvement.rs']],
   ['admit_call_tool', ['src/company_os/tool_catalog.rs']],
   ['admit_manual_trigger_delivery', ['src/company_os/trigger_delivery.rs']],
@@ -1071,6 +1088,9 @@ const REVIEWED_LOCKING_HELPER_SITES = new Map([
   ['resume_execution_inner', ['src/company_os/tool_catalog.rs']],
   ['runner_event', ['src/company_os/external_adapter.rs']],
   ['trace_rerun_admission_tx', ['src/company_os/trace_skill_promotion.rs']],
+  // Continuation revalidates the sealed original principal/delegation under
+  // the tools authority lock; it grants no new scope to a queued input.
+  ['revalidate_tx', ['src/company_os/agent_chat_continuation.rs']],
 ])
 for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
   const actualSites = [...(discoveredLockingHelperSites.get(name) ?? [])].sort()
@@ -1100,6 +1120,28 @@ for (const [name, expectedSites] of REVIEWED_LOCKING_HELPER_SITES) {
 // provenance was never the invariant, the three calls are, and each is still verified
 // against the helper's body.
 const POOL_OWNED_REVALIDATION_HELPERS = new Map([
+  // Candidate publication owns one transaction and delegates authority to the
+  // already body-verified memory guard on that exact transaction. Crediting
+  // this helper also requires that guard to retain BOTH lock and revalidation.
+  ['review_candidate_tx', {
+    site: 'src/company_os/memory_review.rs',
+    params: [/&\s*PgPool/],
+    guard: 'memory_mutation_guard_tx',
+    body: [
+      /let\s+mut\s+tx\s*=\s*company_os_core::database::begin_tenant_transaction\s*\(\s*pool\s*,\s*company_id\s*\)/,
+      /memory_mutation_guard_tx\s*\(\s*&mut\s+tx\s*,/,
+      /tx\s*\.\s*commit\s*\(/,
+    ],
+  }],
+  ['begin_mutation', {
+    site: 'src/company_os/enterprise_context.rs',
+    params: [/&'a\s+PgPool/],
+    body: [
+      /begin_tenant_transaction\s*\(\s*pool\s*,\s*company_id\s*\)/,
+      /lock_mutation_authority_tx\s*\(/,
+      /revalidate_mutation_admission_tx\s*\(/,
+    ],
+  }],
   ['authorize_oauth_mutation', {
     site: 'src/company_os/connector_oauth.rs',
     params: [/&'a\s+sqlx::PgPool/],
@@ -1169,6 +1211,10 @@ for (const [name, expected] of POOL_OWNED_REVALIDATION_HELPERS) {
       ...expected.body.filter((pattern) => !pattern.test(entry.fn.body)),
     ].map(String)
     : ['definition at the reviewed site']
+  if (expected.guard && (!lockingHelpers.has(expected.guard)
+    || !revalidationHelpers.has(expected.guard))) {
+    missing.push(`${expected.guard} reviewed for lock and revalidation`)
+  }
   if (missing.length > 0) {
     classificationErrors.push(
       'pool-owned revalidation helper no longer owns its transaction, lock and revalidation: '
@@ -1177,6 +1223,7 @@ for (const [name, expected] of POOL_OWNED_REVALIDATION_HELPERS) {
   } else {
     revalidationHelpers.add(name)
     revalidationClassOf.set(name, 'pool-owned-generic')
+    if (expected.guard) lockingHelpers.add(name)
   }
 }
 // A wrapper whose whole job is to call one reviewed pool-owned helper and
@@ -1187,6 +1234,10 @@ for (const [name, expected] of POOL_OWNED_REVALIDATION_HELPERS) {
 // behind a reviewed name), and the delegate must have passed its own check
 // above in this same run.
 const REVIEWED_DELEGATING_ADMISSION_WRAPPERS = new Map([
+  ['review_candidate', {
+    site: 'src/company_os/memory_review.rs',
+    delegate: 'review_candidate_tx',
+  }],
   ['admitted_task_company_context', {
     site: 'src/company_os/http_worker.rs',
     delegate: 'admitted_task_company_context_inner',
@@ -1422,6 +1473,7 @@ const guardBypassed = (path) =>
         return segments === 1 || (segments === 2 && suffix.endsWith('/evidence')) || segments === 3
       })())
   || path === '/api/company/task-handoffs/actions/verify'
+  || path === '/api/company/telemetry/v1/ingest'
   // CLI refresh/status/logout authenticate an isolated `companyos-cli-*` principal inside
   // their own handler transaction from a keychain-held rotating token, so they never open a
   // guard transaction to hold.
@@ -1443,7 +1495,8 @@ const EXPECTED_BYPASS_LITERALS = [
   '/api/company/companies', '/work-packages/principal-tokens', '/api/company/import',
   '/api/company/onboarding/apply',
   '/api/company/onboarding/draft', '/api/company/passports', '/api/company/passports/', '/evidence',
-  '/api/company/task-handoffs/actions/verify', '/api/company/cli-auth/',
+  '/api/company/task-handoffs/actions/verify', '/api/company/telemetry/v1/ingest',
+  '/api/company/cli-auth/',
   '/api/company/human-access/', '/human-access/',
   '/api/company/webhooks/triggers/',
   '/runtime/daemons/', '/heartbeat', '/deregister', '/runtime/daemons/register',

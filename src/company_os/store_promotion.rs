@@ -1,12 +1,9 @@
 //! Store promotion pipeline: RooDB / Ladybug artifacts → Postgres Company OS.
 //!
-//! Two ingress paths:
-//!   1. **RooDB → Postgres**: reads skills from the connected RooDB instance and upserts into
-//!      `company_memory_entries` with `source = "roodb_promotion"` and provenance audit.
-//!   2. **Ladybug bundle → Postgres**: accepts a JSON bundle of beliefs/skills and imports them
-//!      with `source = "ladybug_import"`.
+//! RooDB skills and Ladybug beliefs enter the retained candidate queue. Every
+//! valid claim in a batch survives for evidence review, outside live retrieval.
 //!
-//! Both paths write to `store_promotions` for audit / rollback inside a single transaction.
+//! Only published memories receive a `store_promotions` row or an embedding.
 
 use axum::{
     extract::{Extension, Path, State},
@@ -60,8 +57,8 @@ fn db_err(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
 struct RooDbPromoteBody {
     #[serde(default)]
     skills: Option<Vec<RooDbSkillInput>>,
-    #[serde(default = "default_promoted_by")]
-    promoted_by: String,
+    #[serde(default = "default_promoted_by", rename = "promoted_by")]
+    _requested_promoter: String,
 }
 
 fn default_promoted_by() -> String {
@@ -103,8 +100,8 @@ fn default_status() -> String {
 struct LadybugBundleBody {
     #[serde(default)]
     beliefs: Vec<LadybugBeliefInput>,
-    #[serde(default = "default_promoted_by")]
-    promoted_by: String,
+    #[serde(default = "default_promoted_by", rename = "promoted_by")]
+    _requested_promoter: String,
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -177,6 +174,7 @@ async fn promote_roodb_skills(
     .await?;
 
     let mut promoted = 0u32;
+    let mut retained_candidates = 0u32;
     let mut skipped = 0u32;
     let mut rows: Vec<Value> = Vec::new();
     let mut embed_after_commit: Vec<(Uuid, String, String)> = Vec::new();
@@ -235,7 +233,7 @@ async fn promote_roodb_skills(
             body_text,
             tags,
             format!("roodb://skills/{}", skill.skill_id),
-            &body.promoted_by,
+            &actor,
         );
         let mem_id = match memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
             .await
@@ -243,6 +241,21 @@ async fn promote_roodb_skills(
         {
             memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
             memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
+                if denial.receipt().action == super::memory_admission::AdmissionAction::Quarantine {
+                    let candidate_id =
+                        memory_arbitrator::retain_memory_candidate_tx(&mut tx, &denial)
+                            .await
+                            .map_err(db_err)?;
+                    rows.push(json!({
+                        "candidate_id": candidate_id,
+                        "memory_id": Value::Null,
+                        "evidence_state": "candidate",
+                        "skill_id": skill.skill_id,
+                        "title": skill.title,
+                    }));
+                    retained_candidates += 1;
+                    continue;
+                }
                 let denial_error = denial.error();
                 memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, denial)
                     .await
@@ -262,7 +275,7 @@ async fn promote_roodb_skills(
         .bind(&skill.skill_id)
         .bind(&snapshot)
         .bind(mem_id)
-        .bind(&body.promoted_by)
+        .bind(&actor)
         .fetch_one(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -280,11 +293,12 @@ async fn promote_roodb_skills(
         &mut tx,
         company_id,
         &actor,
-        "roodb_skills_promoted",
+        "roodb_skills_review_requested",
         "company",
         &company_id.to_string(),
         json!({
             "promoted": promoted,
+            "retained_candidates": retained_candidates,
             "skipped_already_promoted": skipped,
             "rows": &rows,
         }),
@@ -302,6 +316,7 @@ async fn promote_roodb_skills(
     Ok(Json(json!({
         "ok": true,
         "promoted": promoted,
+        "retained_candidates": retained_candidates,
         "skipped_already_promoted": skipped,
         "rows": rows,
     })))
@@ -352,6 +367,7 @@ async fn import_ladybug_bundle(
     .await?;
 
     let mut imported = 0u32;
+    let mut retained_candidates = 0u32;
     let mut skipped = 0u32;
     let mut rows: Vec<Value> = Vec::new();
     let mut embed_after_commit: Vec<(Uuid, String, String)> = Vec::new();
@@ -409,7 +425,7 @@ async fn import_ladybug_bundle(
             format!("ladybug://beliefs/{}", source_id),
             belief.abstract_l0.clone(),
             belief.overview_l1.clone(),
-            &body.promoted_by,
+            &actor,
         );
         let mem_id = match memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
             .await
@@ -417,6 +433,21 @@ async fn import_ladybug_bundle(
         {
             memory_arbitrator::MemoryWriteTxOutcome::Stored { memory_id, .. } => memory_id,
             memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
+                if denial.receipt().action == super::memory_admission::AdmissionAction::Quarantine {
+                    let candidate_id =
+                        memory_arbitrator::retain_memory_candidate_tx(&mut tx, &denial)
+                            .await
+                            .map_err(db_err)?;
+                    rows.push(json!({
+                        "candidate_id": candidate_id,
+                        "memory_id": Value::Null,
+                        "evidence_state": "candidate",
+                        "source_id": source_id,
+                        "title": title,
+                    }));
+                    retained_candidates += 1;
+                    continue;
+                }
                 let denial_error = denial.error();
                 memory_arbitrator::rollback_and_persist_memory_denial(pool, tx, denial)
                     .await
@@ -436,7 +467,7 @@ async fn import_ladybug_bundle(
         .bind(&source_id)
         .bind(&snapshot)
         .bind(mem_id)
-        .bind(&body.promoted_by)
+        .bind(&actor)
         .fetch_one(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -454,11 +485,12 @@ async fn import_ladybug_bundle(
         &mut tx,
         company_id,
         &actor,
-        "ladybug_beliefs_imported",
+        "ladybug_beliefs_review_requested",
         "company",
         &company_id.to_string(),
         json!({
             "imported": imported,
+            "retained_candidates": retained_candidates,
             "skipped_already_imported": skipped,
             "rows": &rows,
         }),
@@ -476,6 +508,7 @@ async fn import_ladybug_bundle(
     Ok(Json(json!({
         "ok": true,
         "imported": imported,
+        "retained_candidates": retained_candidates,
         "skipped_already_imported": skipped,
         "rows": rows,
     })))
@@ -670,5 +703,124 @@ fn truncate_title(s: &str, max: usize) -> String {
             .map(|(i, _)| i)
             .unwrap_or(0);
         format!("{}…", &first_line[..boundary])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::PgPool;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn imported_batches_retain_every_claim_without_publishing_memory(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('store-candidates','Store candidates') RETURNING id",
+        ).fetch_one(&pool).await.unwrap();
+        let owner_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role) VALUES($1,'import-reviewer','owner') RETURNING id",
+        ).bind(company_id).fetch_one(&pool).await.unwrap();
+        let token = "hsm_principal_store_candidates";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id)
+             VALUES($1,'import-reviewer',$2,'import-reviewer','company_agent',$3)",
+        ).bind(company_id)
+            .bind(crate::company_os::work_package_governance::hash_principal_token(token))
+            .bind(owner_id).execute(&pool).await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            crate::company_os::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "import-reviewer".into(),
+            platform_authority: false,
+        };
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-store-candidates"),
+            Some(pool.clone()),
+        );
+        let Json(roodb) = promote_roodb_skills(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Extension(admission.clone()),
+            Json(
+                serde_json::from_value(json!({
+                    "promoted_by":"forged-writer",
+                    "skills":[{"skill_id":"one","title":"One","principle":"First claim"},
+                        {"skill_id":"two","title":"Two","principle":"Second claim"}]
+                }))
+                .unwrap(),
+            ),
+        )
+        .await
+        .expect("whole RooDB batch must be retained");
+        let Json(ladybug) = import_ladybug_bundle(
+            State(state),
+            Path(company_id),
+            headers,
+            Extension(admission),
+            Json(
+                serde_json::from_value(json!({
+                    "promoted_by":"forged-writer",
+                    "beliefs":[{"id":"one","content":"First belief"},
+                        {"id":"two","content":"Second belief"}]
+                }))
+                .unwrap(),
+            ),
+        )
+        .await
+        .expect("whole Ladybug batch must be retained");
+        assert_eq!(roodb["promoted"], 0);
+        assert_eq!(ladybug["imported"], 0);
+        for response in [&roodb, &ladybug] {
+            assert_eq!(response["retained_candidates"], 2);
+            let rows = response["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            for row in rows {
+                let candidate_id = Uuid::parse_str(row["candidate_id"].as_str().unwrap()).unwrap();
+                assert_eq!(row["evidence_state"], "candidate");
+                assert!(row["memory_id"].is_null());
+                let stored:(String,Option<String>,Option<Uuid>)=sqlx::query_as(
+                    "SELECT review_state,written_by,writer_principal_id FROM company_memory_quarantine WHERE company_id=$1 AND candidate_id=$2",
+                ).bind(company_id).bind(candidate_id).fetch_one(&pool).await.unwrap();
+                assert_eq!(
+                    stored,
+                    (
+                        "pending".into(),
+                        Some("import-reviewer".into()),
+                        Some(owner_id)
+                    )
+                );
+            }
+        }
+        let published: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_memory_entries WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let promotions: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM store_promotions WHERE company_id=$1")
+                .bind(company_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            published, 0,
+            "held claims must not enter retrieval or receive embeddings"
+        );
+        assert_eq!(
+            promotions, 0,
+            "held claims must not be reported as published promotions"
+        );
+        let receipts:i64=sqlx::query_scalar(
+            "SELECT count(*) FROM company_memory_admission_receipts WHERE company_id=$1 AND decision='quarantine'",
+        ).bind(company_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            receipts, 4,
+            "every retained claim must have an admission receipt"
+        );
     }
 }

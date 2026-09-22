@@ -567,6 +567,9 @@ fn specialized_or_bootstrap_mutation(path: &str) -> bool {
                 segments == 1 || (segments == 2 && suffix.ends_with("/evidence")) || segments == 3
             })
         || path == "/api/company/task-handoffs/actions/verify"
+        // Fleet reporters have no Company OS principal. The collector handler owns its explicit
+        // opt-in, optional shared key, envelope bounds, rate cap, and database transaction.
+        || path == "/api/company/telemetry/v1/ingest"
         // CLI refresh/status/logout authenticate an isolated `companyos-cli-*`
         // principal inside their handler from a keychain-held rotating token.
         // They remain behind the transport bearer and cannot accept browser
@@ -657,6 +660,7 @@ use super::work_package_governance::{
 };
 
 const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
+    MutationScopeRule::exact("/api/company/telemetry/v1/ingest", SCOPE_ANY),
     MutationScopeRule::exact("/api/company/connectors/presets", SCOPE_ANY),
     MutationScopeRule::prefix("/api/company/contracts/versions", SCOPE_ANY),
     MutationScopeRule::exact("/api/company/self-improvement/weekly-nudge", SCOPE_ANY),
@@ -788,6 +792,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/navigator/", SCOPE_TASKS),
     MutationScopeRule::contains("/intelligence/", SCOPE_VALIDATION),
     MutationScopeRule::contains("/gepa/", SCOPE_VALIDATION),
+    MutationScopeRule::contains("/optimizers/", SCOPE_VALIDATION),
     MutationScopeRule::contains("/eval-reviews", SCOPE_VALIDATION),
     MutationScopeRule::contains("/validation/", SCOPE_VALIDATION),
     MutationScopeRule::contains("/workflows", SCOPE_WORKFLOW),
@@ -907,6 +912,26 @@ fn mutation_scope(path: &str) -> &'static str {
 /// DML or durable external-effect claim in that same transaction. Anything not listed keeps the
 /// guard and its existing behaviour.
 const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
+    // Enterprise-context writes own one SCOPE_VALIDATION transaction from the canonical lock
+    // through principal revalidation, append-only receipt, and commit.
+    MutationRoutePattern::template(
+        "/api/company/companies/*/intelligence/enterprise-context/snapshots",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/intelligence/enterprise-context/lineage",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/intelligence/enterprise-context/mappings",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/intelligence/enterprise-context/metrics",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/intelligence/enterprise-context/reconciliations",
+    ),
+    MutationRoutePattern::template(
+        "/api/company/companies/*/intelligence/enterprise-context/access-policies",
+    ),
     // Resilience record commands own one SCOPE_POLICY transaction. Even an
     // "activation" is an inert reviewed record and cannot create runtime
     // policy, admission, task, run, grant, or recovery-outbox authority.
@@ -1606,6 +1631,7 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/memory/*/delete"),
     MutationRoutePattern::template("/api/company/companies/*/memory/*/edges"),
     MutationRoutePattern::template("/api/company/companies/*/memory-edges/*"),
+    MutationRoutePattern::template("/api/company/companies/*/memory-candidates/*/review"),
     // hsm-self-resolving-principal-admission-zwzy, validation-claim family
     // (claude-fable batch). Serialization argument: each handler opens ONE
     // transaction; `authorize_validation_tx` takes it BY VALUE, locks the
@@ -1897,6 +1923,8 @@ const NON_MUTATING_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/admission-control/policy/preview"),
     MutationRoutePattern::template("/api/company/companies/*/intelligence/db-preview"),
     MutationRoutePattern::template("/api/company/companies/*/gepa/optimize"),
+    MutationRoutePattern::template("/api/company/companies/*/optimizers/*/optimize"),
+    MutationRoutePattern::template("/api/company/companies/*/company-skills/recommend"),
     MutationRoutePattern::template("/api/company/companies/*/runtime/v1/chat/completions"),
     MutationRoutePattern::template("/api/company/companies/*/policies/evaluate"),
     // hsm-self-resolving-principal-admission-zwzy: pure reads behind a POST.
@@ -7791,6 +7819,42 @@ mod centralized_mutation_admission_tests {
         assert!(handler_owns_admission(
             "POST",
             &format!("{collection}/browser-verification-loop/lifecycle")
+        ));
+        assert!(route_performs_no_mutation(
+            "POST",
+            &format!("{collection}/recommend")
+        ));
+    }
+
+    #[test]
+    fn reviewed_enterprise_optimizer_and_telemetry_routes_release_the_right_guard() {
+        let company = "/api/company/companies/11111111-1111-1111-1111-111111111111";
+        for suffix in [
+            "snapshots",
+            "lineage",
+            "mappings",
+            "metrics",
+            "reconciliations",
+            "access-policies",
+        ] {
+            let path = format!("{company}/intelligence/enterprise-context/{suffix}");
+            assert_eq!(mutation_scope(&path), SCOPE_VALIDATION);
+            assert!(
+                handler_owns_admission("POST", &path),
+                "{path} owns its mutation transaction"
+            );
+        }
+
+        let optimizer = format!("{company}/optimizers/gepa/optimize");
+        assert_eq!(mutation_scope(&optimizer), SCOPE_VALIDATION);
+        assert!(route_performs_no_mutation("POST", &optimizer));
+
+        assert_eq!(
+            mutation_scope("/api/company/telemetry/v1/ingest"),
+            SCOPE_ANY
+        );
+        assert!(specialized_or_bootstrap_mutation(
+            "/api/company/telemetry/v1/ingest"
         ));
     }
 

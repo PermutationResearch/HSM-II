@@ -23,7 +23,7 @@ CREATE TABLE public.company_agent_substrate_environments (
         REFERENCES public.tasks(company_id, id) ON DELETE CASCADE,
     CONSTRAINT company_agent_substrate_environment_run_fk
         FOREIGN KEY (company_id, task_id, run_id)
-        REFERENCES public.agent_runs(company_id, task_id, id) ON DELETE CASCADE
+        REFERENCES public.agent_runs_stored(company_id, task_id, id) ON DELETE CASCADE
 );
 
 CREATE TABLE public.company_agent_substrate_operations (

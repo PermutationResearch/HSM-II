@@ -5,7 +5,8 @@
 //! revisions, but this module never updates or deletes a prior revision and it
 //! never treats a model-authored rationale as promotion evidence.
 
-use hsm_api_contract::{canonical_input_digest, ReplayVerificationV1};
+use hsm_api_contract::{canonical_input_digest, PlanStepEvidenceV1, ReplayEvidenceMaterial, ReplayVerificationLimits, ReplayVerificationV1};
+use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -168,11 +169,27 @@ pub async fn append_revision_event(
     pool: &PgPool,
     event: &GovernanceRevisionEvent,
 ) -> Result<Uuid, String> {
-    event.validate()?;
     let mut tx = pool
         .begin()
         .await
         .map_err(|error| format!("governance revision transaction: {error}"))?;
+    let id = append_revision_event_tx(&mut tx, event).await?;
+    tx.commit().await.map_err(|error| format!("governance revision commit: {error}"))?;
+    Ok(id)
+}
+
+/// Transaction-owned lifecycle boundary used by memory publication: the proof,
+/// review event and published revision cannot commit independently.
+pub async fn append_revision_event_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event: &GovernanceRevisionEvent,
+) -> Result<Uuid, String> {
+    event.validate()?;
+    sqlx::query("SELECT company_set_tenant_context($1)").bind(event.company_id)
+        .execute(&mut **tx).await.map_err(|error|error.to_string())?;
+    if let Some(verification) = &event.replay_verification {
+        verify_replay_tx(tx, event.company_id, verification).await?;
+    }
     // A revision has one linear lifecycle. Serialize candidates and
     // transitions even when no row exists yet; `FOR UPDATE` alone cannot
     // protect the empty-set candidate race.
@@ -181,19 +198,23 @@ pub async fn append_revision_event(
             "{}:{}:{}",
             event.company_id, event.subject_type, event.revision_id
         ))
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|error| format!("governance revision lock: {error}"))?;
     let previous: Option<(Uuid, String, Value)> = sqlx::query_as(
-        "SELECT id, payload->>'phase', payload FROM governance_events
-         WHERE company_id=$1 AND subject_type=$2 AND subject_id=$3
-           AND origin='system' AND action LIKE 'governance_revision_%'
-         ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE",
+        "SELECT e.id, e.payload->>'phase', e.payload FROM governance_events_stored e
+         WHERE e.company_id=$1 AND e.subject_type=$2 AND e.subject_id=$3
+           AND e.origin='system' AND e.action LIKE 'governance_revision_%'
+           AND NOT EXISTS(SELECT 1 FROM governance_events_stored successor
+               WHERE successor.company_id=e.company_id AND successor.subject_type=e.subject_type
+                 AND successor.subject_id=e.subject_id AND successor.origin='system'
+                 AND successor.payload->>'previousEventId'=e.id::text)
+         LIMIT 1 FOR UPDATE OF e",
     )
     .bind(event.company_id)
     .bind(&event.subject_type)
     .bind(&event.revision_id.to_string())
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|error| format!("governance revision previous lookup: {error}"))?;
     validate_transition(event, previous.as_ref())?;
@@ -219,13 +240,75 @@ pub async fn append_revision_event(
             "warning"
         },
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|error| format!("governance revision append: {error}"))?;
-    tx.commit()
-        .await
-        .map_err(|error| format!("governance revision commit: {error}"))?;
     Ok(id)
+}
+
+/// Resolve only immutable, tenant-bound settled task-event artifacts. Candidate
+/// supplied bytes and locator URLs are never used as verification material.
+pub async fn verify_replay_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    verification: &ReplayVerificationV1,
+) -> Result<(), String> {
+    verification.validate().map_err(|error| error.to_string())?;
+    sqlx::query("SELECT company_set_tenant_context($1)").bind(company_id)
+        .execute(&mut **tx).await.map_err(|error|error.to_string())?;
+    let mut owned = BTreeMap::new();
+    for evidence_id in &verification.evidence_ids {
+        let rows: Vec<(Uuid, i64, Value)> = sqlx::query_as(
+            "SELECT task_id,seq,payload FROM task_events
+             WHERE company_id=$1 AND event_type='executable_plan_step_evidence'
+               AND payload->>'evidenceId'=$2 ORDER BY seq LIMIT 2",
+        ).bind(company_id).bind(evidence_id.to_string())
+            .fetch_all(&mut **tx).await.map_err(|error| error.to_string())?;
+        if rows.len() != 1 {
+            return Err(format!("evidence {evidence_id} must resolve to one immutable tenant event"));
+        }
+        let (task_id, evidence_seq, payload) = &rows[0];
+        let evidence: PlanStepEvidenceV1 = serde_json::from_value(payload.clone())
+            .map_err(|error| error.to_string())?;
+        evidence.validate().map_err(|error| error.to_string())?;
+        if evidence.company_id != company_id || evidence.task_id != Some(*task_id)
+            || evidence.evidence_id != *evidence_id {
+            return Err("evidence identity differs from its immutable event".into());
+        }
+        let result_id = evidence.artifact.artifact_id.strip_prefix("task_event:")
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| "only settled task-event evidence can be replayed".to_string())?;
+        let result: Option<(i64, Value)> = sqlx::query_as(
+            "SELECT seq,payload FROM task_events
+             WHERE id=$1 AND company_id=$2 AND task_id=$3
+               AND event_type='executable_plan_step_result'",
+        ).bind(result_id).bind(company_id).bind(task_id)
+            .fetch_optional(&mut **tx).await.map_err(|error| error.to_string())?;
+        let (seq, artifact) = result.ok_or_else(|| "settled evidence artifact missing".to_string())?;
+        if u64::try_from(seq).ok() != Some(evidence.sequence) || seq >= *evidence_seq
+            || artifact.get("schema").and_then(Value::as_str) != Some("hsm.company_os.plan_step_result.v1")
+            || artifact.get("evidenceId").and_then(Value::as_str) != Some(evidence_id.to_string().as_str())
+            || artifact.get("runId").and_then(Value::as_str) != Some(evidence.run_id.to_string().as_str())
+            || artifact.get("planDigest").and_then(Value::as_str) != Some(evidence.plan_digest.as_str())
+            || artifact.get("inputDigest").and_then(Value::as_str) != Some(evidence.input_digest.as_str())
+            || artifact.get("nodeId").and_then(Value::as_str) != Some(evidence.node_id.as_str())
+            || artifact.get("invocationKey").and_then(Value::as_str) != Some(evidence.invocation_key.as_str()) {
+            return Err("settled artifact is not bound to the declared evidence occurrence".into());
+        }
+        if artifact.get("effect") != Some(&serde_json::to_value(&evidence.effect).map_err(|error|error.to_string())?) {
+            return Err("settled artifact effect differs from its evidence".into());
+        }
+        let bytes = hsm_api_contract::canonical_json_bytes(&artifact);
+        owned.insert(*evidence_id, (evidence, bytes));
+    }
+    let materials = owned.iter().map(|(id, (evidence, bytes))| (*id, ReplayEvidenceMaterial {
+        evidence, artifact_bytes: bytes,
+    })).collect();
+    if !hsm_api_contract::replay_verification(verification, &materials, ReplayVerificationLimits::default())
+        .map_err(|error| error.to_string())? {
+        return Err("evidence replay predicate rejected the candidate".into());
+    }
+    Ok(())
 }
 
 pub async fn append_candidate(
