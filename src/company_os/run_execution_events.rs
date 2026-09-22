@@ -477,7 +477,7 @@ async fn next_run_seq_for_parent_tx(
 }
 
 /// Check the task-first/run-second settlement fence shared by every producer.
-async fn ensure_append_allowed_tx(
+pub(crate) async fn ensure_append_allowed_tx(
     tx: &mut Transaction<'_, Postgres>,
     run_id: Uuid,
     company_id: Uuid,
@@ -616,7 +616,7 @@ fn run_event_matches_body(row: &RunExecutionEventRow, body: &AppendRunEventBody)
             )
 }
 
-async fn append_guarded_idempotent_tx(
+pub(crate) async fn append_guarded_idempotent_tx(
     tx: &mut Transaction<'_, Postgres>,
     run_id: Uuid,
     company_id: Uuid,
