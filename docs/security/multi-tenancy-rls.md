@@ -8,7 +8,7 @@ Until that inventory and exact-candidate proof exist, TM-03 in the
 [Company OS system threat and abuse model](company-os-threat-model.md) is the
 release posture: shared multi-tenant serving remains closed.
 
-## Current inventory (2026-09-15, migration head `20260914040000`)
+## Current inventory (2026-09-22, migration head `20260922030000`)
 
 The statements below come from a generated inventory, not from this plan.
 `scripts/company-os-tenant-isolation-inventory.mjs` reads the live catalog
@@ -24,8 +24,8 @@ silently go stale the way the 2026-05 table below did.
 
 | Coverage class | Tables | Meaning today |
 |---|---:|---|
-| `enforced` | 172 | RLS enabled with a policy; 43 of them are also `FORCE` |
-| `structural_only` | 259 | `company_id` exists, PostgreSQL enforces nothing |
+| `enforced` | 187 | RLS enabled with a policy; 56 of them are also `FORCE` |
+| `structural_only` | 263 | `company_id` exists, PostgreSQL enforces nothing |
 | `derived_scope` | 3 | no `company_id`; scoped through a join to a company-scoped parent (bead outbox children) |
 | `rls_without_policy` | 0 | would be an accidental deny-all |
 | `policy_without_rls` | 0 | would be an inert policy |
@@ -58,14 +58,11 @@ What `enforced` means now, and how it differs from the plan below:
 - **The historical exceptions list is wrong now.** `agent_bindings` has a
   `NOT NULL company_id` and is `structural_only`, not operator-scoped.
 
-The gap this inventory makes explicit: the 259 `structural_only` tables are
-exactly the 2026-05 baseline, isolated only by each handler's `WHERE` clause.
-215 of them accept `INSERT`, `UPDATE`, or `DELETE` from at least one runtime
-lane, and 7 have a nullable `company_id`
-(`company_command_execution_claims`, `company_command_execution_receipts`,
-`company_extension_kill_switches`, `company_mcp_connectors`,
-`company_passport_sessions`, `company_reputation_events`,
-`human_access_events`). That, plus everything the inventory does not see, is
+The gap this inventory makes explicit: the 263 `structural_only` tables
+(the 2026-05 baseline plus the tables added since) are isolated only by each
+handler's `WHERE` clause. 215 of them accept `INSERT`, `UPDATE`, or `DELETE`
+from at least one runtime lane, and 7 have a nullable `company_id`
+(`company_command_execution_claims`, `company_command_execution_receipts`, `company_extension_kill_switches`, `company_mcp_connectors`, `company_passport_sessions`, `company_reputation_events`, `human_access_events`). That, plus everything the inventory does not see, is
 what TM-03 calls unproven.
 
 ### Adversarial database-layer probe (2026-09-15)
