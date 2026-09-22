@@ -360,8 +360,8 @@ async fn seed_trace(
     let trace_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO agent_run_traces
            (company_id,run_id,task_id,actor,prompt_hash,context_snapshot,outcome,
-            total_tool_calls,latency_ms)
-           VALUES($1,$2,$3,$4,'hash',$5,$6,$7,$8) RETURNING id"#,
+            total_tool_calls,latency_ms,trace_complete)
+           VALUES($1,$2,$3,$4,'hash',$5,$6,$7,$8,true) RETURNING id"#,
     )
     .bind(company_id)
     .bind(run_id)

@@ -327,6 +327,7 @@ fn frame_cost(frame: &WorkerFrame) -> u64 {
         WorkerFrame::ToolRequest { arguments, .. } => arguments.to_string().len(),
         WorkerFrame::ToolResult { output, .. } => output.to_string().len(),
         WorkerFrame::Compaction { summary_ref } => summary_ref.len(),
+        WorkerFrame::Usage { usage_id, source, .. } => usage_id.len() + source.len(),
         WorkerFrame::Terminal { detail, .. } => detail.as_ref().map_or(0, String::len),
         _ => 0,
     };

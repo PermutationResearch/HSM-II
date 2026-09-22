@@ -29,8 +29,8 @@ async fn seed_replay_fixture(pool: &PgPool, slug: &str, with_shadow_case: bool) 
     .unwrap();
     let trace_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO agent_run_traces
-           (company_id,actor,prompt_hash,outcome,failure_class,total_turns,total_tool_calls)
-           VALUES($1,'test',$2,'error','format_error',1,0) RETURNING id"#,
+           (company_id,actor,prompt_hash,outcome,failure_class,total_turns,total_tool_calls,trace_complete)
+           VALUES($1,'test',$2,'error','format_error',1,0,true) RETURNING id"#,
     )
     .bind(company_id)
     .bind("a".repeat(64))

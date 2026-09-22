@@ -858,7 +858,7 @@ where
             }
             self.park_if_paused(events, &cancellation, "model_call")
                 .await?;
-            deliver_landed_results(
+            let landed_call_ids = deliver_landed_results(
                 self.detach_host.clone(),
                 self.tool_journal.clone(),
                 self.trace.clone(),
@@ -896,6 +896,7 @@ where
                 project_pending_observations(&pending_messages, &mut pending_observations);
             let attempt = ProviderAttempt {
                 messages: self.messages_for(&projection.items, &projected_pending),
+                detached_call_ids: landed_call_ids.clone(),
                 tools: self.model_visible_tool_definitions(),
                 recovery_capability: self.recovery_capability,
                 idempotency_key: format!("{}:{}", events.session_id(), self.turn),
@@ -953,6 +954,18 @@ where
                     return Err(map_transport_error(error));
                 }
             };
+            // The provider service owns durable dispatch/accepted-response
+            // persistence. Until it accepts this request, the host retains
+            // every landing so a failed receipt or dispatch cannot lose it.
+            if let Some(host) = &self.detach_host {
+                host.acknowledge_landed(events.session_id(), &landed_call_ids)
+                    .await
+                    .map_err(|error| {
+                        AgentError::ReconciliationRequired(format!(
+                            "detached result acknowledgement failed: {error}"
+                        ))
+                    })?;
+            }
             drop(events.emit_lazy(AgentEventKind::ModelCallCompleted, || {
                 let mut model_completed = serde_json::json!({
                     "turn": self.turn,
@@ -1149,14 +1162,17 @@ where
                                         )
                                         .await;
                                         if detached {
-                                            drop(events.emit_lazy(AgentEventKind::ToolResult, || {
-                                                serde_json::json!({
-                                                    "call_id": call.id,
-                                                    "name": call.name,
-                                                    "status": "detached",
-                                                    "detached": true,
-                                                })
-                                            }));
+                                            drop(events.emit_lazy(
+                                                AgentEventKind::ToolResult,
+                                                || {
+                                                    serde_json::json!({
+                                                        "call_id": call.id,
+                                                        "name": call.name,
+                                                        "status": "detached",
+                                                        "detached": true,
+                                                    })
+                                                },
+                                            ));
                                         }
                                         result.tool_policy =
                                             Some(match result.tool_policy.take() {
@@ -1337,11 +1353,19 @@ async fn deliver_landed_results(
     events: &EventSink,
     pending_messages: &mut Vec<ChatMessage>,
     pending_transcript: &mut Vec<TranscriptItem>,
-) -> Result<(), AgentError> {
+) -> Result<Vec<String>, AgentError> {
     let Some(host) = host else {
-        return Ok(());
+        return Ok(Vec::new());
     };
-    let landed = host.drain_landed(events.session_id()).await;
+    let landed = host
+        .pending_landed(events.session_id())
+        .await
+        .map_err(|error| {
+            AgentError::ReconciliationRequired(format!(
+                "detached results could not be recovered: {error}"
+            ))
+        })?;
+    let mut call_ids = Vec::with_capacity(landed.len());
     for result in landed {
         if let Some(journal) = journal.as_ref() {
             journal
@@ -1371,8 +1395,9 @@ async fn deliver_landed_results(
         let text = result.model_text();
         pending_transcript.push(TranscriptItem::user(text.clone()));
         pending_messages.push(ChatMessage::text(ChatRole::User, text));
+        call_ids.push(result.call_id);
     }
-    Ok(())
+    Ok(call_ids)
 }
 
 /// Runs one admitted tool call. With a detach host, the call is spawned and

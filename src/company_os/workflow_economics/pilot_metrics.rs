@@ -286,6 +286,8 @@ pub async fn collect_pilot_metrics(
               AND t.created_at >= $2
               AND t.created_at < $3
               AND t.run_id IS NOT NULL
+              AND t.outcome <> 'settlement_pending'
+              AND t.trace_complete
               AND t.context_snapshot->'learned_evidence'->>'arm' IN ('treatment','control')
         )
         SELECT
@@ -323,6 +325,8 @@ pub async fn collect_pilot_metrics(
            WHERE t.company_id = $1
              AND t.created_at >= $2
              AND t.created_at < $3
+             AND t.outcome <> 'settlement_pending'
+             AND t.trace_complete
              AND (
                  t.run_id IS NULL
                  OR COALESCE(t.context_snapshot->'learned_evidence'->>'arm', '')

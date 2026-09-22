@@ -28,8 +28,8 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::code_mode_driver::{CodeModeDriver, CodeModeOutcome};
-use super::code_mode_receipts::GovernanceDispatchReceipts;
+use super::code_mode_driver::{CodeModeCheckpoints, CodeModeDriver, CodeModeOutcome};
+use super::code_mode_receipts::{GovernanceDispatchReceipts, TaskCodeModeCheckpoints};
 use super::code_mode_transport::HttpCodeModeTransport;
 use super::mcp_discovery::McpDiscovery;
 use super::mcp_transport::{load_mcp_servers_from_env, spawn_discovery};
@@ -114,6 +114,7 @@ impl hsm_agent_tools::code_mode::NestedCallPolicy for AdmittedToolsPolicy {
 pub struct GovernedCodeModeSession {
     driver: CodeModeDriver<HttpCodeModeTransport, AdmittedToolsPolicy>,
     sources: Vec<(String, Option<String>)>,
+    gateway: super::model_gateway::ActiveLlmGateway,
 }
 
 impl GovernedCodeModeSession {
@@ -154,6 +155,45 @@ impl GovernedCodeModeSession {
         tools: Arc<Tools>,
         pilot_enabled: bool,
     ) -> Result<Self, String> {
+        let result = Self::open_scoped(
+            pool.clone(),
+            company_id,
+            workspace_root,
+            tools,
+            pilot_enabled,
+        )
+        .await;
+        if let Err(error) = &result {
+            let scope = super::model_gateway::peek_active()
+                .filter(|gateway| gateway.company_id == company_id)
+                .and_then(|gateway| gateway.task_id.map(|task_id| (task_id, gateway.run_id)));
+            if let Some((task_id, run_id)) = scope {
+                if let Err(receipt_error) = super::execution_log::append(&pool, task_id, company_id,
+                        "dispatch_refused", "code_mode", serde_json::json!({
+                            "reason": "tool_dispatch_refused", "run_id": run_id,
+                            "detail": crate::harness::redact_secrets(error),
+                        })).await {
+                        tracing::warn!(%receipt_error, "code-mode session refusal receipt unavailable");
+                }
+            } else if let Err(receipt_error) = sqlx::query(
+                "INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
+                 VALUES ($1, 'code_mode', 'code_mode_session_refused', 'company', $2, $3, 'warning')",
+            ).bind(company_id).bind(company_id.to_string())
+                .bind(sqlx::types::Json(serde_json::json!({"reason_code": "tool_dispatch_refused"})))
+                .execute(&pool).await {
+                tracing::warn!(%receipt_error, "code-mode session refusal receipt unavailable");
+            }
+        }
+        result
+    }
+
+    async fn open_scoped(
+        pool: PgPool,
+        company_id: Uuid,
+        workspace_root: &str,
+        tools: Arc<Tools>,
+        pilot_enabled: bool,
+    ) -> Result<Self, String> {
         // Pilot gate (bead `hsm-nanocodex-mcp-tool-search-ls8`, decision
         // 2026-07-25): approved as an embedder/library capability plus one
         // flagged company on macOS for measurement — explicitly NOT a general
@@ -166,14 +206,37 @@ impl GovernedCodeModeSession {
                  (non-macOS is fail-closed until the Landlock/seccomp launcher lands)"
             ));
         }
+        let gateway = super::model_gateway::peek_active()
+            .filter(|gateway| gateway.company_id == company_id)
+            .ok_or("code-mode sessions require an admitted company run gateway")?;
+        let task_id = gateway
+            .task_id
+            .ok_or("code-mode sessions require an admitted task")?;
+        let checkpoints = Arc::new(TaskCodeModeCheckpoints::new(
+            pool.clone(),
+            company_id,
+            task_id,
+            gateway.run_id,
+        )?);
+        // Refuse an interrupted cell before opening a replacement executor.
+        let checkpoint = checkpoints.load().await?;
+        if checkpoint.active_cell.is_some() {
+            return Err(
+                "code-mode cell was interrupted; reconciliation is required before a new session"
+                    .into(),
+            );
+        }
         let (discovery, sources) = configured_discovery()?;
         let transport = HttpCodeModeTransport::open(workspace_root).await?;
         let policy = AdmittedToolsPolicy::for_registry(&tools);
-        let session_id = transport.session_id().to_owned();
+        let session_id = format!("{company_id}:{task_id}:{}", gateway.run_id);
         let receipts = Arc::new(GovernanceDispatchReceipts::new(pool, company_id));
         Ok(Self {
-            driver: CodeModeDriver::new(transport, policy, tools, discovery, session_id, receipts),
+            driver: CodeModeDriver::new(transport, policy, tools, discovery, session_id, receipts)
+                .restore_checkpoints(checkpoints)
+                .await?,
             sources,
+            gateway,
         })
     }
 
@@ -193,12 +256,17 @@ impl GovernedCodeModeSession {
 
     /// Runs one `exec` cell to terminal, yield, or the yield deadline.
     pub async fn exec(&mut self, source: &str) -> CodeModeOutcome {
-        self.driver.exec(source).await
+        super::model_gateway::with_company_llm_scope(self.gateway.clone(), self.driver.exec(source))
+            .await
     }
 
     /// Drives one `wait` call against the parked cell.
     pub async fn wait(&mut self, arguments_json: &str) -> CodeModeOutcome {
-        self.driver.wait(arguments_json).await
+        super::model_gateway::with_company_llm_scope(
+            self.gateway.clone(),
+            self.driver.wait(arguments_json),
+        )
+        .await
     }
 
     /// Read-only transport diagnostics (sandbox attestation, evidence).
@@ -313,6 +381,10 @@ mod tests {
         .await
         .expect("receipt count");
         assert_eq!(receipts, 0);
+        let refusals: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='code_mode_session_refused'",
+        ).bind(company_id).fetch_one(&pool).await.expect("pilot refusal receipt");
+        assert_eq!(refusals, 1);
     }
 
     /// The composed session over a real executor and a real database: the
@@ -327,21 +399,53 @@ mod tests {
             "live probe must be explicitly enabled"
         );
         let company_id = company(&pool).await;
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title) VALUES($1,'Code-mode live probe') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs(company_id,task_id) VALUES($1,$2) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let contract = super::super::effective_guardrails::resolve_admission_contract(
+            super::super::effective_guardrails::AdmissionGuardrailEvidence {
+                runtime_composition_digest: "sha256:code-mode-live-test",
+                configured_providers: vec!["openrouter".into()],
+                active_runtime_policy: None,
+                task_id: Some(task_id),
+                task_policy: None,
+                requested_provider: None,
+            },
+        )
+        .unwrap();
+        let gateway = super::super::model_gateway::ActiveLlmGateway::for_tool_test(
+            &pool, company_id, task_id, run_id, contract,
+        );
         let tools = Arc::new(
             Tools::builder()
                 .tool(NamedTool("read"))
                 .build()
                 .expect("registry"),
         );
-        let mut session = GovernedCodeModeSession::start_with_pilot(
-            pool.clone(),
-            company_id,
-            std::env::current_dir()
-                .expect("current directory")
-                .to_str()
-                .expect("utf-8 workspace"),
-            tools,
-            true,
+        let mut session = super::super::model_gateway::with_company_llm_scope(
+            gateway,
+            GovernedCodeModeSession::start_with_pilot(
+                pool.clone(),
+                company_id,
+                std::env::current_dir()
+                    .expect("current directory")
+                    .to_str()
+                    .expect("utf-8 workspace"),
+                tools,
+                true,
+            ),
         )
         .await
         .expect("pilot session over the live executor");

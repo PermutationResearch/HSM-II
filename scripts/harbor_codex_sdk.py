@@ -17,6 +17,7 @@ from scripts.company_os_harbor_codex import (
     MCP_PREFLIGHT_REMOTE_PATH,
     WORLD_FIRST_INSTRUCTION,
     codex_exec_json_to_trajectory,
+    capture_codex_execution,
     mcp_preflight_command,
     mcp_servers_config_command,
 )
@@ -93,6 +94,14 @@ class HarborCodexSdk(Codex):
                 "HarborCodexSdk requires HARBOR_CODEX_EPHEMERAL_API_KEY; "
                 "host API credentials are intentionally not accepted"
             )
+        capture_codex_execution(
+            self.logs_dir, instruction=instruction, model_name=self.model_name,
+            invocation_model=model, agent_version=self._version or SDK_VERSION,
+            harness_name="harbor_codex_sdk", mcp_servers=self.mcp_servers,
+            builtin_config={"apps": False, "tool_search": True, "tool_search_always_defer_mcp_tools": True,
+                            "web_search": "disabled", "sandbox": "workspace-write", "approval_policy": "on-request", "network_access": False},
+            implementation_paths=[Path(__file__), SDK_DRIVER_LOCAL_PATH, Path(__file__).with_name("company_os_harbor_codex.py")],
+        )
         remote_codex_home = self._REMOTE_CODEX_HOME.as_posix()
         remote_secrets_dir = self._REMOTE_CODEX_SECRETS_DIR.as_posix()
         remote_auth_path = (self._REMOTE_CODEX_SECRETS_DIR / "auth.json").as_posix()

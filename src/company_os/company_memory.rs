@@ -1223,6 +1223,9 @@ pub async fn fetch_shared_memory_addon(
     let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
         r#"SELECT title, body, summary_l1 FROM company_memory_entries
            WHERE company_id = $1 AND scope = 'shared'
+             AND is_latest = true
+             AND (valid_from IS NULL OR valid_from <= NOW())
+             AND (valid_to IS NULL OR valid_to >= NOW())
            ORDER BY CASE WHEN kind = 'broadcast' THEN 0 ELSE 1 END, updated_at DESC
            LIMIT $2"#,
     )
@@ -2404,6 +2407,65 @@ mod citation_contract_tests {
             evidence[0].lineage_summary.as_deref(),
             Some("v3 supersedes v2")
         );
+    }
+}
+
+#[cfg(test)]
+mod shared_memory_fallback_tests {
+    use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn fallback_excludes_superseded_and_temporally_invalid_rows(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies (slug, display_name) VALUES ('shared-memory-fallback', 'Shared memory fallback') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+
+        sqlx::query(
+            r#"INSERT INTO company_memory_entries
+                (company_id, scope, title, body, is_latest, valid_from, valid_to, updated_at)
+               VALUES
+                ($1, 'shared', 'superseded', 'must not be injected', false, now() - interval '1 day', now() + interval '1 day', now() + interval '3 days'),
+                ($1, 'shared', 'future', 'must not be injected', true, now() + interval '1 day', null, now() + interval '2 days'),
+                ($1, 'shared', 'expired', 'must not be injected', true, null, now() - interval '1 day', now() + interval '1 day'),
+                ($1, 'shared', 'current', 'eligible fallback memory', true, now() - interval '1 day', now() + interval '1 day', now())"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("seed fallback rows");
+
+        let addon = fetch_shared_memory_addon(&pool, company_id)
+            .await
+            .expect("fetch fallback memory");
+        assert!(addon.contains("eligible fallback memory"));
+        assert!(!addon.contains("must not be injected"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn fallback_returns_empty_when_no_current_shared_rows_exist(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies (slug, display_name) VALUES ('shared-memory-fallback-empty', 'Shared memory fallback empty') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("seed company");
+        sqlx::query(
+            r#"INSERT INTO company_memory_entries
+                (company_id, scope, title, body, is_latest, valid_from)
+               VALUES ($1, 'shared', 'future only', 'no current memory', true, now() + interval '1 day')"#,
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .expect("seed future row");
+
+        assert!(fetch_shared_memory_addon(&pool, company_id)
+            .await
+            .expect("fetch empty fallback")
+            .is_empty());
     }
 }
 

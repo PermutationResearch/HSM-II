@@ -157,15 +157,13 @@ async fn detached_tool_call_leaves_a_stub_and_the_turn_continues() {
         .iter()
         .find(|m| m.tool_call_id.as_deref() == Some("c1"))
         .expect("stub tool_result for c1");
-    assert!(stub.content.contains("\"status\":\"detached\""), "{}", stub.content);
-    assert!(stub.content.contains("call_id=c1"));
-    assert!(stub.content.contains("before the next model call after it lands"));
-    assert!(stub.content.contains("You do not need to look for it"));
-    assert!(stub.content.contains("Do useful work or end the turn"));
     assert!(
+        stub.content.contains("\"status\":\"detached\""),
+        "{}",
         stub.content
-            .contains("NEVER poll a backgrounded job (`sleep` / `ps` / `pgrep` / `top`)")
     );
+    assert!(stub.content.contains("call_id=c1"));
+    assert!(stub.content.contains("[detached result call_id=c1]"));
 
     // The stub is what the durable journal holds for c1.
     {
@@ -244,7 +242,10 @@ async fn a_landed_detached_result_joins_on_the_same_call_id() {
         .iter()
         .filter(|m| m.tool_call_id.as_deref() == Some("c1"))
         .count();
-    assert_eq!(tool_results, 1, "never a second tool_result for the same id");
+    assert_eq!(
+        tool_results, 1,
+        "never a second tool_result for the same id"
+    );
     let landed_message = third_call
         .iter()
         .find(|m| m.role == ChatRole::User && m.content.contains("[detached result call_id=c1"))
@@ -290,6 +291,66 @@ async fn a_landing_that_cannot_be_journaled_stops_the_loop() {
         "an unjournaled landing must fail closed, got {second:?}"
     );
     assert_eq!(provider.seen().len(), 2, "the model was not called again");
+    assert!(
+        host.knows(&session_id, "c1"),
+        "a failed landing receipt must leave the result available for retry"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_provider_dispatch_retains_landing_for_retry() {
+    let provider = ScriptedProvider::new(vec![
+        tool_call("c1", "slow", "{}"),
+        ok("first turn done"),
+        Err(hsm_agent_transport::TransportError::provider_rejected(
+            "401", true,
+        )),
+        ok("received after retry"),
+    ]);
+    let release = Arc::new(tokio::sync::Notify::new());
+    let started = Arc::new(AtomicUsize::new(0));
+    let host = Arc::new(MemoryDetachHost::new());
+    let journal = Arc::new(LandingJournal::default());
+    let executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly)
+        .tools(slow_tools(&release, &started))
+        .tool_journal(Arc::clone(&journal) as Arc<dyn ToolExecutionJournal>)
+        .detach_host(Arc::clone(&host) as Arc<dyn DetachedWorkHost>);
+    let (agent, _events) = spawn_agent(executor).unwrap();
+
+    let first = agent.prompt("go").await.unwrap();
+    wait_until_started(&started).await;
+    let session_id = journal.session_id();
+    host.request_detach(&session_id, "c1", "slow").unwrap();
+    first.result().await.unwrap();
+    release.notify_waiters();
+    host.await_landed(&session_id, "c1").await;
+
+    assert!(agent
+        .prompt("receive")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .is_err());
+    assert!(
+        host.knows(&session_id, "c1"),
+        "failed provider dispatch must not consume its input"
+    );
+    let retried = agent.prompt("retry").await.unwrap().result().await.unwrap();
+    assert_eq!(retried.final_message, "received after retry");
+    assert!(
+        !host.knows(&session_id, "c1"),
+        "accepted delivery acknowledges the result"
+    );
+    assert!(provider.seen()[3].2.iter().any(|message| message
+        .content
+        .contains("[detached result call_id=c1")
+        && message.content.contains("slow finished for c1")));
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        1,
+        "retry delivery never re-executes the tool"
+    );
 }
 
 #[tokio::test]
@@ -306,6 +367,10 @@ async fn without_a_detach_host_the_tool_call_blocks_the_turn() {
     wait_until_started(&started).await;
     let blocked = tokio::time::timeout(Duration::from_millis(100), turn.result()).await;
     assert!(blocked.is_err(), "the inline tool call blocks the turn");
-    assert_eq!(provider.seen().len(), 1, "no second model call while blocked");
+    assert_eq!(
+        provider.seen().len(),
+        1,
+        "no second model call while blocked"
+    );
     release.notify_waiters();
 }

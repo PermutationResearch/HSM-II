@@ -3039,6 +3039,7 @@ async fn execute_coding_worker_in_workspace(
     ));
     nudge_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
+    let mut persisted_usage_ids = std::collections::HashSet::new();
     if stream_failure.is_none() {
         loop {
             // Cancellation first, then queued operator guidance, then the
@@ -3173,6 +3174,38 @@ async fn execute_coding_worker_in_workspace(
             }
             match session.ingest(now_epoch_ms(), frame).await {
                 Ok(outbound) => {
+                    if is_new && persist_prompt_delivery {
+                        if let WorkerFrame::Usage { usage_id, .. } = &projected_frame {
+                            if !persisted_usage_ids.contains(usage_id) {
+                                let payload = json!({
+                                    "schema": "hsm.company_os.worker_usage.v1",
+                                    "backend": lane.adapter,
+                                    "run_id": run_id,
+                                    "dispatch_generation": dispatch_generation,
+                                    "provider": binding.provider,
+                                    "model": binding.effective_model,
+                                    "usage": projected_frame,
+                                });
+                                let persisted = tokio::select! {
+                                    biased;
+                                    () = cancellation.cancelled() => Err("cancelled before usage receipt completed".to_string()),
+                                    result = tokio::time::timeout_at(deadline, execution_log::append_for_running_dispatch(
+                                        pool, run_id, task_id, company_id, dispatch_generation,
+                                        "coding_worker_usage", actor, payload,
+                                    )) => match result {
+                                        Ok(Ok(_)) => Ok(()),
+                                        Ok(Err(error)) => Err(format!("usage receipt persistence failed: {error}")),
+                                        Err(_) => Err("usage receipt deadline exceeded".to_string()),
+                                    },
+                                };
+                                if let Err(error) = persisted {
+                                    stream_failure = Some(format!("coding_worker: {error}"));
+                                    break;
+                                }
+                                persisted_usage_ids.insert(usage_id.clone());
+                            }
+                        }
+                    }
                     if is_new {
                         if let WorkerFrame::Terminal {
                             detail: Some(detail),
@@ -4890,7 +4923,29 @@ esac
         let channel_principal =
             AttestedAgentPrincipal::from_active_assignment("fixture-agent".to_string())
                 .expect("attested fixture principal");
-        let outcome = run_execute_worker_coding_in_workspace_with_runtime(
+        let policy = json!({"tool_policy":{"agent_channel":"allow"}});
+        let contract = super::super::effective_guardrails::resolve_admission_contract(
+            super::super::effective_guardrails::AdmissionGuardrailEvidence {
+                runtime_composition_digest: "sha256:worker-runtime-fixture",
+                configured_providers: vec!["openrouter".into()],
+                active_runtime_policy: Some(("worker-fixture", &policy)),
+                task_id: Some(task_id),
+                task_policy: None,
+                requested_provider: None,
+            },
+        )
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        company_os_core::guardrail_contract::seal_effective_guardrails_tx(
+            &mut tx, company_id, run_id, &contract,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let gateway = super::super::model_gateway::ActiveLlmGateway::for_tool_test(
+            &pool, company_id, task_id, run_id, contract,
+        );
+        let execution = run_execute_worker_coding_in_workspace_with_runtime(
             &pool,
             task_id,
             company_id,
@@ -4912,8 +4967,8 @@ esac
             std::future::pending(),
             false,
             true,
-        )
-        .await;
+        );
+        let outcome = super::super::model_gateway::with_company_llm_scope(gateway, execution).await;
 
         assert_eq!(outcome.run_status, "success", "{}", outcome.log_append);
         assert_eq!(outcome.tool_calls, 1);

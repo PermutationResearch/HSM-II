@@ -14,9 +14,15 @@ pub const WORKER_PROTOCOL_MAJOR: u32 = 1;
 /// Event names callers may not submit through the generic event-append API.
 /// This is deliberately additive; it does not certify other historical names.
 pub fn is_host_only_execution_event(event_type: &str) -> bool {
-    event_type
-        .trim()
-        .eq_ignore_ascii_case("coding_worker_prompt_supplied")
+    [
+        "coding_worker_prompt_supplied",
+        "coding_worker_usage",
+        "tool_result_landed",
+        "tool_result_delivery_claimed",
+        "tool_result_delivery_acknowledged",
+    ]
+    .iter()
+    .any(|reserved| event_type.trim().eq_ignore_ascii_case(reserved))
 }
 
 /// Identity carried on every frame.
@@ -92,6 +98,16 @@ pub enum WorkerFrame {
     ModelObserved {
         model: String,
     },
+    /// Complete token usage for one provider turn, deduplicated by usage_id.
+    /// Cost, when reported, is cumulative for the CLI run; never sum snapshots.
+    Usage {
+        usage_id: String,
+        input_tokens: u64,
+        cached_input_tokens: Option<u64>,
+        output_tokens: u64,
+        cost_usd: Option<f64>,
+        source: String,
+    },
     ToolInputDelta {
         tool_call_id: String,
         partial_json: String,
@@ -141,6 +157,9 @@ pub struct SequencedFrame {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StreamError {
+    InvalidUsage {
+        sequence: u64,
+    },
     ProtocolMajorMismatch {
         offered: u32,
     },
@@ -228,6 +247,35 @@ impl StreamValidator {
                 }
             });
         }
+        if let WorkerFrame::Usage {
+            usage_id,
+            input_tokens,
+            cached_input_tokens,
+            output_tokens,
+            cost_usd,
+            source,
+        } = &frame.frame
+        {
+            const MAX_EXACT_INTEGER: u64 = 9_007_199_254_740_991;
+            let invalid = usage_id.trim().is_empty()
+                || usage_id.len() > 256
+                || source != "provider_reported"
+                || input_tokens
+                    .checked_add(*output_tokens)
+                    .is_none_or(|total| total > MAX_EXACT_INTEGER)
+                || cached_input_tokens.is_some_and(|cached| cached > *input_tokens)
+                || cost_usd.is_some_and(|cost| !cost.is_finite() || cost < 0.0)
+                || self.seen.iter().any(|prior| {
+                    matches!(&prior.frame,
+                    WorkerFrame::Usage { usage_id: prior_id, .. } if prior_id == usage_id)
+                        && prior.frame != frame.frame
+                });
+            if invalid {
+                return Err(StreamError::InvalidUsage {
+                    sequence: frame.sequence,
+                });
+            }
+        }
         if matches!(frame.frame, WorkerFrame::Terminal { .. }) {
             self.terminal_seen = true;
         }
@@ -251,6 +299,28 @@ impl StreamValidator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_usage_is_validated_and_cannot_conflict_across_sequences() {
+        let value = serde_json::json!({"type":"usage", "usage_id":"turn-1",
+            "input_tokens":120, "cached_input_tokens":80, "output_tokens":12,
+            "cost_usd":null, "source":"provider_reported"});
+        let usage: WorkerFrame =
+            serde_json::from_value(value.clone()).expect("typed provider usage");
+        let mut validator = StreamValidator::new(identity());
+        validator.accept(frame(0, usage.clone())).unwrap();
+        validator
+            .accept(frame(1, usage))
+            .expect("identical usage observation is idempotent");
+        let mut changed = value;
+        changed["output_tokens"] = serde_json::json!(13);
+        assert!(
+            validator
+                .accept(frame(2, serde_json::from_value(changed).unwrap()))
+                .is_err(),
+            "a usage identity cannot acquire contradictory accounting"
+        );
+    }
 
     fn identity() -> FrameIdentity {
         FrameIdentity {

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import shlex
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,8 @@ from harbor.agents.installed.codex import Codex
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 from harbor.models.task.config import MCPServerConfig
+from harbor.models.task.config import TaskConfig as HarborTaskConfig
+from harbor.models.trial.config import TrialConfig
 from harbor.models.trajectories import (
     Agent,
     FinalMetrics,
@@ -34,6 +37,71 @@ WORLD_FIRST_INSTRUCTION = (
     "a substitute for the world MCP. Shell/code execution is allowed only after "
     "the authoritative world data has been retrieved."
 )
+
+
+def capture_codex_execution(
+    logs_dir: Path, *, instruction: str, model_name: str, invocation_model: str,
+    agent_version: str, harness_name: str, mcp_servers: list[MCPServerConfig],
+    builtin_config: dict[str, Any], implementation_paths: list[Path],
+) -> Path:
+    """Freeze secret-free, configured execution inputs before the model runs.
+
+    This records the actual Harbor task/trial configuration and the settings
+    passed to Codex. It does not claim that Codex exports its complete internal
+    tool schema or that a model proxy independently attests its routed model.
+    Reusing a trial directory cannot rewrite its first captured inputs.
+    """
+    capture_path = logs_dir / "execution-capture.json"
+    if capture_path.exists():
+        raise FileExistsError(f"execution inputs already frozen: {capture_path}")
+    trial = TrialConfig.model_validate_json((logs_dir.parent / "config.json").read_text())
+    task_root = Path(trial.task.path)
+    task_raw = (task_root / "task.toml").read_bytes()
+    task = HarborTaskConfig.model_validate(tomllib.loads(task_raw.decode()))
+    task_id = task.metadata.get("task_id")
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise ValueError("APEX execution capture requires task metadata.task_id")
+    if trial.agent.model_name != model_name:
+        raise ValueError("Harbor trial model differs from the invoked adapter model")
+    base_timeout = trial.agent.override_timeout_sec or task.agent.timeout_sec
+    multiplier = trial.agent_timeout_multiplier if trial.agent_timeout_multiplier is not None else trial.timeout_multiplier
+    timeout = min(base_timeout, trial.agent.max_timeout_sec or float("inf")) * multiplier if base_timeout is not None else None
+    environment = trial.environment
+    budget = {
+        "agent_timeout_sec": timeout,
+        "timeout_source": "harbor_resolved" if timeout is not None else "harbor_unbounded",
+        "cpus": environment.override_cpus or task.environment.cpus,
+        "memory_mb": environment.override_memory_mb or task.environment.memory_mb,
+        "storage_mb": environment.override_storage_mb or task.environment.storage_mb,
+    }
+    # Endpoints/commands can contain credentials: retain only hashes, never
+    # environment values, header values, or raw connection strings.
+    servers = [{
+        "name": server.name, "transport": server.transport,
+        "connection_sha256": hashlib.sha256(json.dumps({"url": server.url, "command": server.command, "args": server.args}, sort_keys=True).encode()).hexdigest(),
+    } for server in mcp_servers]
+    prompt = instruction.encode("utf-8")
+    capture = {
+        "schema": "hsm.apex.execution_capture.v1", "capture_source": "harbor_codex_runner",
+        "task_id": task_id, "task_content_sha256": hashlib.sha256(prompt).hexdigest(),
+        "task_config_sha256": hashlib.sha256(task_raw).hexdigest(),
+        "model": model_name, "invocation_model": invocation_model,
+        "model_evidence": "configured_and_trajectory",
+        "harness": {"name": harness_name, "version": agent_version,
+                    "implementation_sha256": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in implementation_paths},
+                    "instruction_prefix_sha256": hashlib.sha256(WORLD_FIRST_INSTRUCTION.encode()).hexdigest()},
+        "budget": budget,
+        "tool_exposure": {"schema": "hsm.apex.configured_tools.v1", "mcp_servers": sorted(servers, key=lambda server: server["name"]),
+                          "builtin_config": builtin_config, "builtin_schema_evidence": "not_exported_by_codex"},
+    }
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    # Exclusive creates deliberately fail on retries that reuse mutable logs.
+    with (logs_dir / "task.txt").open("xb") as task_file:
+        task_file.write(prompt)
+    with capture_path.open("x", encoding="utf-8") as capture_file:
+        json.dump(capture, capture_file, indent=2, sort_keys=True, allow_nan=False)
+        capture_file.write("\n")
+    return capture_path
 
 
 def mcp_servers_config_command(mcp_servers: list[MCPServerConfig]) -> str:

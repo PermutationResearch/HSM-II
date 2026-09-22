@@ -3427,6 +3427,9 @@ impl ToolRegistry {
             &call.name,
             &call.parameters,
         ) {
+            crate::company_os::pre_write_guardrails::record_active_revision_refusal(
+                "pre_write_guard_refused", &error,
+            ).await;
             return ToolCallResult {
                 call,
                 output: ToolOutput::error(format!(

@@ -341,6 +341,7 @@ mod tests {
                 .encode(&ProviderAttempt {
                     messages: vec![ChatMessage::text(ChatRole::System, "Follow the plan")],
                     tools: Vec::new(),
+                    detached_call_ids: Vec::new(),
                     recovery_capability: hsm_agent_transport::RecoveryCapability::ReconcileOnly,
                     idempotency_key: "session:1".into(),
                     attempt: 1,

@@ -146,6 +146,43 @@ class JudgeScorerTests(unittest.TestCase):
         self.assertEqual(kv._provider_for("anthropic/claude-fable-5"), "claude-code")
         self.assertEqual(kv._provider_for("openrouter/x", explicit="ollama"), "ollama")
 
+    def test_provider_usage_is_recorded_and_cache_has_no_new_spend(self):
+        response = mock.Mock()
+        response.json.return_value = {
+            "choices": [{"message": {"content": '{"score": 0.9, "reasons": []}'}}],
+            "usage": {"prompt_tokens": 31, "completion_tokens": 7, "total_tokens": 38, "cost": 0.004},
+        }
+        kv.JUDGE_CALL = kv._judge_call
+        with mock.patch.dict(os.environ, {"HSM_EVAL_JUDGE_MODEL": "openrouter/test", "OPENROUTER_API_KEY": "test"}), mock.patch.object(kv.httpx, "post", return_value=response):
+            self.assertEqual(run(kv.score_judge(self._answer_lines(), {"judge_rubric": "r"})), 0.9)
+            telemetry = kv.LAST_JUDGE_PROVENANCE["telemetry"]
+            self.assertEqual(telemetry["usage"]["total_tokens"], 38)
+            self.assertEqual(telemetry["cost_usd"], 0.004)
+            self.assertGreaterEqual(telemetry["latency_s"], 0)
+            run(kv.score_judge(self._answer_lines(), {"judge_rubric": "r"}))
+        cached = kv.LAST_JUDGE_PROVENANCE
+        self.assertEqual(cached["telemetry"]["cost_usd"], 0)
+        self.assertEqual(cached["telemetry"]["call_count"], 0)
+        self.assertEqual(cached["source_telemetry"]["cost_usd"], 0.004)
+
+    def test_unknown_judge_cost_cannot_pass_a_cost_kpi(self):
+        with mock.patch.dict(os.environ, {"HSM_EVAL_JUDGE_MODEL": "ollama/test"}):
+            score = run(kv.score_judge(self._answer_lines(), {"judge_rubric": "r", "judge_max_cost_usd": 1}))
+        self.assertEqual(score, 0)
+        self.assertIsNone(kv.LAST_JUDGE_PROVENANCE["telemetry"]["cost_usd"])
+        self.assertIn("judge_cost_unknown", kv.LAST_JUDGE_PROVENANCE["tags"])
+
+    def test_malformed_reply_still_records_paid_call(self):
+        response = mock.Mock()
+        response.json.return_value = {
+            "choices": [{"message": {"content": "not a grade"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 3, "cost": 0.002},
+        }
+        kv.JUDGE_CALL = kv._judge_call
+        with mock.patch.dict(os.environ, {"HSM_EVAL_JUDGE_MODEL": "openrouter/test", "OPENROUTER_API_KEY": "test"}), mock.patch.object(kv.httpx, "post", return_value=response):
+            self.assertEqual(run(kv.score_judge(self._answer_lines(), {"judge_rubric": "r"})), 0)
+        self.assertEqual(kv.LAST_JUDGE_PROVENANCE["telemetry"]["cost_usd"], 0.002)
+
 
 if __name__ == "__main__":
     unittest.main()

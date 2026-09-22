@@ -4617,7 +4617,7 @@ async fn post_agent_chat(
         )
             .into_response();
     }
-    let mut message = body.message.as_deref().unwrap_or("").trim().to_string();
+    let message = body.message.as_deref().unwrap_or("").trim().to_string();
     if operation == "enqueue" && message.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -4873,6 +4873,173 @@ async fn post_agent_chat(
             .into_response();
     }
 
+    run_admitted_agent_chat(
+        &st,
+        company_id,
+        thread_id,
+        actor,
+        turn_context,
+        body,
+        message,
+        hash_bearer_for_audit(&headers),
+        None,
+    )
+    .await
+}
+
+/// Shared execution seam for authenticated HTTP obtains and server-authored
+/// completion continuations. Neither caller may supply a synthetic bearer.
+pub(crate) async fn obtain_completed_tool_input(
+    st: &ConsoleState,
+    company_id: Uuid,
+    thread_id: Uuid,
+    authority: super::agent_chat_continuation::ContinuationAuthority,
+) -> axum::response::Response {
+    let body = AgentChatBody {
+        message: None,
+        operation: Some("obtain".into()),
+        input_kind: None,
+        idempotency_key: None,
+        _actor: String::new(),
+        thread_id: Some(thread_id),
+        skill_selection_mode: None,
+        explicit_skills: Vec::new(),
+    };
+    run_admitted_agent_chat(
+        st,
+        company_id,
+        thread_id,
+        authority.actor,
+        authority.context,
+        body,
+        String::new(),
+        None,
+        Some((authority.binding, authority.source_run_id)),
+    )
+    .await
+}
+
+async fn run_admitted_agent_chat(
+    st: &ConsoleState,
+    company_id: Uuid,
+    thread_id: Uuid,
+    actor: String,
+    turn_context: VerifiedTurnContext,
+    body: AgentChatBody,
+    mut message: String,
+    bearer_sha: Option<String>,
+    expected_binding: Option<(HostModelBinding, Uuid)>,
+) -> axum::response::Response {
+    let Some(pool) = st.company_db.as_ref() else {
+        return no_db().into_response();
+    };
+    let run_id = Uuid::new_v4();
+    let receipt_actor = actor.clone();
+    let result = run_admitted_agent_chat_inner(
+        st,
+        pool,
+        company_id,
+        thread_id,
+        run_id,
+        actor,
+        turn_context,
+        body,
+        &mut message,
+        bearer_sha,
+        expected_binding,
+    )
+    .await;
+    if !result.status().is_success() {
+        // release() refuses to replay an input already owned by a dispatch.
+        let _ = super::agent_chat_queue::release(pool, company_id, thread_id, run_id).await;
+        super::http_worker::record_governance_refusal(
+            st,
+            company_id,
+            &receipt_actor,
+            "agent_chat_dispatch_refused",
+            "chat_thread",
+            thread_id.to_string(),
+            result.status(),
+            &json!({"error":"agent_chat_turn_failed", "run_id":run_id, "thread_id":thread_id}),
+        )
+        .await;
+    }
+    result
+}
+
+async fn run_admitted_agent_chat_inner(
+    st: &ConsoleState,
+    pool: &PgPool,
+    company_id: Uuid,
+    thread_id: Uuid,
+    run_id: Uuid,
+    actor: String,
+    turn_context: VerifiedTurnContext,
+    body: AgentChatBody,
+    message: &mut String,
+    bearer_sha: Option<String>,
+    expected_binding: Option<(HostModelBinding, Uuid)>,
+) -> axum::response::Response {
+    // Every model turn obtains the same per-thread claim, including direct
+    // HTTP responses, so a completion wake cannot race an attended turn.
+    let (direct_input, queued_inputs) = if !message.is_empty() {
+        let generated_key = format!("direct-turn:{run_id}");
+        match super::agent_chat_queue::enqueue_and_claim(
+            pool,
+            company_id,
+            thread_id,
+            run_id,
+            &actor,
+            message.as_str(),
+            body.idempotency_key.as_deref().unwrap_or(&generated_key),
+        )
+        .await
+        {
+            Ok((input_id, inputs)) => (Some((input_id, message.clone())), inputs),
+            Err(error) => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({"error":error.to_string()})),
+                )
+                    .into_response()
+            }
+        }
+    } else {
+        let claim = if let Some((_, source_run_id)) = expected_binding.as_ref() {
+            super::agent_chat_queue::claim_completed_tools(
+                pool,
+                company_id,
+                thread_id,
+                run_id,
+                *source_run_id,
+            )
+            .await
+        } else {
+            super::agent_chat_queue::claim(pool, company_id, thread_id, run_id).await
+        };
+        match claim {
+            Ok(inputs) => (None, inputs),
+            Err(error) => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({"error":error.to_string(),"thread_id":thread_id})),
+                )
+                    .into_response()
+            }
+        }
+    };
+    *message = queued_inputs
+        .iter()
+        .map(|input| {
+            let content = direct_input
+                .as_ref()
+                .filter(|(id, _)| *id == input.id)
+                .map(|(_, content)| content.as_str())
+                .unwrap_or(&input.content);
+            format!("[{} input]\n{}", input.kind, content)
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
     // Load prior turns (last 20) as context
     #[derive(sqlx::FromRow)]
     struct ThreadMsg {
@@ -4893,49 +5060,6 @@ async fn post_agent_chat(
         .map(|message| (message.role.clone(), message.content.clone()))
         .collect();
 
-    let run_id = Uuid::new_v4();
-    let queued_inputs = if message.is_empty() {
-        match super::agent_chat_queue::claim(pool, company_id, thread_id, run_id).await {
-            Ok(inputs) => {
-                message = inputs
-                    .iter()
-                    .map(|input| format!("[{} input]\n{}", input.kind, input.content))
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                inputs
-            }
-            Err(error) => {
-                let status = match &error {
-                    super::agent_chat_queue::QueueError::Database(_) => {
-                        StatusCode::INTERNAL_SERVER_ERROR
-                    }
-                    super::agent_chat_queue::QueueError::Conflict(_) => StatusCode::CONFLICT,
-                    super::agent_chat_queue::QueueError::Invalid(_) => StatusCode::BAD_REQUEST,
-                };
-                return (
-                    status,
-                    Json(json!({
-                        "error": error.to_string(),
-                        "thread_id": thread_id,
-                    })),
-                )
-                    .into_response();
-            }
-        }
-    } else {
-        Vec::new()
-    };
-    // Legacy direct messages are projected immediately. Explicitly obtained
-    // inputs are projected only after their model run succeeds.
-    if !message.is_empty() && queued_inputs.is_empty() {
-        let _ = sqlx::query(
-            r#"INSERT INTO chat_thread_messages (thread_id, role, content) VALUES ($1, 'user', $2)"#,
-        )
-        .bind(thread_id)
-        .bind(&message)
-        .execute(pool)
-        .await;
-    }
     // Queue-only writes deliberately return before this point. Responding and
     // obtaining turns first ask the bounded, advisory selector which trusted
     // skill (if any) fits the assembled turn.
@@ -5000,7 +5124,16 @@ async fn post_agent_chat(
                 .into_response();
         }
     };
-    let bearer_sha = hash_bearer_for_audit(&headers);
+    if expected_binding
+        .as_ref()
+        .is_some_and(|(expected, _)| expected != &host_model_binding)
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error":"continuation_model_authority_changed"})),
+        )
+            .into_response();
+    }
     let _llm_permit = match st.llm_gateway_run_sem.clone().acquire_owned().await {
         Ok(p) => p,
         Err(_) => {
@@ -5060,7 +5193,6 @@ async fn post_agent_chat(
     .execute(pool)
     .await;
 
-    let pool_clone = pool.clone();
     if let Err(error) = super::prompt_receipts::start_agent_chat_run(
         pool,
         company_id,
@@ -5070,6 +5202,7 @@ async fn post_agent_chat(
         &prompt,
         &agent_history,
         &host_model_binding,
+        Some(&turn_context),
     )
     .await
     {
@@ -5298,7 +5431,12 @@ async fn post_agent_chat(
         .deferred_compaction(deferred_compaction)
         // Detach/undetach controls and landed results are keyed by the same
         // session id this executor runs under; the host outlives the executor.
-        .detach_host(Arc::new(super::detached_work::host()))
+        .detach_host(Arc::new(super::detached_work::DurableDetachHost::new(
+            pool.clone(),
+            company_id,
+            run_id,
+            None,
+        )))
         // Read-only tool outputs older than the newest turns are stubbed
         // before each model call (their annotations declare them re-runnable).
         .microcompaction(hsm_agent_context::MicrocompactionPolicy::default());
@@ -5331,7 +5469,8 @@ async fn post_agent_chat(
         Ok(reply) => {
             if !queued_inputs.is_empty() {
                 if let Err(error) =
-                    super::agent_chat_queue::settle(pool, company_id, thread_id, run_id).await
+                    super::agent_chat_queue::settle(pool, company_id, thread_id, run_id, &reply)
+                        .await
                 {
                     let _ =
                         super::agent_chat_queue::release(pool, company_id, thread_id, run_id).await;
@@ -5360,30 +5499,6 @@ async fn post_agent_chat(
                         .into_response();
                 }
             }
-            if let Err(error) =
-                super::prompt_receipts::settle_agent_chat_run(pool, company_id, run_id, "success")
-                    .await
-            {
-                skill_routing
-                    .record_terminal_outcome(
-                        pool,
-                        company_id,
-                        run_id,
-                        &actor,
-                        &turn_context.governance,
-                        false,
-                    )
-                    .await;
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({
-                        "error": format!("agent chat success receipt failed: {error}"),
-                        "thread_id": thread_id,
-                        "skill_selection": skill_routing.response_json(),
-                    })),
-                )
-                    .into_response();
-            }
             skill_routing
                 .record_terminal_outcome(
                     pool,
@@ -5394,22 +5509,8 @@ async fn post_agent_chat(
                     true,
                 )
                 .await;
-            // Store assistant reply and update thread timestamp
-            let _ = sqlx::query(
-                r#"INSERT INTO chat_thread_messages (thread_id, role, content)
-                   VALUES ($1, 'assistant', $2)"#,
-            )
-            .bind(thread_id)
-            .bind(&reply)
-            .execute(&pool_clone)
-            .await;
-            let _ = sqlx::query("UPDATE chat_threads SET updated_at=now() WHERE id=$1")
-                .bind(thread_id)
-                .execute(&pool_clone)
-                .await;
-
             Json(json!({
-                "operation": if queued_inputs.is_empty() { "respond" } else { "obtain" },
+                "operation": if direct_input.is_some() { "respond" } else { "obtain" },
                 "obtained_input_count": queued_inputs.len(),
                 "reply": reply,
                 "actor": actor,

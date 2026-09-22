@@ -724,8 +724,10 @@ async def score_robustness(
 #   else scores 0.0 with tag `judge_malformed`.
 
 import hashlib
+import math
 import os
 import sys
+import time
 
 JUDGE_SCORER_VERSION = "judge:v1"
 _JUDGE_CACHE: dict[str, dict] = {}
@@ -829,7 +831,21 @@ def _judge_cache_key(model: str, rubric: str, answer: str, expected: str) -> str
     return digest.hexdigest()
 
 
-def _judge_call_openrouter(*, model: str, system: str, user: str) -> str:
+def _usage_number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0 else None
+
+
+def _judge_response(content: str, usage: dict, cost=None, cost_source="provider_omitted") -> dict:
+    prompt = _usage_number(usage.get("prompt_tokens"))
+    completion = _usage_number(usage.get("completion_tokens"))
+    total = _usage_number(usage.get("total_tokens"))
+    if total is None and prompt is not None and completion is not None:
+        total = prompt + completion
+    return {"content": content, "usage": {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total},
+            "cost_usd": _usage_number(cost), "cost_source": cost_source if _usage_number(cost) is not None else "provider_omitted"}
+
+
+def _judge_call_openrouter(*, model: str, system: str, user: str) -> dict:
     """Synchronous OpenRouter chat completion; JSON-only response requested."""
     api_key = (os.environ.get("OPENROUTER_API_KEY") or os.environ.get("HSM_OPENROUTER_API_KEY") or "").strip()
     if not api_key:
@@ -847,10 +863,12 @@ def _judge_call_openrouter(*, model: str, system: str, user: str) -> str:
         timeout=60.0,
     )
     resp.raise_for_status()
-    return resp.json()["choices"][0]["message"]["content"]
+    data = resp.json()
+    usage = data.get("usage") or {}
+    return _judge_response(data["choices"][0]["message"]["content"], usage, usage.get("cost"), "provider_usage")
 
 
-def _judge_call_ollama(*, model: str, system: str, user: str) -> str:
+def _judge_call_ollama(*, model: str, system: str, user: str) -> dict:
     base = (os.environ.get("HSM_OLLAMA_URL") or os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434").rstrip("/")
     if not base.startswith("http"):
         base = f"http://{base}"
@@ -862,10 +880,11 @@ def _judge_call_ollama(*, model: str, system: str, user: str) -> str:
         timeout=120.0,
     )
     resp.raise_for_status()
-    return resp.json()["message"]["content"]
+    data = resp.json()
+    return _judge_response(data["message"]["content"], {"prompt_tokens": data.get("prompt_eval_count"), "completion_tokens": data.get("eval_count")})
 
 
-def _judge_call_claude_cli(*, model: str, system: str, user: str) -> str:
+def _judge_call_claude_cli(*, model: str, system: str, user: str) -> dict:
     """Grade through the same `claude` CLI the desktop's claude-code lane uses.
 
     Print mode, one turn, no tools, and our own system prompt in place of the
@@ -881,10 +900,15 @@ def _judge_call_claude_cli(*, model: str, system: str, user: str) -> str:
     data = json.loads(proc.stdout)
     if data.get("is_error"):
         raise RuntimeError(f"claude CLI reported an error: {str(data.get('result'))[:200]}")
-    return str(data.get("result") or "")
+    usage = data.get("usage") or {}
+    # Anthropic separates cache tokens from uncached input; keep the entire
+    # provider input count when all components are available.
+    input_parts = [usage.get(key, 0) for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")]
+    prompt = sum(input_parts) if "input_tokens" in usage and all(_usage_number(x) is not None for x in input_parts) else None
+    return _judge_response(str(data.get("result") or ""), {"prompt_tokens": prompt, "completion_tokens": usage.get("output_tokens")}, data.get("total_cost_usd"), "provider_total")
 
 
-def _judge_call(*, model: str, system: str, user: str, provider: str = "") -> str:
+def _judge_call(*, model: str, system: str, user: str, provider: str = "") -> dict:
     provider = provider or _provider_for(model, os.environ.get("HSM_EVAL_JUDGE_BACKEND", ""))
     if provider == "ollama":
         return _judge_call_ollama(model=model, system=system, user=user)
@@ -956,6 +980,7 @@ async def score_judge(
         "model_source": resolved["source"],
         "skipped_models": resolved["skipped"],
         "tags": [],
+        "telemetry": {"call_count": 0, "latency_s": 0.0, "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}, "cost_usd": 0.0, "cost_source": "no_call"},
     }
     if not rubric:
         provenance["tags"].append("judge_rubric_missing")
@@ -984,6 +1009,10 @@ async def score_judge(
             + f"AGENT ANSWER:\n{answer[:8000]}\n\n"
             "Return JSON only."
         )
+        started = time.monotonic()
+        telemetry = {"call_count": 1, "latency_s": None, **_judge_response("", {})}
+        telemetry.pop("content")
+        provenance["telemetry"] = telemetry
         try:
             raw = JUDGE_CALL(model=model, system=JUDGE_SYSTEM_PROMPT, user=user, provider=provider)
         except Exception as error:  # network/backend failure is not a pass
@@ -991,20 +1020,39 @@ async def score_judge(
             provenance["error"] = str(error)[:300]
             LAST_JUDGE_PROVENANCE = provenance
             return 0.0
+        finally:
+            telemetry["latency_s"] = round(time.monotonic() - started, 6)
+        if isinstance(raw, dict):
+            measured = _judge_response(raw.get("content", ""), raw.get("usage") or {}, raw.get("cost_usd"), raw.get("cost_source", "provider_omitted"))
+            raw = measured.pop("content")
+            telemetry.update(measured)
         parsed = _parse_judge_json(raw)
         if parsed is None:
             provenance["tags"].append("judge_malformed")
             provenance["raw"] = raw[:300]
             LAST_JUDGE_PROVENANCE = provenance
             return 0.0
-        cached = parsed
+        cached = {**parsed, "telemetry": dict(telemetry)}
         _JUDGE_CACHE[key] = cached
         provenance["cache_hit"] = False
     else:
         provenance["cache_hit"] = True
+        provenance["telemetry"]["cost_source"] = "cache_reuse"
+        provenance["source_telemetry"] = cached["telemetry"]
     provenance["judge_score"] = cached["score"]
     provenance["reasons"] = cached["reasons"]
     provenance["min_score"] = min_score
+    for limit_key, observed, missing_tag, exceeded_tag in (
+        ("judge_max_cost_usd", provenance["telemetry"]["cost_usd"], "judge_cost_unknown", "judge_cost_over_budget"),
+        ("judge_max_total_tokens", provenance["telemetry"]["usage"]["total_tokens"], "judge_usage_unknown", "judge_tokens_over_budget"),
+        ("judge_max_latency_s", provenance["telemetry"]["latency_s"], "judge_latency_unknown", "judge_latency_over_budget"),
+    ):
+        if limit_key in kpis:
+            limit = _usage_number(kpis[limit_key])
+            if limit is None or observed is None or observed > limit:
+                provenance["tags"].append("judge_budget_invalid" if limit is None else missing_tag if observed is None else exceeded_tag)
+                LAST_JUDGE_PROVENANCE = provenance
+                return 0.0
     if cached["score"] < min_score:
         provenance["tags"].append("judge_below_min_score")
         LAST_JUDGE_PROVENANCE = provenance
@@ -1030,6 +1078,8 @@ async def verify_kpis(
                    stigmergic | answer_keywords | judge | composite |
                    robustness_* (unhappy-path probes)
     """
+    global LAST_JUDGE_PROVENANCE
+    LAST_JUDGE_PROVENANCE = {}
     api_base = api_base.rstrip("/")
 
     # All robustness_* variants share one verifier; behaviour driven by KPIs.

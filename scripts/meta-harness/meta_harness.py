@@ -24,6 +24,7 @@ else <repo>/.meta-harness (sandbox/CI).
 import argparse
 import asyncio
 import json
+import math
 import os
 import re
 import subprocess
@@ -565,6 +566,22 @@ def aggregate(results: list[dict]) -> dict:
     total_llm_calls = sum(u.get("llm_calls", 0) for u in usages)
 
     n = len(results) or 1
+    judge_rows = [r["judge_provenance"].get("telemetry", {}) for r in results if r.get("judge_provenance")]
+    def measured(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+    costs = [row.get("cost_usd") for row in judge_rows]
+    tokens = [(row.get("usage") or {}).get("total_tokens") for row in judge_rows]
+    latencies_judge = [row.get("latency_s") for row in judge_rows]
+    judge_economics = {
+        "receipts": len(judge_rows),
+        "call_count": sum(row.get("call_count", 0) for row in judge_rows),
+        "total_cost_usd": sum(costs) if all(measured(x) for x in costs) else None,
+        "known_cost_usd": sum(x for x in costs if measured(x)),
+        "unknown_cost_count": sum(not measured(x) for x in costs),
+        "total_tokens": sum(tokens) if all(measured(x) for x in tokens) else None,
+        "unknown_usage_count": sum(not measured(x) for x in tokens),
+        "latency_s": sum(latencies_judge) if all(measured(x) for x in latencies_judge) else None,
+    }
     return {
         "n":                n,
         "mean_score":       round(sum(scores) / n, 3),
@@ -573,6 +590,9 @@ def aggregate(results: list[dict]) -> dict:
         "mean_latency_s":   round(sum(latencies) / n, 2),
         "mean_tool_calls":  round(sum(tool_counts) / n, 2),
         "scores":           scores,
+        # This is additional evaluation overhead, kept distinct from the
+        # agent's task latency/tokens. An incomplete receipt never means free.
+        "judge_economics": judge_economics,
         # Token economics (Pareto frontier cost axis)
         "token_usage": {
             "total_prompt_tokens":     total_prompt,

@@ -222,6 +222,10 @@ pub struct ProviderAttempt {
     /// Full conversation for this call; the transport is stateless across
     /// calls, the executor owns history.
     pub messages: Vec<ChatMessage>,
+    /// Host-supplied detached results first delivered by this request. The
+    /// adapter must claim these inputs atomically with durable dispatch intent;
+    /// they are never inferred from model-authored message text.
+    pub detached_call_ids: Vec<String>,
     /// Model-visible function definitions for this call.
     pub tools: Vec<ToolDefinition>,
     /// Trusted recovery capability selected by the executor. The journal

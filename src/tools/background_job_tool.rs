@@ -42,8 +42,6 @@ pub const BACKGROUND_JOB_TOOL_NAME: &str = "background_job";
 const DEFAULT_FOREGROUND_WAIT_SECS: u64 = 20;
 const MAX_FOREGROUND_WAIT_SECS: u64 = 60;
 const LIST_LIMIT: i64 = 50;
-const NO_BACKGROUND_POLL_GUIDANCE: &str =
-    "Do useful work or end the turn. NEVER poll a backgrounded job (`sleep` / `ps` / `pgrep` / `top`).";
 
 /// Execution scope minted by the host after run admission.
 #[derive(Clone, Debug)]
@@ -276,53 +274,79 @@ impl BackgroundJobTool {
         let spawned_tool = tool_name.clone();
         let execution_tool = spawned_tool.clone();
         let handle = tokio::spawn(async move {
-            if delay_secs > 0 {
-                tokio::time::sleep(std::time::Duration::from_secs(delay_secs as u64)).await;
-                match background_jobs::transition(
-                    &pool,
-                    company_id,
-                    job_id,
-                    BackgroundJobState::Running,
-                    None,
-                    None,
-                    &actor,
-                )
-                .await
-                {
-                    Ok(Some(_)) => {}
-                    // Cancelled while scheduled: never run it.
-                    Ok(None) => {
-                        return hsm_agent_tools::ToolExecution::error(
-                            "background job was cancelled before it started",
-                        )
-                    }
-                    Err(error) => {
-                        return hsm_agent_tools::ToolExecution::error(format!(
-                            "background job could not be marked running: {error}"
-                        ))
+            let run_job = async {
+                if delay_secs > 0 {
+                    tokio::time::sleep(std::time::Duration::from_secs(delay_secs as u64)).await;
+                    match background_jobs::transition(
+                        &pool,
+                        company_id,
+                        job_id,
+                        BackgroundJobState::Running,
+                        None,
+                        None,
+                        &actor,
+                    )
+                    .await
+                    {
+                        Ok(Some(_)) => {}
+                        Ok(None) => return Err(background_jobs::owner_lost_execution()),
+                        Err(error) => {
+                            return Err(hsm_agent_tools::ToolExecution::not_started(format!(
+                                "background job could not be marked running: {error}"
+                            )))
+                        }
                     }
                 }
+                let call_id = call_id_for(job_id);
+                let call = ToolCall {
+                    name: execution_tool,
+                    parameters: arguments,
+                    call_id: call_id.clone(),
+                    harness_run: None,
+                    idempotency_key: Some(call_id),
+                };
+                let run_inner = crate::tools::company_os_tools::with_company_tool_principal(
+                    principal,
+                    execution_registry.execute(call),
+                );
+                let output = match gateway {
+                    Some(gateway) => {
+                        crate::company_os::model_gateway::with_company_llm_scope(gateway, run_inner)
+                            .await
+                    }
+                    None => run_inner.await,
+                };
+                Ok(output.output)
+            };
+            tokio::pin!(run_job);
+            let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(
+                background_jobs::OWNER_HEARTBEAT_SECS,
+            ));
+            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Establish current ownership before polling a future that may
+            // cross the tool boundary. Completion persistence below is no
+            // longer raced against a heartbeat for an already terminal row.
+            if !matches!(
+                background_jobs::renew_owner_lease(&pool, company_id, job_id).await,
+                Ok(true)
+            ) {
+                return background_jobs::owner_lost_execution();
             }
-            let call_id = call_id_for(job_id);
-            let call = ToolCall {
-                name: execution_tool,
-                parameters: arguments,
-                call_id: call_id.clone(),
-                harness_run: None,
-                idempotency_key: Some(call_id),
-            };
-            let run_inner = crate::tools::company_os_tools::with_company_tool_principal(
-                principal,
-                execution_registry.execute(call),
-            );
-            let output = match gateway {
-                Some(gateway) => {
-                    crate::company_os::model_gateway::with_company_llm_scope(gateway, run_inner)
-                        .await
+            heartbeat.tick().await;
+            let output = loop {
+                tokio::select! {
+                    biased;
+                    result = &mut run_job => break match result {
+                        Ok(output) => output,
+                        Err(execution) => return execution,
+                    },
+                    _ = heartbeat.tick() => {
+                        if !matches!(background_jobs::renew_owner_lease(&pool, company_id, job_id).await, Ok(true)) {
+                            return background_jobs::owner_lost_execution();
+                        }
+                    }
                 }
-                None => run_inner.await,
             };
-            let output = output.output;
             let (state, error_code) = if output.success {
                 (BackgroundJobState::Landed, None)
             } else if output
@@ -334,35 +358,13 @@ impl BackgroundJobTool {
             } else {
                 (BackgroundJobState::Failed, Some("tool_failed"))
             };
-            let recorded = background_jobs::transition(
-                &pool,
-                company_id,
-                job_id,
-                state,
-                serde_json::to_value(&output).ok(),
-                error_code,
-                &actor,
-            )
-            .await;
-            match recorded {
-                Ok(Some(_)) => {}
-                Ok(None) => {
-                    return hsm_agent_tools::ToolExecution::error(
-                        "background job was cancelled before its result landed",
-                    )
-                }
-                Err(error) => {
-                    return hsm_agent_tools::ToolExecution::error(format!(
-                        "background job result could not be recorded: {error}"
-                    ))
-                }
-            }
-            if output.success {
-                hsm_agent_tools::ToolExecution::text(output.result)
+            let execution = if output.success {
+                hsm_agent_tools::ToolExecution::text(&output.result)
             } else {
                 let error = output
                     .error
-                    .unwrap_or_else(|| "tool reported failure without an error message".into());
+                    .as_deref()
+                    .unwrap_or("tool reported failure without an error message");
                 if output.result.trim().is_empty() {
                     hsm_agent_tools::ToolExecution::error(error)
                 } else {
@@ -371,9 +373,43 @@ impl BackgroundJobTool {
                         output.result
                     ))
                 }
+            };
+            // Receipt retries never execute the tool again. The durable host
+            // retains this exact output if the database stays unavailable.
+            let result = serde_json::to_value(&output).expect("tool output serializes");
+            for attempt in 0..6 {
+                match background_jobs::complete(
+                    &pool,
+                    company_id,
+                    job_id,
+                    state,
+                    result.clone(),
+                    error_code,
+                    &actor,
+                    &execution,
+                )
+                .await
+                {
+                    Ok(Some(_)) => return execution,
+                    Ok(None) => return background_jobs::owner_lost_execution(),
+                    Err(error) if attempt == 5 => {
+                        tracing::error!(%job_id, %error, "background completion receipt failed; exact result retained");
+                    }
+                    Err(_) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(50 << attempt)).await
+                    }
+                }
             }
+            execution
         });
-        self.host.accept(DetachedWork {
+        crate::company_os::detached_work::DurableDetachHost::with_memory(
+            self.pool.clone(),
+            self.scope.company_id,
+            self.scope.run_id,
+            self.scope.task_id,
+            self.host.clone(),
+        )
+        .accept(DetachedWork {
             session_id: self.scope.session_id.clone(),
             turn: 0,
             call_id: row.call_id.clone(),
@@ -383,9 +419,9 @@ impl BackgroundJobTool {
         });
         let mut view = row.model_view();
         view["note"] = json!(format!(
-            "When this job finishes, the harness queues its result as a user message tagged \
-             [detached result call_id={}] and injects it before the next model call after it lands. \
-             You do not need to look for it. {NO_BACKGROUND_POLL_GUIDANCE}",
+            "Completion is recorded durably as [detached result call_id={}]. The harness delivers it \
+             automatically while the original authority remains valid; otherwise an authenticated \
+             continuation is required to receive it.",
             row.call_id
         ));
         ToolOutput::success(view.to_string()).with_metadata(json!({
@@ -494,8 +530,7 @@ impl BackgroundJobTool {
         view["note"] = json!(if landed {
             "The result is delivered as a [detached result] message before your next reply."
         } else {
-            "Still running; the next model call waits for it and receives its [detached result]. \
-             Do not call foreground again to poll it."
+            "Still running; the next model call waits for its durable [detached result]."
         });
         ToolOutput::success(view.to_string())
     }
@@ -558,7 +593,8 @@ impl Tool for BackgroundJobTool {
          those jobs. Actions: start (tool, arguments, optional delay_secs), list, foreground (job_id, \
          optional timeout_secs), cancel (job_id). A job's result arrives later as a user message \
          tagged [detached result call_id=bg-<job_id>]; it is never returned by start. \
-         Do useful work or end the turn. NEVER poll a backgrounded job (`sleep` / `ps` / `pgrep` / `top`)."
+         Completion is durable. Automatic delivery requires the original authority to remain valid; \
+         otherwise an authenticated continuation is required."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -909,7 +945,7 @@ mod tests {
             json!(MAX_DELAY_SECS)
         );
         assert_eq!(tool.name(), BACKGROUND_JOB_TOOL_NAME);
-        assert!(tool.description().contains(NO_BACKGROUND_POLL_GUIDANCE));
+        assert!(tool.description().contains("Automatic delivery requires"));
     }
 
     async fn refusal_reasons(pool: &PgPool, company_id: Uuid) -> Vec<String> {

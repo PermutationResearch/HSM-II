@@ -438,7 +438,9 @@ pub(super) async fn prepare_from_db(
     // proposal that cannot pass this replay regardless of their outcome.
     let target_traces: i64 = sqlx::query_scalar(
         r#"SELECT count(*) FROM agent_run_traces
-           WHERE company_id=$1 AND failure_class=$2"#,
+           WHERE company_id=$1 AND failure_class=$2
+             AND outcome <> 'settlement_pending'
+             AND trace_complete"#,
     )
     .bind(company_id)
     .bind(&row.failure_class)

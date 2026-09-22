@@ -15,6 +15,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { ProviderAdapter, ProviderLaunch, WorkerFrame } from '../types.js';
+import { claudeInputTokens, providerUsage } from './usage.js';
 
 function selectedModel(launch: ProviderLaunch): string | undefined {
   const rawModel = launch.hostModelBinding?.effective_model;
@@ -136,6 +137,13 @@ export const claudeCodeAdapter: ProviderAdapter = {
     }
     if (typeof parsed !== 'object' || parsed === null) return [];
     const record = parsed as { type?: unknown };
+    if (record.type === 'result') {
+      const result = parsed as { uuid?: unknown; usage?: Record<string, unknown>; total_cost_usd?: unknown };
+      if (!result.usage) return []; // Absence is unknown, never a zero-cost observation.
+      if (typeof result.uuid !== 'string') throw new Error('provider usage result identity is missing');
+      return [providerUsage(result.uuid, claudeInputTokens(result.usage), result.usage.output_tokens,
+        result.usage.cache_read_input_tokens, result.total_cost_usd)];
+    }
     if (record.type === 'system') {
       const system = parsed as SystemInitLine;
       const model = typeof system.model === 'string' ? system.model.trim() : '';

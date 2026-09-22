@@ -15,6 +15,8 @@ mod admission_control;
 pub mod adoption_packets;
 pub mod agent_channel;
 pub mod agent_chat_queue;
+mod agent_chat_continuation;
+pub mod agent_chat_completion;
 mod agent_chat_skill_routing;
 pub mod agent_definitions;
 pub mod agent_file_leases;

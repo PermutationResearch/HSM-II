@@ -49,6 +49,10 @@ export type WorkerFrame =
   | { type: 'thinking_delta'; text: string }
   /** Provider-owned model identity observed after launch. */
   | { type: 'model_observed'; model: string }
+  /** Complete tokens for one turn, deduplicated by usage_id. Cost is cumulative
+   * within the CLI attempt; never sum snapshots. Unknown cost stays null. */
+  | { type: 'usage'; usage_id: string; input_tokens: number; cached_input_tokens: number | null;
+      output_tokens: number; cost_usd: number | null; source: 'provider_reported' }
   | { type: 'tool_input_delta'; tool_call_id: string; partial_json: string }
   | { type: 'tool_request'; tool_call_id: string; tool_name: string; arguments: unknown }
   | { type: 'tool_result'; tool_call_id: string; status: string; output: unknown }

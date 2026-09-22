@@ -137,6 +137,8 @@ async fn attach_trace_context(
         r#"SELECT id,context_snapshot,skill_snapshot_slug
              FROM agent_run_traces
             WHERE company_id=$1 AND run_id=$2
+              AND outcome <> 'settlement_pending'
+              AND trace_complete
             ORDER BY created_at DESC,id DESC
             LIMIT 1"#,
     )
@@ -622,8 +624,8 @@ mod tests {
         sqlx::query(
             r#"INSERT INTO agent_run_traces(
                  company_id,run_id,task_id,actor,prompt_hash,context_snapshot,outcome,
-                 skill_snapshot_slug
-               ) VALUES($1,$2,$3,'worker',$4,$5,'success','operator-chat')"#,
+                 skill_snapshot_slug,trace_complete
+               ) VALUES($1,$2,$3,'worker',$4,$5,'success','operator-chat',true)"#,
         )
         .bind(company_id)
         .bind(run_id)
@@ -632,6 +634,22 @@ mod tests {
         .bind(SqlxJson(
             json!({"has_memories":true,"skill_slugs":["research"]}),
         ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        // A newer, incomplete header for the same run must never become
+        // output lineage evidence while terminal reconciliation is running.
+        sqlx::query(
+            r#"INSERT INTO agent_run_traces(
+                 company_id,run_id,task_id,actor,prompt_hash,context_snapshot,outcome,
+                 skill_snapshot_slug,trace_complete
+               ) VALUES($1,$2,$3,'worker',$4,$5,'settlement_pending','pending-skill',false)"#,
+        )
+        .bind(company_id)
+        .bind(run_id)
+        .bind(task_id)
+        .bind("pending".repeat(64))
+        .bind(SqlxJson(json!({"skill_slugs":["pending-skill"]})))
         .execute(&pool)
         .await
         .unwrap();
@@ -718,6 +736,22 @@ mod tests {
                 "missing {required}: {kinds:?}"
             );
         }
+        let pending_skill_links: i64 = sqlx::query_scalar(
+            r#"SELECT count(*)
+                 FROM company_output_resource_attributions resource
+                 JOIN company_output_attributions output
+                   ON output.company_id=resource.company_id
+                  AND output.id=resource.output_attribution_id
+                WHERE output.company_id=$1
+                  AND output.output_ref=$2
+                  AND resource.resource_ref='pending-skill'"#,
+        )
+        .bind(company_id)
+        .bind(&output_ref)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(pending_skill_links, 0);
         let value_links: i64 = sqlx::query_scalar(
             r#"SELECT count(*) FROM company_output_value_attributions value_link
                 JOIN company_output_attributions output

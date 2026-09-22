@@ -99,6 +99,25 @@ fn shared_package_admission_protocol(
     ))
 }
 
+fn worker_skill_admission_protocol(code: &str) -> sqlx::Error {
+    sqlx::Error::Protocol(format!("{WORKER_SKILL_ADMISSION_REFUSAL_PREFIX}{code}"))
+}
+
+fn worker_skill_admission_http_error(error: &sqlx::Error) -> Option<(StatusCode, Json<Value>)> {
+    let sqlx::Error::Protocol(message) = error else {
+        return None;
+    };
+    let code = message.strip_prefix(WORKER_SKILL_ADMISSION_REFUSAL_PREFIX)?;
+    Some((
+        StatusCode::CONFLICT,
+        Json(json!({
+            "error": code,
+            "code": code,
+            "message": "requested worker skill is no longer promoted, trusted, and enabled",
+        })),
+    ))
+}
+
 fn shared_package_admission_protocol_code(code: &'static str, message: &str) -> sqlx::Error {
     sqlx::Error::Protocol(format!(
         "{SHARED_PACKAGE_ADMISSION_REFUSAL_PREFIX}{code}|{message}"
@@ -1772,6 +1791,30 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
             ));
         }
     }
+    if !candidate_envelope
+        .skill_slug
+        .trim()
+        .eq_ignore_ascii_case("operator-chat")
+    {
+        let eligible: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                 SELECT 1
+                   FROM company_skills
+                  WHERE company_id=$1
+                    AND lower(slug)=lower($2)
+                    AND lifecycle='promoted'
+                    AND metadata->>'trust_state'='trusted'
+                    AND COALESCE(metadata->>'enabled','true')='true'
+             )"#,
+        )
+        .bind(company_id)
+        .bind(&candidate_envelope.skill_slug)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !eligible {
+            return Err(worker_skill_admission_protocol("worker_skill_not_eligible"));
+        }
+    }
     let mut workflow_definition_refs = super::workflow_definitions::resolve_execution_refs_tx(
         &mut tx,
         company_id,
@@ -2075,7 +2118,7 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
         .as_ref()
         .and_then(|binding| binding.get("provider"))
         .and_then(Value::as_str);
-    super::effective_guardrails::resolve_and_seal_existing_run_tx(
+    let guardrail_contract = super::effective_guardrails::resolve_and_seal_existing_run_tx(
         &mut tx,
         company_id,
         candidate_identity.run_id,
@@ -2083,6 +2126,34 @@ async fn begin_native_worker_dispatch_with_resume_and_envelope_for_branch(
         admitted_provider,
     )
     .await?;
+    if !candidate_envelope
+        .skill_slug
+        .trim()
+        .eq_ignore_ascii_case("operator-chat")
+    {
+        let skill_row: Option<WorkerSkillPromptRow> = sqlx::query_as(
+            r#"SELECT description,body,lifecycle,import_format,governance_class,
+                      required_tools,expected_artifacts,permissions
+                 FROM company_skills
+                WHERE company_id=$1
+                  AND lower(slug)=lower($2)
+                  AND lifecycle='promoted'
+                  AND metadata->>'trust_state'='trusted'
+                  AND COALESCE(metadata->>'enabled','true')='true'
+                LIMIT 1"#,
+        )
+        .bind(company_id)
+        .bind(&candidate_envelope.skill_slug)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(skill_row) = skill_row else {
+            return Err(worker_skill_admission_protocol("worker_skill_not_eligible"));
+        };
+        validate_worker_skill_required_tools_registered(&skill_row)
+            .map_err(|_| worker_skill_admission_protocol("worker_skill_tool_unsupported"))?;
+        validate_worker_skill_required_tools_contract(&skill_row, &guardrail_contract.tool_policy)
+            .map_err(|_| worker_skill_admission_protocol("worker_skill_tool_not_allowed"))?;
+    }
     if let Some(branch) = branch {
         super::run_fork::bind_branch_run_tx(
             &mut tx,
@@ -3253,6 +3324,215 @@ struct WorkerSkillPromptRow {
     governance_class: String,
     required_tools: Vec<String>,
     expected_artifacts: SqlxJson<Value>,
+    permissions: SqlxJson<Value>,
+}
+
+const WORKER_SKILL_ADMISSION_REFUSAL_PREFIX: &str = "worker_skill_admission_refused:";
+
+fn worker_skill_permission_scope(permission: &str) -> Option<&'static str> {
+    match permission.trim().to_ascii_lowercase().as_str() {
+        "company_os:tasks" => Some("company_os:tasks"),
+        "company_os:memory" => Some("company_os:memory"),
+        "company_os:scenario" => Some("company_os:scenario"),
+        "company_os:connectors" => Some("company_os:connectors"),
+        "company_os:validation" => Some("company_os:validation"),
+        "company_os:tools" => Some("company_os:tools"),
+        _ => None,
+    }
+}
+
+fn required_worker_skill_permissions(permissions: &Value) -> Result<Vec<String>, String> {
+    let declared: Vec<super::company_skills::SkillPermission> =
+        serde_json::from_value(permissions.clone())
+            .map_err(|error| format!("skill permissions are invalid: {error}"))?;
+    let mut required = Vec::new();
+    for permission in declared
+        .into_iter()
+        .filter(|permission| permission.required)
+    {
+        let normalized = permission.permission.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            return Err("required skill permission must not be empty".into());
+        }
+        if worker_skill_permission_scope(&normalized).is_none() {
+            return Err(format!(
+                "required skill permission `{}` is not supported by the worker authority",
+                permission.permission.trim()
+            ));
+        }
+        required.push(normalized);
+    }
+    Ok(required)
+}
+
+fn validate_worker_skill_permissions(
+    row: &WorkerSkillPromptRow,
+    turn_context: Option<&VerifiedTurnContext>,
+) -> Result<(), String> {
+    let required = required_worker_skill_permissions(&row.permissions.0)?;
+    let Some(context) = turn_context else {
+        if required.is_empty() {
+            return Ok(());
+        }
+        return Err(
+            "verified principal context is required for a skill with required permissions".into(),
+        );
+    };
+    let has_umbrella = context
+        .principal
+        .scopes
+        .iter()
+        .any(|scope| scope.eq_ignore_ascii_case("company_os:tools"));
+    for permission in required {
+        let scope = worker_skill_permission_scope(&permission)
+            .expect("required_worker_skill_permissions validates supported scopes");
+        if !has_umbrella
+            && !context
+                .principal
+                .scopes
+                .iter()
+                .any(|owned| owned.eq_ignore_ascii_case(scope))
+        {
+            return Err(format!(
+                "verified principal lacks required skill permission `{scope}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_worker_skill_required_tools_registered(
+    row: &WorkerSkillPromptRow,
+) -> Result<(), String> {
+    let mut registry = crate::tools::ToolRegistry::new();
+    crate::tools::register_all_tools(&mut registry);
+    for raw_tool in &row.required_tools {
+        let tool = raw_tool.trim();
+        if tool.is_empty() {
+            return Err("required skill tool must not be empty".into());
+        }
+        if tool != tool.to_ascii_lowercase() {
+            return Err(format!(
+                "required skill tool `{tool}` is not a canonical worker tool name"
+            ));
+        }
+        if !registry.has(tool) {
+            return Err(format!(
+                "required skill tool `{tool}` is unavailable in the worker registry"
+            ));
+        }
+        if let Err(reason) = registry.permissions().check(tool) {
+            return Err(format!(
+                "required skill tool `{tool}` is denied by the worker registry policy: {reason}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_worker_skill_required_tools_contract(
+    row: &WorkerSkillPromptRow,
+    tool_policy: &std::collections::BTreeMap<
+        String,
+        company_os_core::guardrail_contract::ToolDisposition,
+    >,
+) -> Result<(), String> {
+    for raw_tool in &row.required_tools {
+        let tool = raw_tool.trim();
+        if !matches!(
+            tool_policy.get(tool),
+            Some(company_os_core::guardrail_contract::ToolDisposition::Allow)
+        ) {
+            return Err(format!(
+                "required skill tool `{tool}` is not allowed by the admitted worker guardrail contract"
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn load_eligible_worker_skill(
+    pool: &PgPool,
+    company_id: Uuid,
+    skill_slug: &str,
+) -> Result<Option<WorkerSkillPromptRow>, sqlx::Error> {
+    sqlx::query_as::<_, WorkerSkillPromptRow>(
+        r#"SELECT description,body,lifecycle,import_format,governance_class,
+                  required_tools,expected_artifacts,permissions
+           FROM company_skills
+           WHERE company_id = $1
+             AND lower(slug) = lower($2)
+             AND lifecycle = 'promoted'
+             AND metadata->>'trust_state' = 'trusted'
+             AND COALESCE(metadata->>'enabled','true') = 'true'
+           LIMIT 1"#,
+    )
+    .bind(company_id)
+    .bind(skill_slug)
+    .fetch_optional(pool)
+    .await
+}
+
+async fn ensure_worker_skill_eligible(
+    pool: &PgPool,
+    company_id: Uuid,
+    skill_slug: &str,
+    turn_context: Option<&VerifiedTurnContext>,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let normalized = skill_slug.trim().to_ascii_lowercase();
+    if normalized.is_empty() || normalized == "operator-chat" {
+        return Ok(());
+    }
+    let row = load_eligible_worker_skill(pool, company_id, skill_slug)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "worker_skill_lookup_failed",
+                    "code": "worker_skill_lookup_failed",
+                    "message": error.to_string(),
+                })),
+            )
+        })?
+        .ok_or_else(|| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "worker_skill_not_eligible",
+                    "code": "worker_skill_not_eligible",
+                    "message": "requested worker skill is not promoted, trusted, and enabled",
+                    "skill_slug": skill_slug,
+                })),
+            )
+        })?;
+    validate_worker_skill_permissions(&row, turn_context).map_err(|message| {
+        let code = if message.contains("not supported") || message.contains("invalid") {
+            "worker_skill_permission_unsupported"
+        } else {
+            "worker_skill_permission_denied"
+        };
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": code,
+                "code": code,
+                "message": message,
+                "skill_slug": skill_slug,
+            })),
+        )
+    })?;
+    validate_worker_skill_required_tools_registered(&row).map_err(|message| {
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "worker_skill_tool_unsupported",
+                "code": "worker_skill_tool_unsupported",
+                "message": message,
+                "skill_slug": skill_slug,
+            })),
+        )
+    })
 }
 
 /// Trust boundary for fetched content. Every tool result reaches the model
@@ -3523,35 +3803,73 @@ async fn build_worker_skill_instruction_block(
     pool: &PgPool,
     company_id: Uuid,
     skill_slug: &str,
-) -> String {
+    turn_context: Option<&VerifiedTurnContext>,
+) -> Result<String, (StatusCode, Json<Value>)> {
     let normalized = skill_slug.trim().to_ascii_lowercase();
     if normalized.is_empty() || normalized == "operator-chat" {
-        return String::new();
+        return Ok(String::new());
     }
 
-    let skill_row = sqlx::query_as::<_, WorkerSkillPromptRow>(
-        r#"SELECT description,body,lifecycle,import_format,governance_class,
-                  required_tools,expected_artifacts
-           FROM company_skills
-           WHERE company_id = $1 AND lower(slug) = lower($2)
-           LIMIT 1"#,
-    )
-    .bind(company_id)
-    .bind(skill_slug)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
+    let skill_row = load_eligible_worker_skill(pool, company_id, skill_slug)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "worker_skill_lookup_failed",
+                    "code": "worker_skill_lookup_failed",
+                    "message": error.to_string(),
+                })),
+            )
+        })?
+        .ok_or_else(|| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "worker_skill_not_eligible",
+                    "code": "worker_skill_not_eligible",
+                    "message": "requested worker skill is not promoted, trusted, and enabled",
+                    "skill_slug": skill_slug,
+                })),
+            )
+        })?;
+    validate_worker_skill_permissions(&skill_row, turn_context).map_err(|message| {
+        let code = if message.contains("not supported") || message.contains("invalid") {
+            "worker_skill_permission_unsupported"
+        } else {
+            "worker_skill_permission_denied"
+        };
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": code,
+                "code": code,
+                "message": message,
+                "skill_slug": skill_slug,
+            })),
+        )
+    })?;
+    validate_worker_skill_required_tools_registered(&skill_row).map_err(|message| {
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "worker_skill_tool_unsupported",
+                "code": "worker_skill_tool_unsupported",
+                "message": message,
+                "skill_slug": skill_slug,
+            })),
+        )
+    })?;
 
     let description = skill_row
-        .as_ref()
-        .and_then(|r| r.description.as_deref())
+        .description
+        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("");
     let body = skill_row
-        .as_ref()
-        .and_then(|r| r.body.as_deref())
+        .body
+        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("");
@@ -3559,33 +3877,34 @@ async fn build_worker_skill_instruction_block(
     let mut out = String::new();
     out.push_str("## Skill execution contract\n\n");
     out.push_str(&format!("- Active skill: `{skill_slug}`\n"));
-    if let Some(row) = skill_row.as_ref() {
-        if row.lifecycle == "promoted" {
-            out.push_str("- Standard: promoted HSM Company Skill\n");
-        } else {
-            out.push_str(&format!(
-                "- Compatibility input: lifecycle=`{}`, import_format=`{}`; this is not a promoted Company OS standard\n",
-                row.lifecycle, row.import_format
-            ));
-        }
-        out.push_str(&format!("- Governance class: `{}`\n", row.governance_class));
-        if !row.required_tools.is_empty() {
-            out.push_str(&format!(
-                "- Required tools: {}\n",
-                row.required_tools.join(", ")
-            ));
-        }
-        if row
-            .expected_artifacts
-            .0
-            .as_array()
-            .is_some_and(|items| !items.is_empty())
-        {
-            out.push_str(&format!(
-                "- Expected artifacts: {}\n",
-                serde_json::to_string(&row.expected_artifacts.0).unwrap_or_else(|_| "[]".into())
-            ));
-        }
+    if skill_row.lifecycle == "promoted" {
+        out.push_str("- Standard: promoted HSM Company Skill\n");
+    } else {
+        out.push_str(&format!(
+            "- Compatibility input: lifecycle=`{}`, import_format=`{}`; this is not a promoted Company OS standard\n",
+            skill_row.lifecycle, skill_row.import_format
+        ));
+    }
+    out.push_str(&format!(
+        "- Governance class: `{}`\n",
+        skill_row.governance_class
+    ));
+    if !skill_row.required_tools.is_empty() {
+        out.push_str(&format!(
+            "- Required tools: {}\n",
+            skill_row.required_tools.join(", ")
+        ));
+    }
+    if skill_row
+        .expected_artifacts
+        .0
+        .as_array()
+        .is_some_and(|items| !items.is_empty())
+    {
+        out.push_str(&format!(
+            "- Expected artifacts: {}\n",
+            serde_json::to_string(&skill_row.expected_artifacts.0).unwrap_or_else(|_| "[]".into())
+        ));
     }
     if !description.is_empty() {
         out.push_str(&format!("- Purpose: {description}\n"));
@@ -3733,7 +4052,7 @@ async fn build_worker_skill_instruction_block(
     }
 
     out.push('\n');
-    out
+    Ok(out)
 }
 
 fn worker_reply_is_llm_unavailable(reply: &str) -> bool {
@@ -4733,6 +5052,12 @@ async fn execute_worker_inner_for_surface_timed(
         requested_skill_slug.unwrap_or("operator-chat").to_string()
     };
 
+    // Resolve and authorize the requested skill before any adapter or native
+    // dispatch can start. The prompt builder repeats this check so a lifecycle
+    // change between preflight and prompt assembly cannot silently yield an
+    // empty or compatibility-only instruction block.
+    ensure_worker_skill_eligible(pool, task.company_id, &skill_slug, turn_context.as_ref()).await?;
+
     // An expired native run must re-enter its persisted native backend/session;
     // reassignment metadata cannot divert recovery into the external lane.
     // Prepared branches are never eligible for the external adapter lane: the
@@ -5005,7 +5330,13 @@ async fn execute_worker_inner_for_surface_timed(
     let skill_instruction_block = if let Some(envelope) = resumed_envelope.as_ref() {
         envelope.skill_instruction_block.clone()
     } else {
-        build_worker_skill_instruction_block(pool, task.company_id, &skill_slug).await
+        build_worker_skill_instruction_block(
+            pool,
+            task.company_id,
+            &skill_slug,
+            turn_context.as_ref(),
+        )
+        .await?
     };
     let exec_identity = company_worker_exec_identity_markdown_with_risk(
         &actor,
@@ -5287,6 +5618,9 @@ async fn execute_worker_inner_for_surface_timed(
                 return Err(refusal);
             }
             if let Some(refusal) = handbook_admission_http_error(&error) {
+                return Err(refusal);
+            }
+            if let Some(refusal) = worker_skill_admission_http_error(&error) {
                 return Err(refusal);
             }
             return Err((
@@ -6239,7 +6573,8 @@ async fn execute_worker_inner_for_surface_timed(
                     )
                 });
                 if let Some(ref mut tw) = trace_writer {
-                    tw.record_step(trace_store::TraceStep {
+                    if let Err(error) = tw
+                        .record_step_durable(trace_store::TraceStep {
                         turn: 0,
                         step_kind: "decision".into(),
                         tool_name: Some("trace_router".into()),
@@ -6249,7 +6584,11 @@ async fn execute_worker_inner_for_surface_timed(
                         )),
                         output: None,
                         latency_ms: None,
-                    });
+                    })
+                    .await
+                    {
+                        tracing::error!(target: "hsm.trace_store", %error, %task_id, %run_id, "failed to durably record trace router decision");
+                    }
                 }
 
                 // ── Ralph Loop or single-shot execution ───────────────────────────────
@@ -6483,7 +6822,8 @@ async fn execute_worker_inner_for_surface_timed(
                             }
                         };
                         if let Some(ref mut writer) = trace_writer {
-                            writer.record_step(trace_store::TraceStep {
+                            if let Err(error) = writer
+                                .record_step_durable(trace_store::TraceStep {
                                 turn: trace_turn,
                                 step_kind: "state_first_prompt_receipt".into(),
                                 tool_name: None,
@@ -6505,7 +6845,11 @@ async fn execute_worker_inner_for_surface_timed(
                                 })),
                                 output: None,
                                 latency_ms: None,
-                            });
+                            })
+                            .await
+                            {
+                                tracing::error!(target: "hsm.trace_store", %error, %task_id, %run_id, "failed to durably record state-first prompt receipt");
+                            }
                         }
                         Some(turn_key)
                     } else {
@@ -6514,14 +6858,19 @@ async fn execute_worker_inner_for_surface_timed(
                     if let (Some(ref mut writer), Some(receipt)) =
                         (trace_writer.as_mut(), iter_prompt_receipt.as_ref())
                     {
-                        writer.record_step(trace_store::TraceStep {
+                        if let Err(error) = writer
+                            .record_step_durable(trace_store::TraceStep {
                             turn: trace_turn,
                             step_kind: "effective_prompt_receipt".into(),
                             tool_name: None,
                             input: serde_json::to_value(receipt).ok(),
                             output: None,
                             latency_ms: None,
-                        });
+                        })
+                        .await
+                        {
+                            tracing::error!(target: "hsm.trace_store", %error, %task_id, %run_id, "failed to durably record effective prompt receipt");
+                        }
                     }
 
                     // Serialize concurrent cold inits: acquire the permit, initialize, then drop it
@@ -6844,11 +7193,16 @@ async fn execute_worker_inner_for_surface_timed(
                                             "arguments": evt.input.clone().unwrap_or_else(|| json!({})),
                                         }));
                                         if let Some(ref mut tw) = trace_writer {
-                                            tw.record_step(trace_store::TraceStep::tool_start(
-                                                trace_turn,
-                                                evt.tool_name.as_deref().unwrap_or("unknown"),
-                                                evt.input.clone(),
-                                            ));
+                                            if let Err(error) = tw
+                                                .record_step_durable(trace_store::TraceStep::tool_start(
+                                                    trace_turn,
+                                                    evt.tool_name.as_deref().unwrap_or("unknown"),
+                                                    evt.input.clone(),
+                                                ))
+                                                .await
+                                            {
+                                                tracing::error!(target: "hsm.trace_store", %error, %task_id, %run_id, "failed to durably record tool start trace step");
+                                            }
                                         }
                                     } else if evt.event_type == "tool_complete" {
                                         if let Some(ref mut tw) = trace_writer {
@@ -6868,12 +7222,17 @@ async fn execute_worker_inner_for_surface_timed(
                                             if let Some(n) = evt.output_len {
                                                 out["output_len"] = serde_json::json!(n);
                                             }
-                                            tw.record_step(trace_store::TraceStep::tool_end(
-                                                trace_turn,
-                                                evt.tool_name.as_deref().unwrap_or("unknown"),
-                                                Some(out),
-                                                None,
-                                            ));
+                                            if let Err(error) = tw
+                                                .record_step_durable(trace_store::TraceStep::tool_end(
+                                                    trace_turn,
+                                                    evt.tool_name.as_deref().unwrap_or("unknown"),
+                                                    Some(out),
+                                                    None,
+                                                ))
+                                                .await
+                                            {
+                                                tracing::error!(target: "hsm.trace_store", %error, %task_id, %run_id, "failed to durably record tool end trace step");
+                                            }
                                         }
                                         trace_turn = trace_turn.saturating_add(1);
                                     }
@@ -6939,14 +7298,19 @@ async fn execute_worker_inner_for_surface_timed(
                         {
                             Ok(outcome) => {
                                 if let Some(ref mut writer) = trace_writer {
-                                    writer.record_step(trace_store::TraceStep {
+                                    if let Err(error) = writer
+                                        .record_step_durable(trace_store::TraceStep {
                                         turn: trace_turn,
                                         step_kind: "state_first_settlement".into(),
                                         tool_name: None,
                                         input: Some(json!({"turn_key":turn_key})),
                                         output: serde_json::to_value(outcome).ok(),
                                         latency_ms: None,
-                                    });
+                                    })
+                                    .await
+                                    {
+                                        tracing::error!(target: "hsm.trace_store", %error, %task_id, %run_id, "failed to durably record state-first settlement trace step");
+                                    }
                                 }
                             }
                             Err(error) => {
@@ -7348,6 +7712,14 @@ async fn execute_worker_inner_for_surface_timed(
                     } else {
                         "error"
                     };
+                    let total_tokens = trace_store::known_total_tokens(
+                        &pool_bg,
+                        task_company_id,
+                        task_id,
+                        run_id,
+                        dispatch_identity.dispatch_generation,
+                    )
+                    .await;
                     // Pending trace rows are durable but invisible to public/learning
                     // queries. The task settlement trigger promotes the exact row;
                     // TraceWriter locks the run so a concurrent promotion cannot miss
@@ -7359,7 +7731,7 @@ async fn execute_worker_inner_for_surface_timed(
                             trace_store::RunStats {
                                 total_turns: trace_turn,
                                 total_tool_calls: tool_calls as i16,
-                                total_tokens: None,
+                                total_tokens,
                                 latency_ms: Some(elapsed_ms),
                             },
                         )
@@ -7390,6 +7762,7 @@ async fn execute_worker_inner_for_surface_timed(
                                        SELECT 1 FROM agent_run_traces
                                         WHERE company_id=$1 AND id=$5 AND run_id=$6
                                           AND outcome <> 'settlement_pending'
+                                          AND trace_complete
                                    )
                                      AND NOT EXISTS (
                                        SELECT 1 FROM governance_events_stored

@@ -20,6 +20,13 @@ use hsm_agent_transport::{DetachRequestError, MemoryDetachHost, RunningDetachedC
 use std::sync::OnceLock;
 use uuid::Uuid;
 
+mod durable;
+pub(crate) use durable::{claim_provider_inputs_tx, persist_landing_tx};
+pub use durable::{
+    wait_for_durable_completion, DurableDetachHost, DELIVERY_ACK_EVENT, DELIVERY_CLAIM_EVENT,
+    LANDING_EVENT,
+};
+
 /// The session id the AgentChat runtime uses for a run. Every executor built
 /// for the run, and every control aimed at it, must agree on this key.
 #[must_use]

@@ -199,8 +199,8 @@ async fn seed_observed_decision(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
     .unwrap();
     sqlx::query(
         r#"INSERT INTO agent_run_traces(
-             company_id,run_id,actor,prompt_hash,context_snapshot,outcome,total_tool_calls)
-           VALUES($1,$2,'test','sha256:test',$3,'success',0)"#,
+             company_id,run_id,actor,prompt_hash,context_snapshot,outcome,total_tool_calls,trace_complete)
+           VALUES($1,$2,'test','sha256:test',$3,'success',0,true)"#,
     )
     .bind(company_id)
     .bind(run_id)

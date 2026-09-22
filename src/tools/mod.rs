@@ -465,6 +465,7 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "exec"
         | "rlm_process"
         | "execute_tools_batch"
+        | "execute_plan"
         | "dap_bridge_request"
         | "lsp_bridge_request"
         | "company_sandbox_exec"

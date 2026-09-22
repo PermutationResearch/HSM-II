@@ -1011,10 +1011,10 @@ async def main():
     scorer = str(pack_task.get("scorer", "")).strip()
     kpis = pack_task.get("kpis") or {}
     if scorer and kpis and args.kpi_weight > 0:
-        from kpi_verifier import verify_kpis
+        import kpi_verifier
         print("[eval] Running KPI verification…", file=sys.stderr, flush=True)
         async with httpx.AsyncClient() as kpi_client:
-            kpi_score = await verify_kpis(
+            kpi_score = await kpi_verifier.verify_kpis(
                 client=kpi_client,
                 api_base=args.api_base,
                 company_id=args.company_id,
@@ -1023,6 +1023,9 @@ async def main():
                 scorer=scorer,
                 kpis=kpis,
             )
+        if kpi_verifier.LAST_JUDGE_PROVENANCE:
+            # Snapshot before another scorer invocation can replace the receipt.
+            metrics["judge_provenance"] = json.loads(json.dumps(kpi_verifier.LAST_JUDGE_PROVENANCE))
         process_score = metrics["score"]
         pw = max(0.0, min(1.0, args.process_weight))
         kw = max(0.0, min(1.0, args.kpi_weight))

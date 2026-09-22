@@ -22,6 +22,8 @@ use uuid::Uuid;
 use crate::console::ConsoleState;
 use crate::tools::{register_all_tools, Tool, ToolCall, ToolOutput, ToolRegistry};
 
+mod plan_tool;
+
 const RLM_BRIDGE_CAPABILITY_HEADER: &str = "x-hsm-rlm-bridge-token";
 
 #[derive(Clone)]
@@ -260,6 +262,8 @@ fn rlm_tool_allowed(name: &str, worker_lane: super::worker_lane::WorkerLane) -> 
     let generally_allowed = matches!(
         name,
         "read"
+            | "execute_plan"
+            | "file_info"
             | "write"
             | "edit"
             | "grep"
@@ -400,11 +404,19 @@ async fn list_rlm_tools(
             ));
         }
     }
-    let registry = build_rlm_registry(
+    let mut registry = build_rlm_registry(
         st.company_db.as_ref(),
         capability.principal.as_ref(),
         Some(capability_channel_scope(company_id, task_id, &capability)),
     );
+    if let Some(gateway) = &capability.gateway {
+        registry.register(Arc::new(plan_tool::RegisteredPlanTool {
+            pool: gateway.evidence_pool.clone(),
+            company_id,
+            task_id,
+            capability: capability.clone(),
+        }));
+    }
     let tools: Vec<Value> = registry
         .list_tools()
         .into_iter()
@@ -564,6 +576,12 @@ async fn dispatch_bridge_tool(
         .as_ref()
         .map(crate::tools::agent_channel_tool::AttestedAgentPrincipal::principal_ref);
     registry.set_harness_context(Some(envelope));
+    registry.register(Arc::new(plan_tool::RegisteredPlanTool {
+        pool: gateway.evidence_pool.clone(),
+        company_id,
+        task_id,
+        capability: capability.clone(),
+    }));
     for tool_name in ["edit", "write"] {
         registry.register(Arc::new(GovernedWorkspaceTool {
             name: tool_name,
@@ -621,7 +639,7 @@ async fn dispatch_bridge_tool(
     // Publication refusals already carry their effect receipt. Admission
     // refusals occur before the publisher and must be visible in the same task.
     if !result.output.success
-        && matches!(name, "edit" | "write")
+        && matches!(name, "edit" | "write" | "execute_plan")
         && result
             .output
             .metadata
@@ -995,8 +1013,7 @@ mod tests {
         .fetch_one(pool)
         .await
         .unwrap();
-        let policy =
-            json!({"tool_policy": {"write": write_policy, "edit": "allow", "bash": "allow"}});
+        let policy = json!({"tool_policy": {"write": write_policy, "edit": "allow", "bash": "allow", "execute_plan": "allow"}});
         let contract = super::super::effective_guardrails::resolve_admission_contract(
             super::super::effective_guardrails::AdmissionGuardrailEvidence {
                 runtime_composition_digest: "sha256:bridge-policy-test",
@@ -1078,6 +1095,99 @@ mod tests {
         );
         assert!(!root.path().join("blocked.txt").exists());
         assert_admission_refusal(&pool, gateway.task_id.unwrap()).await;
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn admitted_registered_plan_cannot_launder_a_denied_write(pool: sqlx::PgPool) {
+        let (capability, gateway, root) = admitted_bridge(&pool, "deny").await;
+        let plan = hsm_api_contract::ExecutablePlanV1::new(
+            Uuid::new_v4(),
+            gateway.company_id,
+            gateway.task_id,
+            json!({}),
+            hsm_api_contract::ExecutablePlanNode::WorkspaceEffect {
+                node_id: "denied-write".into(),
+                effect_id: Uuid::new_v4(),
+                operation: hsm_api_contract::WorkspaceEffectOperation::Write {
+                    path: "blocked-by-leaf.txt".into(),
+                    content: "must not publish".into(),
+                    expected_file_digest: None,
+                },
+                result_binding: None,
+            },
+            hsm_api_contract::WorkspacePublishSemantics::ExplicitlyPartial,
+        )
+        .unwrap();
+        super::super::executable_plan_store::register_executable_plan(
+            &pool,
+            &plan,
+            "test:registered-plan",
+        )
+        .await
+        .unwrap();
+        let response = super::reenter_bridge_tool(
+            Some(&pool),
+            gateway.company_id,
+            gateway.task_id.unwrap(),
+            capability.token(),
+            "execute_plan",
+            json!({"plan_digest": plan.plan_digest}),
+        )
+        .await;
+        let payload = bridge_payload(&response);
+        assert_eq!(payload["ok"], false, "{payload}");
+        assert!(!root.path().join("blocked-by-leaf.txt").exists());
+        assert_eq!(payload["metadata"]["executable_plan"]["status"], "reconciliation_required",
+            "the outer Plan was admitted and its independently denied leaf did not execute: {payload}");
+        let refused: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM task_events WHERE task_id=$1
+            AND event_type='dispatch_refused' AND payload->>'tool'='write'",
+        )
+        .bind(gateway.task_id.unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(refused > 0, "leaf denial must have a refusal receipt");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn admitted_bridge_executes_a_registered_pure_plan(pool: sqlx::PgPool) {
+        let (capability, gateway, _root) = admitted_bridge(&pool, "deny").await;
+        let plan = hsm_api_contract::ExecutablePlanV1::new(
+            Uuid::new_v4(),
+            gateway.company_id,
+            gateway.task_id,
+            json!({}),
+            hsm_api_contract::ExecutablePlanNode::Let {
+                node_id: "compute".into(),
+                binding: "answer".into(),
+                value: hsm_api_contract::PlanExpression::Literal { value: json!(42) },
+            },
+            hsm_api_contract::WorkspacePublishSemantics::ExplicitlyPartial,
+        )
+        .unwrap();
+        super::super::executable_plan_store::register_executable_plan(
+            &pool,
+            &plan,
+            "test:registered-plan",
+        )
+        .await
+        .unwrap();
+        let response = super::reenter_bridge_tool(
+            Some(&pool),
+            gateway.company_id,
+            gateway.task_id.unwrap(),
+            capability.token(),
+            "execute_plan",
+            json!({"plan_digest": plan.plan_digest}),
+        )
+        .await;
+        let payload = bridge_payload(&response);
+        assert_eq!(payload["ok"], true, "{payload}");
+        assert_eq!(
+            payload["metadata"]["executable_plan"]["bindings"]["answer"],
+            42
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1175,11 +1285,7 @@ exit 9
             "disposable build failed: {:?}",
             output.error
         );
-        assert!(output
-            .result
-            .as_deref()
-            .unwrap()
-            .contains("build completed"));
+        assert!(output.result.contains("build completed"));
         assert_eq!(std::fs::read_to_string(target).unwrap(), "original");
         let metadata = output.metadata.unwrap();
         assert_eq!(metadata["workspace_publication"]["published"], false);

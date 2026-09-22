@@ -42,7 +42,6 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::company_os::{
-    provider_recovery::persist_provider_dispatch_intent,
     tool_cycle_journal::ToolCycleJournalRunScope,
     tool_cycle_resume::{CheckpointRecord, ProviderRecoveryCapability},
 };
@@ -283,6 +282,7 @@ pub trait DispatchIntentJournal: Send + Sync {
         idempotency_key: &str,
         recovery_payload: &str,
         capability: RecoveryCapability,
+        detached_call_ids: &[String],
     ) -> anyhow::Result<()>;
 
     async fn persist_accepted_response(
@@ -319,6 +319,7 @@ impl DispatchIntentJournal for RunScopeDispatchJournal {
         idempotency_key: &str,
         recovery_payload: &str,
         capability: RecoveryCapability,
+        detached_call_ids: &[String],
     ) -> anyhow::Result<()> {
         let scope = self.run.call(turn);
         if scope.key().session_id != session_id {
@@ -326,14 +327,38 @@ impl DispatchIntentJournal for RunScopeDispatchJournal {
                 "dispatch intent session mismatch: attempt is for a different session than this journal scope"
             );
         }
-        persist_provider_dispatch_intent(
-            &scope,
+        let mut tx = company_os_core::database::begin_tenant_transaction(
+            self.run.pool(),
+            self.run.company_id(),
+        )
+        .await?;
+        crate::company_os::detached_work::claim_provider_inputs_tx(
+            &mut tx,
+            self.run.company_id(),
+            self.run.run_id(),
+            self.run.task_id(),
+            session_id,
+            turn,
             operation_id,
             idempotency_key,
             recovery_payload,
-            to_journal_capability(capability),
+            detached_call_ids,
         )
-        .await
+        .await?;
+        scope
+            .append_tx(
+                &mut tx,
+                &CheckpointRecord::ProviderDispatchIntent {
+                    key: scope.key().clone(),
+                    operation_id: operation_id.to_owned(),
+                    provider_idempotency_key: idempotency_key.to_owned(),
+                    recovery_payload: recovery_payload.to_owned(),
+                    recovery_capability: to_journal_capability(capability),
+                },
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn persist_accepted_response(
@@ -600,39 +625,24 @@ impl ToolExecutionJournal for RunScopeToolExecutionJournal {
             return Err("detached tool landing session mismatch".to_owned());
         }
         self.require_trace_matches_run(trace, "detached tool landing")?;
-        let result = serde_json::to_value(&landed.result)
-            .map_err(|error| format!("serialize exact detached tool result: {error}"))?;
-        crate::company_os::run_execution_events::append(
+        let mut tx = company_os_core::database::begin_tenant_transaction(
             self.run.pool(),
-            self.run.run_id(),
             self.run.company_id(),
+        )
+        .await
+        .map_err(|error| format!("begin detached landing receipt: {error}"))?;
+        crate::company_os::detached_work::persist_landing_tx(
+            &mut tx,
+            self.run.company_id(),
+            self.run.run_id(),
             self.run.task_id(),
-            &crate::company_os::run_execution_events::AppendRunEventBody {
-                event_type: DETACHED_TOOL_LANDING_EVENT_TYPE.into(),
-                phase: Some("completed".into()),
-                lane: Some("detached_tool".into()),
-                backend: Some("company_os".into()),
-                model: None,
-                tool_name: Some(landed.tool_name.clone()),
-                duration_ms: None,
-                error_code: if landed.result.success() {
-                    None
-                } else {
-                    Some("detached_tool_failed".into())
-                },
-                fallback_reason: None,
-                payload: Some(json!({
-                    "call_id": landed.call_id,
-                    "turn": landed.turn,
-                    "session_id": landed.session_id,
-                    "status": if landed.result.success() { "succeeded" } else { "failed" },
-                    "detached": true,
-                    "result": result,
-                })),
-            },
+            landed,
         )
         .await
         .map_err(|error| format!("persist detached tool landing: {error}"))?;
+        tx.commit()
+            .await
+            .map_err(|error| format!("commit detached tool landing: {error}"))?;
         Ok(())
     }
 }
@@ -884,6 +894,11 @@ async fn dispatch(
     let operation_id = format!("chat:{}:a{}", attempt.idempotency_key, attempt.attempt);
     super::model_gateway::assert_tokens_per_run_before_llm_call()
         .map_err(TransportError::not_dispatched)?;
+    if inner.journal.is_none() && !attempt.detached_call_ids.is_empty() {
+        return Err(TransportError::not_dispatched(
+            "detached results require durable dispatch ownership before provider dispatch",
+        ));
+    }
     let capacity = super::model_gateway::acquire_active_provider_capacity(
         &inner.config.provider,
         &inner.config.model,
@@ -905,6 +920,7 @@ async fn dispatch(
                 &attempt.idempotency_key,
                 &recovery_payload,
                 attempt.recovery_capability,
+                &attempt.detached_call_ids,
             )
             .await
         {
@@ -1396,6 +1412,7 @@ mod tests {
             idempotency_key: &str,
             _recovery_payload: &str,
             capability: RecoveryCapability,
+            _detached_call_ids: &[String],
         ) -> anyhow::Result<()> {
             if self.fail {
                 anyhow::bail!("journal unavailable");
@@ -1439,6 +1456,7 @@ mod tests {
         ProviderAttempt {
             messages: vec![ChatMessage::text(ChatRole::User, "hello")],
             tools: Vec::new(),
+            detached_call_ids: Vec::new(),
             recovery_capability: RecoveryCapability::ReconcileOnly,
             idempotency_key: key.to_owned(),
             attempt: 1,

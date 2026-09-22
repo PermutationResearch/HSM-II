@@ -103,13 +103,21 @@ pub const BEAD_CORRELATION: WakeTarget = WakeTarget::new("bead-correlation-recon
 /// scheduler's 60s interval already matches that. This exists so installing a
 /// daemon does not wait out a period before its first fire.
 pub const DAEMON_SCHEDULER: WakeTarget = WakeTarget::new("daemon_scheduler");
+/// A detached result became durable and may resume an idle AgentChat thread.
+pub const AGENT_CHAT: WakeTarget = WakeTarget::new("agent_chat_completion");
 
 /// Every target the listener subscribes to.
 ///
 /// A target absent from this list is never listened on, so its wakes are sent
 /// into a channel with no subscriber and silently discarded. Keeping the list
 /// exhaustive is what makes [`wake_in_tx`] honest.
-pub const ALL: &[WakeTarget] = &[WAIT_POLLER, REPLANNER, BEAD_CORRELATION, DAEMON_SCHEDULER];
+pub const ALL: &[WakeTarget] = &[
+    WAIT_POLLER,
+    REPLANNER,
+    BEAD_CORRELATION,
+    DAEMON_SCHEDULER,
+    AGENT_CHAT,
+];
 
 /// Publish a wake that becomes visible when the caller's transaction commits.
 ///

@@ -40,8 +40,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use hsm_agent_tools::code_mode::{
-    encode_protocol_line, parse_exec_source, refusal_result_message, CellAction, CellRegistry,
-    CellSession, ExecuteMessage, NestedCallPolicy, RuntimeEvent, ToolResultMessage, WaitArguments,
+    encode_protocol_line, parse_exec_source, refusal_result_message, CellAction, CellSession,
+    ExecuteMessage, NestedCallPolicy, RuntimeEvent, ToolResultMessage, WaitArguments,
 };
 use hsm_agent_tools::tool_search::{SearchInput, TOOL_SEARCH_NAME};
 
@@ -130,6 +130,71 @@ pub trait DispatchReceipts: Send + Sync {
     async fn record(&self, receipt: DispatchReceipt) -> Result<(), String>;
 }
 
+/// Only explicit `store` values cross cell/process boundaries. JavaScript
+/// globals, promises and unfinished tool calls are never checkpointed/replayed.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CodeModeCheckpoint {
+    pub revision: u64,
+    pub next_cell_id: u64,
+    pub active_cell: Option<u64>,
+    pub stored: HashMap<String, Value>,
+}
+
+impl Default for CodeModeCheckpoint {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            next_cell_id: 1,
+            active_cell: None,
+            stored: HashMap::new(),
+        }
+    }
+}
+
+impl CodeModeCheckpoint {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.next_cell_id == 0
+            || self.next_cell_id == u64::MAX
+            || self
+                .active_cell
+                .is_some_and(|id| id == 0 || id.checked_add(1) != Some(self.next_cell_id))
+        {
+            return Err("invalid code-mode checkpoint cell sequence".into());
+        }
+        if self.stored.len() > 128 || self.stored.keys().any(|key| key.len() > 128) {
+            return Err("code-mode store exceeds 128 keys or 128 bytes per key".into());
+        }
+        fn bounded(value: &Value, depth: usize) -> bool {
+            depth <= 16
+                && match value {
+                    Value::Array(values) => values.iter().all(|v| bounded(v, depth + 1)),
+                    Value::Object(values) => values.values().all(|v| bounded(v, depth + 1)),
+                    _ => true,
+                }
+        }
+        if !self.stored.values().all(|value| bounded(value, 0)) {
+            return Err("code-mode store exceeds JSON depth 16".into());
+        }
+        let bytes = serde_json::to_vec(&self.stored).map_err(|error| error.to_string())?;
+        if bytes.len() > 256 * 1024 {
+            return Err("code-mode store exceeds 256 KiB".into());
+        }
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+pub trait CodeModeCheckpoints: Send + Sync {
+    async fn load(&self) -> Result<CodeModeCheckpoint, String>;
+    /// Compare-and-swap the revision. A stale process cannot publish a cell.
+    async fn save(
+        &self,
+        expected_revision: u64,
+        checkpoint: &CodeModeCheckpoint,
+    ) -> Result<(), String>;
+}
+
 /// Result of one `exec` or `wait` observation window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodeModeOutcome {
@@ -157,7 +222,8 @@ pub struct CodeModeDriver<T: CodeModeHostTransport, P: NestedCallPolicy + Send +
     policy: P,
     tools: Arc<Tools>,
     discovery: Arc<McpDiscovery>,
-    registry: CellRegistry,
+    checkpoint: CodeModeCheckpoint,
+    checkpoints: Option<Arc<dyn CodeModeCheckpoints>>,
     stored: HashMap<String, Value>,
     session_id: String,
     live: Option<LiveCell>,
@@ -181,12 +247,74 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             policy,
             tools,
             discovery,
-            registry: CellRegistry::new(),
+            checkpoint: CodeModeCheckpoint::default(),
+            checkpoints: None,
             stored: HashMap::new(),
             session_id: session_id.into(),
             live: None,
             receipts,
         }
+    }
+
+    /// Restore settled explicit state. An interrupted cell needs reconciliation;
+    /// rebuilding a session must never silently replay its nested effects.
+    pub async fn restore_checkpoints(
+        mut self,
+        checkpoints: Arc<dyn CodeModeCheckpoints>,
+    ) -> Result<Self, String> {
+        let restored = async {
+            let checkpoint = checkpoints.load().await?;
+            checkpoint.validate()?;
+            if checkpoint.active_cell.is_some() {
+                return Err("code-mode cell was interrupted; reconciliation is required before a new session".into());
+            }
+            Ok(checkpoint)
+        }.await;
+        let checkpoint = match restored {
+            Ok(checkpoint) => checkpoint,
+            Err(error) => {
+                let _ = self.transport.terminate().await;
+                return Err(error);
+            }
+        };
+        self.stored = checkpoint.stored.clone();
+        self.checkpoint = checkpoint;
+        self.checkpoints = Some(checkpoints);
+        Ok(self)
+    }
+
+    async fn persist_cell(
+        &mut self,
+        active_cell: Option<u64>,
+        stored: HashMap<String, Value>,
+    ) -> Result<(), String> {
+        let mut next = self.checkpoint.clone();
+        next.revision = next
+            .revision
+            .checked_add(1)
+            .ok_or("code-mode checkpoint revision exhausted")?;
+        next.active_cell = active_cell;
+        next.stored = stored;
+        next.validate()?;
+        if let Some(checkpoints) = &self.checkpoints {
+            checkpoints.save(self.checkpoint.revision, &next).await?;
+        }
+        self.stored = next.stored.clone();
+        self.checkpoint = next;
+        Ok(())
+    }
+
+    async fn settle_stored(&mut self, stored: HashMap<String, Value>) -> Result<(), String> {
+        let mut merged = self.stored.clone();
+        hsm_agent_tools::code_mode::merge_stored(&mut merged, stored);
+        // Reject oversized state without losing the known cell termination.
+        let mut candidate = self.checkpoint.clone();
+        candidate.stored = merged.clone();
+        if let Err(error) = candidate.validate() {
+            self.persist_cell(None, self.stored.clone()).await?;
+            return Err(error);
+        }
+        self.persist_cell(None, merged).await
     }
 
     /// Read-only transport diagnostics, used by live boundary probes to
@@ -287,7 +415,13 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             Ok(parsed) => parsed,
             Err(message) => return failed(started_at, &message),
         };
-        let cell_id = self.registry.allocate_cell_id();
+        if self.checkpoint.active_cell.is_some() {
+            return failed(
+                started_at,
+                "previous code-mode cell requires reconciliation",
+            );
+        }
+        let cell_id = self.checkpoint.next_cell_id;
         let mut tool_metadata: Vec<Value> = Vec::new();
         let tool_search = hsm_agent_tools::tool_search::tool_search_definition(&[(
             "native".to_owned(),
@@ -311,6 +445,17 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
             Ok(line) => line,
             Err(error) => return failed(started_at, &error.to_string()),
         };
+        self.checkpoint.next_cell_id = match cell_id.checked_add(1) {
+            Some(next) if next < u64::MAX => next,
+            _ => return failed(started_at, "code-mode cell sequence exhausted"),
+        };
+        if let Err(error) = self.persist_cell(Some(cell_id), self.stored.clone()).await {
+            self.checkpoint.next_cell_id = cell_id;
+            return failed(
+                started_at,
+                &format!("code-mode checkpoint admission failed: {error}"),
+            );
+        }
         if let Err(error) = self.transport.send_line(line).await {
             return failed(
                 started_at,
@@ -354,6 +499,12 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                 );
             }
             self.live = None;
+            if let Err(error) = self.persist_cell(None, self.stored.clone()).await {
+                return failed(
+                    started_at,
+                    &format!("code-mode termination checkpoint failed: {error}"),
+                );
+            }
             return CodeModeOutcome {
                 output: format!(
                     "Script terminated\nWall time {:.1} seconds\nOutput:\nexec cell {cell_id} was terminated",
@@ -485,8 +636,13 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                     };
                 }
                 CellAction::Completed { content, stored } => {
-                    hsm_agent_tools::code_mode::merge_stored(&mut self.stored, stored);
                     self.live = None;
+                    if let Err(error) = self.settle_stored(stored).await {
+                        return failed(
+                            started_at,
+                            &format!("code-mode state checkpoint failed: {error}"),
+                        );
+                    }
                     return CodeModeOutcome {
                         output: with_status("Script completed", started_at, &content),
                         success: true,
@@ -500,8 +656,13 @@ impl<T: CodeModeHostTransport, P: NestedCallPolicy + Send + Sync> CodeModeDriver
                     content,
                     stored,
                 } => {
-                    hsm_agent_tools::code_mode::merge_stored(&mut self.stored, stored);
                     self.live = None;
+                    if let Err(error) = self.settle_stored(stored).await {
+                        return failed(
+                            started_at,
+                            &format!("code-mode state checkpoint failed: {error}"),
+                        );
+                    }
                     let mut content = content;
                     content.push(Value::String(format!("Script error:\n{message}")));
                     return CodeModeOutcome {
@@ -1288,7 +1449,7 @@ mod tests {
         assert_eq!(host.outbound[1]["value"], json!({"bytes": 42}));
         assert_eq!(host.outbound[1]["success"], json!(true));
         assert_eq!(host.outbound[1]["outcome"]["status"], "succeeded");
-        assert_eq!(host.outbound[1]["cleanup"], "unspecified");
+        assert_eq!(host.outbound[1]["cleanup"], "not_required");
     }
 
     #[tokio::test]
@@ -1310,6 +1471,168 @@ mod tests {
         drop(driver);
         assert_eq!(host.outbound[1]["type"], "execute");
         assert_eq!(host.outbound[1]["stored"], json!({"k": "v"}));
+    }
+
+    #[derive(Default)]
+    struct MemoryCheckpoints(std::sync::Mutex<CodeModeCheckpoint>);
+
+    #[async_trait::async_trait]
+    impl CodeModeCheckpoints for MemoryCheckpoints {
+        async fn load(&self) -> Result<CodeModeCheckpoint, String> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        async fn save(&self, expected: u64, next: &CodeModeCheckpoint) -> Result<(), String> {
+            let mut state = self.0.lock().unwrap();
+            if state.revision != expected {
+                return Err("checkpoint conflict".into());
+            }
+            *state = next.clone();
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_state_and_cell_identity_survive_driver_reconstruction() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let checkpoints = Arc::new(MemoryCheckpoints::default());
+        let mut first_host =
+            FakeHost::scripted(&[json!({"type": "done", "cell_id": 1, "stored": {"answer": 42}})]);
+        let mut first = test_driver(
+            &mut first_host,
+            allow_all,
+            tools(&counter),
+            McpDiscovery::new(0, Duration::ZERO),
+            "admitted-run",
+        )
+        .restore_checkpoints(checkpoints.clone())
+        .await
+        .unwrap();
+        assert!(first.exec("store('answer', 42)").await.success);
+        drop(first);
+        let mut replacement_host = FakeHost::scripted(&[json!({"type": "done", "cell_id": 2})]);
+        let mut replacement = test_driver(
+            &mut replacement_host,
+            allow_all,
+            tools(&counter),
+            McpDiscovery::new(0, Duration::ZERO),
+            "admitted-run",
+        )
+        .restore_checkpoints(checkpoints)
+        .await
+        .unwrap();
+        let result = replacement.exec("text(load('answer'))").await;
+        assert!(result.success, "{}", result.output);
+        drop(replacement);
+        assert_eq!(
+            replacement_host.outbound[0]["stored"],
+            json!({"answer": 42})
+        );
+        assert_eq!(replacement_host.outbound[0]["cell_id"], 2);
+    }
+
+    #[tokio::test]
+    async fn interrupted_cell_cannot_be_reconstructed_or_replayed() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let checkpoints = Arc::new(MemoryCheckpoints::default());
+        let mut first_host = FakeHost::scripted(&[]);
+        let mut first = test_driver(
+            &mut first_host,
+            allow_all,
+            tools(&counter),
+            McpDiscovery::new(0, Duration::ZERO),
+            "admitted-run",
+        )
+        .restore_checkpoints(checkpoints.clone())
+        .await
+        .unwrap();
+        assert!(!first.exec("await tools.write({})").await.success);
+        drop(first);
+        let mut replacement_host = FakeHost::scripted(&[]);
+        let result = test_driver(
+            &mut replacement_host,
+            allow_all,
+            tools(&counter),
+            McpDiscovery::new(0, Duration::ZERO),
+            "admitted-run",
+        )
+        .restore_checkpoints(checkpoints)
+        .await;
+        assert!(matches!(result, Err(error) if error.contains("reconciliation")));
+        assert!(
+            replacement_host.outbound.is_empty(),
+            "interrupted code must not be resent"
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_reconstructed_session_cannot_start_a_cell() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let checkpoints = Arc::new(MemoryCheckpoints::default());
+        let mut first_host = FakeHost::scripted(&[json!({"type": "done", "cell_id": 1})]);
+        let mut stale_host = FakeHost::scripted(&[]);
+        let mut first = test_driver(
+            &mut first_host,
+            allow_all,
+            tools(&counter),
+            McpDiscovery::new(0, Duration::ZERO),
+            "admitted-run",
+        )
+        .restore_checkpoints(checkpoints.clone())
+        .await
+        .unwrap();
+        let mut stale = test_driver(
+            &mut stale_host,
+            allow_all,
+            tools(&counter),
+            McpDiscovery::new(0, Duration::ZERO),
+            "admitted-run",
+        )
+        .restore_checkpoints(checkpoints)
+        .await
+        .unwrap();
+        assert!(first.exec("text('first')").await.success);
+        let result = stale.exec("text('stale')").await;
+        assert!(
+            !result.success && result.output.contains("checkpoint conflict"),
+            "{}",
+            result.output
+        );
+        drop(stale);
+        assert!(
+            stale_host.outbound.is_empty(),
+            "a CAS conflict must precede executor I/O"
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_explicit_state_fails_without_erasing_last_settled_values() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let checkpoints = Arc::new(MemoryCheckpoints::default());
+        let mut host = FakeHost::scripted(&[
+            json!({"type": "done", "cell_id": 1, "stored": {"answer": 42}}),
+            json!({"type": "done", "cell_id": 2, "stored": {"huge": "x".repeat(256 * 1024)}}),
+            json!({"type": "done", "cell_id": 3}),
+        ]);
+        let mut driver = test_driver(
+            &mut host,
+            allow_all,
+            tools(&counter),
+            McpDiscovery::new(0, Duration::ZERO),
+            "admitted-run",
+        )
+        .restore_checkpoints(checkpoints)
+        .await
+        .unwrap();
+        assert!(driver.exec("store('answer', 42)").await.success);
+        let oversized = driver.exec("store('huge', 'x'.repeat(256 * 1024))").await;
+        assert!(
+            !oversized.success && oversized.output.contains("256 KiB"),
+            "{}",
+            oversized.output
+        );
+        assert!(driver.exec("text(load('answer'))").await.success);
+        drop(driver);
+        assert_eq!(host.outbound[2]["stored"], json!({"answer": 42}));
     }
 
     #[tokio::test]
@@ -1884,7 +2207,7 @@ mod tests {
                     "bash".to_owned(),
                     DispatchDecision::RefusedByPolicy {
                         decision: hsm_agent_tools::ToolPolicyDecision::deny(
-                            "test.policy",
+                            "code_mode.nested_call_policy",
                             "nested_tool_denied",
                             "bash is outside the run authority capability set",
                         )

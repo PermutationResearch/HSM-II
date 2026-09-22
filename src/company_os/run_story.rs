@@ -59,6 +59,7 @@ struct StorySnapshotRow {
     dispatch_generation: Option<String>,
     turn_plan: SqlxJson<Value>,
     execution_policy: SqlxJson<Value>,
+    governed_execution_admission: Option<SqlxJson<Value>>,
     tool_call_total: i64,
     retry_total: i64,
     last_error: Option<SqlxJson<Value>>,
@@ -255,6 +256,31 @@ WITH target_run AS (
       FROM agent_runs
      WHERE company_id=$1 AND id=$2
 ),
+worker_usage_turns AS (
+    -- Usage receipts are host-only and fenced to the running dispatch. Never
+    -- account from the bounded event page or add these to gateway accounting.
+    SELECT DISTINCT ON (event.payload->>'dispatch_generation',
+                        event.payload->'usage'->>'usage_id')
+           event.seq, event.payload->>'dispatch_generation' AS attempt,
+           event.payload->>'provider' AS provider,
+           event.payload->>'model' AS model,
+           (event.payload->'usage'->>'input_tokens')::numeric AS input_tokens,
+           (event.payload->'usage'->>'output_tokens')::numeric AS output_tokens,
+           (event.payload->'usage'->>'cost_usd')::numeric AS cost_usd
+      FROM task_events event JOIN target_run run
+        ON event.company_id=run.company_id AND event.task_id=run.task_id
+     WHERE event.event_type='coding_worker_usage'
+       AND event.payload->>'schema'='hsm.company_os.worker_usage.v1'
+       AND event.payload->>'run_id'=run.id::text
+     ORDER BY event.payload->>'dispatch_generation',
+              event.payload->'usage'->>'usage_id', event.seq
+),
+worker_usage_attempt_costs AS (
+    -- CLI cost is cumulative within one attempt, unlike per-turn tokens.
+    -- An unknown latest cost cannot be replaced with an earlier subtotal.
+    SELECT DISTINCT ON (attempt) attempt, cost_usd
+      FROM worker_usage_turns ORDER BY attempt,seq DESC
+),
 frame_page AS (
     SELECT jsonb_build_object(
                'id', frame.id,
@@ -423,6 +449,15 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
            'context_accounting',run.meta->'execution_envelope'->'context_accounting',
            'execution_envelope_digest',run.meta->'execution_envelope_digest'
        )) AS execution_policy,
+       (SELECT jsonb_build_object(
+                   'admission_id',admission.admission_id,
+                   'admitted_at',admission.admitted_at,
+                   'task_event_version',admission.task_event_version,
+                   'execution_envelope_digest',admission.execution_envelope_digest,
+                   'evidence',admission.evidence)
+          FROM company_governed_execution_admissions admission
+         WHERE admission.company_id=run.company_id
+           AND admission.run_id=run.id) AS governed_execution_admission,
        (SELECT count(*) FROM run_execution_events event
          WHERE event.company_id=$1 AND event.run_id=$2
            AND event.event_type IN ('tool_start','tool_call')) AS tool_call_total,
@@ -461,14 +496,25 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
        COALESCE((SELECT jsonb_agg(value ORDER BY created_at,id) FROM decision_page),'[]'::jsonb) AS decisions,
        (SELECT count(*) FROM trace_router_decisions decision
          WHERE decision.company_id=$1 AND decision.run_id=$2) AS decision_total,
-       COALESCE((SELECT jsonb_build_object(
-           'known',count(*)>0,'completion_count',count(*),
+       CASE WHEN EXISTS (SELECT 1 FROM llm_gateway_events gateway
+                          WHERE gateway.company_id=$1 AND gateway.run_id=$2)
+       THEN (SELECT jsonb_build_object(
+           'known',true,'source','llm_gateway_events','completion_count',count(*),
            'prompt_tokens',sum(prompt_tokens),'completion_tokens',sum(completion_tokens),
-           'total_tokens',sum(total_tokens),'cost_usd',sum(cost_usd),
+           'total_tokens',sum(total_tokens),'cost_usd',
+               CASE WHEN count(cost_usd)=count(*) THEN sum(cost_usd) ELSE NULL END,
            'providers',COALESCE(jsonb_agg(DISTINCT provider),'[]'::jsonb),
            'models',COALESCE(jsonb_agg(DISTINCT model),'[]'::jsonb)
-        ) FROM llm_gateway_events gateway WHERE gateway.company_id=$1 AND gateway.run_id=$2),
-        jsonb_build_object('known',false)) AS usage,
+        ) FROM llm_gateway_events gateway WHERE gateway.company_id=$1 AND gateway.run_id=$2)
+       ELSE (SELECT jsonb_build_object(
+           'known',count(*)>0,'source','provider_reported_worker_receipts',
+           'completion_count',count(*),'prompt_tokens',sum(input_tokens),
+           'completion_tokens',sum(output_tokens),'total_tokens',sum(input_tokens+output_tokens),
+           'cost_usd',(SELECT CASE WHEN count(cost_usd)=count(*) THEN sum(cost_usd) ELSE NULL END
+                         FROM worker_usage_attempt_costs),
+           'providers',COALESCE(jsonb_agg(DISTINCT provider),'[]'::jsonb),
+           'models',COALESCE(jsonb_agg(DISTINCT model),'[]'::jsonb)
+        ) FROM worker_usage_turns) END AS usage,
        COALESCE((SELECT jsonb_agg(value ORDER BY created_at) FROM (
            SELECT jsonb_build_object('id',spend.id,'kind',spend.kind,'amount',spend.amount,
                     'unit',spend.unit,'budget_id',spend.budget_id,'created_at',spend.created_at) AS value,
@@ -1262,6 +1308,7 @@ fn build_story(company_id: Uuid, row: StorySnapshotRow) -> Result<RunStory, ApiE
         effective_run_contract,
         economics: json!({"usage":row.usage.0,"spend_events":spend_events}),
         receipts: json!({
+            "governed_execution_admission":row.governed_execution_admission.map(|value| value.0),
             "snapshots":snapshots,
             "rewind_points":rewind_points,
             "forks":forks,
@@ -1686,6 +1733,7 @@ mod tests {
             dispatch_generation: None,
             turn_plan: SqlxJson(json!({})),
             execution_policy: SqlxJson(json!({})),
+            governed_execution_admission: None,
             tool_call_total: 0,
             retry_total: 0,
             last_error: None,
@@ -2109,6 +2157,58 @@ mod tests {
         .await
         .unwrap();
         (company_id, task_id, run_id)
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn worker_usage_is_deduplicated_and_gateway_accounting_takes_precedence(pool: PgPool) {
+        let (company_id, task_id, run_id) =
+            seed_company_task_run(&pool, "run-story-vendor-usage", "running").await;
+        let attempt = Uuid::new_v4();
+        for (seq, usage_id, cost) in [
+            (1, "a", Some(0.2)),
+            (2, "b", Some(0.4)),
+            (3, "b", Some(0.4)),
+        ] {
+            sqlx::query("INSERT INTO task_events(company_id,task_id,seq,event_type,actor,payload) VALUES($1,$2,$3,'coding_worker_usage','test',$4)")
+                .bind(company_id).bind(task_id).bind(seq as i64)
+                .bind(SqlxJson(json!({
+                    "schema":"hsm.company_os.worker_usage.v1", "run_id":run_id,
+                    "dispatch_generation":attempt, "provider":"claude", "model":"fixture",
+                    "usage":{"usage_id":usage_id,"input_tokens":20,"output_tokens":3,"cost_usd":cost}
+                }))).execute(&pool).await.unwrap();
+        }
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+            .await
+            .unwrap();
+        let snapshot = load_story_snapshot(&mut tx, company_id, run_id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let story = build_story(company_id, snapshot).unwrap();
+        assert_eq!(
+            story.economics["usage"]["total_tokens"], 46,
+            "one repeated result must not double count tokens"
+        );
+        assert_eq!(
+            story.economics["usage"]["cost_usd"], 0.4,
+            "CLI cumulative cost must not be summed per turn"
+        );
+
+        sqlx::query("INSERT INTO llm_gateway_events(company_id,task_id,run_id,provider,model,prompt_tokens,completion_tokens,total_tokens,cost_usd,latency_ms) VALUES($1,$2,$3,'gateway','fixture',10,5,15,0.25,100)")
+            .bind(company_id).bind(task_id).bind(run_id).execute(&pool).await.unwrap();
+        let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
+            .await
+            .unwrap();
+        let snapshot = load_story_snapshot(&mut tx, company_id, run_id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let story = build_story(company_id, snapshot).unwrap();
+        assert_eq!(
+            story.economics["usage"]["total_tokens"], 15,
+            "gateway and provider receipts must not be added together"
+        );
+        assert_eq!(story.economics["usage"]["source"], "llm_gateway_events");
     }
 
     #[sqlx::test(migrations = "./migrations")]

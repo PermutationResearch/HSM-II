@@ -7,9 +7,10 @@
  */
 
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { test } from 'node:test';
 import { PassThrough } from 'node:stream';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -26,12 +27,63 @@ import type {
   SequencedFrame,
 } from './types.js';
 
+const CODEX_BINDING: HostModelBinding = {
+  schema: 'hsm.company_os.host_model_binding.v1',
+  provider: 'codex',
+  model: 'openai/gpt-5.3-codex',
+  source: 'codex_host',
+  attestation: { authority: 'codex', reference: 'sha256:edit-format-test' },
+  fallback_policy: 'deny',
+  requested_model: 'openai/gpt-5.3-codex',
+  effective_model: 'openai/gpt-5.3-codex',
+};
 const IDENTITY: FrameIdentity = {
   company_id: '00000000-0000-0000-0000-0000000000c0',
   task_id: '00000000-0000-0000-0000-0000000000ta',
   run_id: '00000000-0000-0000-0000-0000000000r0',
   attempt_id: '00000000-0000-0000-0000-0000000000a0',
 };
+
+test('invalid provider evidence makes the launched shim fail even when CLI exits zero', { timeout: 10000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'shim-evidence-'));
+  const binary = join(root, 'fake-codex');
+  await writeFile(binary, '#!/bin/sh\nprintf \'%s\\n\' \'{"type":"turn.completed","usage":{"input_tokens":-1,"output_tokens":2}}\'\nexit 0\n', { mode: 0o700 });
+  const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts'], {
+    cwd: process.cwd(),
+    env: { ...process.env, HOME: root,
+      HSM_EXECUTOR_MCP_COMMAND: '/unused', HSM_EXECUTOR_MCP_SCRIPT: '/unused',
+      HSM_EXECUTOR_URL: 'http://127.0.0.1:1', HSM_EXECUTOR_CONTROL_TOKEN: 'fixture',
+      HSM_VENDOR_MCP_EVIDENCE_FILE: join(root, 'evidence.jsonl') },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk) => { stdout += String(chunk); });
+  child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+  const exit = new Promise<number | null>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  try {
+    child.stdin.end(`${JSON.stringify({ protocol_major: 1, identity: IDENTITY,
+      agent_id: 'fixture', run_token: 'fixture', capabilities: [], expires_at_epoch_ms: Date.now() + 10000,
+      prompt: 'fixture', host_model_binding: CODEX_BINDING,
+      provider: { name: 'codex', clone_root: root, binary, disallowed_native_tools: [] },
+    })}\n`);
+    const code = await exit;
+    const terminals = stdout.trim().split('\n').map((line) => JSON.parse(line))
+      .filter((entry) => entry.frame?.type === 'terminal');
+    assert.equal(terminals.length, 1, stderr);
+    assert.equal(terminals[0].frame.outcome, 'failed', stdout);
+    assert.match(terminals[0].frame.detail, /provider usage/);
+    assert.equal(code, 1);
+  } finally {
+    child.kill('SIGKILL');
+    await exit;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 
 /**
  * Captures frames synchronously. A real stream's `data` events are async, which
@@ -164,6 +216,7 @@ test('claude and codex receive the immutable host-selected model', async () => {
   assert.equal(claudeArgv[claudeArgv.indexOf('--model') + 1], binding.model);
   assert.deepEqual(codexAdapter.buildArgv(launch), [
     'exec',
+    '--json',
     '--model',
     binding.model,
     launch.prompt,
@@ -425,7 +478,7 @@ test('codex writes an MCP tool source and disables its own nested sandbox', asyn
 
   // Codex has no tool-level disable, and the lane does not require one — the
   // read-only clone is what stops native writes.
-  assert.deepEqual(codexAdapter.buildArgv(launch), ['exec', '--model', 'test/model', launch.prompt]);
+  assert.deepEqual(codexAdapter.buildArgv(launch), ['exec', '--json', '--model', 'test/model', launch.prompt]);
 });
 
 test('codex config escapes TOML strings rather than producing invalid syntax', async () => {

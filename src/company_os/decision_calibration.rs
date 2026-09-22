@@ -191,6 +191,8 @@ async fn load_rows(
                       FROM public.agent_run_traces trace
                      WHERE trace.company_id=decision.company_id
                        AND trace.run_id=decision.run_id
+                       AND trace.outcome <> 'settlement_pending'
+                       AND trace.trace_complete
                   ),'[]'::jsonb) AS traces,
                   COALESCE(gateway.event_count,0) AS gateway_event_count,
                   COALESCE(gateway.known_cost_count,0) AS known_cost_event_count,

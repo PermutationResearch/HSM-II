@@ -320,6 +320,251 @@ async fn active_runtime_policy_actually_controls_worker_memory_injection(pool: P
     assert!(enabled.contains("runtime-memory-secret"));
 }
 
+async fn seed_worker_skill(
+    pool: &PgPool,
+    company_id: Uuid,
+    slug: &str,
+    lifecycle: &str,
+    trust_state: &str,
+    enabled: bool,
+    permissions: Value,
+) {
+    sqlx::query(
+        r#"INSERT INTO company_skills
+             (company_id,slug,name,description,body,skill_path,source,
+              metadata,permissions,required_tools,expected_artifacts,eval_fixtures,
+              governance_class,lifecycle,promotion_evidence,content_sha256)
+           VALUES
+             ($1,$2,$2,'test skill','skill body','skills/test/SKILL.md','test',
+              jsonb_build_object('trust_state',$3,'enabled',$4),$5::jsonb,
+              ARRAY['company_update_task']::text[],'[{"kind":"report","required":true}]'::jsonb,
+              '[{"fixture_id":"fixture","prompt":"test","acceptance":{}}]'::jsonb,
+              'read_only',$6,
+              CASE WHEN $6='promoted' THEN '{"reviewer":"test"}'::jsonb ELSE 'null'::jsonb END,
+              CASE WHEN $6='promoted' THEN repeat('a',64) ELSE '' END)"#,
+    )
+    .bind(company_id)
+    .bind(slug)
+    .bind(trust_state)
+    .bind(enabled)
+    .bind(sqlx::types::Json(permissions))
+    .bind(lifecycle)
+    .execute(pool)
+    .await
+    .expect("seed worker skill");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn worker_skill_prompt_requires_promoted_trusted_enabled_row(pool: PgPool) {
+    let (company_id, _task_id) = seed_native_receipt_task(&pool, "worker-skill-eligibility").await;
+    assert!(
+        super::build_worker_skill_instruction_block(&pool, company_id, "operator-chat", None,)
+            .await
+            .expect("operator-chat compatibility path")
+            .is_empty()
+    );
+    let permissions = json!([{"permission":"company_os:tasks","required":true}]);
+    for (slug, lifecycle, trust_state, enabled) in [
+        ("candidate-skill", "candidate", "trusted", true),
+        ("reviewed-skill", "promoted", "reviewed", true),
+        ("disabled-skill", "promoted", "trusted", false),
+        ("quarantined-skill", "promoted", "quarantined", false),
+    ] {
+        seed_worker_skill(
+            &pool,
+            company_id,
+            slug,
+            lifecycle,
+            trust_state,
+            enabled,
+            permissions.clone(),
+        )
+        .await;
+        let refused = super::build_worker_skill_instruction_block(&pool, company_id, slug, None)
+            .await
+            .expect_err("ineligible skill must not become prompt instructions");
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert_eq!(refused.1["code"], "worker_skill_not_eligible");
+    }
+
+    seed_worker_skill(
+        &pool,
+        company_id,
+        "eligible-skill",
+        "promoted",
+        "trusted",
+        true,
+        permissions,
+    )
+    .await;
+    let context = VerifiedTurnContext {
+        principal: crate::harness::PrincipalRef::verified(
+            "eligible-principal",
+            Some("token-ref"),
+            ["company_os:tasks"],
+            None::<String>,
+        ),
+        enforce_scopes: false,
+        governance: json!({}),
+    };
+    let prompt = super::build_worker_skill_instruction_block(
+        &pool,
+        company_id,
+        "eligible-skill",
+        Some(&context),
+    )
+    .await
+    .expect("eligible skill should render");
+    assert!(prompt.contains("skill body"));
+    assert!(prompt.contains("promoted HSM Company Skill"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn worker_skill_prompt_enforces_required_permission_authority(pool: PgPool) {
+    let (company_id, _task_id) = seed_native_receipt_task(&pool, "worker-skill-permissions").await;
+    seed_worker_skill(
+        &pool,
+        company_id,
+        "tasks-skill",
+        "promoted",
+        "trusted",
+        true,
+        json!([{"permission":"company_os:tasks","required":true}]),
+    )
+    .await;
+    let context = VerifiedTurnContext {
+        principal: crate::harness::PrincipalRef::verified(
+            "limited-principal",
+            Some("token-ref"),
+            ["company_os:memory"],
+            None::<String>,
+        ),
+        enforce_scopes: true,
+        governance: json!({}),
+    };
+    let refused = super::build_worker_skill_instruction_block(
+        &pool,
+        company_id,
+        "tasks-skill",
+        Some(&context),
+    )
+    .await
+    .expect_err("missing required skill permission must refuse");
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    assert_eq!(refused.1["code"], "worker_skill_permission_denied");
+
+    let refused =
+        super::build_worker_skill_instruction_block(&pool, company_id, "tasks-skill", None)
+            .await
+            .expect_err("required permission must refuse without verified context");
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    assert_eq!(refused.1["code"], "worker_skill_permission_denied");
+
+    let unenforced_context = VerifiedTurnContext {
+        enforce_scopes: false,
+        ..context.clone()
+    };
+    let refused = super::build_worker_skill_instruction_block(
+        &pool,
+        company_id,
+        "tasks-skill",
+        Some(&unenforced_context),
+    )
+    .await
+    .expect_err("declared required permission must not bypass a disabled toggle");
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    assert_eq!(refused.1["code"], "worker_skill_permission_denied");
+
+    seed_worker_skill(
+        &pool,
+        company_id,
+        "unsupported-skill",
+        "promoted",
+        "trusted",
+        true,
+        json!([{"permission":"vendor:secret","required":true}]),
+    )
+    .await;
+    let refused =
+        super::build_worker_skill_instruction_block(&pool, company_id, "unsupported-skill", None)
+            .await
+            .expect_err("unsupported required permission must refuse");
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    assert_eq!(refused.1["code"], "worker_skill_permission_unsupported");
+
+    seed_worker_skill(
+        &pool,
+        company_id,
+        "unsupported-tool-skill",
+        "promoted",
+        "trusted",
+        true,
+        json!([]),
+    )
+    .await;
+    sqlx::query(
+        "UPDATE company_skills SET required_tools=ARRAY['legacy_read_alias']::text[] WHERE company_id=$1 AND slug='unsupported-tool-skill'",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("seed unsupported required tool");
+    let refused = super::build_worker_skill_instruction_block(
+        &pool,
+        company_id,
+        "unsupported-tool-skill",
+        None,
+    )
+    .await
+    .expect_err("unsupported required tool must refuse prompt rendering");
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    assert_eq!(refused.1["code"], "worker_skill_tool_unsupported");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn ineligible_worker_skill_dispatch_is_refused_and_receipted(pool: PgPool) {
+    let (company_id, task_id) =
+        seed_native_receipt_task(&pool, "worker-skill-dispatch-refusal").await;
+    seed_worker_skill(
+        &pool,
+        company_id,
+        "candidate-skill",
+        "candidate",
+        "trusted",
+        true,
+        json!([]),
+    )
+    .await;
+    let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+    let authority = run_authority::RunAuthority::scheduler(
+        company_id,
+        task_id,
+        ExecuteTaskWorkerBody {
+            actor: Some("worker-test".to_string()),
+            skill_slug: Some("candidate-skill".to_string()),
+            ..ExecuteTaskWorkerBody::default()
+        },
+    );
+    let (status, body) = execute_worker_with_authority(&state, authority)
+        .await
+        .expect_err("candidate skill must be refused before dispatch");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body.0["code"], "worker_skill_not_eligible");
+
+    let payload: Value = sqlx::query_scalar(
+        "SELECT payload FROM task_events
+          WHERE task_id=$1 AND company_id=$2 AND event_type='dispatch_refused'
+          ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .expect("skill refusal receipt");
+    assert_eq!(payload["reason"], "worker_skill_not_eligible");
+    assert_eq!(payload["http_status"], 409);
+}
+
 struct RecoveredJournalTool {
     executions: Arc<AtomicUsize>,
 }

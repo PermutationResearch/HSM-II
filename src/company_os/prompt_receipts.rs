@@ -246,6 +246,7 @@ pub(crate) async fn start_agent_chat_run(
     message: &str,
     ordered_history: &[(String, String)],
     host_model_binding: &HostModelBinding,
+    turn_context: Option<&super::http_ops::VerifiedTurnContext>,
 ) -> Result<EffectivePromptReceipt, sqlx::Error> {
     host_model_binding.validate_for_event().map_err(|error| {
         sqlx::Error::Protocol(format!("host model binding is invalid: {error}"))
@@ -257,6 +258,7 @@ pub(crate) async fn start_agent_chat_run(
     let binding_json = serde_json::to_value(host_model_binding)
         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    super::agent_chat_queue::validate_turn_claim_tx(&mut tx, company_id, thread_id, run_id).await?;
     let inserted: uuid::Uuid = sqlx::query_scalar(
         r#"INSERT INTO agent_runs(id,company_id,external_system,status,meta)
            VALUES(
@@ -308,6 +310,18 @@ pub(crate) async fn start_agent_chat_run(
         Some(&host_model_binding.provider),
     )
     .await?;
+    if let Some(context) = turn_context {
+        super::agent_chat_continuation::seal_tx(
+            &mut tx,
+            company_id,
+            run_id,
+            thread_id,
+            actor,
+            context,
+            host_model_binding,
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(receipt)
 }
@@ -318,12 +332,23 @@ pub(crate) async fn settle_agent_chat_run(
     run_id: uuid::Uuid,
     status: &str,
 ) -> Result<(), sqlx::Error> {
+    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
+    settle_agent_chat_run_tx(&mut tx, company_id, run_id, status).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(crate) async fn settle_agent_chat_run_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: uuid::Uuid,
+    run_id: uuid::Uuid,
+    status: &str,
+) -> Result<(), sqlx::Error> {
     if !matches!(status, "success" | "error" | "cancelled") {
         return Err(sqlx::Error::Protocol(
             "invalid terminal Agent Chat run status".into(),
         ));
     }
-    let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     let settled: Option<uuid::Uuid> = sqlx::query_scalar(
         r#"UPDATE agent_runs
            SET status=$3,finished_at=now()
@@ -334,12 +359,12 @@ pub(crate) async fn settle_agent_chat_run(
     .bind(run_id)
     .bind(company_id)
     .bind(status)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     if settled != Some(run_id) {
         return Err(sqlx::Error::RowNotFound);
     }
-    tx.commit().await?;
+    super::work_wake::wake_in_tx(tx, super::work_wake::AGENT_CHAT).await?;
     Ok(())
 }
 
@@ -652,6 +677,23 @@ mod tests {
         .unwrap();
         let run_id = uuid::Uuid::new_v4();
         let thread_id = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_threads(id,company_id,actor) VALUES($1,$2,'operator')")
+            .bind(thread_id)
+            .bind(company_id)
+            .execute(&sqlx_pool)
+            .await
+            .unwrap();
+        super::super::agent_chat_queue::enqueue_and_claim(
+            &sqlx_pool,
+            company_id,
+            thread_id,
+            run_id,
+            "operator",
+            "current secret",
+            "receipt-input",
+        )
+        .await
+        .unwrap();
         let history = vec![("user".to_string(), "prior secret".to_string())];
         let expected = agent_chat_receipt("current secret", &history).unwrap();
 
@@ -664,6 +706,7 @@ mod tests {
             "current secret",
             &history,
             &test_host_model_binding(),
+            None,
         )
         .await
         .unwrap();
@@ -748,15 +791,34 @@ mod tests {
         );
 
         let run_id = uuid::Uuid::new_v4();
+        let thread_id = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_threads(id,company_id,actor) VALUES($1,$2,'operator')")
+            .bind(thread_id)
+            .bind(company_id)
+            .execute(&sqlx_pool)
+            .await
+            .unwrap();
+        super::super::agent_chat_queue::enqueue_and_claim(
+            &sqlx_pool,
+            company_id,
+            thread_id,
+            run_id,
+            "operator",
+            "message",
+            "receipt-input",
+        )
+        .await
+        .unwrap();
         start_agent_chat_run(
             &sqlx_pool,
             company_id,
             run_id,
-            uuid::Uuid::new_v4(),
+            thread_id,
             "operator",
             "message",
             &[],
             &test_host_model_binding(),
+            None,
         )
         .await
         .unwrap();

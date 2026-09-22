@@ -327,7 +327,9 @@ pub async fn record_re_run_outcome(
     let trace: Option<(Uuid, Uuid, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
         r#"SELECT company_id, run_id, created_at
            FROM agent_run_traces
-           WHERE id = $1 AND task_id = $2"#,
+           WHERE id = $1 AND task_id = $2
+             AND outcome <> 'settlement_pending'
+             AND trace_complete"#,
     )
     .bind(trace_id)
     .bind(task_id)

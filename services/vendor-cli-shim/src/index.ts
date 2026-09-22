@@ -312,12 +312,17 @@ async function main(): Promise<number> {
   })();
 
   // ── 3. Translate the stream ──────────────────────────────────────────────
+  let streamFailure: string | null = null;
   const streamPump = (async () => {
     if (!child.stdout) return;
     for await (const line of readBoundedLines(child.stdout)) {
       for (const frame of adapter.translate(line)) writer.emit(frame);
     }
-  })();
+  })().catch((error: unknown) => {
+    streamFailure = `vendor stream evidence failed: ${String(error)}`;
+    diagnostic(`shim: ${streamFailure}`);
+    child.kill('SIGTERM');
+  });
 
   const exitCode = await new Promise<number>((resolveExit) => {
     child.once('error', (error) => {
@@ -326,14 +331,14 @@ async function main(): Promise<number> {
     });
     child.once('close', (code) => resolveExit(code ?? -1));
   });
-  await streamPump.catch((error) => diagnostic(`shim: stream pump failed: ${error}`));
+  await streamPump;
 
   // ── 4. Exactly one terminal ──────────────────────────────────────────────
-  const outcome: TerminalOutcome = exitCode === 0 ? 'succeeded' : 'failed';
+  const outcome: TerminalOutcome = exitCode === 0 && streamFailure === null ? 'succeeded' : 'failed';
   writer.emit({
     type: 'terminal',
     outcome,
-    detail: outcome === 'succeeded' ? null : `vendor CLI exited with ${exitCode}`,
+    detail: outcome === 'succeeded' ? null : streamFailure ?? `vendor CLI exited with ${exitCode}`,
   });
   // The host closes our stdin at teardown; do not let a pending read hold exit.
   void hostReader.catch((error) => diagnostic(`shim: host reader failed: ${error}`));

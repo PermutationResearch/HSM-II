@@ -349,9 +349,9 @@ impl RuntimeState {
                     "resume checkpoint does not bind this plan, input, task, and run".into(),
                 ));
             }
-            if checkpoint.status != "suspended" {
+            if !matches!(checkpoint.status.as_str(), "suspended" | "running") {
                 return Err(PlanRuntimeError::Contract(
-                    "a supplied resume checkpoint must be suspended".into(),
+                    "a supplied resume checkpoint must be suspended or running".into(),
                 ));
             }
             checkpoint.validate().map_err(PlanRuntimeError::Contract)?;
@@ -444,7 +444,49 @@ pub async fn execute_executable_plan(
     request: &ExecutablePlanRunRequest,
     executor: &dyn ExecutablePlanEffectExecutor,
 ) -> Result<ExecutablePlanRunResult, PlanRuntimeError> {
-    execute_inner(pool, plan, request, executor, None, None, 0).await
+    let lock = lock_plan_run(pool, plan, request).await?;
+    if execution_log::latest_executable_plan_checkpoint(
+        pool,
+        request.task_id,
+        plan.company_id,
+        request.run_id,
+        &plan.plan_digest,
+    )
+    .await?
+    .is_some()
+    {
+        return Err(PlanRuntimeError::Contract(
+            "this plan/run already has a checkpoint; use authoritative recovery".into(),
+        ));
+    }
+    let result = execute_inner(pool, plan, request, executor, None, None, 0).await;
+    lock.rollback().await?;
+    result
+}
+
+// A transaction-scoped lock survives suspension of the Rust future, and is
+// released on cancellation/process death. It prevents two recovered schedulers
+// from interpreting the same run concurrently, without holding task-row locks.
+async fn lock_plan_run<'a>(
+    pool: &'a PgPool,
+    plan: &ExecutablePlanV1,
+    request: &ExecutablePlanRunRequest,
+) -> Result<sqlx::Transaction<'a, sqlx::Postgres>, PlanRuntimeError> {
+    let mut tx = pool.begin().await?;
+    let locked: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 113))")
+            .bind(format!(
+                "{}:{}:{}:{}",
+                plan.company_id, request.task_id, request.run_id, plan.plan_digest
+            ))
+            .fetch_one(&mut *tx)
+            .await?;
+    if !locked {
+        return Err(PlanRuntimeError::Contract(
+            "this plan/run already has an active scheduler".into(),
+        ));
+    }
+    Ok(tx)
 }
 
 /// Resume from the authoritative latest suspended checkpoint in `task_events`.
@@ -456,7 +498,10 @@ pub async fn resume_executable_plan(
     request: ExecutablePlanRunRequest,
     executor: &dyn ExecutablePlanEffectExecutor,
 ) -> Result<ExecutablePlanRunResult, PlanRuntimeError> {
-    resume_executable_plan_at_depth(pool, plan, request, executor, 0).await
+    let lock = lock_plan_run(pool, plan, &request).await?;
+    let result = resume_executable_plan_at_depth(pool, plan, request, executor, 0).await;
+    lock.rollback().await?;
+    result
 }
 
 async fn resume_executable_plan_at_depth(
@@ -477,10 +522,27 @@ async fn resume_executable_plan_at_depth(
     let (_, checkpoint) = checkpoints.last().ok_or_else(|| {
         PlanRuntimeError::Contract("no persisted checkpoint exists for this run".into())
     })?;
-    if checkpoint.status != "suspended" {
+    if !matches!(checkpoint.status.as_str(), "suspended" | "running") {
         return Err(PlanRuntimeError::Contract(
-            "the latest checkpoint is not suspended and cannot be resumed".into(),
+            "the latest checkpoint is not suspended or running and cannot be resumed".into(),
         ));
+    }
+    if checkpoint.status == "running" {
+        let admission: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM task_events WHERE company_id=$1 AND task_id=$2
+             AND event_type=$3 AND payload->>'runId'=$4 AND payload->>'planDigest'=$5
+             AND payload->>'kind'='runtime' AND payload->>'protocol'='1')",
+        )
+        .bind(plan.company_id)
+        .bind(request.task_id)
+        .bind(execution_log::EXECUTABLE_PLAN_EFFECT_STARTED_EVENT)
+        .bind(request.run_id.to_string())
+        .bind(&plan.plan_digest)
+        .fetch_one(pool)
+        .await?;
+        if !admission || request.resume_approval.is_some() {
+            return Err(PlanRuntimeError::Contract("running plan has no crash-safe start protocol, or an unexpected approval; reconciliation required".into()));
+        }
     }
     let completed_outputs = merge_checkpoint_outputs(
         checkpoints.iter().map(|(_, checkpoint)| checkpoint),
@@ -576,6 +638,16 @@ fn execute_inner<'a>(
         // A new run gets an initial checkpoint before any effect. This makes an
         // interrupted run distinguishable from a plan that was never admitted.
         if resume_checkpoint.is_none() {
+            execution_log::append(
+                pool,
+                request.task_id,
+                plan.company_id,
+                execution_log::EXECUTABLE_PLAN_EFFECT_STARTED_EVENT,
+                &request.actor,
+                json!({"kind": "runtime", "protocol": 1, "runId": request.run_id,
+                    "planDigest": plan.plan_digest, "inputDigest": plan.input_digest}),
+            )
+            .await?;
             persist_checkpoint(pool, plan, request, &state, None).await?;
         }
 
@@ -766,6 +838,18 @@ fn run_node<'a>(
                     .validate()
                     .map_err(|error| NodeError::Contract(error.to_string()))?;
                 let op_id = operation.op_id;
+                if !begin_effect(
+                    pool,
+                    plan,
+                    request,
+                    &invocation_key,
+                    &serde_json::to_value(&operation)
+                        .map_err(|error| NodeError::Contract(error.to_string()))?,
+                )
+                .await?
+                {
+                    return Err(uncertain_started_effect(&invocation_key));
+                }
                 let receipt = executor
                     .execute_company_op(operation)
                     .await
@@ -838,14 +922,34 @@ fn run_node<'a>(
                     operation.clone(),
                 )
                 .map_err(NodeError::Contract)?;
-                let receipt = executor
-                    .execute_workspace_effect(effect)
-                    .await
-                    .map_err(|error| NodeError::Terminal {
-                        status: PlanTerminalStatus::ReconciliationRequired,
-                        message: error,
-                        output: Value::Null,
-                    })?;
+                let first_start = begin_effect(
+                    pool,
+                    plan,
+                    request,
+                    &invocation_key,
+                    &serde_json::to_value(&effect)
+                        .map_err(|error| NodeError::Contract(error.to_string()))?,
+                )
+                .await?;
+                let receipt = if first_start {
+                    executor
+                        .execute_workspace_effect(effect)
+                        .await
+                        .map_err(|error| NodeError::Terminal {
+                            status: PlanTerminalStatus::ReconciliationRequired,
+                            message: error,
+                            output: Value::Null,
+                        })?
+                } else {
+                    super::workspace_effect::load_persisted_workspace_effect_receipt(pool, &effect)
+                        .await
+                        .map_err(|message| NodeError::Terminal {
+                            status: PlanTerminalStatus::ReconciliationRequired,
+                            message,
+                            output: Value::Null,
+                        })?
+                        .ok_or_else(|| uncertain_started_effect(&invocation_key))?
+                };
                 let output = receipt.output.clone().unwrap_or_else(|| receipt.metadata());
                 if let Some(binding) = result_binding {
                     state.bindings.insert(binding.clone(), output.clone());
@@ -1337,8 +1441,8 @@ fn validate_resolved_child_plan(
 /// A child run is independently durable. If a parent crashed after the child
 /// settled but before recording its own control node, use the child terminal
 /// checkpoint instead of invoking its effects a second time. A running child
-/// has an indeterminate frontier and is deliberately escalated rather than
-/// guessed or replayed as a fresh invocation.
+/// is recovered through the same durable start/settlement protocol; an
+/// uncertain started effect is escalated rather than replayed.
 async fn run_or_recover_child_plan(
     pool: &PgPool,
     child: &ExecutablePlanV1,
@@ -1373,7 +1477,7 @@ async fn run_or_recover_child_plan(
             .map_err(child_runtime_error)
         }
         Some((_, checkpoint)) => match checkpoint.status.as_str() {
-            "suspended" => resume_executable_plan_at_depth(
+            "suspended" | "running" => resume_executable_plan_at_depth(
                 pool,
                 child,
                 child_request.clone(),
@@ -1385,18 +1489,6 @@ async fn run_or_recover_child_plan(
             "succeeded" | "failed" | "reconciliation_required" => {
                 child_result_from_terminal_checkpoint(child, child_request, &checkpoint)
             }
-            "running" => Err(NodeError::Terminal {
-                status: PlanTerminalStatus::ReconciliationRequired,
-                message: format!(
-                    "child plan {} has a running checkpoint without a terminal cursor",
-                    child.plan_digest
-                ),
-                output: json!({
-                    "childPlanDigest": child.plan_digest.clone(),
-                    "childRunId": child_request.run_id,
-                    "checkpointDigest": checkpoint.checkpoint_digest,
-                }),
-            }),
             status => Err(NodeError::Contract(format!(
                 "child plan checkpoint has an unrecognized status {status:?}"
             ))),
@@ -1635,6 +1727,76 @@ async fn settle_control(
         None,
     )
     .await
+}
+
+fn uncertain_started_effect(invocation_key: &str) -> NodeError {
+    NodeError::Terminal {
+        status: PlanTerminalStatus::ReconciliationRequired,
+        message: format!("effect {invocation_key} started without settled evidence; reconciliation required, never replayed"),
+        output: Value::Null,
+    }
+}
+
+/// Claim one materialized effect before invoking its adapter. A committed
+/// start is never permission to retry: only an existing exact publisher receipt
+/// can reconcile a started WorkspaceEffect whose step checkpoint is missing.
+async fn begin_effect(
+    pool: &PgPool,
+    plan: &ExecutablePlanV1,
+    request: &ExecutablePlanRunRequest,
+    invocation_key: &str,
+    effect: &Value,
+) -> Result<bool, NodeError> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 114))")
+        .bind(format!(
+            "{}:{}:{}:{}:{}",
+            plan.company_id, request.task_id, request.run_id, plan.plan_digest, invocation_key
+        ))
+        .execute(&mut *tx)
+        .await?;
+    let existing: Vec<Value> = sqlx::query_scalar(
+        "SELECT payload FROM task_events WHERE company_id=$1 AND task_id=$2 AND event_type=$3
+         AND payload->>'runId'=$4 AND payload->>'planDigest'=$5 AND payload->>'invocationKey'=$6
+         ORDER BY seq LIMIT 2",
+    )
+    .bind(plan.company_id)
+    .bind(request.task_id)
+    .bind(execution_log::EXECUTABLE_PLAN_EFFECT_STARTED_EVENT)
+    .bind(request.run_id.to_string())
+    .bind(&plan.plan_digest)
+    .bind(invocation_key)
+    .fetch_all(&mut *tx)
+    .await?;
+    let digest = canonical_input_digest(effect);
+    if !existing.is_empty() {
+        if existing.len() != 1
+            || existing[0]["effectDigest"].as_str() != Some(digest.as_str())
+            || existing[0]["inputDigest"].as_str() != Some(plan.input_digest.as_str())
+        {
+            return Err(NodeError::Terminal {
+                status: PlanTerminalStatus::ReconciliationRequired,
+                message: "effect start evidence does not match the materialized invocation".into(),
+                output: Value::Null,
+            });
+        }
+        return Ok(false);
+    }
+    execution_log::append_tx(
+        &mut tx,
+        request.task_id,
+        plan.company_id,
+        execution_log::EXECUTABLE_PLAN_EFFECT_STARTED_EVENT,
+        &request.actor,
+        json!({
+            "kind": "effect", "protocol": 1, "runId": request.run_id,
+            "planDigest": plan.plan_digest, "inputDigest": plan.input_digest,
+            "invocationKey": invocation_key, "effectDigest": digest,
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2749,9 +2911,16 @@ mod tests {
         .await
         .expect("remove failing step-result trigger");
 
-        let recovered = execute_executable_plan(&pool, &plan, &request, &executor)
-            .await
-            .expect("second run must recover the durable workspace receipt");
+        let recovered = resume_executable_plan(
+            &pool,
+            &plan,
+            request.clone(),
+            &ChildPlanExecutor {
+                child: plan.clone(),
+            },
+        )
+        .await
+        .expect("second run must recover the durable workspace receipt");
         assert_eq!(recovered.status, PlanTerminalStatus::Succeeded);
         assert_eq!(
             std::fs::read_to_string(workspace.path().join("recovered.txt"))
@@ -2782,8 +2951,145 @@ mod tests {
         assert_eq!(evidence_count, 1);
     }
 
+    struct LostEffectOutcome(std::sync::atomic::AtomicUsize);
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn running_plan_restores_settled_steps_and_continues_unstarted_steps(pool: PgPool) {
+        let (company_id, task_id) =
+            seed_task(&pool, &format!("partial-plan-{}", Uuid::new_v4())).await;
+        let plan = ExecutablePlanV1::new(
+            Uuid::new_v4(),
+            company_id,
+            Some(task_id),
+            json!({}),
+            ExecutablePlanNode::Sequence {
+                node_id: "root".into(),
+                steps: vec![
+                    ExecutablePlanNode::Let {
+                        node_id: "first".into(),
+                        binding: "answer".into(),
+                        value: hsm_api_contract::PlanExpression::Literal { value: json!(42) },
+                    },
+                    ExecutablePlanNode::Let {
+                        node_id: "second".into(),
+                        binding: "restored".into(),
+                        value: hsm_api_contract::PlanExpression::Ref {
+                            name: "answer".into(),
+                        },
+                    },
+                ],
+            },
+            WorkspacePublishSemantics::ExplicitlyPartial,
+        )
+        .unwrap();
+        let request = ExecutablePlanRunRequest::new(task_id, Uuid::new_v4(), "worker:test");
+        let executor = ChildPlanExecutor {
+            child: plan.clone(),
+        };
+        sqlx::raw_sql("CREATE FUNCTION lose_second_step() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN IF NEW.event_type='executable_plan_step_result' AND NEW.payload->>'nodeId'='second'
+            THEN RAISE EXCEPTION 'second step unavailable'; END IF; RETURN NEW; END $$;
+            CREATE TRIGGER lose_second_step BEFORE INSERT ON task_events FOR EACH ROW EXECUTE FUNCTION lose_second_step();")
+            .execute(&pool).await.unwrap();
+        assert!(matches!(
+            execute_executable_plan(&pool, &plan, &request, &executor).await,
+            Err(PlanRuntimeError::Persistence(_))
+        ));
+        sqlx::raw_sql(
+            "DROP TRIGGER lose_second_step ON task_events; DROP FUNCTION lose_second_step();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let result = resume_executable_plan(&pool, &plan, request, &executor)
+            .await
+            .unwrap();
+        assert_eq!(result.status, PlanTerminalStatus::Succeeded);
+        assert_eq!(result.bindings["restored"], 42);
+        let first_results: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM task_events WHERE task_id=$1
+            AND event_type='executable_plan_step_result' AND payload->>'nodeId'='first'",
+        )
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            first_results, 1,
+            "the settled node must be reused, not executed again"
+        );
+    }
+
+    #[async_trait::async_trait]
+    impl ExecutablePlanEffectExecutor for LostEffectOutcome {
+        async fn execute_company_op(&self, _: CompanyOp) -> Result<CompanyOpReceipt, String> {
+            Err("unused company operation".into())
+        }
+        async fn execute_workspace_effect(
+            &self,
+            _: WorkspaceEffect,
+        ) -> Result<WorkspaceEffectReceipt, String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err("effect connection lost without a receipt".into())
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn running_plan_never_replays_a_started_effect_without_a_receipt(pool: PgPool) {
+        let (company_id, task_id) =
+            seed_task(&pool, &format!("uncertain-plan-{}", Uuid::new_v4())).await;
+        let plan = ExecutablePlanV1::new(
+            Uuid::new_v4(),
+            company_id,
+            Some(task_id),
+            json!({}),
+            ExecutablePlanNode::WorkspaceEffect {
+                node_id: "uncertain-write".into(),
+                effect_id: Uuid::new_v4(),
+                operation: hsm_api_contract::WorkspaceEffectOperation::Write {
+                    path: "uncertain.txt".into(),
+                    content: "once".into(),
+                    expected_file_digest: None,
+                },
+                result_binding: None,
+            },
+            WorkspacePublishSemantics::ExplicitlyPartial,
+        )
+        .unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let mut request = ExecutablePlanRunRequest::new(task_id, Uuid::new_v4(), "worker:test");
+        request.workspace_root = Some(workspace.path().to_owned());
+        let executor = LostEffectOutcome(std::sync::atomic::AtomicUsize::new(0));
+        // Lose terminal persistence after effect dispatch: only the running
+        // checkpoint and durable start survive the interrupted execution.
+        sqlx::raw_sql("CREATE FUNCTION lose_plan_terminal() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN IF NEW.event_type='executable_plan_terminal' THEN RAISE EXCEPTION 'terminal unavailable'; END IF;
+            RETURN NEW; END $$; CREATE TRIGGER lose_plan_terminal BEFORE INSERT ON task_events
+            FOR EACH ROW EXECUTE FUNCTION lose_plan_terminal();").execute(&pool).await.unwrap();
+        assert!(matches!(
+            execute_executable_plan(&pool, &plan, &request, &executor).await,
+            Err(PlanRuntimeError::Persistence(_))
+        ));
+        sqlx::raw_sql(
+            "DROP TRIGGER lose_plan_terminal ON task_events; DROP FUNCTION lose_plan_terminal();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let recovered = resume_executable_plan(&pool, &plan, request, &executor)
+            .await
+            .unwrap();
+        assert_eq!(recovered.status, PlanTerminalStatus::ReconciliationRequired);
+        assert_eq!(
+            executor.0.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "uncertain started effects must never reach their adapter twice"
+        );
+        assert!(recovered.output.to_string().contains("never replayed"));
+    }
+
     #[test]
-    fn supplied_non_suspended_checkpoint_is_refused_before_resume() {
+    fn supplied_terminal_checkpoint_is_refused_before_resume() {
         let task_id = Uuid::new_v4();
         let run_id = Uuid::new_v4();
         let company_id = Uuid::new_v4();
@@ -2810,7 +3116,7 @@ mod tests {
             completed_node_outputs: BTreeMap::new(),
             bindings: json!({"inputs": {}}),
             next_node_id: None,
-            status: "running".into(),
+            status: "failed".into(),
             approval_key: None,
             suspend_prompt: None,
             checkpoint_digest: String::new(),

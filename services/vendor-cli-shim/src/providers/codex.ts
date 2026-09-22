@@ -25,6 +25,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { ProviderAdapter, ProviderLaunch, WorkerFrame } from '../types.js';
+import { providerUsage } from './usage.js';
 
 function selectedModel(launch: ProviderLaunch): string | undefined {
   const rawModel = launch.hostModelBinding?.effective_model;
@@ -89,22 +90,26 @@ export const codexAdapter: ProviderAdapter = {
 
   buildArgv(launch: ProviderLaunch): string[] {
     // `exec` is the non-interactive subcommand. The prompt is positional.
-    const args = ['exec'];
+    const args = ['exec', '--json'];
     const model = selectedModel(launch);
     if (model) args.push('--model', model);
     args.push(launch.prompt);
     return args;
   },
 
-  /**
-   * Codex's non-interactive output is human-readable text rather than a typed
-   * event stream, so observability here is the coarsest of the three
-   * providers: assistant text only. That costs nothing in governance — tool
-   * traffic travels over MCP, not this stream.
-   */
+  /** Native JSON events are observations; tool execution still travels over MCP. */
   translate(line: string): WorkerFrame[] {
-    const text = line.trimEnd();
-    if (text.length === 0) return [];
-    return [{ type: 'text_delta', text: `${text}\n` }];
+    let event: Record<string, any>;
+    try { event = JSON.parse(line); } catch { return []; }
+    if (!event || typeof event !== 'object') return [];
+    if (event.type === 'turn.completed') {
+      const usage = event.usage ?? {};
+      return [providerUsage('codex-exec-turn', usage.input_tokens, usage.output_tokens,
+        usage.cached_input_tokens, null)];
+    }
+    if (event.type !== 'item.completed' || typeof event.item?.text !== 'string') return [];
+    if (event.item.type === 'agent_message') return [{ type: 'text_delta', text: event.item.text }];
+    if (event.item.type === 'reasoning') return [{ type: 'thinking_delta', text: event.item.text }];
+    return [];
   },
 };

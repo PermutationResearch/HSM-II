@@ -13,7 +13,7 @@
 //! [`MemoryDetachHost`], an in-process reference host that is also the
 //! building block for product hosts: keyed by session and call id, it holds
 //! the detach signals, the running join handles, the landed results, and the
-//! foreground (undetach) requests that make `drain_landed` wait.
+//! foreground (undetach) requests that make `pending_landed` wait.
 
 use std::{
     collections::HashMap,
@@ -49,7 +49,9 @@ impl LandedResult {
     /// call id so the model can join it to the stub it saw earlier.
     #[must_use]
     pub fn model_text(&self) -> String {
-        let status = if self.result.success() {
+        let status = if self.result.requires_reconciliation() {
+            "reconciliation_required"
+        } else if self.result.success() {
             "completed"
         } else {
             "failed"
@@ -70,11 +72,9 @@ pub fn detached_stub(call_id: &str, tool_name: &str, reason: &str) -> ToolExecut
         "tool": tool_name,
         "reason": reason,
         "note": format!(
-            "This call keeps running in the background. When it finishes, the harness queues its \
-             result as a user message tagged [detached result call_id={call_id}] and injects it \
-             before the next model call after it lands. You do not need to look for it. Do useful \
-             work or end the turn. NEVER poll a backgrounded job (`sleep` / `ps` / `pgrep` / \
-             `top`); do not call the tool again for the same purpose."
+            "This call keeps running in the background. Its completion is delivered as a user \
+             message tagged [detached result call_id={call_id}] before a subsequent model call. \
+             The host controls durable delivery and authorization for any automatic continuation."
         ),
     }))
 }
@@ -91,10 +91,18 @@ pub trait DetachedWorkHost: Send + Sync {
     /// Takes ownership of work whose detach won the race.
     fn accept(&self, work: DetachedWork);
 
-    /// Landed results for this session, in landing order. A host that has a
+    /// Pending results for this session, in landing order. Reading does not
+    /// consume them: journal and provider failures must leave them available.
+    /// A host that has a
     /// foreground (undetach) request outstanding waits here until that call
     /// lands, so the executor does not call the model before it.
-    async fn drain_landed(&self, session_id: &str) -> Vec<LandedResult>;
+    async fn pending_landed(&self, session_id: &str) -> Result<Vec<LandedResult>, String>;
+
+    /// Acknowledge only results included in an accepted provider dispatch.
+    /// Product hosts may persist this acknowledgement; failure stops the turn
+    /// rather than claiming that a pending result was durably delivered.
+    async fn acknowledge_landed(&self, session_id: &str, call_ids: &[String])
+        -> Result<(), String>;
 }
 
 #[derive(Default)]
@@ -104,7 +112,7 @@ struct SessionState {
     requests: HashMap<String, DetachRequest>,
     /// Detached calls still running, keyed by call id.
     running: HashMap<String, RunningDetached>,
-    /// Results that landed and were not yet drained.
+    /// Results that landed and were not yet acknowledged.
     landed: Vec<LandedResult>,
     /// Calls the host must wait on before the next model call.
     foreground: Vec<String>,
@@ -189,6 +197,18 @@ impl Inner {
 }
 
 impl MemoryDetachHost {
+    /// Non-consuming snapshot used by a product host to persist a completed
+    /// call before it exposes the result or schedules a continuation.
+    pub fn landed_result(&self, session_id: &str, call_id: &str) -> Option<LandedResult> {
+        self.inner
+            .lock()
+            .get(session_id)?
+            .landed
+            .iter()
+            .find(|result| result.call_id == call_id)
+            .cloned()
+    }
+
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -220,7 +240,7 @@ impl MemoryDetachHost {
         Ok(())
     }
 
-    /// Makes the next `drain_landed` for this session wait until `call_id`
+    /// Makes the next `pending_landed` for this session wait until `call_id`
     /// lands, so the model sees the result before it is called again.
     pub fn request_undetach(
         &self,
@@ -403,7 +423,7 @@ impl DetachedWorkHost for MemoryDetachHost {
         });
     }
 
-    async fn drain_landed(&self, session_id: &str) -> Vec<LandedResult> {
+    async fn pending_landed(&self, session_id: &str) -> Result<Vec<LandedResult>, String> {
         let foreground: Vec<String> = self
             .inner
             .lock()
@@ -413,11 +433,25 @@ impl DetachedWorkHost for MemoryDetachHost {
         for call_id in foreground {
             self.await_landed(session_id, &call_id).await;
         }
-        self.inner
+        Ok(self
+            .inner
             .lock()
             .get_mut(session_id)
-            .map(|s| std::mem::take(&mut s.landed))
-            .unwrap_or_default()
+            .map(|s| s.landed.clone())
+            .unwrap_or_default())
+    }
+
+    async fn acknowledge_landed(
+        &self,
+        session_id: &str,
+        call_ids: &[String],
+    ) -> Result<(), String> {
+        if let Some(session) = self.inner.lock().get_mut(session_id) {
+            session
+                .landed
+                .retain(|result| !call_ids.contains(&result.call_id));
+        }
+        Ok(())
     }
 }
 
@@ -457,7 +491,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accepted_work_lands_once_and_drains_in_order() {
+    async fn accepted_work_stays_pending_until_acknowledged_in_order() {
         let host = MemoryDetachHost::new();
         let first = tokio::spawn(async { ToolExecution::text("first") });
         let second = tokio::spawn(async {
@@ -481,12 +515,38 @@ mod tests {
         );
         host.await_landed("run", "c1").await;
         host.await_landed("run", "c2").await;
-        let landed = host.drain_landed("run").await;
+        let landed = host.pending_landed("run").await.unwrap();
         assert_eq!(
-            landed.iter().map(|l| l.call_id.as_str()).collect::<Vec<_>>(),
+            landed
+                .iter()
+                .map(|l| l.call_id.as_str())
+                .collect::<Vec<_>>(),
             ["c1", "c2"]
         );
-        assert!(host.drain_landed("run").await.is_empty(), "drained once");
+        assert_eq!(
+            host.pending_landed("run").await.unwrap().len(),
+            2,
+            "reads retain pending results"
+        );
+        host.acknowledge_landed("other-run", &["c1".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            host.pending_landed("run").await.unwrap().len(),
+            2,
+            "acknowledgement is session scoped"
+        );
+        host.acknowledge_landed("run", &["c1".into()])
+            .await
+            .unwrap();
+        assert_eq!(host.pending_landed("run").await.unwrap()[0].call_id, "c2");
+        host.acknowledge_landed("run", &["c2".into()])
+            .await
+            .unwrap();
+        assert!(
+            host.pending_landed("run").await.unwrap().is_empty(),
+            "acknowledged once"
+        );
         assert!(host.running("run").is_empty());
     }
 
@@ -504,7 +564,7 @@ mod tests {
         assert_eq!(host.cancel_session("run"), 1);
         tokio::task::yield_now().await;
         assert!(host.running("run").is_empty());
-        assert!(host.drain_landed("run").await.is_empty());
+        assert!(host.pending_landed("run").await.unwrap().is_empty());
         assert!(!finished.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(
             host.request_undetach("run", "c1"),
@@ -523,7 +583,7 @@ mod tests {
         assert!(!host.cancel_call("run", "missing"));
         assert!(host.cancel_call("run", "c1"));
         host.await_landed("run", "c1").await;
-        let landed = host.drain_landed("run").await;
+        let landed = host.pending_landed("run").await.unwrap();
         assert_eq!(landed.len(), 1);
         assert!(!landed[0].result.success());
         assert!(landed[0].result.output.contains("cancelled"));
@@ -539,7 +599,7 @@ mod tests {
         });
         host.accept(work("run", "c1", handle));
         host.request_undetach("run", "c1").unwrap();
-        let landed = host.drain_landed("run").await;
+        let landed = host.pending_landed("run").await.unwrap();
         assert_eq!(landed.len(), 1);
         assert_eq!(landed[0].result.output, "late");
         assert!(landed[0]

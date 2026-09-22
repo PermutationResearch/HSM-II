@@ -324,6 +324,9 @@ async fn run() -> anyhow::Result<()> {
         unattended_workers.retain(hyper_stigmergy::company_os::start_automation_worker(
             state.clone(),
         ));
+        unattended_workers.retain(hyper_stigmergy::company_os::agent_chat_completion::start(
+            state.clone(),
+        ));
         tracing::info!("Company OS automation worker started");
         let native_worker_reclaimer =
             hyper_stigmergy::company_os::start_native_worker_reclaimer(state.clone()).await;

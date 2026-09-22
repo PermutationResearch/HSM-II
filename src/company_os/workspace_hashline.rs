@@ -1550,7 +1550,8 @@ mod tests {
             None,
         )
         .await
-        .expect_err("an explicit workspace effect may not create its parent directory");
+        .err()
+        .expect("an explicit workspace effect may not create its parent directory");
 
         assert!(
             error.to_string().contains("parent directory must exist"),

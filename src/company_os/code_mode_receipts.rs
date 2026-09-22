@@ -21,7 +21,137 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::code_mode_driver::{DispatchDecision, DispatchReceipt, DispatchReceipts};
+use super::code_mode_driver::{
+    CodeModeCheckpoint, CodeModeCheckpoints, DispatchDecision, DispatchReceipt, DispatchReceipts,
+};
+
+/// Task/run-bound explicit state, stored in the canonical task event journal.
+/// The transport's UUID is deliberately absent: a replacement sandbox for
+/// the same admitted run must recover the same state and monotonic cell ids.
+pub struct TaskCodeModeCheckpoints {
+    pool: PgPool,
+    company_id: Uuid,
+    task_id: Uuid,
+    run_id: Uuid,
+}
+
+impl TaskCodeModeCheckpoints {
+    pub fn new(
+        pool: PgPool,
+        company_id: Uuid,
+        task_id: Uuid,
+        run_id: Uuid,
+    ) -> Result<Self, String> {
+        if company_id.is_nil() || task_id.is_nil() || run_id.is_nil() {
+            return Err("code-mode checkpoints require admitted company/task/run identity".into());
+        }
+        Ok(Self {
+            pool,
+            company_id,
+            task_id,
+            run_id,
+        })
+    }
+
+    fn decode(&self, payload: Option<serde_json::Value>) -> Result<CodeModeCheckpoint, String> {
+        let Some(payload) = payload else {
+            return Ok(CodeModeCheckpoint::default());
+        };
+        if payload.get("schema").and_then(serde_json::Value::as_str)
+            != Some("hsm.company_os.code_mode_checkpoint.v1")
+        {
+            return Err("unsupported code-mode checkpoint schema".into());
+        }
+        let state = payload
+            .get("state")
+            .ok_or("code-mode checkpoint state missing")?;
+        if payload
+            .get("stateDigest")
+            .and_then(serde_json::Value::as_str)
+            != Some(hsm_api_contract::canonical_input_digest(state).as_str())
+        {
+            return Err("code-mode checkpoint digest mismatch".into());
+        }
+        let checkpoint: CodeModeCheckpoint =
+            serde_json::from_value(state.clone()).map_err(|error| error.to_string())?;
+        checkpoint.validate()?;
+        Ok(checkpoint)
+    }
+}
+
+#[async_trait::async_trait]
+impl CodeModeCheckpoints for TaskCodeModeCheckpoints {
+    async fn load(&self) -> Result<CodeModeCheckpoint, String> {
+        let payload = sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT payload FROM task_events WHERE company_id=$1 AND task_id=$2
+             AND event_type='code_mode_checkpoint' AND payload->>'runId'=$3 ORDER BY seq DESC LIMIT 1",
+        ).bind(self.company_id).bind(self.task_id).bind(self.run_id.to_string())
+            .fetch_optional(&self.pool).await.map_err(|error| error.to_string())?;
+        self.decode(payload)
+    }
+
+    async fn save(
+        &self,
+        expected_revision: u64,
+        checkpoint: &CodeModeCheckpoint,
+    ) -> Result<(), String> {
+        let outcome = async {
+        checkpoint.validate()?;
+        if expected_revision.checked_add(1) != Some(checkpoint.revision) {
+            return Err("code-mode checkpoint must advance one revision".into());
+        }
+        let mut tx = self.pool.begin().await.map_err(|error| error.to_string())?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 112))")
+            .bind(format!("{}:{}:{}", self.company_id, self.task_id, self.run_id))
+            .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+        let payload = sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT payload FROM task_events WHERE company_id=$1 AND task_id=$2
+             AND event_type='code_mode_checkpoint' AND payload->>'runId'=$3 ORDER BY seq DESC LIMIT 1",
+        ).bind(self.company_id).bind(self.task_id).bind(self.run_id.to_string())
+            .fetch_optional(&mut *tx).await.map_err(|error| error.to_string())?;
+        let previous = self.decode(payload)?;
+        if previous.revision != expected_revision {
+            return Err("code-mode checkpoint changed in another session; reconstruction required".into());
+        }
+        let valid_transition = match (previous.active_cell, checkpoint.active_cell) {
+            (None, Some(cell)) => cell == previous.next_cell_id
+                && checkpoint.next_cell_id == cell + 1 && checkpoint.stored == previous.stored,
+            (Some(_), None) => checkpoint.next_cell_id == previous.next_cell_id,
+            _ => false,
+        };
+        if !valid_transition {
+            return Err("invalid code-mode cell checkpoint transition".into());
+        }
+        let state = serde_json::to_value(checkpoint).map_err(|error| error.to_string())?;
+        super::execution_log::append_tx(&mut tx, self.task_id, self.company_id,
+            "code_mode_checkpoint", "code_mode", json!({
+                "schema": "hsm.company_os.code_mode_checkpoint.v1", "runId": self.run_id,
+                "stateDigest": hsm_api_contract::canonical_input_digest(&state), "state": state,
+            })).await.map_err(|error| error.to_string())?;
+        tx.commit().await.map_err(|error| error.to_string())
+        }.await;
+        if let Err(error) = &outcome {
+            // This runs after the CAS transaction has dropped/rolled back.
+            // Receipt failure cannot convert the refusal into permission.
+            if let Err(receipt_error) = super::execution_log::append(
+                &self.pool,
+                self.task_id,
+                self.company_id,
+                "dispatch_refused",
+                "code_mode",
+                json!({
+                    "reason": "tool_dispatch_refused", "code": "code_mode_checkpoint_refused",
+                    "run_id": self.run_id, "detail": crate::harness::redact_secrets(error),
+                }),
+            )
+            .await
+            {
+                tracing::warn!(%receipt_error, "code-mode checkpoint refusal receipt unavailable");
+            }
+        }
+        outcome
+    }
+}
 
 /// Persists code-mode dispatch decisions for one company.
 pub struct GovernanceDispatchReceipts {
@@ -124,6 +254,53 @@ mod tests {
         .fetch_one(pool)
         .await
         .expect("company")
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn explicit_state_checkpoints_persist_and_refuse_stale_session_claims(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title) VALUES($1,'Checkpoint task') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let run_id = Uuid::new_v4();
+        let sink = TaskCodeModeCheckpoints::new(pool.clone(), company_id, task_id, run_id).unwrap();
+        let mut started = sink.load().await.unwrap();
+        started.revision = 1;
+        started.next_cell_id = 2;
+        started.active_cell = Some(1);
+        sink.save(0, &started).await.unwrap();
+        let mut settled = started.clone();
+        settled.revision = 2;
+        settled.active_cell = None;
+        settled.stored.insert("answer".into(), json!(42));
+        sink.save(1, &settled).await.unwrap();
+        let replacement =
+            TaskCodeModeCheckpoints::new(pool.clone(), company_id, task_id, run_id).unwrap();
+        assert_eq!(replacement.load().await.unwrap(), settled);
+        assert!(replacement
+            .save(0, &started)
+            .await
+            .unwrap_err()
+            .contains("another session"));
+        let refusals: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM task_events WHERE task_id=$1
+            AND event_type='dispatch_refused' AND payload->>'code'='code_mode_checkpoint_refused'",
+        )
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(refusals, 1);
+        let other_run =
+            TaskCodeModeCheckpoints::new(pool, company_id, task_id, Uuid::new_v4()).unwrap();
+        assert_eq!(
+            other_run.load().await.unwrap(),
+            CodeModeCheckpoint::default()
+        );
     }
 
     fn receipt(tool: &str, decision: DispatchDecision) -> DispatchReceipt {

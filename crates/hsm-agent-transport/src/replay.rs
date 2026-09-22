@@ -546,6 +546,7 @@ mod tests {
         let attempt = crate::ProviderAttempt {
             messages: vec![],
             tools: vec![],
+            detached_call_ids: Vec::new(),
             recovery_capability: RecoveryCapability::ReconcileOnly,
             idempotency_key: "replay-session:1".into(),
             attempt: 1,

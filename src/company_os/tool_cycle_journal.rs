@@ -7,7 +7,7 @@
 use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
@@ -112,6 +112,27 @@ impl ToolCycleJournalCallScope {
         }
         append_with_lease_generation(
             &self.run.pool,
+            self.run.company_id,
+            self.run.run_id,
+            self.run.task_id,
+            self.run.lease_generation,
+            record,
+        )
+        .await
+    }
+
+    /// Append within the host's transaction so input ownership and the exact
+    /// encrypted provider request become durable at the same boundary.
+    pub(crate) async fn append_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        record: &CheckpointRecord,
+    ) -> Result<StoredCheckpoint> {
+        if record.key() != &self.key {
+            return Err(anyhow!("private tool-cycle record escaped its bound cycle"));
+        }
+        append_with_lease_generation_tx(
+            tx,
             self.run.company_id,
             self.run.run_id,
             self.run.task_id,
@@ -259,11 +280,32 @@ async fn append_with_lease_generation(
     lease_generation: Option<Uuid>,
     record: &CheckpointRecord,
 ) -> Result<StoredCheckpoint> {
+    let mut tx = pool.begin().await.context("begin checkpoint transaction")?;
+    let stored = append_with_lease_generation_tx(
+        &mut tx,
+        company_id,
+        run_id,
+        task_id,
+        lease_generation,
+        record,
+    )
+    .await?;
+    tx.commit().await.context("commit checkpoint")?;
+    Ok(stored)
+}
+
+async fn append_with_lease_generation_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    run_id: Uuid,
+    task_id: Option<Uuid>,
+    lease_generation: Option<Uuid>,
+    record: &CheckpointRecord,
+) -> Result<StoredCheckpoint> {
     let key = record.key();
     let digest = digest(record)?;
-    let mut tx = pool.begin().await.context("begin checkpoint transaction")?;
     if let Some(task_id) = task_id {
-        super::execution_log::lock_dispatch_task_before_run_tx(&mut tx, task_id, company_id)
+        super::execution_log::lock_dispatch_task_before_run_tx(tx, task_id, company_id)
             .await
             .context("tool_cycle_task_lock before run lease")?;
     }
@@ -283,7 +325,7 @@ async fn append_with_lease_generation(
         .bind(company_id)
         .bind(generation)
         .bind(task_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .context("verify private checkpoint lease generation")?;
         if authoritative != Some(run_id) {
@@ -297,8 +339,7 @@ async fn append_with_lease_generation(
            WHERE company_id=$1 AND run_id=$2 AND cycle_session_id=$3 AND cycle_turn=$4 AND record_digest=$5"#,
     )
     .bind(company_id).bind(run_id).bind(&key.session_id).bind(key.turn as i64).bind(&digest)
-    .fetch_optional(&mut *tx).await.context("lookup idempotent checkpoint")? {
-        tx.commit().await?;
+    .fetch_optional(&mut **tx).await.context("lookup idempotent checkpoint")? {
         return Ok(StoredCheckpoint { sequence: existing.0, record: record.clone(), public_metadata: existing.1 });
     }
     let sequence: i64 = sqlx::query_scalar(
@@ -309,7 +350,7 @@ async fn append_with_lease_generation(
            RETURNING next_sequence"#,
     )
     .bind(company_id).bind(run_id).bind(&key.session_id).bind(key.turn as i64)
-    .fetch_one(&mut *tx).await.context("allocate checkpoint sequence")?;
+    .fetch_one(&mut **tx).await.context("allocate checkpoint sequence")?;
     let plaintext = serde_json::to_string(record).context("serialize encrypted checkpoint")?;
     let encrypted =
         encrypt_credential_secret_for(&context(company_id, run_id, key, sequence), &plaintext)
@@ -324,8 +365,7 @@ async fn append_with_lease_generation(
     )
     .bind(company_id).bind(run_id).bind(task_id).bind(&key.session_id).bind(key.turn as i64)
     .bind(sequence).bind(record_kind(record)).bind(&digest).bind(&metadata).bind(&encrypted)
-    .execute(&mut *tx).await.context("insert encrypted checkpoint")?;
-    tx.commit().await.context("commit checkpoint")?;
+    .execute(&mut **tx).await.context("insert encrypted checkpoint")?;
     Ok(StoredCheckpoint {
         sequence,
         record: record.clone(),

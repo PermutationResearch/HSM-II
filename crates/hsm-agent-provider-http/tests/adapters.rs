@@ -27,6 +27,7 @@ fn attempt(messages: Vec<ChatMessage>) -> ProviderAttempt {
     ProviderAttempt {
         messages,
         tools: Vec::new(),
+        detached_call_ids: Vec::new(),
         recovery_capability: RecoveryCapability::ReconcileOnly,
         idempotency_key: "adapter-session:2".into(),
         attempt: 1,
