@@ -786,6 +786,7 @@ pub async fn run_execute_worker_rlm(
         channel_principal,
         Some(run_id),
         None,
+        Some(&gateway),
     ) {
         Ok(token) => token,
         Err(error) => {

@@ -49,6 +49,44 @@ pub struct ActiveLlmGateway {
     provider_capacity_holder: String,
 }
 
+#[cfg(test)]
+impl ActiveLlmGateway {
+    /// Tool-dispatch fixtures never contact a model or capture host credentials.
+    pub(crate) fn for_tool_test(
+        pool: &PgPool,
+        company_id: Uuid,
+        task_id: Uuid,
+        run_id: Uuid,
+        guardrail_contract: company_os_core::guardrail_contract::EffectiveGuardrailContract,
+    ) -> Self {
+        let context_config =
+            super::effective_guardrails::context_config_from_contract(&guardrail_contract)
+                .expect("test context contract");
+        Self {
+            pool: pool.clone(),
+            evidence_pool: pool.clone(),
+            company_id,
+            thread_id: None,
+            task_id: Some(task_id),
+            run_id,
+            key_mode: "platform".into(),
+            openrouter_api_key: None,
+            openrouter_base_url: "https://openrouter.ai/api/v1".into(),
+            ollama_base_url: None,
+            tokens_this_run: Arc::new(AtomicUsize::new(0)),
+            api_token_sha256: None,
+            max_completion_tokens_per_run: None,
+            spend_company_agent_id: None,
+            spend_agent_ref: None,
+            run_fork_branch_id: None,
+            budget_scope: None,
+            guardrail_contract,
+            context_config,
+            provider_capacity_holder: format!("test:{run_id}"),
+        }
+    }
+}
+
 tokio::task_local! {
     static ACTIVE: Arc<ActiveLlmGateway>;
     /// Immutable host-selected model authority for the current LLM-driving

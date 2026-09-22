@@ -2143,6 +2143,7 @@ impl Drop for VendorScratchCleanup {
 
 struct CodingWorkerTurnExecutor {
     pool: PgPool,
+    gateway: Option<super::model_gateway::ActiveLlmGateway>,
     task_id: Uuid,
     company_id: Uuid,
     run_id: Uuid,
@@ -2173,7 +2174,7 @@ impl TurnExecutor for CodingWorkerTurnExecutor {
         cancellation: TurnCancellation,
     ) -> Result<String, AgentError> {
         let accepted_assistant_message = Arc::new(Mutex::new(None));
-        let mut outcome = execute_coding_worker_in_workspace(
+        let execution = execute_coding_worker_in_workspace(
             &self.pool,
             self.task_id,
             self.company_id,
@@ -2191,8 +2192,14 @@ impl TurnExecutor for CodingWorkerTurnExecutor {
             Arc::clone(&accepted_assistant_message),
             Arc::clone(&self.process_cleanup_confirmed),
             self.persist_prompt_delivery,
-        )
-        .await;
+        );
+        // RuntimeSession may move the turn to a task. Restore the admitted
+        // authority explicitly; Tokio task locals do not cross spawn boundaries.
+        let mut outcome = if let Some(gateway) = self.gateway.clone() {
+            super::model_gateway::with_company_llm_scope(gateway, execution).await
+        } else {
+            execution.await
+        };
         let final_message = outcome
             .agent_reply
             .clone()
@@ -2330,6 +2337,7 @@ where
     let lane_vars = lane.vars;
     let executor = CodingWorkerTurnExecutor {
         pool: pool.clone(),
+        gateway: super::model_gateway::peek_active(),
         task_id,
         company_id,
         run_id,
@@ -2707,6 +2715,7 @@ async fn execute_coding_worker_in_workspace(
         channel_principal,
         Some(run_id),
         None,
+        super::model_gateway::peek_active().as_ref(),
     ) {
         Ok(guard) => guard,
         Err(error) => {

@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
-use crate::tools::{register_all_tools, ToolCall, ToolRegistry};
+use crate::tools::{register_all_tools, Tool, ToolCall, ToolOutput, ToolRegistry};
 
 const RLM_BRIDGE_CAPABILITY_HEADER: &str = "x-hsm-rlm-bridge-token";
 
@@ -33,6 +33,7 @@ pub(crate) struct RlmBridgeCapability {
     attempt: Option<i32>,
     revocation: tokio::sync::watch::Sender<bool>,
     worker_lane: super::worker_lane::WorkerLane,
+    gateway: Option<super::model_gateway::ActiveLlmGateway>,
 }
 
 pub(crate) struct RlmBridgeCapabilityGuard {
@@ -69,7 +70,16 @@ pub(crate) fn register_rlm_bridge_capability(
     principal: Option<&crate::tools::agent_channel_tool::AttestedAgentPrincipal>,
     run_id: Option<Uuid>,
     attempt: Option<i32>,
+    gateway: Option<&super::model_gateway::ActiveLlmGateway>,
 ) -> Result<RlmBridgeCapabilityGuard, String> {
+    if let Some(gateway) = gateway {
+        if gateway.company_id != company_id
+            || gateway.task_id != Some(task_id)
+            || Some(gateway.run_id) != run_id
+        {
+            return Err("RLM gateway does not match the registered execution scope".into());
+        }
+    }
     let workspace_root = workspace_root
         .canonicalize()
         .map_err(|error| format!("canonicalize RLM workspace: {error}"))?;
@@ -92,6 +102,7 @@ pub(crate) fn register_rlm_bridge_capability(
                 attempt,
                 revocation: revocation.clone(),
                 worker_lane,
+                gateway: gateway.cloned(),
             },
         );
     if let Some(previous) = previous {
@@ -148,12 +159,11 @@ pub(crate) fn capability_for_token(
     (token == capability.token).then(|| capability.clone())
 }
 
-/// Routes a governed `edit`/`write` tool call through the hashline protocol
-/// (bead `hsm-io9`) and shapes the result into the same MCP envelope
-/// `call_rlm_tool` produces for registry-dispatched tools. The audit principal
-/// is owned by the bridge, matching `bind_rlm_tool_scope`; the sandbox cannot
-/// choose it.
-async fn governed_edit_response(
+/// Lowers an RLM `edit`/`write` request into the typed workspace-effect IR and
+/// returns its receipt through the ordinary registry result. The audit
+/// principal and workspace identity are server-owned by this bridge; the
+/// sandbox cannot choose either one.
+async fn governed_edit_output(
     pool: &sqlx::PgPool,
     workspace_root: &FsPath,
     company_id: Uuid,
@@ -161,116 +171,75 @@ async fn governed_edit_response(
     run_id: Option<Uuid>,
     name: &str,
     params: &Value,
-) -> Json<Value> {
-    use super::workspace_hashline;
+) -> ToolOutput {
+    use super::workspace_effect::{
+        execute_workspace_effect, WorkspaceEffect, WorkspaceEffectAuthority,
+    };
     const AGENT_ID: &str = "rlm_repl";
 
-    let path = params
-        .get("path")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    if path.is_empty() {
-        return rlm_mcp_error("path parameter is required");
+    let authority = match WorkspaceEffectAuthority::for_workspace(
+        company_id,
+        task_id,
+        run_id,
+        AGENT_ID,
+        workspace_root,
+    ) {
+        Ok(authority) => authority,
+        Err(error) => return ToolOutput::error(error),
+    };
+    let effect = match WorkspaceEffect::from_rlm_tool(authority, name, params) {
+        Ok(effect) => effect,
+        Err(error) => return ToolOutput::error(error),
+    };
+    let receipt = execute_workspace_effect(pool, workspace_root, &effect).await;
+    let confirmed = receipt.is_confirmed_publish();
+    let output = if confirmed {
+        ToolOutput::success(receipt.model_message())
+    } else {
+        ToolOutput::error(receipt.model_message())
+    };
+    output.with_metadata(receipt.metadata())
+}
+
+/// Same admission as every registry tool, with the host-owned publisher as
+/// the implementation. The sandbox cannot substitute workspace or run scope.
+struct GovernedWorkspaceTool {
+    name: &'static str,
+    pool: PgPool,
+    workspace_root: PathBuf,
+    company_id: Uuid,
+    task_id: Uuid,
+    run_id: Option<Uuid>,
+}
+
+#[async_trait::async_trait]
+impl Tool for GovernedWorkspaceTool {
+    fn name(&self) -> &str {
+        self.name
     }
 
-    let result: Result<Value, String> = match name {
-        "write" => {
-            let content = params.get("content").and_then(Value::as_str).unwrap_or("");
-            workspace_hashline::governed_write_for_run(
-                pool,
-                workspace_root,
-                company_id,
-                Some(task_id),
-                run_id,
-                AGENT_ID,
-                path,
-                content,
-                params.get("expected_file_digest").and_then(Value::as_str),
-            )
-            .await
-            .map(|outcome| {
-                json!({
-                    "message": format!(
-                        "{} file: {} (governed hashline)",
-                        if outcome.created { "Created" } else { "Updated" },
-                        path,
-                    ),
-                    "metadata": {
-                        "path": path,
-                        "governed": "hashline",
-                        "created": outcome.created,
-                        "ops_applied": outcome.proof.ops_applied,
-                        "old_line_count": outcome.proof.old_line_count,
-                        "new_line_count": outcome.proof.new_line_count,
-                        "new_file_digest": outcome.proof.new_file_digest,
-                    },
-                })
-            })
-            .map_err(|error| format!("{error:#}"))
-        }
-        "edit" => {
-            let old_string = params
-                .get("old_string")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let new_string = params
-                .get("new_string")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if old_string.is_empty() {
-                return rlm_mcp_error("old_string parameter is required");
-            }
-            workspace_hashline::governed_edit_for_run(
-                pool,
-                workspace_root,
-                company_id,
-                Some(task_id),
-                run_id,
-                AGENT_ID,
-                path,
-                old_string,
-                new_string,
-                params.get("expected_file_digest").and_then(Value::as_str),
-            )
-            .await
-            .map(|proof| {
-                json!({
-                    "message": format!("Edited file: {} (governed hashline)", path),
-                    "metadata": {
-                        "path": path,
-                        "governed": "hashline",
-                        "ops_applied": proof.ops_applied,
-                        "old_line_count": proof.old_line_count,
-                        "new_line_count": proof.new_line_count,
-                        "new_file_digest": proof.new_file_digest,
-                    },
-                })
-            })
-            .map_err(|error| format!("{error:#}"))
-        }
-        other => Err(format!("unsupported governed edit tool: {other}")),
-    };
+    fn description(&self) -> &str {
+        "Publish a workspace edit with a fresh file revision and a durable receipt."
+    }
 
-    match result {
-        Ok(body) => {
-            let payload = json!({
-                "ok": true,
-                "result": body.get("message").cloned().unwrap_or(Value::Null),
-                "error": Value::Null,
-                "metadata": body.get("metadata").cloned().unwrap_or(Value::Null),
-                "duration_ms": 0,
-            });
-            Json(json!({
-                "jsonrpc": "2.0",
-                "id": "rlm-call",
-                "result": {
-                    "content": [{ "type": "text", "text": payload.to_string() }],
-                    "isError": false,
-                }
-            }))
+    fn parameters_schema(&self) -> Value {
+        match self.name {
+            "write" => crate::tools::WriteTool::new().parameters_schema(),
+            _ => crate::tools::EditTool::new().parameters_schema(),
         }
-        Err(message) => rlm_mcp_error(&message),
+    }
+
+    async fn execute(&self, params: Value) -> ToolOutput {
+        governed_edit_output(
+            &self.pool,
+            &self.workspace_root,
+            self.company_id,
+            self.task_id,
+            self.run_id,
+            self.name,
+            &params,
+        )
+        .await
     }
 }
 
@@ -577,36 +546,34 @@ async fn dispatch_bridge_tool(
         return Ok(rlm_mcp_error(&error).0);
     }
 
-    // Governed edit surface (bead hsm-io9): `edit`/`write` on the governed lane
-    // are routed through the hashline protocol under an exclusive lease — never
-    // the tool layer's direct `str_replace` / `fs::write`. This is the shared
-    // choke point the external executor lane reaches via `tools.call`, so both
-    // the ToolRegistry surface and the coding-worker lane use one implementation.
-    if matches!(name, "edit" | "write") {
-        let Some(pool) = pool else {
-            return Ok(rlm_mcp_error("company database not configured").0);
-        };
-        if *capability.revocation.subscribe().borrow() {
-            return Ok(rlm_mcp_error("RLM bridge capability was revoked").0);
-        }
-        return Ok(governed_edit_response(
-            pool,
-            &capability.workspace_root,
-            company_id,
-            task_id,
-            capability.run_id,
-            name,
-            &params,
-        )
-        .await
-        .0);
-    }
-
+    let Some(gateway) = capability.gateway.clone() else {
+        let error = "RLM bridge requires an admitted run gateway";
+        record_bridge_refusal(pool, company_id, task_id, capability.run_id, name, error).await;
+        return Ok(rlm_mcp_error(error).0);
+    };
     let mut registry = build_rlm_registry(
         pool,
         capability.principal.as_ref(),
         Some(capability_channel_scope(company_id, task_id, &capability)),
     );
+    let mut envelope = crate::harness::HarnessRunEnvelope::lead_thread(task_id.to_string());
+    envelope.run.turn_id = Some(gateway.run_id.to_string());
+    envelope.run.correlation_id = Some(format!("{company_id}:{}", gateway.run_id));
+    envelope.principal = capability
+        .principal
+        .as_ref()
+        .map(crate::tools::agent_channel_tool::AttestedAgentPrincipal::principal_ref);
+    registry.set_harness_context(Some(envelope));
+    for tool_name in ["edit", "write"] {
+        registry.register(Arc::new(GovernedWorkspaceTool {
+            name: tool_name,
+            pool: gateway.evidence_pool.clone(),
+            workspace_root: capability.workspace_root.clone(),
+            company_id,
+            task_id,
+            run_id: capability.run_id,
+        }));
+    }
     if registry.get(name).is_none() {
         return Err(BridgeDispatchRefusal::UnknownTool(format!(
             "unknown tool: {name}"
@@ -622,7 +589,8 @@ async fn dispatch_bridge_tool(
         .principal
         .as_ref()
         .map(crate::tools::agent_channel_tool::AttestedAgentPrincipal::principal_ref);
-    let execution = async move {
+    let run_id = capability.run_id;
+    let execution = super::model_gateway::with_company_llm_scope(gateway, async move {
         let dispatch = crate::harness::with_tool_workspace_root(
             capability.workspace_root,
             registry.execute(ToolCall {
@@ -639,7 +607,7 @@ async fn dispatch_bridge_tool(
         } else {
             dispatch.await
         }
-    };
+    });
     tokio::pin!(execution);
     let result = tokio::select! {
         biased;
@@ -649,6 +617,32 @@ async fn dispatch_bridge_tool(
         }
         result = &mut execution => result,
     };
+
+    // Publication refusals already carry their effect receipt. Admission
+    // refusals occur before the publisher and must be visible in the same task.
+    if !result.output.success
+        && matches!(name, "edit" | "write")
+        && result
+            .output
+            .metadata
+            .as_ref()
+            .and_then(|value| value.get("workspace_effect"))
+            .is_none()
+    {
+        record_bridge_refusal(
+            pool,
+            company_id,
+            task_id,
+            run_id,
+            name,
+            result
+                .output
+                .error
+                .as_deref()
+                .unwrap_or("tool admission refused"),
+        )
+        .await;
+    }
 
     let payload = json!({
         "ok": result.output.success,
@@ -666,6 +660,30 @@ async fn dispatch_bridge_tool(
             "isError": !result.output.success,
         }
     }))
+}
+
+async fn record_bridge_refusal(
+    pool: Option<&PgPool>,
+    company_id: Uuid,
+    task_id: Uuid,
+    run_id: Option<Uuid>,
+    tool: &str,
+    detail: &str,
+) {
+    let Some(pool) = pool else { return };
+    if let Err(error) = super::execution_log::append(
+        pool,
+        task_id,
+        company_id,
+        "dispatch_refused",
+        "rlm_repl",
+        json!({"reason": "tool_dispatch_refused", "tool": tool, "run_id": run_id,
+            "detail": crate::harness::redact_secrets(detail), "file_publication_started": false}),
+    )
+    .await
+    {
+        tracing::warn!(%error, tool, "RLM admission refusal receipt could not be persisted");
+    }
 }
 
 #[cfg(test)]
@@ -795,6 +813,7 @@ mod tests {
             Some(&principal),
             Some(Uuid::new_v4()),
             None,
+            None,
         )
         .expect("register capability");
         let token = capability.token().to_string();
@@ -829,6 +848,7 @@ mod tests {
                 WorkerLane::Full,
                 Some(&principal),
                 Some(Uuid::new_v4()),
+                None,
                 None,
             )
             .expect("register capability");
@@ -865,6 +885,7 @@ mod tests {
             Some(&principal),
             Some(Uuid::new_v4()),
             None,
+            None,
         )
         .expect("register capability");
         let mut headers = HeaderMap::new();
@@ -895,6 +916,7 @@ mod tests {
             Some(&stale_principal),
             Some(Uuid::new_v4()),
             None,
+            None,
         )
         .expect("register stale capability");
         let mut stale_headers = HeaderMap::new();
@@ -914,6 +936,7 @@ mod tests {
             WorkerLane::Full,
             Some(&successor_principal),
             Some(Uuid::new_v4()),
+            None,
             None,
         )
         .expect("register successor capability");
@@ -946,31 +969,234 @@ mod tests {
         assert!(!production.contains("HSM_COMPANY_TASK_ID"));
     }
 
-    // The production edit/write dispatch must NOT reach the direct-write tool
-    // handlers: the governed branch returns before `build_rlm_registry`, so a
-    // str_replace / fs::write path is unreachable for edit/write on this lane.
-    #[test]
-    fn edit_and_write_are_intercepted_before_the_direct_registry_path() {
-        let source = include_str!("rlm_tools_bridge.rs");
-        let production = source
-            .split("#[cfg(test)]\nmod tests")
-            .next()
-            .expect("bridge production source");
-        let intercept = production
-            .find("matches!(name, \"edit\" | \"write\")")
-            .expect("edit/write interception present");
-        let registry = production
-            .find("let mut registry = build_rlm_registry(")
-            .expect("registry dispatch present");
+    async fn admitted_bridge(
+        pool: &sqlx::PgPool,
+        write_policy: &str,
+    ) -> (
+        super::RlmBridgeCapabilityGuard,
+        super::super::model_gateway::ActiveLlmGateway,
+        tempfile::TempDir,
+    ) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies (slug,display_name,hsmii_home) VALUES ($1,'Bridge policy','/tmp/bridge-policy') RETURNING id",
+        ).bind(format!("bridge-policy-{}", Uuid::new_v4())).fetch_one(pool).await.unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks (company_id,title) VALUES ($1,'Governed edit') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let run_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_runs (company_id,task_id) VALUES ($1,$2) RETURNING id",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let policy =
+            json!({"tool_policy": {"write": write_policy, "edit": "allow", "bash": "allow"}});
+        let contract = super::super::effective_guardrails::resolve_admission_contract(
+            super::super::effective_guardrails::AdmissionGuardrailEvidence {
+                runtime_composition_digest: "sha256:bridge-policy-test",
+                configured_providers: vec!["openrouter".into()],
+                active_runtime_policy: Some(("bridge-test", &policy)),
+                task_id: Some(task_id),
+                task_policy: None,
+                requested_provider: None,
+            },
+        )
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        company_os_core::guardrail_contract::seal_effective_guardrails_tx(
+            &mut tx, company_id, run_id, &contract,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let gateway = super::super::model_gateway::ActiveLlmGateway::for_tool_test(
+            pool, company_id, task_id, run_id, contract,
+        );
+        let root = tempfile::tempdir().unwrap();
+        let capability = register_rlm_bridge_capability(
+            company_id,
+            task_id,
+            root.path(),
+            WorkerLane::Full,
+            None,
+            Some(run_id),
+            None,
+            Some(&gateway),
+        )
+        .unwrap();
+        (capability, gateway, root)
+    }
+
+    fn bridge_payload(envelope: &serde_json::Value) -> serde_json::Value {
+        serde_json::from_str(envelope["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    async fn assert_admission_refusal(pool: &sqlx::PgPool, task_id: Uuid) {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM task_events WHERE task_id=$1 AND event_type='dispatch_refused'",
+        )
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
         assert!(
-            intercept < registry,
-            "governed edit/write interception must precede registry dispatch"
+            count > 0,
+            "denied publication must leave a task refusal receipt"
         );
     }
 
-    // Drives the shared bridge choke point end-to-end: a `write` tool call
-    // (the shape the external executor lane sends via tools.call) is routed
-    // through the hashline protocol and shaped into the MCP envelope.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn bridge_write_restores_sealed_policy_before_publication(pool: sqlx::PgPool) {
+        let (capability, gateway, root) = admitted_bridge(&pool, "deny").await;
+        assert!(
+            super::super::model_gateway::peek_active().is_none(),
+            "HTTP calls have no inherited task local"
+        );
+        let response = super::reenter_bridge_tool(
+            Some(&pool),
+            gateway.company_id,
+            gateway.task_id.unwrap(),
+            capability.token(),
+            "write",
+            json!({"path": "blocked.txt", "content": "must not publish"}),
+        )
+        .await;
+        let payload = bridge_payload(&response);
+        assert_eq!(payload["ok"], false);
+        assert!(
+            payload["error"]
+                .as_str()
+                .unwrap()
+                .contains("sealed run tool policy"),
+            "{payload}"
+        );
+        assert!(!root.path().join("blocked.txt").exists());
+        assert_admission_refusal(&pool, gateway.task_id.unwrap()).await;
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn bridge_write_honors_exhausted_run_budget(pool: sqlx::PgPool) {
+        let (capability, gateway, root) = admitted_bridge(&pool, "allow").await;
+        use company_os_core::guardrail_contract::{
+            charge_run_budget_tx, BudgetDimension, RunBudgetCharge,
+        };
+        let mut tx = pool.begin().await.unwrap();
+        charge_run_budget_tx(
+            &mut tx,
+            RunBudgetCharge::new(
+                gateway.company_id,
+                gateway.run_id,
+                "exhaust-fixture",
+                BudgetDimension::ToolCalls,
+                gateway.guardrail_contract.limits.tool_calls,
+                "test",
+            ),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let response = super::reenter_bridge_tool(
+            Some(&pool),
+            gateway.company_id,
+            gateway.task_id.unwrap(),
+            capability.token(),
+            "write",
+            json!({"path": "blocked.txt", "content": "must not publish"}),
+        )
+        .await;
+        let payload = bridge_payload(&response);
+        assert_eq!(payload["ok"], false);
+        assert!(
+            payload["error"]
+                .as_str()
+                .unwrap()
+                .contains("sealed run tool budget"),
+            "{payload}"
+        );
+        assert!(!root.path().join("blocked.txt").exists());
+        assert_admission_refusal(&pool, gateway.task_id.unwrap()).await;
+    }
+
+    #[cfg(unix)]
+    #[sqlx::test(migrations = "./migrations")]
+    async fn governed_shell_keeps_build_writes_in_disposable_workspace(pool: sqlx::PgPool) {
+        use std::os::unix::fs::PermissionsExt;
+        let (_capability, gateway, root) = admitted_bridge(&pool, "allow").await;
+        std::fs::create_dir(root.path().join("generated")).unwrap();
+        let target = root.path().join("generated/client.txt");
+        std::fs::write(&target, "original").unwrap();
+        // Docker is external. This driver accepts only a read-only source
+        // mount plus the copy bootstrap, and simulates a completed build.
+        let driver = root.path().join("docker-fixture");
+        let calls = root.path().join("docker-calls");
+        let script = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> '{}'
+case "$1" in
+create)
+  case "$*" in
+    *:/source:ro*'cp -R /source/. /ws/'*) exit 0 ;;
+    *) echo 'source workspace was not isolated' >&2; exit 70 ;;
+  esac ;;
+start) echo 'build completed'; exit 0 ;;
+rm) exit 0 ;;
+esac
+exit 9
+"#,
+            calls.display()
+        );
+        std::fs::write(&driver, script).unwrap();
+        std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = crate::harness::with_docker_test_driver(
+            driver.to_string_lossy().into_owned(),
+            super::super::model_gateway::with_company_llm_scope(
+                gateway,
+                crate::harness::with_tool_workspace_root(
+                    root.path().to_path_buf(),
+                    crate::tools::Tool::execute(
+                        &crate::tools::BashTool::new(),
+                        json!({
+                            "command": "printf overwritten > generated/client.txt",
+                            "working_dir": root.path().to_string_lossy(),
+                        }),
+                    ),
+                ),
+            ),
+        )
+        .await;
+        assert!(
+            output.success,
+            "disposable build failed: {:?}",
+            output.error
+        );
+        assert!(output
+            .result
+            .as_deref()
+            .unwrap()
+            .contains("build completed"));
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "original");
+        let metadata = output.metadata.unwrap();
+        assert_eq!(metadata["workspace_publication"]["published"], false);
+        assert_eq!(
+            metadata["workspace_publication"]["write_provenance"],
+            "unobserved"
+        );
+        assert!(
+            std::fs::read_to_string(calls)
+                .unwrap()
+                .contains("rm -f hsm-bash-"),
+            "owned container must be removed"
+        );
+    }
+
+    // Publisher contract beneath the registry adapter: a successful write
+    // returns exactly the durable hashline and workspace-effect evidence.
     #[sqlx::test(migrations = "./migrations")]
     async fn governed_edit_response_routes_write_through_hashline(pool: sqlx::PgPool) {
         let company_id: Uuid = sqlx::query_scalar(
@@ -996,7 +1222,7 @@ mod tests {
             "actor": "rlm_repl",
         });
 
-        let response = super::governed_edit_response(
+        let response = super::governed_edit_output(
             &pool,
             root.path(),
             company_id,
@@ -1007,16 +1233,26 @@ mod tests {
         )
         .await;
 
-        // Unwrap the MCP envelope: result.content[0].text is a JSON payload.
-        let envelope = response.0;
-        assert_eq!(envelope["result"]["isError"], json!(false));
-        let text = envelope["result"]["content"][0]["text"]
-            .as_str()
-            .expect("payload text");
-        let payload: serde_json::Value = serde_json::from_str(text).expect("payload json");
-        assert_eq!(payload["ok"], json!(true));
+        // The registry preserves the publisher metadata in its MCP envelope.
+        assert!(
+            response.success,
+            "governed publication failed: {:?}",
+            response.error
+        );
+        let payload = json!({"metadata": response.metadata});
         assert_eq!(payload["metadata"]["governed"], json!("hashline"));
         assert_eq!(payload["metadata"]["created"], json!(true));
+        let receipt = &payload["metadata"]["workspace_effect"];
+        assert_eq!(receipt["status"], json!("published"));
+        assert_eq!(receipt["operation"], json!("write"));
+        assert_eq!(receipt["declared_write_set"], json!(["hello.rs"]));
+        assert_eq!(receipt["receipt_persisted"], json!(true));
+        assert!(receipt["lease"]["generation"]
+            .as_i64()
+            .is_some_and(|generation| generation > 0));
+        assert!(receipt["lease"]["fence_digest"]
+            .as_str()
+            .is_some_and(|digest| digest.starts_with("sha256:")));
         assert_eq!(
             std::fs::read_to_string(root.path().join("hello.rs")).unwrap(),
             "fn hello() {}\n"
@@ -1034,6 +1270,21 @@ mod tests {
         assert_eq!(stored_task_id, Some(task_id));
         assert_eq!(stored_run_id, Some(run_id));
         assert!(released, "historical edit authority survives lease release");
+        let event: (String, serde_json::Value, String) = sqlx::query_as(
+            r#"SELECT action, payload, origin
+                 FROM governance_events
+                WHERE company_id=$1 AND action='workspace_effect_published'
+                ORDER BY created_at DESC
+                LIMIT 1"#,
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("workspace effect governance receipt");
+        assert_eq!(event.0, "workspace_effect_published");
+        assert_eq!(event.1["effect_id"], receipt["effect_id"]);
+        assert_eq!(event.1["receipt_digest"], receipt["receipt_digest"]);
+        assert_eq!(event.2, "system");
     }
 
     // A missing-path write is refused with an error envelope, not a panic.
@@ -1043,7 +1294,7 @@ mod tests {
         let task_id = Uuid::new_v4();
         let root = tempfile::tempdir().unwrap();
         let params = json!({ "content": "x" });
-        let response = super::governed_edit_response(
+        let response = super::governed_edit_output(
             &pool,
             root.path(),
             company_id,
@@ -1053,6 +1304,6 @@ mod tests {
             &params,
         )
         .await;
-        assert_eq!(response.0["result"]["isError"], json!(true));
+        assert!(!response.success);
     }
 }

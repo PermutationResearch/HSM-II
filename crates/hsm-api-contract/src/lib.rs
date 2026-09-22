@@ -20,9 +20,10 @@
 //! practice. As more callers are added, move the next-most-touched endpoint's
 //! types here.
 
-pub mod control_plane;
 pub mod company_op;
 pub mod contract_pack;
+pub mod control_plane;
+pub mod executable_plan;
 pub mod extension;
 pub mod extension_policy;
 pub mod extension_provider_resolution;
@@ -32,9 +33,10 @@ pub mod pack;
 pub mod prepared_knowledge;
 pub mod tasks;
 
-pub use control_plane::*;
 pub use company_op::*;
 pub use contract_pack::*;
+pub use control_plane::*;
+pub use executable_plan::*;
 pub use extension::*;
 pub use extension_provider_resolution::*;
 pub use gateway::{Attachment, Message, Platform};
@@ -47,3 +49,6 @@ pub use pack::*;
 pub use tasks::*;
 
 pub mod worker_events;
+pub mod workspace_effect;
+
+pub use workspace_effect::*;

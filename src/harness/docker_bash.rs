@@ -75,13 +75,32 @@ pub async fn run_in_docker(
     working_dir: Option<&str>,
     timeout: Duration,
 ) -> Result<(String, String, i32), String> {
+    run_in_docker_with_staging(command, working_dir, timeout, false).await
+}
+
+/// Builds and tests may write only the container's disposable copy. The real
+/// workspace is mounted read-only and no container artifact is auto-published.
+pub async fn run_in_docker_staged(
+    command: &str,
+    working_dir: Option<&str>,
+    timeout: Duration,
+) -> Result<(String, String, i32), String> {
+    run_in_docker_with_staging(command, working_dir, timeout, true).await
+}
+
+async fn run_in_docker_with_staging(
+    command: &str,
+    working_dir: Option<&str>,
+    timeout: Duration,
+    staged: bool,
+) -> Result<(String, String, i32), String> {
     let root = super::thread_workspace::current_root().ok_or_else(|| {
         "Docker bash requires an active thread workspace (enable HSM_THREAD_WORKSPACE=1) or disable container wrap (HSM_DOCKER_BASH=0 / HSM_UNSAFE_HOST_BASH=1 for local dev)."
             .to_string()
     })?;
 
     let image = std::env::var("HSM_DOCKER_IMAGE").unwrap_or_else(|_| "alpine:3.20".into());
-    let docker_bin = std::env::var("HSM_DOCKER_BIN").unwrap_or_else(|_| "docker".into());
+    let docker_bin = docker_binary();
     let host_root = root.to_string_lossy().to_string();
     let container_name = format!("hsm-bash-{}", uuid::Uuid::new_v4().simple());
 
@@ -99,19 +118,39 @@ pub async fn run_in_docker(
 
     let mut create = tokio::process::Command::new(&docker_bin);
     create.arg("create").arg("--name").arg(&container_name);
-    for a in docker_network_run_args() {
+    for a in if staged {
+        vec!["--network".into(), "none".into()]
+    } else {
+        docker_network_run_args()
+    } {
         create.arg(a);
     }
-    create.args([
-        "-v",
-        &format!("{}:/ws:rw", host_root),
-        "-w",
-        &work_in_container,
-        &image,
-        "sh",
-        "-c",
-        command,
-    ]);
+    if staged {
+        create.args([
+            "-v",
+            &format!("{}:/source:ro", host_root),
+            "-w",
+            "/",
+            &image,
+            "sh",
+            "-c",
+            "mkdir -p /ws && cp -R /source/. /ws/ && cd \"$2\" && exec sh -c \"$1\"",
+            "hsm-staged-shell",
+            command,
+            &work_in_container,
+        ]);
+    } else {
+        create.args([
+            "-v",
+            &format!("{}:/ws:rw", host_root),
+            "-w",
+            &work_in_container,
+            &image,
+            "sh",
+            "-c",
+            command,
+        ]);
+    }
 
     let mut start = tokio::process::Command::new(&docker_bin);
     start.args(["start", "--attach", &container_name]);
@@ -135,6 +174,25 @@ pub async fn run_in_docker(
         .map_err(|error| format!("docker cleanup supervisor failed: {error}"))?;
     cancellation.disarm();
     result
+}
+
+fn docker_binary() -> String {
+    #[cfg(test)]
+    if let Ok(binary) = TEST_DOCKER_BIN.try_with(Clone::clone) {
+        return binary;
+    }
+    std::env::var("HSM_DOCKER_BIN").unwrap_or_else(|_| "docker".into())
+}
+
+#[cfg(test)]
+tokio::task_local! { static TEST_DOCKER_BIN: String; }
+
+#[cfg(test)]
+pub(crate) async fn with_docker_test_driver<F: std::future::Future>(
+    binary: String,
+    future: F,
+) -> F::Output {
+    TEST_DOCKER_BIN.scope(binary, future).await
 }
 
 async fn run_docker_supervisor(
@@ -232,7 +290,7 @@ mod tests {
     fn docker_runner_owns_a_unique_name_and_forces_cleanup_on_driver_error() {
         let source = include_str!("docker_bash.rs");
         let production = source
-            .split("#[cfg(test)]")
+            .split("#[cfg(test)]\nmod tests")
             .next()
             .expect("production source");
         assert!(production.contains("--name"));

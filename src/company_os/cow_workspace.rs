@@ -283,6 +283,18 @@ fn attempt_strategy(
 /// symlink is copied AS a symlink (not dereferenced), so it cannot smuggle a
 /// write target outside the clone.
 fn recursive_copy(source: &Path, destination: &Path) -> Result<(), CowError> {
+    recursive_copy_inner(source, destination, destination)
+}
+
+/// Copy `source` while excluding the destination when it is nested inside the
+/// source tree. The shell adapter commonly stages a whole workspace at a
+/// hidden child of that workspace; without this guard, `read_dir` would see
+/// the newly-created destination and recursively copy the clone into itself.
+fn recursive_copy_inner(
+    source: &Path,
+    destination: &Path,
+    excluded_source_path: &Path,
+) -> Result<(), CowError> {
     std::fs::create_dir(destination).map_err(|error| CowError::Io {
         path: destination.to_owned(),
         source: error,
@@ -296,6 +308,9 @@ fn recursive_copy(source: &Path, destination: &Path) -> Result<(), CowError> {
             source: error,
         })?;
         let from = entry.path();
+        if from == excluded_source_path {
+            continue;
+        }
         let to = destination.join(entry.file_name());
         let file_type = entry.file_type().map_err(|error| CowError::Io {
             path: from.clone(),
@@ -311,7 +326,7 @@ fn recursive_copy(source: &Path, destination: &Path) -> Result<(), CowError> {
                 source: error,
             })?;
         } else if file_type.is_dir() {
-            recursive_copy(&from, &to)?;
+            recursive_copy_inner(&from, &to, excluded_source_path)?;
         } else {
             std::fs::copy(&from, &to).map_err(|error| CowError::Io {
                 path: to.clone(),
@@ -392,6 +407,25 @@ mod tests {
             fs::read(outcome.destination.join("nested/b.txt")).unwrap(),
             b"beta"
         );
+    }
+
+    #[test]
+    fn recursive_copy_excludes_a_destination_nested_in_the_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::write(root.join("README.md"), b"workspace").unwrap();
+        let outcome = provision_clone(
+            &root,
+            &root,
+            &root.join(".hsm-cow-shell-stage"),
+            CowForce::RecursiveCopyOnly,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(outcome.destination.join("README.md")).unwrap(),
+            b"workspace"
+        );
+        assert!(!outcome.destination.join(".hsm-cow-shell-stage").exists());
     }
 
     #[test]

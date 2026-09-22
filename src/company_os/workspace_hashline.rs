@@ -32,12 +32,11 @@
 //! whole-file `write` above the ceiling is refused with an explicit error
 //! rather than silently truncating.
 //!
-//! Known residual (tracked on the bead, not this surface): (1) the executor
-//! sandbox still grants the worker direct `file-write*` on its workspace
-//! subpath (kernel-sandbox.ts), so a worker CAN bypass the tool and write raw
-//! bytes — only the TOOL path is lease-governed; (2) the optional
-//! `claude-harness` Claude-CLI driver's builtin Edit/Write never traverse this
-//! bridge and are governed only by removing them from `--allowedTools`.
+//! The executor worker's default kernel profile is workspace-read-only, so its
+//! only sanctioned publication path is this governed tool bridge. Residual
+//! migration work remains outside this lane: other in-process `ToolRegistry`
+//! consumers and the optional `claude-harness` Claude-CLI driver's builtin
+//! Edit/Write must still converge on the same workspace-effect boundary.
 
 use std::path::{Path, PathBuf};
 
@@ -47,7 +46,9 @@ use hsm_hashline::{
     apply_edit, take_snapshot, AnchorRef, ChangedFileProof, EditOp, EditPolicy, EditRequest,
     Snapshot, SnapshotPolicy,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -78,6 +79,14 @@ fn resolve_contained(root: &Path, rel: &str) -> Result<PathBuf> {
         ));
     }
     Ok(check)
+}
+
+/// Resolve a transport-neutral workspace path for sibling governed effects.
+///
+/// Hashline remains the containment authority; non-text effects use this same
+/// symlink-safe resolution instead of joining paths independently.
+pub(crate) fn resolve_workspace_path(root: &Path, rel: &str) -> Result<PathBuf> {
+    resolve_contained(root, rel)
 }
 
 async fn require_lease(
@@ -317,10 +326,34 @@ fn publish_guarded(guard: &PublicationGuard, bytes: &[u8], created: bool) -> Res
 const GOVERNED_EDIT_LEASE_TTL_SECONDS: i64 = 60;
 
 /// Outcome of a governed whole-file write routed through hashline.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GovernedFileLeaseReceipt {
+    /// Portable workspace path covered by this lease.
+    pub path: String,
+    /// The exclusive per-path lease generation that fenced this publication.
+    pub generation: i64,
+    /// Domain-separated digest of the opaque lease fence. The fence itself is
+    /// never returned to an untrusted caller after the lease is released.
+    pub fence_digest: String,
+}
+
+pub(crate) fn lease_receipt(lease: &Lease) -> GovernedFileLeaseReceipt {
+    let mut hasher = Sha256::new();
+    hasher.update(b"hsm-file-lease-fence-v1:");
+    hasher.update(lease.fence.as_bytes());
+    GovernedFileLeaseReceipt {
+        path: lease.path.clone(),
+        generation: lease.generation,
+        fence_digest: format!("sha256:{:x}", hasher.finalize()),
+    }
+}
+
 pub struct GovernedEditResult {
     pub proof: ChangedFileProof,
     /// The target file did not exist and was created by this write.
     pub created: bool,
+    /// Lease authority that fenced the published proof.
+    pub lease: GovernedFileLeaseReceipt,
 }
 
 /// Splits caller content into terminator-free hashline lines.
@@ -478,24 +511,85 @@ pub async fn governed_write_for_run(
     content: &str,
     expected_file_digest: Option<&str>,
 ) -> Result<GovernedEditResult> {
+    governed_write_for_run_with_parent_creation(
+        pool,
+        workspace_root,
+        company_id,
+        task_id,
+        run_id,
+        agent_id,
+        path,
+        content,
+        expected_file_digest,
+        true,
+    )
+    .await
+}
+
+/// Run-scoped whole-file write for a caller that already admitted an explicit
+/// directory effect. Unlike [`governed_write_for_run`], this never calls
+/// `create_dir_all`; a disappeared parent is refused by containment before a
+/// lease or publication can occur.
+#[allow(clippy::too_many_arguments)]
+pub async fn governed_write_existing_parent_for_run(
+    pool: &PgPool,
+    workspace_root: &Path,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    run_id: Option<Uuid>,
+    agent_id: &str,
+    path: &str,
+    content: &str,
+    expected_file_digest: Option<&str>,
+) -> Result<GovernedEditResult> {
+    governed_write_for_run_with_parent_creation(
+        pool,
+        workspace_root,
+        company_id,
+        task_id,
+        run_id,
+        agent_id,
+        path,
+        content,
+        expected_file_digest,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn governed_write_for_run_with_parent_creation(
+    pool: &PgPool,
+    workspace_root: &Path,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    run_id: Option<Uuid>,
+    agent_id: &str,
+    path: &str,
+    content: &str,
+    expected_file_digest: Option<&str>,
+    create_missing_parents: bool,
+) -> Result<GovernedEditResult> {
     // Create any missing parent directories BEFORE acquiring the lease: a new
     // file in a new subtree cannot be leased otherwise, because containment
     // resolution requires the parent to exist. This matches the retired
     // `WriteTool`, which created parent dirs unconditionally. A bad path is
     // refused and receipted here, mirroring the containment refusal below.
-    if let Err(error) = ensure_workspace_parent_dirs(workspace_root, path) {
-        edit_receipt(
-            pool,
-            company_id,
-            None,
-            path,
-            agent_id,
-            "edit_refused",
-            json!({ "reason": format!("path containment: {error:#}") }),
-        )
-        .await
-        .ok();
-        return Err(error);
+    if create_missing_parents {
+        if let Err(error) = ensure_workspace_parent_dirs(workspace_root, path) {
+            edit_receipt(
+                pool,
+                company_id,
+                None,
+                path,
+                agent_id,
+                "edit_refused",
+                json!({ "reason": format!("path containment: {error:#}") }),
+            )
+            .await
+            .ok();
+            return Err(error);
+        }
     }
     let lease = acquire_governed_lease(
         pool,
@@ -623,7 +717,11 @@ async fn governed_write_locked(
         )
         .await
         .context("file_publication_completed_receipt_failed: content is current; reconcile evidence before retrying")?;
-        return Ok(GovernedEditResult { proof, created });
+        return Ok(GovernedEditResult {
+            proof,
+            created,
+            lease: lease_receipt(lease),
+        });
     }
 
     let request = EditRequest {
@@ -643,7 +741,11 @@ async fn governed_write_locked(
         created,
     )
     .await?;
-    Ok(GovernedEditResult { proof, created })
+    Ok(GovernedEditResult {
+        proof,
+        created,
+        lease: lease_receipt(lease),
+    })
 }
 
 /// Governed substring edit: replace the first occurrence of `old_string` with
@@ -693,6 +795,38 @@ pub async fn governed_edit_for_run(
     new_string: &str,
     expected_file_digest: Option<&str>,
 ) -> Result<ChangedFileProof> {
+    governed_edit_receipted_for_run(
+        pool,
+        workspace_root,
+        company_id,
+        task_id,
+        run_id,
+        agent_id,
+        path,
+        old_string,
+        new_string,
+        expected_file_digest,
+    )
+    .await
+    .map(|outcome| outcome.proof)
+}
+
+/// Receipted variant of [`governed_edit_for_run`] for callers that need the
+/// lease authority alongside the changed-file proof. The legacy wrapper above
+/// retains the narrow proof-only API for existing callers.
+#[allow(clippy::too_many_arguments)]
+pub async fn governed_edit_receipted_for_run(
+    pool: &PgPool,
+    workspace_root: &Path,
+    company_id: Uuid,
+    task_id: Option<Uuid>,
+    run_id: Option<Uuid>,
+    agent_id: &str,
+    path: &str,
+    old_string: &str,
+    new_string: &str,
+    expected_file_digest: Option<&str>,
+) -> Result<GovernedEditResult> {
     let lease = acquire_governed_lease(
         pool,
         workspace_root,
@@ -736,7 +870,11 @@ pub async fn governed_edit_for_run(
             json!({"reason": error.to_string(), "code": error.code, "file_publication_started": false})).await.ok();
     }
     let _ = release(pool, company_id, &lease.fence).await;
-    outcome
+    outcome.map(|proof| GovernedEditResult {
+        proof,
+        created: false,
+        lease: lease_receipt(&lease),
+    })
 }
 
 /// Builds the MINIMAL anchored op for replacing the first occurrence of
@@ -1392,6 +1530,35 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(root.path().join("a/b/c.rs")).unwrap(),
             "fn deep() {}\n"
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn explicit_parent_variant_refuses_missing_parent_without_creating_it(pool: PgPool) {
+        let company_id = company(&pool).await;
+        let root = tempfile::tempdir().unwrap();
+
+        let error = governed_write_existing_parent_for_run(
+            &pool,
+            root.path(),
+            company_id,
+            None,
+            None,
+            "rlm_repl",
+            "a/b/c.rs",
+            "fn deep() {}\n",
+            None,
+        )
+        .await
+        .expect_err("an explicit workspace effect may not create its parent directory");
+
+        assert!(
+            error.to_string().contains("parent directory must exist"),
+            "unexpected refusal: {error:#}"
+        );
+        assert!(
+            !root.path().join("a").exists(),
+            "the explicit-parent path must not leave an undeclared directory"
         );
     }
 

@@ -127,12 +127,12 @@ pub(crate) fn validate_active_tool_pre_write(
     tool_name: &str,
     parameters: &Value,
 ) -> Result<(), String> {
-    if !matches!(tool_name, "write" | "edit" | "write_file" | "edit_file") {
-        return Ok(());
-    }
     let Some(gateway) = super::model_gateway::peek_active() else {
         return Ok(());
     };
+    if !matches!(tool_name, "write" | "edit" | "write_file" | "edit_file") {
+        return Ok(());
+    }
     let raw_path = parameters
         .get("path")
         .and_then(Value::as_str)
@@ -152,6 +152,12 @@ pub(crate) fn validate_active_tool_pre_write(
         current.as_deref(),
         expected,
     )
+}
+
+/// Shell syntax is not write provenance. A Company run executes opaque code
+/// only against a disposable copy; publication remains a separate governed edit.
+pub(crate) fn active_shell_requires_staging() -> bool {
+    super::model_gateway::peek_active().is_some()
 }
 
 pub(crate) async fn validate_run_pre_write(

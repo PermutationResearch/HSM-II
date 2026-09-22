@@ -114,7 +114,9 @@ pub use council_socratic::{
     run_council_socratic_with_anti_sycophancy, CouncilRoleTurn, CouncilSocraticResult,
 };
 pub use deeplink::{parse_hsm_deeplink, DeepLinkAction};
-pub use docker_bash::{docker_bash_enabled, run_in_docker};
+#[cfg(test)]
+pub(crate) use docker_bash::with_docker_test_driver;
+pub use docker_bash::{docker_bash_enabled, run_in_docker, run_in_docker_staged};
 pub use events::{HarnessEvent, TransitionParams};
 pub use lh_contract::{
     HarnessRunEnvelope, LhActorRole, LhArtifactRef, LhContextScope, LhToolInvocationEnvelope,

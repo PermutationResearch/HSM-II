@@ -199,6 +199,38 @@ impl BashTool {
             .await
             .map_err(|error| error.to_string())
     }
+
+    async fn execute_staged(command: &str, cwd: Option<&str>) -> ToolOutput {
+        let output = match crate::harness::run_in_docker_staged(
+            command,
+            cwd,
+            bash_command_timeout(),
+        )
+        .await
+        {
+            Ok((stdout, stderr, code)) => Self::format_bash_triple(stdout, stderr, code),
+            Err(error) => {
+                crate::company_os::pre_write_guardrails::record_active_revision_refusal(
+                    "staged_shell_unavailable",
+                    &error,
+                )
+                .await;
+                ToolOutput::error(format!("governed shell staging failed: {error}"))
+            }
+        };
+        let mut output = output;
+        let mut metadata = output
+            .metadata
+            .take()
+            .unwrap_or_else(|| serde_json::json!({}));
+        metadata["workspace_publication"] = serde_json::json!({
+            "source_access": "read_only", "execution_workspace": "disposable_container_copy",
+            "published": false, "write_provenance": "unobserved",
+            "artifact_policy": "discarded_on_container_cleanup",
+        });
+        output.metadata = Some(metadata);
+        output
+    }
 }
 
 #[async_trait::async_trait]
@@ -208,7 +240,7 @@ impl Tool for BashTool {
     }
 
     fn description(&self) -> &str {
-        "Execute a bash command or (preferred) argv-only: pass `argv` as [\"prog\", \"arg1\", ...]. Use with caution. 30s timeout. HSM_BASH_POLICY=strict, HSM_BASH_ARGV_ONLY=1, HSM_BASH_ARGV_ALLOWLIST=ls,git. Isolation: Docker by default for shell commands (HSM_THREAD_WORKSPACE=1); argv runs on host with minimal env. Host hardening: HSM_BASH_ISOLATE=firejail|unshare. HSM_SRT=1 fails closed for this tool until cancellable process-tree termination is available. HSM_DOCKER_BASH=0, HSM_UNSAFE_HOST_BASH=1."
+        "Execute a bash command or (preferred) argv-only: pass `argv` as [\"prog\", \"arg1\", ...]. Use with caution. 30s timeout. HSM_BASH_POLICY=strict, HSM_BASH_ARGV_ONLY=1, HSM_BASH_ARGV_ALLOWLIST=ls,git. Company runs execute commands and argv in a disposable Docker copy with the source mounted read-only; build artifacts are discarded and edits must use governed file tools. Outside Company runs, Docker is the default shell wrapper (HSM_THREAD_WORKSPACE=1); argv uses the configured host isolation. Host hardening: HSM_BASH_ISOLATE=firejail|unshare. HSM_SRT=1 fails closed for this tool until cancellable process-tree termination is available. HSM_DOCKER_BASH=0, HSM_UNSAFE_HOST_BASH=1."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -232,6 +264,7 @@ impl Tool for BashTool {
     }
 
     async fn execute(&self, params: Value) -> ToolOutput {
+        let staged = crate::company_os::pre_write_guardrails::active_shell_requires_staging();
         let argv_param: Option<Vec<String>> = params
             .get("argv")
             .and_then(|v| v.as_array())
@@ -272,6 +305,23 @@ impl Tool for BashTool {
         };
 
         if let Some(argv) = argv_param {
+            if staged {
+                let base = std::path::Path::new(&argv[0])
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(&argv[0]);
+                if Self::argv_allowlist().is_some_and(|allowed| !allowed.contains(base)) {
+                    return ToolOutput::error(format!(
+                        "program `{base}` not allowed by HSM_BASH_ARGV_ALLOWLIST"
+                    ));
+                }
+                let command = argv
+                    .iter()
+                    .map(|arg| format!("'{}'", arg.replace('\'', "'\\''")))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                return Self::execute_staged(&command, cwd.as_deref()).await;
+            }
             if crate::harness::docker_bash_enabled() {
                 return ToolOutput::error(
                     "argv runs on the host process; disable container bash first (HSM_DOCKER_BASH=0 or HSM_UNSAFE_HOST_BASH=1), or use the shell command field to run inside Docker when enabled.",
@@ -297,6 +347,10 @@ impl Tool for BashTool {
         let bash_policy = crate::tools::bash_policy::bash_policy_from_env();
         if let Err(e) = crate::tools::bash_policy::validate_bash_command(&command, bash_policy) {
             return ToolOutput::error(e);
+        }
+
+        if staged {
+            return Self::execute_staged(&command, cwd.as_deref()).await;
         }
 
         debug!("Executing bash: {}", command);

@@ -155,6 +155,8 @@ mod improvement_episodes_http;
 mod escalation_site_tests;
 pub mod event_schema_registry;
 pub mod event_signatures;
+pub mod executable_plan_runtime;
+pub mod executable_plan_store;
 pub mod execution_controller;
 pub(crate) mod execution_intent;
 pub mod execution_log;
@@ -191,6 +193,7 @@ pub(crate) mod integration_executor;
 pub(crate) mod command_dispatch;
 #[cfg(test)]
 pub(crate) mod governance_doc;
+pub mod governance_revisions;
 mod governed_analytics;
 pub mod governed_diff_review;
 pub(crate) mod governed_effect;
@@ -240,6 +243,7 @@ pub(crate) mod observed_si_cycle;
 pub mod onboarding_contracts;
 mod outcome_quality;
 pub(crate) mod pack_registry;
+pub mod workspace_effect;
 /// Provider-neutral pack discovery and governed context compilation.
 pub use company_os_core::pack;
 pub mod live_scoring;
@@ -336,6 +340,7 @@ mod typed_combinator_controller;
 pub mod validation_broker;
 // The typed validator contract is intentionally staged until the ToolRegistry
 // owns its process adapter, sandbox, cancellation, and refusal-receipt seam.
+pub mod cow_shell_adapter;
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod validator_runner;
 pub mod vcs_backend;
@@ -367,6 +372,7 @@ mod workspace_catalog;
 mod workspace_files;
 pub mod workspace_hashline;
 pub(crate) mod workspace_lease;
+pub mod workspace_publish_journal;
 
 use axum::{
     extract::{Path, Query, Request, State},

@@ -212,15 +212,16 @@ impl PublicationGuard {
     }
 
     pub fn read(&self, max_bytes: u64) -> Result<Option<Vec<u8>>, RevisionError> {
-        self.verify_path()?;
-        let mut options = OpenOptions::new();
-        options.read(true);
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
-        }
-        let file = match options.open(&self.path) {
+        let file = match self.open_current_regular_file()? {
+            Some(file) => file,
+            None => return Ok(None),
+        };
+        #[cfg(not(unix))]
+        let file = match {
+            self.verify_path()?;
+            OpenOptions::new().read(true).open(&self.path)
+        } {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(io_error(error)),
@@ -243,6 +244,173 @@ impl PublicationGuard {
             ));
         }
         Ok(Some(bytes))
+    }
+
+    /// Read metadata through the held parent directory descriptor. This is
+    /// deliberately regular-file-only: directory metadata needs a separate
+    /// descriptor-safe publication protocol rather than a path-level chmod.
+    #[cfg(unix)]
+    pub fn regular_file_metadata(&self) -> Result<fs::Metadata, RevisionError> {
+        let file = self
+            .open_current_regular_file()?
+            .ok_or_else(|| refusal("file_revision_conflict", "publication target is absent"))?;
+        file.metadata().map_err(io_error)
+    }
+
+    #[cfg(not(unix))]
+    pub fn regular_file_metadata(&self) -> Result<fs::Metadata, RevisionError> {
+        let _ = self;
+        Err(refusal(
+            "file_revision_unsupported",
+            "descriptor-safe metadata publication requires Unix",
+        ))
+    }
+
+    /// Publish a Unix mode through the same held directory/target descriptor
+    /// used to fence content publication.  A path-level `set_permissions`
+    /// after a prior `lstat` could chmod a replacement or a symlink target.
+    #[cfg(unix)]
+    pub fn set_unix_mode(&self, mode: u32) -> Result<(), RevisionError> {
+        use std::os::fd::AsRawFd;
+
+        if mode > 0o7777 {
+            return Err(refusal(
+                "file_revision_invalid",
+                "Unix mode must fit within 0o7777",
+            ));
+        }
+        let file = self
+            .open_current_regular_file()?
+            .ok_or_else(|| refusal("file_revision_conflict", "publication target is absent"))?;
+        if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 {
+            return Err(io_error(io::Error::last_os_error()));
+        }
+        // Detect a non-cooperating replacement after the descriptor mutation.
+        // The old inode may have been changed, but we must not claim that the
+        // visible workspace target received the requested mode.
+        self.ensure_descriptor_is_current(&file)?;
+        Ok(())
+    }
+
+    /// Re-read the held regular-file descriptor, verify the supplied content
+    /// revision, then change its mode. This closes the gap between an async
+    /// policy check and the descriptor-level chmod: a replacement with other
+    /// bytes is refused instead of inheriting an old precondition.
+    #[cfg(unix)]
+    pub fn set_unix_mode_if_revision(
+        &self,
+        max_bytes: u64,
+        expected_digest: &str,
+        mode: u32,
+    ) -> Result<(), RevisionError> {
+        use std::os::fd::AsRawFd;
+
+        if mode > 0o7777 {
+            return Err(refusal(
+                "file_revision_invalid",
+                "Unix mode must fit within 0o7777",
+            ));
+        }
+        let mut file = self
+            .open_current_regular_file()?
+            .ok_or_else(|| refusal("file_revision_conflict", "publication target is absent"))?;
+        let metadata = file.metadata().map_err(io_error)?;
+        if metadata.len() > max_bytes {
+            return Err(refusal(
+                "file_revision_io",
+                "target is not a bounded regular file",
+            ));
+        }
+        let mut bytes = Vec::new();
+        file.by_ref()
+            .take(max_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(io_error)?;
+        if bytes.len() as u64 > max_bytes {
+            return Err(refusal(
+                "file_revision_io",
+                "file grew beyond the read limit",
+            ));
+        }
+        require_revision(Some(&bytes), Some(expected_digest))?;
+        if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 {
+            return Err(io_error(io::Error::last_os_error()));
+        }
+        self.ensure_descriptor_is_current(&file)?;
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    pub fn set_unix_mode_if_revision(
+        &self,
+        _max_bytes: u64,
+        _expected_digest: &str,
+        _mode: u32,
+    ) -> Result<(), RevisionError> {
+        Err(refusal(
+            "file_revision_unsupported",
+            "descriptor-safe metadata publication requires Unix",
+        ))
+    }
+
+    #[cfg(not(unix))]
+    pub fn set_unix_mode(&self, _mode: u32) -> Result<(), RevisionError> {
+        Err(refusal(
+            "file_revision_unsupported",
+            "descriptor-safe metadata publication requires Unix",
+        ))
+    }
+
+    #[cfg(unix)]
+    fn open_current_regular_file(&self) -> Result<Option<File>, RevisionError> {
+        use std::ffi::CString;
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::ffi::OsStrExt;
+
+        self.verify_path()?;
+        let name = self
+            .path
+            .file_name()
+            .ok_or_else(|| refusal("file_revision_io", "file name required"))?;
+        let name = CString::new(name.as_bytes())
+            .map_err(|_| refusal("file_revision_io", "file name contains a NUL byte"))?;
+        let fd = unsafe {
+            libc::openat(
+                self.directory.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            let error = io::Error::last_os_error();
+            return if error.kind() == io::ErrorKind::NotFound {
+                Ok(None)
+            } else {
+                Err(io_error(error))
+            };
+        }
+        let file = unsafe { File::from_raw_fd(fd) };
+        self.ensure_descriptor_is_current(&file)?;
+        Ok(Some(file))
+    }
+
+    #[cfg(unix)]
+    fn ensure_descriptor_is_current(&self, file: &File) -> Result<(), RevisionError> {
+        use std::os::unix::fs::MetadataExt;
+
+        let held = file.metadata().map_err(io_error)?;
+        let visible = fs::symlink_metadata(&self.path).map_err(io_error)?;
+        if !held.is_file()
+            || !visible.is_file()
+            || held.dev() != visible.dev()
+            || held.ino() != visible.ino()
+        {
+            return Err(refusal(
+                "file_revision_conflict",
+                "publication target identity changed",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -345,5 +513,31 @@ mod tests {
             .expect("symlink accepted");
         assert_eq!(error.code, "file_revision_conflict");
         assert_eq!(fs::read(target).unwrap(), b"untouched");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn descriptor_fenced_mode_change_updates_only_a_regular_file() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("script.sh");
+        fs::write(&path, b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let guard = PublicationGuard::acquire(&path).unwrap();
+        let digest = hsm_hashline::file_digest(b"#!/bin/sh\n");
+        guard
+            .set_unix_mode_if_revision(1024, &digest, 0o755)
+            .unwrap();
+        assert_eq!(
+            guard.regular_file_metadata().unwrap().mode() & 0o7777,
+            0o755
+        );
+
+        let error = PublicationGuard::acquire(dir.path())
+            .err()
+            .expect("a directory was accepted as a metadata publication target");
+        assert_eq!(error.code, "file_revision_conflict");
     }
 }

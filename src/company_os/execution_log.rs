@@ -13,11 +13,348 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlxJson;
 use sqlx::{PgPool, Postgres, Transaction};
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
+use hsm_api_contract::{canonical_input_digest, PlanStepEvidenceV1};
 
 use super::no_db;
+
+/// Canonical checkpoint envelope for the executable-plan scheduler. It is
+/// stored as an append-only task event, so replay walks `task_events ORDER BY
+/// seq` rather than trusting a mutable projection.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExecutablePlanCheckpointV1 {
+    pub schema: String,
+    pub plan_digest: String,
+    pub input_digest: String,
+    pub task_id: Uuid,
+    pub run_id: Uuid,
+    pub completed_node_ids: Vec<String>,
+    /// Exact results for every completed node.  The scheduler must be able to
+    /// reconstruct enclosing sequence/parallel results after a crash without
+    /// pretending that a completed leaf returned `null`.
+    pub completed_node_outputs: BTreeMap<String, Value>,
+    pub bindings: Value,
+    pub next_node_id: Option<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspend_prompt: Option<String>,
+    pub checkpoint_digest: String,
+}
+
+pub const EXECUTABLE_PLAN_CHECKPOINT_SCHEMA_V1: &str =
+    "hsm.company_os.executable_plan_checkpoint.v1";
+pub const EXECUTABLE_PLAN_CHECKPOINT_EVENT: &str = "executable_plan_checkpoint";
+pub const EXECUTABLE_PLAN_STEP_RESULT_EVENT: &str = "executable_plan_step_result";
+pub const EXECUTABLE_PLAN_STEP_EVIDENCE_EVENT: &str = "executable_plan_step_evidence";
+pub const EXECUTABLE_PLAN_SUSPENDED_EVENT: &str = "executable_plan_suspended";
+pub const EXECUTABLE_PLAN_TERMINAL_EVENT: &str = "executable_plan_terminal";
+pub const EXECUTABLE_PLAN_WORKSPACE_JOURNAL_EVENT: &str = "executable_plan_workspace_journal";
+
+/// Scheduler evidence is written only by the governed runtime.  In
+/// particular, accepting checkpoint envelopes through the generic event API
+/// would let a client fabricate a resume cursor that merely *looks* persisted.
+fn is_scheduler_internal_event(event_type: &str) -> bool {
+    matches!(
+        event_type.trim(),
+        EXECUTABLE_PLAN_CHECKPOINT_EVENT
+            | EXECUTABLE_PLAN_STEP_RESULT_EVENT
+            | EXECUTABLE_PLAN_STEP_EVIDENCE_EVENT
+            | EXECUTABLE_PLAN_SUSPENDED_EVENT
+            | EXECUTABLE_PLAN_TERMINAL_EVENT
+            | EXECUTABLE_PLAN_WORKSPACE_JOURNAL_EVENT
+    )
+}
+
+impl ExecutablePlanCheckpointV1 {
+    pub fn seal(mut self) -> Result<Self, String> {
+        self.completed_node_ids.sort();
+        self.completed_node_ids.dedup();
+        if !self.bindings.is_object() {
+            return Err("checkpoint bindings must be a JSON object".into());
+        }
+        self.checkpoint_digest = self.canonical_digest()?;
+        self.validate()?;
+        Ok(self)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema != EXECUTABLE_PLAN_CHECKPOINT_SCHEMA_V1 {
+            return Err("unsupported executable-plan checkpoint schema".into());
+        }
+        if self.plan_digest.trim().is_empty() || self.input_digest.trim().is_empty() {
+            return Err("checkpoint plan and input digests are required".into());
+        }
+        if self.task_id.is_nil() || self.run_id.is_nil() {
+            return Err("checkpoint task and run ids must be non-nil".into());
+        }
+        if !matches!(
+            self.status.as_str(),
+            "running" | "suspended" | "succeeded" | "failed" | "reconciliation_required"
+        ) {
+            return Err("checkpoint status is not recognized".into());
+        }
+        if !self.bindings.is_object() {
+            return Err("checkpoint bindings must be a JSON object".into());
+        }
+        let completed_ids = self
+            .completed_node_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        if completed_ids.len() != self.completed_node_ids.len()
+            || completed_ids
+                .iter()
+                .any(|node_id| node_id.trim().is_empty())
+        {
+            return Err("checkpoint completed node ids must be unique and non-empty".into());
+        }
+        let output_ids = self
+            .completed_node_outputs
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        if output_ids != completed_ids {
+            return Err(
+                "checkpoint completed node outputs must exactly match completed node ids".into(),
+            );
+        }
+        let has_suspension_data = self.next_node_id.is_some()
+            || self.approval_key.is_some()
+            || self.suspend_prompt.is_some();
+        if self.status == "suspended" {
+            if self
+                .next_node_id
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty())
+                || self
+                    .approval_key
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty())
+                || self
+                    .suspend_prompt
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty())
+            {
+                return Err(
+                    "a suspended checkpoint requires node id, approval key, and prompt".into(),
+                );
+            }
+        } else if has_suspension_data {
+            return Err("only suspended checkpoints may carry suspension data".into());
+        }
+        let expected = self.canonical_digest()?;
+        if self.checkpoint_digest != expected {
+            return Err(format!("checkpoint digest mismatch; expected {expected}"));
+        }
+        Ok(())
+    }
+
+    pub fn canonical_digest(&self) -> Result<String, String> {
+        let mut value = serde_json::to_value(self).map_err(|error| error.to_string())?;
+        if let Value::Object(object) = &mut value {
+            object.remove("checkpointDigest");
+        }
+        Ok(canonical_input_digest(&value))
+    }
+}
+
+/// Append a scheduler checkpoint after its step result and evidence events.
+pub async fn append_executable_plan_checkpoint_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    checkpoint: &ExecutablePlanCheckpointV1,
+    actor: &str,
+) -> Result<ExecutionEventRow, sqlx::Error> {
+    checkpoint
+        .validate()
+        .map_err(|error| sqlx::Error::Protocol(error.into()))?;
+    append_tx(
+        tx,
+        checkpoint.task_id,
+        company_id,
+        EXECUTABLE_PLAN_CHECKPOINT_EVENT,
+        actor,
+        serde_json::to_value(checkpoint)
+            .map_err(|error| sqlx::Error::Protocol(error.to_string().into()))?,
+    )
+    .await
+}
+
+/// Append a standalone scheduler checkpoint when there is no surrounding
+/// step/terminal transaction (for example, the initial admission cursor).
+pub async fn append_executable_plan_checkpoint(
+    pool: &PgPool,
+    company_id: Uuid,
+    checkpoint: &ExecutablePlanCheckpointV1,
+    actor: &str,
+) -> Result<ExecutionEventRow, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let row = append_executable_plan_checkpoint_tx(&mut tx, company_id, checkpoint, actor).await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+pub async fn append_plan_step_result(
+    pool: &PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    actor: &str,
+    payload: Value,
+) -> Result<ExecutionEventRow, sqlx::Error> {
+    append(
+        pool,
+        task_id,
+        company_id,
+        EXECUTABLE_PLAN_STEP_RESULT_EVENT,
+        actor,
+        payload,
+    )
+    .await
+}
+
+pub async fn append_plan_step_evidence(
+    pool: &PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    actor: &str,
+    payload: Value,
+) -> Result<ExecutionEventRow, sqlx::Error> {
+    append(
+        pool,
+        task_id,
+        company_id,
+        EXECUTABLE_PLAN_STEP_EVIDENCE_EVENT,
+        actor,
+        payload,
+    )
+    .await
+}
+
+/// Load the last checkpoint for an admitted plan/run.  Resume callers should
+/// use this query instead of accepting a model-supplied checkpoint blob; the
+/// task-event row is the authority for the cursor and its sequence.
+pub async fn latest_executable_plan_checkpoint(
+    pool: &PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    run_id: Uuid,
+    plan_digest: &str,
+) -> Result<Option<(ExecutionEventRow, ExecutablePlanCheckpointV1)>, sqlx::Error> {
+    let row = sqlx::query_as::<_, ExecutionEventRow>(
+        "SELECT id, seq, event_type, actor, payload, created_at
+         FROM task_events
+         WHERE task_id=$1 AND company_id=$2 AND event_type=$3
+           AND payload->>'runId'=$4 AND payload->>'planDigest'=$5
+         ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .bind(EXECUTABLE_PLAN_CHECKPOINT_EVENT)
+    .bind(run_id.to_string())
+    .bind(plan_digest)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    let checkpoint = serde_json::from_value::<ExecutablePlanCheckpointV1>(row.payload.0.clone())
+        .map_err(|error| sqlx::Error::Protocol(error.to_string().into()))?;
+    checkpoint
+        .validate()
+        .map_err(|error| sqlx::Error::Protocol(error.into()))?;
+    Ok(Some((row, checkpoint)))
+}
+
+/// Return every validated checkpoint envelope for one plan/run in authoritative
+/// task-event order. The scheduler folds these when resuming a fan-out: each
+/// parallel branch can commit an independently complete checkpoint, so the
+/// final cursor alone is not necessarily the union of settled occurrences.
+pub async fn executable_plan_checkpoint_history(
+    pool: &PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    run_id: Uuid,
+    plan_digest: &str,
+) -> Result<Vec<(ExecutionEventRow, ExecutablePlanCheckpointV1)>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, ExecutionEventRow>(
+        "SELECT id, seq, event_type, actor, payload, created_at
+         FROM task_events
+         WHERE task_id=$1 AND company_id=$2 AND event_type=$3
+           AND payload->>'runId'=$4 AND payload->>'planDigest'=$5
+         ORDER BY seq ASC",
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .bind(EXECUTABLE_PLAN_CHECKPOINT_EVENT)
+    .bind(run_id.to_string())
+    .bind(plan_digest)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let checkpoint =
+                serde_json::from_value::<ExecutablePlanCheckpointV1>(row.payload.0.clone())
+                    .map_err(|error| sqlx::Error::Protocol(error.to_string().into()))?;
+            checkpoint
+                .validate()
+                .map_err(|error| sqlx::Error::Protocol(error.into()))?;
+            Ok((row, checkpoint))
+        })
+        .collect()
+}
+
+/// Load every validated evidence row for one plan/run in task-event order.
+/// Child-plan composition uses this rather than trusting a model-side list of
+/// receipts: the event ledger is the authority for the complete receipt set.
+pub async fn executable_plan_step_evidence_history(
+    pool: &PgPool,
+    task_id: Uuid,
+    company_id: Uuid,
+    run_id: Uuid,
+    plan_digest: &str,
+    input_digest: &str,
+) -> Result<Vec<(ExecutionEventRow, PlanStepEvidenceV1)>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, ExecutionEventRow>(
+        "SELECT id, seq, event_type, actor, payload, created_at
+         FROM task_events
+         WHERE task_id=$1 AND company_id=$2 AND event_type=$3
+           AND payload->>'runId'=$4 AND payload->>'planDigest'=$5
+           AND payload->>'inputDigest'=$6
+         ORDER BY seq ASC",
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .bind(EXECUTABLE_PLAN_STEP_EVIDENCE_EVENT)
+    .bind(run_id.to_string())
+    .bind(plan_digest)
+    .bind(input_digest)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let evidence = serde_json::from_value::<PlanStepEvidenceV1>(row.payload.0.clone())
+                .map_err(|error| sqlx::Error::Protocol(error.to_string().into()))?;
+            evidence
+                .validate()
+                .map_err(|error| sqlx::Error::Protocol(error.to_string().into()))?;
+            if evidence.company_id != company_id
+                || evidence.task_id != Some(task_id)
+                || evidence.run_id != run_id
+                || evidence.plan_digest != plan_digest
+                || evidence.input_digest != input_digest
+            {
+                return Err(sqlx::Error::Protocol(
+                    "executable-plan evidence history mixes identity scopes".into(),
+                ));
+            }
+            Ok((row, evidence))
+        })
+        .collect()
+}
 
 #[derive(Debug, Deserialize)]
 pub struct EventsQuery {
@@ -352,7 +689,8 @@ async fn fork_task_tx(
 
     for (source_event_id, source_seq, event_type, ev_actor, payload) in &copied {
         // A fork inherits history, not proof that its own worker received input.
-        let inherited = company_os_api::worker_events::is_host_only_execution_event(event_type);
+        let inherited = company_os_api::worker_events::is_host_only_execution_event(event_type)
+            || is_scheduler_internal_event(event_type);
         let inherited_payload = inherited.then(|| {
             SqlxJson(json!({
                 "source_task_id":src_task_id, "source_event_id":source_event_id,
@@ -515,6 +853,16 @@ async fn post_append_execution_event(
             Some(task_id),
             None,
             body.actor.clone(),
+        )
+        .await);
+    }
+    if is_scheduler_internal_event(event_type) {
+        return Err(scheduler_event_refusal(
+            &st,
+            company_id,
+            task_id,
+            body.actor.clone(),
+            event_type,
         )
         .await);
     }
@@ -729,12 +1077,63 @@ pub(crate) async fn host_only_event_refusal(
     (status, Json(refusal))
 }
 
+async fn scheduler_event_refusal(
+    st: &ConsoleState,
+    company_id: Uuid,
+    task_id: Uuid,
+    actor: Option<String>,
+    event_type: &str,
+) -> (StatusCode, Json<Value>) {
+    let status = StatusCode::FORBIDDEN;
+    let refusal = json!({
+        "error": "scheduler_execution_event_reserved",
+        "message": "scheduler checkpoints and evidence can only be written by the governed plan runtime",
+        "event_type": event_type,
+    });
+    super::http_worker::record_dispatch_refusal(
+        st,
+        company_id,
+        task_id,
+        actor,
+        hsm_agent_runtime::RuntimeSurface::Console,
+        status,
+        &refusal,
+        None,
+    )
+    .await;
+    (status, Json(refusal))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use super::*;
     use tokio::sync::Barrier;
+
+    #[test]
+    fn checkpoint_requires_an_output_for_every_completed_occurrence() {
+        let checkpoint = ExecutablePlanCheckpointV1 {
+            schema: EXECUTABLE_PLAN_CHECKPOINT_SCHEMA_V1.into(),
+            plan_digest: "sha256:plan".into(),
+            input_digest: "sha256:input".into(),
+            task_id: Uuid::new_v4(),
+            run_id: Uuid::new_v4(),
+            completed_node_ids: vec!["settled-leaf".into()],
+            completed_node_outputs: BTreeMap::new(),
+            bindings: json!({"inputs": {}}),
+            next_node_id: None,
+            status: "running".into(),
+            approval_key: None,
+            suspend_prompt: None,
+            checkpoint_digest: String::new(),
+        };
+
+        let error = checkpoint
+            .validate()
+            .expect_err("a completion without output cannot be replayed");
+        assert!(error.contains("outputs must exactly match"));
+    }
 
     async fn seed_task(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
         let company_id: Uuid = sqlx::query_scalar(
@@ -826,6 +1225,47 @@ mod tests {
             .iter()
             .any(|(kind, payload)| kind == "dispatch_refused"
                 && payload.0["reason"] == "host_only_execution_event"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn generic_event_append_cannot_forge_a_scheduler_checkpoint(pool: PgPool) {
+        let (company_id, task_id) = seed_task(&pool, "forged-scheduler-checkpoint").await;
+        let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+        let admission = super::super::http_api::VerifiedMutationAdmission {
+            company_id,
+            actor: "test-caller".into(),
+            platform_authority: false,
+        };
+        let (status, Json(refusal)) = post_append_execution_event(
+            Path(task_id),
+            State(state),
+            HeaderMap::new(),
+            Extension(admission),
+            Json(AppendExecutionEventBody {
+                event_type: EXECUTABLE_PLAN_CHECKPOINT_EVENT.into(),
+                actor: Some("worker:test".into()),
+                payload: json!({"runId": Uuid::new_v4(), "planDigest": "sha256:forged"}),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(refusal["error"], "scheduler_execution_event_reserved");
+        let events: Vec<(String, SqlxJson<Value>)> = sqlx::query_as(
+            "SELECT event_type,payload FROM task_events WHERE company_id=$1 AND task_id=$2 ORDER BY seq",
+        )
+        .bind(company_id)
+        .bind(task_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(!events
+            .iter()
+            .any(|(kind, _)| kind == EXECUTABLE_PLAN_CHECKPOINT_EVENT));
+        assert!(events.iter().any(|(kind, payload)| {
+            kind == "dispatch_refused"
+                && payload.0["reason"] == "scheduler_execution_event_reserved"
+        }));
     }
 
     #[sqlx::test(migrations = "./migrations")]
