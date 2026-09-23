@@ -22,6 +22,7 @@ import {
   fenceRetrieved,
 } from "@/app/lib/prompt-data-fence";
 import { renderAudienceModeSection, renderPeekContextMapPolicy } from "@/app/lib/agent-chat-prompt-policy.mjs";
+import { renderStableFirst } from "@/app/lib/agent-chat-prompt-layout.mjs";
 import { powerModeExecuteBackend } from "@/app/lib/power-mode-server";
 import {
   executionProfileReceiptMeta,
@@ -2237,7 +2238,7 @@ export async function loadActiveRuntimePolicyAddendum(companyId?: string): Promi
 type SelectedQualityContext = NonNullable<ReturnType<typeof selectCompanyOsQualityContextForPrompt>>;
 
 type PromptSectionSink = {
-  parts: string[];
+  parts: { section: string; text: string }[];
   usage?: ContextSectionUsage[];
 };
 
@@ -2267,7 +2268,7 @@ function appendPromptSection(
   label: string,
   text: string,
 ): void {
-  sink.parts.push(text);
+  sink.parts.push({ section, text });
   sink.usage?.push(contextSectionUsage(section, label, text));
 }
 
@@ -2303,13 +2304,13 @@ function buildUnscopedSystemPrompt(params: {
   sections?: ContextSectionUsage[];
   quality: SelectedQualityContext | null;
 }): string {
-  const identity = `You are ${params.persona}, a Company OS agent. Today is ${params.now}.`;
   const stance = params.audience === "operator_chat"
     ? renderAudienceModeSection("operator_chat", params.thin)
     : "Execute the requested skill and report results clearly.";
-  const sink: PromptSectionSink = { parts: [identity, stance], usage: params.sections };
-  params.sections?.push(contextSectionUsage("identity", "Identity", identity));
-  params.sections?.push(contextSectionUsage("policy", "Harness policy", stance));
+  const sink: PromptSectionSink = { parts: [], usage: params.sections };
+  appendPromptSection(sink, "identity", "Identity", `You are ${params.persona}, a Company OS agent.`);
+  appendPromptSection(sink, "date", "Date", `Today is ${params.now}.`);
+  appendPromptSection(sink, "policy", "Harness policy", stance);
   appendPromptSection(sink, "security", "Retrieved content policy", RETRIEVED_CONTENT_POLICY);
   if (strictSecurityEnabled()) {
     appendPromptSection(sink, "security", "Security guardrails", strictUntrustedContentInstruction());
@@ -2322,7 +2323,7 @@ function buildUnscopedSystemPrompt(params: {
       fenceRetrieved("quality_evidence", params.quality.rendered),
     );
   }
-  return sink.parts.join("\n");
+  return renderStableFirst(sink.parts);
 }
 
 function findPersonaAgent(agents: AgentRecord[], persona: string): AgentRecord | undefined {
@@ -2586,7 +2587,7 @@ export async function buildSystemPrompt(
     );
   }
 
-  return sink.parts.join("\n");
+  return renderStableFirst(sink.parts);
 }
 
 export async function resolveAgentForPersona(
