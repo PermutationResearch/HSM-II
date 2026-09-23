@@ -92,6 +92,7 @@ fn ok(message: &str) -> Result<ChatResponse, TransportError> {
         tool_calls: Vec::new(),
         total_tokens: None,
         reasoning: Vec::new(),
+        usage: Default::default(),
     })
 }
 
@@ -105,6 +106,7 @@ fn tool_call(id: &str, name: &str, arguments: &str) -> Result<ChatResponse, Tran
         }],
         total_tokens: None,
         reasoning: Vec::new(),
+        usage: Default::default(),
     })
 }
 
@@ -125,6 +127,7 @@ async fn reasoning_items_survive_a_tool_continuation_without_becoming_visible_te
                 content: "private continuation".into(),
                 signature: Some("sig".into()),
             }],
+            usage: Default::default(),
         }),
         ok("done"),
     ]);
@@ -545,12 +548,14 @@ async fn executor_threads_history_and_reported_tokens_through_context_manager() 
             tool_calls: Vec::new(),
             total_tokens: Some(1_234),
             reasoning: Vec::new(),
+            usage: Default::default(),
         }),
         Ok(ChatResponse {
             message: "second".to_owned(),
             tool_calls: Vec::new(),
             total_tokens: None,
             reasoning: Vec::new(),
+            usage: Default::default(),
         }),
     ]);
     let mut executor = executor(provider.clone(), RecoveryCapability::ReconcileOnly);

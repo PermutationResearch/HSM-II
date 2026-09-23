@@ -55,6 +55,7 @@ impl HttpCodec for EchoCodec {
             tool_calls: Vec::new(),
             total_tokens: None,
             reasoning: Vec::new(),
+            usage: Default::default(),
         })
     }
 }
@@ -298,4 +299,84 @@ async fn local_adapter_is_keyless_and_openai_compatible() {
         .take()
         .unwrap()
         .contains_key("authorization"));
+}
+
+#[tokio::test]
+async fn anthropic_usage_splits_cache_classes_and_totals_the_full_prompt() {
+    let base = serve(Router::new().route(
+        "/v1/messages",
+        post(|| async {
+            Json(json!({
+                "content": [{"type": "text", "text": "cached answer"}],
+                "usage": {
+                    "input_tokens": 40,
+                    "cache_read_input_tokens": 9000,
+                    "cache_creation_input_tokens": 300,
+                    "output_tokens": 25
+                }
+            }))
+        }),
+    ))
+    .await;
+    let mut model = AnthropicModel::new(AnthropicConfig::new(
+        format!("{base}/v1"),
+        "anthropic-secret",
+        "claude-test",
+        Duration::from_secs(1),
+    ))
+    .unwrap();
+
+    let response = model
+        .call(attempt(vec![ChatMessage::text(ChatRole::User, "hello")]))
+        .await
+        .unwrap();
+
+    assert_eq!(response.usage.input_tokens, Some(40));
+    assert_eq!(response.usage.cache_read_input_tokens, Some(9000));
+    assert_eq!(response.usage.cache_creation_input_tokens, Some(300));
+    assert_eq!(response.usage.output_tokens, Some(25));
+    assert_eq!(
+        response.total_tokens,
+        Some(9365),
+        "context accounting must count cached input, or compaction never triggers"
+    );
+}
+
+#[tokio::test]
+async fn anthropic_stream_merges_cache_usage_from_start_and_delta() {
+    let base = serve(Router::new().route(
+        "/v1/messages",
+        post(|| async {
+            (
+                [("content-type", "text/event-stream")],
+                concat!(
+                    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12,\"cache_read_input_tokens\":5000,\"cache_creation_input_tokens\":80,\"output_tokens\":1}}}\n\n",
+                    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"ok\"}}\n\n",
+                    "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":30}}\n\n",
+                    "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                ),
+            )
+        }),
+    ))
+    .await;
+    let mut model = AnthropicModel::new(AnthropicConfig::new(
+        format!("{base}/v1"),
+        "anthropic-secret",
+        "claude-test",
+        Duration::from_secs(1),
+    ))
+    .unwrap();
+
+    let response = model
+        .call(attempt(vec![ChatMessage::text(ChatRole::User, "hello")]))
+        .await
+        .unwrap();
+
+    assert_eq!(response.usage.cache_read_input_tokens, Some(5000));
+    assert_eq!(
+        response.usage.output_tokens,
+        Some(30),
+        "delta output is cumulative"
+    );
+    assert_eq!(response.total_tokens, Some(5122));
 }

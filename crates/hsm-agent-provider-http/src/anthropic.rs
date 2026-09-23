@@ -8,7 +8,7 @@ use std::{
 
 use hsm_agent_transport::{
     tower::Service, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall, ReasoningItem,
-    TransportError,
+    TokenUsage, TransportError,
 };
 use serde_json::{json, Value};
 
@@ -199,18 +199,13 @@ impl HttpCodec for AnthropicCodec {
                 _ => {}
             }
         }
-        let total_tokens = match (
-            parsed["usage"]["input_tokens"].as_u64(),
-            parsed["usage"]["output_tokens"].as_u64(),
-        ) {
-            (Some(input), Some(output)) => input.checked_add(output),
-            _ => None,
-        };
+        let usage = anthropic_usage(&parsed["usage"]);
         Ok(ChatResponse {
             message: texts.join(""),
             tool_calls,
-            total_tokens,
+            total_tokens: usage.total_tokens(),
             reasoning,
+            usage,
         })
     }
 
@@ -230,8 +225,7 @@ impl HttpCodec for AnthropicCodec {
             .unwrap_or_default();
         match kind {
             "message_start" => Ok(vec![ProviderStreamEvent::Usage {
-                input_tokens: parsed["message"]["usage"]["input_tokens"].as_u64(),
-                output_tokens: None,
+                usage: anthropic_usage(&parsed["message"]["usage"]),
                 total_tokens: None,
             }]),
             "content_block_start" => {
@@ -317,14 +311,25 @@ impl HttpCodec for AnthropicCodec {
                 }
             }
             "message_delta" => Ok(vec![ProviderStreamEvent::Usage {
-                input_tokens: parsed["usage"]["input_tokens"].as_u64(),
-                output_tokens: parsed["usage"]["output_tokens"].as_u64(),
+                usage: anthropic_usage(&parsed["usage"]),
                 total_tokens: None,
             }]),
             "message_stop" => Ok(vec![ProviderStreamEvent::Done]),
             "error" => Err(format!("provider stream error: {}", parsed["error"])),
             _ => Ok(Vec::new()),
         }
+    }
+}
+
+/// Anthropic reports `input_tokens` as the uncached remainder, with cache
+/// reads and writes in their own fields, so the classes map one to one.
+fn anthropic_usage(usage: &Value) -> TokenUsage {
+    TokenUsage {
+        input_tokens: usage["input_tokens"].as_u64(),
+        cache_read_input_tokens: usage["cache_read_input_tokens"].as_u64(),
+        cache_creation_input_tokens: usage["cache_creation_input_tokens"].as_u64(),
+        output_tokens: usage["output_tokens"].as_u64(),
+        reasoning_output_tokens: None,
     }
 }
 

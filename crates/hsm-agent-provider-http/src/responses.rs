@@ -8,7 +8,7 @@ use std::{
 
 use hsm_agent_transport::{
     tower::Service, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
-    TransportError,
+    TokenUsage, TransportError,
 };
 use serde_json::{json, Value};
 
@@ -142,6 +142,7 @@ impl HttpCodec for ResponsesCodec {
             tool_calls,
             total_tokens: parsed["usage"]["total_tokens"].as_u64(),
             reasoning: Vec::new(),
+            usage: responses_usage(&parsed["usage"]),
         })
     }
 
@@ -192,8 +193,7 @@ impl HttpCodec for ResponsesCodec {
                 let mut events = Vec::new();
                 if usage.is_object() {
                     events.push(ProviderStreamEvent::Usage {
-                        input_tokens: usage["input_tokens"].as_u64(),
-                        output_tokens: usage["output_tokens"].as_u64(),
+                        usage: responses_usage(usage),
                         total_tokens: usage["total_tokens"].as_u64(),
                     });
                 }
@@ -202,6 +202,21 @@ impl HttpCodec for ResponsesCodec {
             }
             _ => Ok(Vec::new()),
         }
+    }
+}
+
+/// Responses `input_tokens` includes cached input; the cached share is
+/// reported in `input_tokens_details.cached_tokens`.
+fn responses_usage(usage: &Value) -> TokenUsage {
+    let cache_read = usage["input_tokens_details"]["cached_tokens"].as_u64();
+    TokenUsage {
+        input_tokens: usage["input_tokens"]
+            .as_u64()
+            .map(|input| input.saturating_sub(cache_read.unwrap_or(0))),
+        cache_read_input_tokens: cache_read,
+        cache_creation_input_tokens: None,
+        output_tokens: usage["output_tokens"].as_u64(),
+        reasoning_output_tokens: usage["output_tokens_details"]["reasoning_tokens"].as_u64(),
     }
 }
 

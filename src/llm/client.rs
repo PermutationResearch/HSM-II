@@ -833,9 +833,59 @@ pub struct LlmResponse {
 /// Token usage
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Usage {
+    /// Full prompt size, including input served from or written to the
+    /// provider's prompt cache.
     pub prompt_tokens: usize,
     pub completion_tokens: usize,
     pub total_tokens: usize,
+    /// Cached shares of `prompt_tokens`, in the OpenAI wire shape so the
+    /// serialized usage normalizes like a provider `usage` object.
+    #[serde(skip_serializing_if = "PromptTokensDetails::is_empty")]
+    pub prompt_tokens_details: PromptTokensDetails,
+}
+
+/// Portion of a prompt billed at cache rates rather than the full input rate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct PromptTokensDetails {
+    pub cached_tokens: usize,
+    pub cache_write_tokens: usize,
+}
+
+impl PromptTokensDetails {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Reads `prompt_tokens_details` from an OpenAI-compatible `usage` object;
+    /// OpenRouter adds `cache_write_tokens` beside `cached_tokens`.
+    pub(crate) fn from_openai_usage(usage: &Value) -> Self {
+        let details = &usage["prompt_tokens_details"];
+        Self {
+            cached_tokens: details["cached_tokens"].as_u64().unwrap_or(0) as usize,
+            cache_write_tokens: details["cache_write_tokens"]
+                .as_u64()
+                .or_else(|| usage["cache_write_tokens"].as_u64())
+                .unwrap_or(0) as usize,
+        }
+    }
+}
+
+/// Anthropic reports `input_tokens` as the uncached remainder; the full
+/// prompt adds cache reads and writes.
+pub(crate) fn anthropic_usage(usage: &Value, completion_tokens: usize) -> Usage {
+    let uncached = usage["input_tokens"].as_u64().unwrap_or(0) as usize;
+    let prompt_tokens_details = PromptTokensDetails {
+        cached_tokens: usage["cache_read_input_tokens"].as_u64().unwrap_or(0) as usize,
+        cache_write_tokens: usage["cache_creation_input_tokens"].as_u64().unwrap_or(0) as usize,
+    };
+    let prompt_tokens =
+        uncached + prompt_tokens_details.cached_tokens + prompt_tokens_details.cache_write_tokens;
+    Usage {
+        prompt_tokens,
+        completion_tokens,
+        total_tokens: prompt_tokens + completion_tokens,
+        prompt_tokens_details,
+    }
 }
 
 /// Retry configuration
@@ -2125,6 +2175,7 @@ impl LlmClient {
             prompt_tokens: json["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as usize,
             completion_tokens: json["usage"]["completion_tokens"].as_u64().unwrap_or(0) as usize,
             total_tokens: json["usage"]["total_tokens"].as_u64().unwrap_or(0) as usize,
+            prompt_tokens_details: PromptTokensDetails::from_openai_usage(&json["usage"]),
         };
 
         Ok(LlmResponse {
@@ -2144,12 +2195,10 @@ impl LlmClient {
 
         let model = json["model"].as_str().unwrap_or("unknown").to_string();
 
-        let usage = Usage {
-            prompt_tokens: json["usage"]["input_tokens"].as_u64().unwrap_or(0) as usize,
-            completion_tokens: json["usage"]["output_tokens"].as_u64().unwrap_or(0) as usize,
-            total_tokens: json["usage"]["input_tokens"].as_u64().unwrap_or(0) as usize
-                + json["usage"]["output_tokens"].as_u64().unwrap_or(0) as usize,
-        };
+        let usage = anthropic_usage(
+            &json["usage"],
+            json["usage"]["output_tokens"].as_u64().unwrap_or(0) as usize,
+        );
 
         Ok(LlmResponse {
             content,
@@ -2719,6 +2768,7 @@ mod tests {
             prompt_tokens: 3,
             completion_tokens: 5,
             total_tokens: 8,
+            ..Default::default()
         };
         let source: LlmEventStream = Box::pin(futures_util::stream::iter(vec![Ok(
             crate::llm::streaming::LlmStreamEvent::Done {

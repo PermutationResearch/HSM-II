@@ -978,6 +978,9 @@ where
                     "tool_call_count": response.tool_calls.len(),
                     "total_tokens": response.total_tokens,
                 });
+                if !response.usage.is_empty() {
+                    model_completed["usage"] = serde_json::json!(response.usage);
+                }
                 if self.event_detail == EventDetail::Full {
                     model_completed["response"] = serde_json::json!(response.clone());
                 }

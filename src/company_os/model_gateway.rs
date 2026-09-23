@@ -1109,6 +1109,7 @@ pub fn log_from_active_response(
     let cost = cost_from_body
         .or_else(|| usage.get("cost").and_then(|v| v.as_f64()))
         .or_else(|| usage.get("total_cost").and_then(|v| v.as_f64()));
+    let billing = hsm_agent_transport::TokenUsage::from_openai_chat(usage);
     let pool = g.evidence_pool.clone();
     spawn_log_llm_gateway_event(
         pool,
@@ -1135,6 +1136,10 @@ pub fn log_from_active_response(
         prompt_tokens = pt,
         completion_tokens = ct,
         total_tokens = tt,
+        uncached_input_tokens = ?billing.input_tokens,
+        cache_read_input_tokens = ?billing.cache_read_input_tokens,
+        cache_creation_input_tokens = ?billing.cache_creation_input_tokens,
+        reasoning_output_tokens = ?billing.reasoning_output_tokens,
         cost_usd = ?cost,
         latency_ms,
         key_mode = %g.key_mode,

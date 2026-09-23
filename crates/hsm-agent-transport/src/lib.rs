@@ -48,7 +48,7 @@ pub use tower;
 
 pub use attempt::{
     BoundaryOutcome, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
-    ReasoningItem, TraceContext, TransportError,
+    ReasoningItem, TokenUsage, TraceContext, TransportError,
 };
 pub use detach::{
     detached_stub, DetachRequestError, DetachedWork, DetachedWorkHost, LandedResult,
