@@ -870,6 +870,45 @@ impl PromptTokensDetails {
     }
 }
 
+/// `HSM_ANTHROPIC_PROMPT_CACHE=1` turns on [`apply_anthropic_cache_breakpoints`].
+/// Off by default: while a caller still puts per-turn material in its system
+/// prompt, a breakpoint there pays the cache-write premium on every call and
+/// is never read back.
+fn anthropic_prompt_cache_enabled() -> bool {
+    std::env::var("HSM_ANTHROPIC_PROMPT_CACHE").is_ok_and(|value| value.trim() == "1")
+}
+
+/// Explicit prompt-cache breakpoints on the system prompt and on the message
+/// before the latest one. With per-turn context carried by the latest message
+/// (the Console's `HSM_AGENT_CHAT_CACHE_LAYOUT`), that message is where the
+/// previous turn's request ends, so the next request reads everything up to
+/// it. Empty text cannot carry a breakpoint and is left as is.
+pub(crate) fn apply_anthropic_cache_breakpoints(body: &mut Value) {
+    let marked = |text: &str| json!([{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]);
+    if let Some(system) = body["system"]
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+    {
+        body["system"] = marked(&system);
+    }
+    if let Some(messages) = body["messages"].as_array_mut() {
+        if let Some(stable_end) = messages
+            .len()
+            .checked_sub(2)
+            .map(|index| &mut messages[index])
+        {
+            if let Some(text) = stable_end["content"]
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+            {
+                stable_end["content"] = marked(&text);
+            }
+        }
+    }
+}
+
 /// Anthropic reports `input_tokens` as the uncached remainder; the full
 /// prompt adds cache reads and writes.
 pub(crate) fn anthropic_usage(usage: &Value, completion_tokens: usize) -> Usage {
@@ -2031,6 +2070,9 @@ impl LlmClient {
         if let Some(system) = system_msg {
             body["system"] = json!(system);
         }
+        if anthropic_prompt_cache_enabled() {
+            apply_anthropic_cache_breakpoints(&mut body);
+        }
         apply_anthropic_eager_tool_streaming(&mut body);
 
         let response = self
@@ -2760,6 +2802,30 @@ mod tests {
         let (fails, open_until) = client.breaker_state();
         assert_eq!(fails, 3);
         assert_eq!(open_until, 12345);
+    }
+
+    #[test]
+    fn anthropic_cache_breakpoints_mark_system_and_the_end_of_stable_history() {
+        let mut body = json!({
+            "system": "stable prompt",
+            "messages": [
+                {"role": "user", "content": "q1"},
+                {"role": "assistant", "content": "a1"},
+                {"role": "user", "content": "context\n\n## Latest message\nq2"}
+            ]
+        });
+
+        apply_anthropic_cache_breakpoints(&mut body);
+
+        let marker = json!({"type": "ephemeral"});
+        assert_eq!(body["system"][0]["text"], "stable prompt");
+        assert_eq!(body["system"][0]["cache_control"], marker);
+        assert_eq!(body["messages"][1]["content"][0]["text"], "a1");
+        assert_eq!(body["messages"][1]["content"][0]["cache_control"], marker);
+        assert!(
+            body["messages"][2]["content"].is_string(),
+            "the per-turn latest message stays after the breakpoint"
+        );
     }
 
     #[tokio::test]
