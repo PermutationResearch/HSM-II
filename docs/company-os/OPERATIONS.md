@@ -8,9 +8,11 @@ The supported operator entrypoint is:
 bash scripts/company-os-up.sh
 ```
 
-It requires Rust, Node.js/npm, reachable Postgres or Docker, and the credential for the selected
-LLM provider. The default provider is OpenRouter. Missing provider credentials fail before database
-bootstrap; `HSM_COMPANY_OS_ALLOW_DEGRADED=1` is the explicit UI/API-only inspection mode.
+It requires Rust, Node.js/npm, and reachable Postgres or Docker. The default provider is
+OpenRouter; without `OPENROUTER_API_KEY` the workspace still starts UI/API-only and agent turns are
+unavailable until a key is configured. `HSM_COMPANY_OS_ALLOW_DEGRADED=0` restores the strict
+refusal (the container install sets it at its credential boundary); an explicitly selected vLLM
+lane still requires a reachable endpoint unless `HSM_COMPANY_OS_ALLOW_DEGRADED=1`.
 CI and diagnostics can set `HSM_COMPANY_OS_IGNORE_ENV_FILES=1` to prove behavior without inheriting
 developer-machine secrets or overrides.
 

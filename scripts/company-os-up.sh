@@ -23,7 +23,8 @@
 #                                   `HSM_AGENT_CHAT_MODEL` / uniform `HSM_MODEL_ROUTING_JSON` if those are unset
 #   HSM_MODEL_ROUTING_JSON / DEFAULT_LLM_MODEL / HSM_AGENT_CHAT_MODEL — optional overrides (not overwritten when set)
 #   HSM_SRT / HSM_TOOL_SANDBOX    — SRT is optional; set `HSM_SRT=1 HSM_TOOL_SANDBOX=srt` to enable it
-#   HSM_COMPANY_OS_ALLOW_DEGRADED=1 — allow the UI/API to start without the selected provider credential
+#   HSM_COMPANY_OS_ALLOW_DEGRADED — unset: the default OpenRouter lane starts UI/API-only when no key is set;
+#                                   0: refuse to start without it (container credential boundary); 1: also for vLLM
 #   HSM_COMPANY_OS_IGNORE_ENV_FILES=1 — ignore repo .env and Console .env.local (CI/diagnostic isolation)
 #   HSM_COMPANY_OS_SKIP_BUILD=1    — launch an existing hsm_console binary without invoking Cargo
 #   HSM_CONSOLE_STARTUP_RETRIES   — retry initial hsm_console startup (default 5)
@@ -484,6 +485,16 @@ acquire_company_os_launcher_lock() {
 
 acquire_company_os_launcher_lock
 trap release_company_os_launcher_lock EXIT
+
+# The public launcher (scripts/company-os-agentchat.sh) passes a phase file so
+# its readiness budget covers service startup only, never the first-run cargo
+# build or npm installs that run while this supervisor reports `preparing`.
+report_launch_phase() {
+  [[ -n "${HSM_COMPANY_OS_LAUNCH_PHASE_FILE:-}" ]] || return 0
+  printf '%s\n' "$1" >"$HSM_COMPANY_OS_LAUNCH_PHASE_FILE" 2>/dev/null || true
+}
+report_launch_phase preparing
+
 # Canonical default: OpenRouter free. Ollama remains an explicit local-only override.
 export HSM_AGENT_CHAT_PROVIDER="${HSM_AGENT_CHAT_PROVIDER:-openrouter}"
 # Default ON: operator turns prefer execute-worker (multi-turn tools / MCP / workspace search). Pure chit-chat still uses conversational LLM.
@@ -994,12 +1005,15 @@ ensure_selected_provider() {
         echo "warning: OpenRouter conversational fallback is unavailable; governed worker execution will use the selected local Codex subscription." >&2
         return 0
       fi
-      if [[ "${HSM_COMPANY_OS_ALLOW_DEGRADED:-0}" == "1" ]]; then
+      # Opening the workspace needs no model key; only agent turns do. An
+      # explicit HSM_COMPANY_OS_ALLOW_DEGRADED=0 (the container credential
+      # boundary) keeps the strict refusal.
+      if [[ "${HSM_COMPANY_OS_ALLOW_DEGRADED:-1}" == "1" ]]; then
         echo "warning: degraded UI/API-only startup; OpenRouter worker is unavailable because OPENROUTER_API_KEY is not set." >&2
         return 0
       fi
-      echo "error: the default OpenRouter worker requires OPENROUTER_API_KEY." >&2
-      echo "  Export OPENROUTER_API_KEY, select an explicit local provider, or set HSM_COMPANY_OS_ALLOW_DEGRADED=1 for UI/API-only startup." >&2
+      echo "error: the default OpenRouter worker requires OPENROUTER_API_KEY (HSM_COMPANY_OS_ALLOW_DEGRADED=0)." >&2
+      echo "  Export OPENROUTER_API_KEY, select an explicit local provider, or unset HSM_COMPANY_OS_ALLOW_DEGRADED for UI/API-only startup." >&2
       exit 1
       ;;
     vllm)
@@ -1568,6 +1582,8 @@ if [[ "${HSM_BEADS_DRIFT_GATE:-1}" != "0" ]] && command -v bv >/dev/null 2>&1 &&
     esac
   fi
 fi
+
+report_launch_phase services
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
