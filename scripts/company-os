@@ -18,6 +18,7 @@ Usage:
   company-os desktop              Start or reuse Company OS through the Zeron desktop app.
   company-os status               Print the workspace URL when it is ready.
   company-os down                 Stop local services started from this checkout.
+  company-os run <run_id>         Print everything recorded about one agent run as JSON.
 
 The ready output is exactly one workspace URL. `company-os` daemonizes its
 local services; use `company-os down` to stop them. `company-os desktop`
@@ -52,6 +53,10 @@ case "${1:-up}" in
   status|--status)
     if [[ "${1:-}" != "--status" ]]; then shift; fi
     run_web --status "$@"
+    ;;
+  run)
+    shift
+    exec node "$ROOT/scripts/company-os-run-dump.mjs" "$@"
     ;;
   -h|--help|help)
     usage
