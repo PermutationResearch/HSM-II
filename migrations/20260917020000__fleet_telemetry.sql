@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS fleet_installs (
     app_version text,
     os text,
     arch text,
-    binary text,
+    "binary" text,
     last_event_type text,
     last_heartbeat jsonb,
     event_count bigint NOT NULL DEFAULT 0
