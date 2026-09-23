@@ -2311,7 +2311,7 @@ function buildUnscopedSystemPrompt(params: {
   quality: SelectedQualityContext | null;
 }): PromptPart[] {
   const stance = params.audience === "operator_chat"
-    ? renderAudienceModeSection("operator_chat", params.thin)
+    ? renderAudienceModeSection("operator_chat", params.thin, operatorChatPolicyVariant())
     : "Execute the requested skill and report results clearly.";
   const sink: PromptSectionSink = { parts: [], usage: params.sections };
   appendPromptSection(sink, "identity", "Identity", `You are ${params.persona}, a Company OS agent.`);
@@ -2401,6 +2401,11 @@ function appendCompanyIdentity(
   }
 }
 
+/** `HSM_AGENT_CHAT_PROMPT_POLICY=lean` selects the condensed operator-chat policy. */
+function operatorChatPolicyVariant(): "full" | "lean" {
+  return process.env.HSM_AGENT_CHAT_PROMPT_POLICY === "lean" ? "lean" : "full";
+}
+
 async function appendHarnessPolicy(
   sink: PromptSectionSink,
   companyId: string,
@@ -2416,7 +2421,12 @@ async function appendHarnessPolicy(
     );
     return;
   }
-  appendPromptSection(sink, "policy", "Harness policy", `\n${renderAudienceModeSection("operator_chat", thin)}`);
+  appendPromptSection(
+    sink,
+    "policy",
+    "Harness policy",
+    `\n${renderAudienceModeSection("operator_chat", thin, operatorChatPolicyVariant())}`,
+  );
   const policy = await loadActiveRuntimePolicyAddendum(companyId);
   const addendum = policy.addendum?.trim();
   if (!addendum) return;
