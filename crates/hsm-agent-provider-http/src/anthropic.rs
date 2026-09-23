@@ -25,6 +25,11 @@ pub struct AnthropicConfig {
     pub request_timeout: Duration,
     pub max_output_tokens: u32,
     pub api_version: String,
+    /// Requests prompt caching: a breakpoint on the system prompt (which
+    /// also covers the tool definitions rendered before it) and automatic
+    /// caching of the growing conversation. Disable for gateways that reject
+    /// `cache_control`, such as the legacy Bedrock integration.
+    pub prompt_cache: bool,
 }
 
 impl AnthropicConfig {
@@ -42,7 +47,14 @@ impl AnthropicConfig {
             request_timeout,
             max_output_tokens: 4096,
             api_version: "2023-06-01".into(),
+            prompt_cache: true,
         }
+    }
+
+    #[must_use]
+    pub fn with_prompt_cache(mut self, enabled: bool) -> Self {
+        self.prompt_cache = enabled;
+        self
     }
 
     fn transport(&self) -> Result<GenericHttpConfig, TransportError> {
@@ -65,6 +77,7 @@ impl std::fmt::Debug for AnthropicConfig {
             .field("request_timeout", &self.request_timeout)
             .field("max_output_tokens", &self.max_output_tokens)
             .field("api_version", &self.api_version)
+            .field("prompt_cache", &self.prompt_cache)
             .finish()
     }
 }
@@ -73,6 +86,7 @@ impl std::fmt::Debug for AnthropicConfig {
 struct AnthropicCodec {
     model: String,
     max_output_tokens: u32,
+    prompt_cache: bool,
 }
 
 impl HttpCodec for AnthropicCodec {
@@ -138,7 +152,7 @@ impl HttpCodec for AnthropicCodec {
                 ChatRole::System => unreachable!("system filtered above"),
             })
             .collect::<Vec<_>>();
-        serde_json::to_vec(&json!({
+        let mut body = json!({
             "model": self.model,
             "max_tokens": self.max_output_tokens,
             "system": system,
@@ -149,8 +163,20 @@ impl HttpCodec for AnthropicCodec {
                 "input_schema": tool.parameters,
             })).collect::<Vec<_>>(),
             "stream": true,
-        }))
-        .map_err(|error| error.to_string())
+        });
+        if self.prompt_cache {
+            // Tools render before system, so this breakpoint caches both; the
+            // top-level marker moves with the conversation tail each turn.
+            if !system.is_empty() {
+                body["system"] = json!([{
+                    "type": "text",
+                    "text": system,
+                    "cache_control": {"type": "ephemeral"},
+                }]);
+            }
+            body["cache_control"] = json!({"type": "ephemeral"});
+        }
+        serde_json::to_vec(&body).map_err(|error| error.to_string())
     }
 
     #[allow(clippy::excessive_nesting, reason = "provider wire-format decoder")]
@@ -344,6 +370,7 @@ impl AnthropicModel {
             AnthropicCodec {
                 model: config.model,
                 max_output_tokens: config.max_output_tokens,
+                prompt_cache: config.prompt_cache,
             },
         )?))
     }
@@ -358,6 +385,7 @@ impl AnthropicModel {
             AnthropicCodec {
                 model: config.model,
                 max_output_tokens: config.max_output_tokens,
+                prompt_cache: config.prompt_cache,
             },
             journal,
         )?))

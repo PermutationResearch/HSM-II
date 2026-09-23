@@ -1085,6 +1085,25 @@ async fn record_llm_gateway_event(
     tx.commit().await
 }
 
+/// Top-level `cache_control` marker for an OpenRouter request, when it pays.
+///
+/// OpenRouter caches OpenAI, DeepSeek and similar models automatically, but
+/// Anthropic models only when the request asks; the top-level form follows
+/// the growing conversation like Anthropic's automatic caching. Returns
+/// `None` for other endpoints and models, or when
+/// `HSM_OPENROUTER_PROMPT_CACHE` is `0`/`false`/`off`.
+pub(crate) fn openrouter_prompt_cache_marker(base_url: &str, model: &str) -> Option<Value> {
+    let disabled = std::env::var("HSM_OPENROUTER_PROMPT_CACHE")
+        .map(|value| matches!(value.trim(), "0" | "false" | "off"))
+        .unwrap_or(false);
+    let anthropic = model
+        .trim()
+        .trim_start_matches("openrouter/")
+        .starts_with("anthropic/");
+    (!disabled && anthropic && base_url.contains("openrouter.ai"))
+        .then(|| serde_json::json!({"type": "ephemeral"}))
+}
+
 pub fn log_from_active_response(
     model: &str,
     latency_ms: u64,
@@ -1162,6 +1181,32 @@ pub fn gateway_status_json() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openrouter_prompt_cache_marker_only_targets_anthropic_on_openrouter() {
+        let openrouter = "https://openrouter.ai/api/v1";
+        assert_eq!(
+            openrouter_prompt_cache_marker(openrouter, "anthropic/claude-sonnet-5"),
+            Some(serde_json::json!({"type": "ephemeral"}))
+        );
+        assert!(
+            openrouter_prompt_cache_marker(openrouter, "openrouter/anthropic/claude-sonnet-5")
+                .is_some()
+        );
+        assert_eq!(
+            openrouter_prompt_cache_marker(openrouter, "openai/gpt-5.6"),
+            None,
+            "OpenAI models cache automatically"
+        );
+        assert_eq!(
+            openrouter_prompt_cache_marker(
+                "http://127.0.0.1:11434/v1",
+                "anthropic/claude-sonnet-5"
+            ),
+            None,
+            "only OpenRouter understands the marker"
+        );
+    }
 
     #[test]
     fn ceilings_fall_back_to_finite_platform_defaults() {

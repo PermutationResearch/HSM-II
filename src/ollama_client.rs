@@ -496,12 +496,18 @@ async fn call_cloud_chat(
         "{}/chat/completions",
         config.base_url
     ))?;
-    let body = json!({
+    let mut body = json!({
         "model": config.model_id,
         "messages": messages,
         "temperature": temperature,
         "max_tokens": max_tokens,
     });
+    if let Some(marker) = crate::company_os::model_gateway::openrouter_prompt_cache_marker(
+        &config.base_url,
+        &config.model_id,
+    ) {
+        body["cache_control"] = marker;
+    }
 
     let client = reqwest::Client::builder()
         .redirect(RedirectPolicy::none())
