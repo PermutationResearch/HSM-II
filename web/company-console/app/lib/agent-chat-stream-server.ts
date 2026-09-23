@@ -34,6 +34,7 @@ import {
   buildContextWindowUsage,
   buildStrictToolFlowTrace,
   buildSystemPrompt,
+  buildSystemPromptSplit,
   contextSectionUsage,
   type ContextSectionUsage,
   classifyAgentChatOutcome,
@@ -178,6 +179,7 @@ import {
 import { evaluateChatSafety, safetyDecisionEvent, safetyReplyText } from "@/app/lib/chat-safety-policy";
 import { safetyCompletionForBackend } from "@/app/lib/chat-safety-runtime";
 import { renderAgentChatCapabilityContract } from "@/app/lib/agent-chat-prompt-policy.mjs";
+import { cacheLayoutEnabled, layoutTurnMessages } from "@/app/lib/agent-chat-prompt-layout.mjs";
 import { emitReferenceAtlasContextForTurn } from "@/app/lib/agent-chat-stream-context";
 import type { NdjsonLineWriter } from "@/app/lib/agent-chat-stream-runtime";
 import type { AgentChatTurnRequest as AgentChatRequestBody } from "@/app/lib/agent-chat-turn-contract";
@@ -2739,11 +2741,23 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
   // assembled sections describe a prompt that was never sent, so they are dropped.
   const promptSections: ContextSectionUsage[] = [];
   let promptAssembled = false;
+  // HSM_AGENT_CHAT_CACHE_LAYOUT: system carries only stable sections; every
+  // per-turn block below is collected into `turnContext` and rides on the
+  // latest operator message instead.
+  const cacheLayout = cacheLayoutEnabled();
+  const turnContext: string[] = [];
+  const promptArgs = [persona, companyId, detectedSkill, taskId, "operator_chat", thin, promptSections, {
+    task: lastOperatorText,
+    harness: hostModelBinding.provider,
+  }] as const;
   const system = await Promise.race([
-    buildSystemPrompt(persona, companyId, detectedSkill, taskId, "operator_chat", thin, promptSections, {
-      task: lastOperatorText,
-      harness: hostModelBinding.provider,
-    }).then(
+    (cacheLayout
+      ? buildSystemPromptSplit(...promptArgs).then(({ stable, perTurn }) => {
+          if (perTurn) turnContext.push(perTurn);
+          return stable;
+        })
+      : buildSystemPrompt(...promptArgs)
+    ).then(
       (text) => {
         promptAssembled = true;
         return text;
@@ -2786,7 +2800,9 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
     ]
       .filter(Boolean)
       .join("\n\n");
-    if (compact) {
+    if (compact && cacheLayout) {
+      turnContext.push(compact);
+    } else if (compact) {
       enrichedSystem = `${system}\n\n${compact}`;
     }
   }
@@ -2800,16 +2816,21 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
     companyId,
     lastOperatorText,
   );
-  if (notebookContextBlock) {
+  if (notebookContextBlock && cacheLayout) {
+    turnContext.push(notebookContextBlock);
+  } else if (notebookContextBlock) {
     enrichedSystem = `${enrichedSystem}\n\n${notebookContextBlock}`;
   }
-  if (referenceAtlasContextBlock) {
+  if (referenceAtlasContextBlock && cacheLayout) {
+    turnContext.push(referenceAtlasContextBlock);
+  } else if (referenceAtlasContextBlock) {
     enrichedSystem = `${enrichedSystem}\n\n${referenceAtlasContextBlock}`;
   }
 
   // Compact the note history if it has grown large — keeps LLM cost/latency
   // bounded and avoids context-window overflows on long operator threads.
-  const compaction = compactNotesForLlm(notes);
+  let compactedHistorySummary: string | null = null;
+  const compaction = compactNotesForLlm(notes, { blockAligned: cacheLayout });
   if (compaction.compacted) {
     await write({
       type: "phase",
@@ -2824,14 +2845,22 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
     const summaryToInject = thin
       ? (compaction.compactionSummary ?? "").slice(0, 600)
       : (compaction.compactionSummary ?? "");
-    enrichedSystem = `${enrichedSystem}\n\n${summaryToInject}`;
+    if (cacheLayout) {
+      compactedHistorySummary = summaryToInject;
+    } else {
+      enrichedSystem = `${enrichedSystem}\n\n${summaryToInject}`;
+    }
 
     // LCM recall: inject full text of archived notes that match the operator's
     // latest message (by explicit index references or keyword overlap).
     if (!thin && compaction.archivedNotes.length > 0) {
       const recalled = recallRelevantArchivedNotes(lastOperatorText, compaction.archivedNotes);
-      if (recalled) {
+      if (recalled && cacheLayout) {
+        turnContext.push(recalled);
+      } else if (recalled) {
         enrichedSystem = `${enrichedSystem}\n\n${recalled}`;
+      }
+      if (recalled) {
         await write({
           type: "phase",
           phase: "lcm_recall",
@@ -2858,7 +2887,13 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
   if (pureAnswerRequest) {
     const latestAnswerPrompt = normalizePureAnswerRequestPrompt(lastOperatorText);
     messages = [{ role: "user", content: latestAnswerPrompt || lastOperatorText }];
-    enrichedSystem = `${enrichedSystem}\n\n## Direct Answer Request\nAnswer only the latest operator request. Ignore prior thread tasks unless the operator explicitly references them. Preserve requested formatting exactly, including bullet counts and short-answer constraints.`;
+    compactedHistorySummary = null;
+    const directAnswer = "## Direct Answer Request\nAnswer only the latest operator request. Ignore prior thread tasks unless the operator explicitly references them. Preserve requested formatting exactly, including bullet counts and short-answer constraints.";
+    if (cacheLayout) {
+      turnContext.push(directAnswer);
+    } else {
+      enrichedSystem = `${enrichedSystem}\n\n${directAnswer}`;
+    }
   }
 
   if (enrichedSystem.length > system.length) {
@@ -2866,6 +2901,18 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
       contextSectionUsage("bundle", "Context bundle", enrichedSystem.slice(system.length)),
     );
   }
+  const turnContextText = turnContext.join("\n\n");
+  if (turnContextText) {
+    contextSections.push(contextSectionUsage("bundle", "Context bundle", turnContextText));
+  }
+  const conversationMessages = cacheLayout
+    ? layoutTurnMessages({
+        system: enrichedSystem,
+        summary: compactedHistorySummary,
+        history: messages,
+        turnContext: turnContextText,
+      })
+    : [{ role: "system" as const, content: enrichedSystem }, ...messages];
 
   let temporalTwoPassUsed = false;
   let reply: string;
@@ -2900,7 +2947,10 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
       }
       if (timeline.trim().length > 0) {
         await write({ type: "phase", phase: "temporal_two_pass", step: "answer_stream" });
-        const pass2System = `${enrichedSystem}${TEMPORAL_PASS2_SYSTEM_SUFFIX}`;
+        // The timeline replaces the history in this pass, so per-turn context
+        // collected under HSM_AGENT_CHAT_CACHE_LAYOUT stays with the system.
+        const pass2Context = cacheLayout && turnContextText ? `\n\n${turnContextText}` : "";
+        const pass2System = `${enrichedSystem}${pass2Context}${TEMPORAL_PASS2_SYSTEM_SUFFIX}`;
         const pass2User = buildTemporalPassTwoUserMessage(timeline, lastOperatorText);
         reply = await streamAgentChat({
           backend: chatBackend,
@@ -2935,7 +2985,7 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
       } else {
         reply = await streamAgentChat({
           backend: chatBackend,
-          messages: [{ role: "system", content: enrichedSystem }, ...messages],
+          messages: conversationMessages,
           maxTokens: receiptOnlyGeneration?.maxTokens ?? (detectedSkill ? 1024 : 768),
           temperature: receiptOnlyGeneration?.temperature ?? (detectedSkill ? 0.4 : 0.7),
           write,
@@ -2947,7 +2997,7 @@ async function executeConversationalTurn(context: RoutedAgentChatTurnContext): P
     } else {
       reply = await streamAgentChat({
         backend: chatBackend,
-        messages: [{ role: "system", content: enrichedSystem }, ...messages],
+        messages: conversationMessages,
         maxTokens: receiptOnlyGeneration?.maxTokens ?? (detectedSkill ? 1024 : 768),
         temperature: receiptOnlyGeneration?.temperature ?? (detectedSkill ? 0.4 : 0.7),
         write,

@@ -22,7 +22,11 @@ import {
   fenceRetrieved,
 } from "@/app/lib/prompt-data-fence";
 import { renderAudienceModeSection, renderPeekContextMapPolicy } from "@/app/lib/agent-chat-prompt-policy.mjs";
-import { renderStableFirst } from "@/app/lib/agent-chat-prompt-layout.mjs";
+import {
+  alignedFoldCount,
+  renderStableFirst,
+  splitStableAndPerTurn,
+} from "@/app/lib/agent-chat-prompt-layout.mjs";
 import { powerModeExecuteBackend } from "@/app/lib/power-mode-server";
 import {
   executionProfileReceiptMeta,
@@ -2237,8 +2241,10 @@ export async function loadActiveRuntimePolicyAddendum(companyId?: string): Promi
 
 type SelectedQualityContext = NonNullable<ReturnType<typeof selectCompanyOsQualityContextForPrompt>>;
 
+type PromptPart = { section: string; text: string };
+
 type PromptSectionSink = {
-  parts: { section: string; text: string }[];
+  parts: PromptPart[];
   usage?: ContextSectionUsage[];
 };
 
@@ -2303,7 +2309,7 @@ function buildUnscopedSystemPrompt(params: {
   thin: boolean;
   sections?: ContextSectionUsage[];
   quality: SelectedQualityContext | null;
-}): string {
+}): PromptPart[] {
   const stance = params.audience === "operator_chat"
     ? renderAudienceModeSection("operator_chat", params.thin)
     : "Execute the requested skill and report results clearly.";
@@ -2323,7 +2329,7 @@ function buildUnscopedSystemPrompt(params: {
       fenceRetrieved("quality_evidence", params.quality.rendered),
     );
   }
-  return renderStableFirst(sink.parts);
+  return sink.parts;
 }
 
 function findPersonaAgent(agents: AgentRecord[], persona: string): AgentRecord | undefined {
@@ -2524,7 +2530,23 @@ function appendCompanyKnowledge(
   }
 }
 
-export async function buildSystemPrompt(
+export async function buildSystemPrompt(...args: SystemPromptArgs): Promise<string> {
+  return renderStableFirst(await buildSystemPromptParts(...args));
+}
+
+/**
+ * The system prompt's stable sections and its per-turn sections, separately,
+ * for callers that place per-turn context after the conversation history.
+ */
+export async function buildSystemPromptSplit(
+  ...args: SystemPromptArgs
+): Promise<{ stable: string; perTurn: string }> {
+  return splitStableAndPerTurn(await buildSystemPromptParts(...args));
+}
+
+type SystemPromptArgs = Parameters<typeof buildSystemPromptParts>;
+
+async function buildSystemPromptParts(
   persona: string,
   companyId: string | undefined,
   skillSlug: string | null,
@@ -2535,7 +2557,7 @@ export async function buildSystemPrompt(
   /** Optional out-param: receives one accounting row per prompt section pushed. */
   sections?: ContextSectionUsage[],
   qualityContext?: { task: string; harness?: string },
-): Promise<string> {
+): Promise<PromptPart[]> {
   const now = new Date().toLocaleString("en-US", {
     weekday: "long",
     year: "numeric",
@@ -2587,7 +2609,7 @@ export async function buildSystemPrompt(
     );
   }
 
-  return renderStableFirst(sink.parts);
+  return sink.parts;
 }
 
 export async function resolveAgentForPersona(
@@ -4716,6 +4738,8 @@ const COMPACT_NOTE_THRESHOLD = 18;
 const COMPACT_CHAR_THRESHOLD = 7_000;
 /** How many recent notes to keep verbatim as LLM messages after compaction. */
 const COMPACT_KEEP_RECENT = 8;
+/** Block-aligned folding moves the fold boundary this many notes at a time. */
+const COMPACT_FOLD_BLOCK = 4;
 
 function conversationMessageRole(actor: string): "user" | "assistant" {
   return actor === "operator" ? "user" : "assistant";
@@ -4753,13 +4777,24 @@ export type CompactionResult = {
  * Call this **before** building the `messages` array for the LLM.  When
  * `compacted === true`, prepend `compactionSummary` to the system prompt.
  */
-export function compactNotesForLlm(notes: StigNote[]): CompactionResult {
+export function compactNotesForLlm(
+  notes: StigNote[],
+  /**
+   * `blockAligned` (HSM_AGENT_CHAT_CACHE_LAYOUT) folds in whole blocks so the
+   * summary and verbatim window stay byte-identical between folds, and drops
+   * the recall-tool pointer on paths that expose no tools.
+   */
+  options: { blockAligned?: boolean } = {},
+): CompactionResult {
   const filtered = notes.filter((n) => n.text?.trim());
   const totalChars = filtered.reduce((s, n) => s + n.text.length, 0);
   const needsCompaction =
     filtered.length > COMPACT_NOTE_THRESHOLD || totalChars > COMPACT_CHAR_THRESHOLD;
+  const foldCount = options.blockAligned
+    ? alignedFoldCount(filtered.length, COMPACT_KEEP_RECENT, COMPACT_FOLD_BLOCK)
+    : Math.max(0, filtered.length - COMPACT_KEEP_RECENT);
 
-  if (!needsCompaction) {
+  if (!needsCompaction || (options.blockAligned && foldCount === 0)) {
     return {
       compacted: false,
       compactionSummary: null,
@@ -4772,8 +4807,8 @@ export function compactNotesForLlm(notes: StigNote[]): CompactionResult {
     };
   }
 
-  const olderNotes = filtered.slice(0, -COMPACT_KEEP_RECENT);
-  const recentNotes = filtered.slice(-COMPACT_KEEP_RECENT);
+  const olderNotes = filtered.slice(0, foldCount);
+  const recentNotes = filtered.slice(foldCount);
 
   // ── LCM: preserve full archived notes for on-demand retrieval ─────────
   const archivedNotes: ArchivedNote[] = olderNotes.map((n, i) => ({
@@ -4799,7 +4834,9 @@ export function compactNotesForLlm(notes: StigNote[]): CompactionResult {
     "",
     "The following is a condensed record of the thread before the current exchange.",
     "Treat it as authoritative context but do not repeat or re-summarize it in your reply.",
-    `If you need the exact wording of any archived message, call the **recall_archived_notes** tool with the note indices (e.g. [1, 3, 7]).`,
+    options.blockAligned
+      ? "Exact wording of archived messages that match the latest message is attached to it."
+      : `If you need the exact wording of any archived message, call the **recall_archived_notes** tool with the note indices (e.g. [1, 3, 7]).`,
     "",
     summaryLines.join("\n"),
   ].join("\n");
