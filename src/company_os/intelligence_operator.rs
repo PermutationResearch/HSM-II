@@ -114,21 +114,7 @@ async fn get_dreams(
     };
     verify_company(pool, company_id).await?;
     let lim = q.limit.clamp(5, 80);
-
-    let rows = sqlx::query_as::<_, DreamMemoryRow>(
-        r#"SELECT id, title, kind, artifact_type, summary_l0, summary_l1, context_key, tags,
-                  created_at::text
-           FROM company_memory_entries WHERE company_id = $1
-             AND (artifact_type IN ('episodic_summary','reflection','dream')
-                  OR tags::text ILIKE '%dream%' OR tags::text ILIKE '%episodic%'
-                  OR context_key ILIKE 'dream:%')
-           ORDER BY created_at DESC LIMIT $2"#,
-    )
-    .bind(company_id)
-    .bind(lim)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
+    let rows = recent_dreams(pool, company_id, lim).await.map_err(db_err)?;
 
     Ok(Json(json!({
         "company_id": company_id,
@@ -138,7 +124,95 @@ async fn get_dreams(
     })))
 }
 
-/// Nightly-style aggregate: persona completion rates → episodic dream memory + governance snapshot.
+/// Episodic dream memories plus the routing snapshots recorded in the governance
+/// ledger, newest first. Routing snapshots are derived task statistics, so they
+/// are read from their ledger events rather than stored as memory.
+async fn recent_dreams(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    limit: i64,
+) -> Result<Vec<DreamMemoryRow>, sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct RoutingSnapshotEvent {
+        id: Uuid,
+        payload: sqlx::types::Json<Value>,
+        created_on: String,
+        created_at: String,
+    }
+
+    let mut rows = sqlx::query_as::<_, DreamMemoryRow>(
+        r#"SELECT id, title, kind, artifact_type, summary_l0, summary_l1, context_key, tags,
+                  created_at::text
+           FROM company_memory_entries WHERE company_id = $1
+             AND (artifact_type IN ('episodic_summary','reflection','dream')
+                  OR tags::text ILIKE '%dream%' OR tags::text ILIKE '%episodic%'
+                  OR context_key ILIKE 'dream:%')
+           ORDER BY created_at DESC LIMIT $2"#,
+    )
+    .bind(company_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+
+    let snapshots = sqlx::query_as::<_, RoutingSnapshotEvent>(
+        r#"SELECT id, payload, to_char(created_at, 'YYYY-MM-DD') AS created_on,
+                  created_at::text AS created_at
+           FROM governance_events
+           WHERE company_id = $1 AND action = 'dream_routing_snapshot'
+           ORDER BY created_at DESC LIMIT $2"#,
+    )
+    .bind(company_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+
+    rows.extend(snapshots.into_iter().map(|event| DreamMemoryRow {
+        id: event.id,
+        title: Some(format!("Dream routing snapshot · {}", event.created_on)),
+        kind: "routing_snapshot".into(),
+        artifact_type: Some("dream".into()),
+        summary_l0: routing_snapshot_summary(&event.payload.0),
+        summary_l1: None,
+        context_key: Some("dream:routing".into()),
+        tags: sqlx::types::Json(json!(["dream", "routing"])),
+        created_at: event.created_at,
+    }));
+    // Both sources render `created_at::text` in the same session time zone.
+    rows.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+    rows.truncate(usize::try_from(limit).unwrap_or(0));
+    Ok(rows)
+}
+
+/// One line per persona, e.g. `ops 0.75 · research 0.50`.
+fn routing_snapshot_summary(payload: &Value) -> Option<String> {
+    let weights = payload.get("persona_weights")?.as_array()?;
+    let parts: Vec<String> = weights
+        .iter()
+        .filter_map(|weight| {
+            let persona = weight.get("owner_persona")?.as_str()?;
+            let value = weight.get("routing_weight")?.as_f64()?;
+            Some(format!("{persona} {value:.2}"))
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// Content digest of a persona routing table; unchanged stats give the same digest.
+fn routing_snapshot_digest(weights: &[Value]) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(weights).unwrap_or_default();
+    format!("sha256:{:x}", Sha256::digest(&bytes))
+}
+
+/// Nightly-style aggregate: persona completion rates → a governance routing snapshot.
+///
+/// The snapshot is derived from `tasks`, so it is recorded only as a
+/// `dream_routing_snapshot` governance event, and only when it differs from the
+/// company's latest recorded snapshot. It is deliberately not memory: through
+/// the memory arbitrator it became 182,108 duplicate memory rows by 2026-09-15
+/// (99.8% of company memory), and once dream writes required evidence review
+/// (e118c56a) every 15 s tick would have left a permanent quarantine row and
+/// admission receipt that no reviewer could ever settle.
 pub async fn dream_routing_tick(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
     #[derive(sqlx::FromRow)]
     struct PersonaStat {
@@ -188,54 +262,7 @@ pub async fn dream_routing_tick(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> 
                 .as_str()
                 .cmp(&right["owner_persona"].as_str())
         });
-        let body = serde_json::to_string_pretty(&weights).unwrap_or_else(|_| "[]".into());
-        // Compare what the sink stores, not the raw payload.
-        let body = super::memory_arbitrator::canonical_memory_body(&body);
-        let title = format!(
-            "Dream routing snapshot · {}",
-            chrono::Utc::now().format("%Y-%m-%d")
-        );
-        // Idempotency guard. This tick runs many times a day and, before this
-        // check, appended a memory row and a governance event on every run
-        // even when nothing changed: by 2026-09-15 the shared database held
-        // 182,108 "Dream routing snapshot" memory rows (99.8% of all company
-        // memory, 337 distinct bodies) and 335,348 dream_routing_snapshot
-        // governance events (81% of the ledger). The arbitrator merges exact
-        // duplicates since 2026-08-04, but the governance event was still
-        // written per tick. A snapshot and its event are written only when
-        // today's title+body for this company is not already recorded.
-        if dream_snapshot_already_recorded(pool, company_id, &title, &body).await? {
-            continue;
-        }
-        let mem_req = super::memory_arbitrator::MemoryWriteRequest::dream_episodic(
-            company_id,
-            title,
-            body,
-            vec!["dream".into(), "routing".into()],
-            "dream_routing_tick",
-        );
-        // A refused write (budget, quarantine, denial) must not leave a
-        // governance event claiming a snapshot that does not exist, and must
-        // not be retried into the ledger on every tick.
-        if let Err(error) = super::memory_arbitrator::write_memory(pool, mem_req).await {
-            tracing::warn!(
-                target: "hsm_dream_routing",
-                %company_id,
-                %error,
-                "dream routing snapshot memory write refused; governance event skipped"
-            );
-            continue;
-        }
-        if let Err(error) = sqlx::query(
-            r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
-               VALUES ($1, 'dream_routing_tick', 'dream_routing_snapshot', 'company', $2, $3, 'info')"#,
-        )
-        .bind(company_id)
-        .bind(company_id.to_string())
-        .bind(sqlx::types::Json(json!({ "persona_weights": weights })))
-        .execute(pool)
-        .await
-        {
+        if let Err(error) = record_routing_snapshot(pool, company_id, &weights).await {
             tracing::warn!(
                 target: "hsm_dream_routing",
                 %company_id,
@@ -247,29 +274,48 @@ pub async fn dream_routing_tick(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> 
     Ok(())
 }
 
-/// True when an identical dream routing snapshot (same company, same day title,
-/// same body) already exists, so the tick must not append another copy.
-async fn dream_snapshot_already_recorded(
+/// Append a `dream_routing_snapshot` event unless the company's latest one
+/// already carries the same digest. The transaction lock serializes ticks from
+/// several `hsm_console` processes sharing one database.
+async fn record_routing_snapshot(
     pool: &sqlx::PgPool,
     company_id: Uuid,
-    title: &str,
-    body: &str,
+    weights: &[Value],
 ) -> Result<bool, sqlx::Error> {
-    let exists: Option<i32> = sqlx::query_scalar(
-        r#"SELECT 1
-           FROM company_memory_entries_stored
-           WHERE company_id = $1
-             AND source = 'dream_engine'
-             AND title = $2
-             AND md5(coalesce(body, '')) = md5($3)
+    let snapshot_sha256 = routing_snapshot_digest(weights);
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("dream_routing_snapshot:{company_id}"))
+        .execute(&mut *tx)
+        .await?;
+    let latest: Option<Option<String>> = sqlx::query_scalar(
+        r#"SELECT payload->>'snapshot_sha256'
+           FROM governance_events
+           WHERE company_id = $1 AND action = 'dream_routing_snapshot'
+           ORDER BY created_at DESC
            LIMIT 1"#,
     )
     .bind(company_id)
-    .bind(title)
-    .bind(body)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
-    Ok(exists.is_some())
+    if latest.flatten().as_deref() == Some(snapshot_sha256.as_str()) {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    sqlx::query(
+        r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
+           VALUES ($1, 'dream_routing_tick', 'dream_routing_snapshot', 'company', $2, $3, 'info')"#,
+    )
+    .bind(company_id)
+    .bind(company_id.to_string())
+    .bind(sqlx::types::Json(json!({
+        "persona_weights": weights,
+        "snapshot_sha256": snapshot_sha256,
+    })))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 fn db_err(e: sqlx::Error) -> (StatusCode, Json<Value>) {
@@ -322,22 +368,43 @@ mod tests {
         }
     }
 
+    async fn count(pool: &PgPool, sql: &str, company_id: Uuid) -> i64 {
+        sqlx::query_scalar(sql)
+            .bind(company_id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or_else(|error| panic!("{sql}: {error}"))
+    }
+
+    /// (memory-side rows, routing snapshot events). Memory-side rows are dream
+    /// memory, quarantined candidates and admission receipts: the tick must
+    /// write none of them.
     async fn snapshot_counts(pool: &PgPool, company_id: Uuid) -> (i64, i64) {
-        let memory: i64 = sqlx::query_scalar(
+        let memory_side = count(
+            pool,
             "SELECT count(*) FROM company_memory_entries_stored WHERE company_id=$1 AND source='dream_engine'",
+            company_id,
         )
-        .bind(company_id)
-        .fetch_one(pool)
         .await
-        .expect("count memory rows");
-        let events: i64 = sqlx::query_scalar(
+            + count(
+                pool,
+                "SELECT count(*) FROM company_memory_quarantine WHERE company_id=$1",
+                company_id,
+            )
+            .await
+            + count(
+                pool,
+                "SELECT count(*) FROM company_memory_admission_receipts WHERE company_id=$1",
+                company_id,
+            )
+            .await;
+        let events = count(
+            pool,
             "SELECT count(*) FROM governance_events WHERE company_id=$1 AND action='dream_routing_snapshot'",
+            company_id,
         )
-        .bind(company_id)
-        .fetch_one(pool)
-        .await
-        .expect("count governance events");
-        (memory, events)
+        .await;
+        (memory_side, events)
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -351,8 +418,9 @@ mod tests {
 
         assert_eq!(
             snapshot_counts(&pool, company_id).await,
-            (1, 1),
-            "three ticks over unchanged stats must leave one memory row and one governance event"
+            (0, 1),
+            "three ticks over unchanged stats must leave one governance event and no memory, \
+             quarantine or admission rows"
         );
     }
 
@@ -368,8 +436,23 @@ mod tests {
 
         assert_eq!(
             snapshot_counts(&pool, company_id).await,
-            (2, 2),
+            (0, 2),
             "a changed routing table is a new snapshot; repeating it is not"
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn dreams_list_the_recorded_routing_snapshot(pool: PgPool) {
+        let company_id = seed_company(&pool, "dream-listed").await;
+        seed_persona_tasks(&pool, company_id, "ops", 1).await;
+        dream_routing_tick(&pool).await.expect("tick");
+
+        let dreams = recent_dreams(&pool, company_id, 10).await.expect("dreams");
+        let snapshot = dreams
+            .iter()
+            .find(|row| row.kind == "routing_snapshot")
+            .expect("the routing snapshot event is listed as a dream");
+        assert_eq!(snapshot.summary_l0.as_deref(), Some("ops 1.00"));
+        assert_eq!(snapshot.artifact_type.as_deref(), Some("dream"));
     }
 }

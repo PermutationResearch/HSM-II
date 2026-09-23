@@ -442,40 +442,6 @@ impl MemoryWriteRequest {
         }
     }
 
-    pub fn dream_episodic(
-        company_id: Uuid,
-        title: String,
-        body: String,
-        tags: Vec<String>,
-        written_by: &str,
-    ) -> Self {
-        Self {
-            company_id,
-            scope: "shared".into(),
-            company_agent_id: None,
-            project_id: None,
-            title,
-            body,
-            tags,
-            source: "dream_engine".into(),
-            kind: Some("general".into()),
-            context_key: Some(format!("dream:{}", chrono::Utc::now().format("%Y%m%d"))),
-            artifact_type: Some("dream".into()),
-            summary_l0: None,
-            summary_l1: None,
-            source_type: Some("system".into()),
-            source_uri: None,
-            entity_type: None,
-            entity_id: None,
-            provenance: MemoryWriteProvenance {
-                written_by: Some(written_by.into()),
-                ..Default::default()
-            },
-            admission: MemoryWriteAdmission::RequireReview,
-            is_latest: None,
-            ingest: None,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -2074,8 +2040,18 @@ mod tests {
     #[test]
     fn canonical_memory_body_matches_the_admission_pipeline() {
         let raw = "  token=sk-live-abcdefghijklmnopqrstuvwxyz0123456789 persona weights  ";
-        let mut req =
-            MemoryWriteRequest::dream_episodic(Uuid::nil(), "t".into(), raw.into(), vec![], "test");
+        let mut req = MemoryWriteRequest::bundle_import(
+            Uuid::nil(),
+            "shared".into(),
+            None,
+            "t".into(),
+            raw.into(),
+            vec![],
+            "test".into(),
+            "general".into(),
+            None,
+            None,
+        );
         minimize_memory_request(&mut req);
         req.body = truncate_to_byte_budget(req.body.trim(), memory_body_byte_budget());
         assert_eq!(
