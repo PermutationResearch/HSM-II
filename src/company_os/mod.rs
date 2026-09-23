@@ -327,6 +327,7 @@ pub(crate) mod task_admission;
 pub(crate) mod task_evidence;
 pub(crate) mod task_terminal_settlement;
 pub mod tenant;
+pub(crate) mod tool_call_approvals;
 mod tool_catalog;
 pub mod tool_cycle_journal;
 pub mod tool_cycle_resume;
