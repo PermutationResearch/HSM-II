@@ -88,7 +88,28 @@ redact_database_url() {
   fi
 }
 
+assert_private_env_file() {
+  local env_file="${1:?env file path required}"
+  local env_mode
+  if [[ -L "$env_file" ]]; then
+    echo "error: refusing symlink environment file: $env_file" >&2
+    return 1
+  fi
+  env_mode="$(stat -f '%Lp' "$env_file" 2>/dev/null || stat -c '%a' "$env_file" 2>/dev/null)" || {
+    echo "error: cannot inspect environment file permissions: $env_file" >&2
+    return 1
+  }
+  case "$env_mode" in
+    400|600) ;;
+    *)
+      echo "error: environment file must not be readable by group or other users: $env_file (mode $env_mode); run chmod 600 '$env_file'" >&2
+      return 1
+      ;;
+  esac
+}
+
 CC="${CC:-$ROOT/web/company-console}"
+_explicit_unpublished_migrations="${HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS:-}"
 # Env files come from the shared contract (config/env-files.txt), read by this
 # script, the br/bv opener, and the Rust binary alike. This list used to be
 # hardcoded per script: company-os-up.sh read two files and open-br-bv-tldraw.sh
@@ -103,6 +124,7 @@ if [[ "${HSM_COMPANY_OS_IGNORE_ENV_FILES:-0}" != "1" ]]; then
       _env_rel="$(printf '%s' "$_env_rel" | awk '{$1=$1;print}')"
       [[ -n "$_env_rel" ]] || continue
       [[ -f "$ROOT/$_env_rel" ]] || continue
+      assert_private_env_file "$ROOT/$_env_rel"
       set -a
       # shellcheck disable=SC1090
       . "$ROOT/$_env_rel"
@@ -113,6 +135,7 @@ if [[ "${HSM_COMPANY_OS_IGNORE_ENV_FILES:-0}" != "1" ]]; then
     echo "warning: $_env_list is missing; falling back to .env and Console .env.local only" >&2
     for _env_fallback in "$ROOT/.env" "$CC/.env.local"; do
       [[ -f "$_env_fallback" ]] || continue
+      assert_private_env_file "$_env_fallback"
       set -a
       # shellcheck disable=SC1090
       . "$_env_fallback"
@@ -122,6 +145,14 @@ if [[ "${HSM_COMPANY_OS_IGNORE_ENV_FILES:-0}" != "1" ]]; then
   fi
   unset _env_list
 fi
+
+# A private recovery or desktop launch may explicitly authorize a precise
+# migration set. Preserve that caller-owned decision across dotenv loading;
+# otherwise a stale or empty repo env file can silently erase it.
+if [[ -n "$_explicit_unpublished_migrations" ]]; then
+  export HSM_COMPANY_OS_ALLOW_UNPUBLISHED_MIGRATIONS="$_explicit_unpublished_migrations"
+fi
+unset _explicit_unpublished_migrations
 
 # Finite model-gateway ceilings for companies without a gateway policy row. The
 # developer path supplies the same defaults as the installer, Compose, and the
@@ -148,10 +179,7 @@ unset _rtk_data_home
 # rewriting the operator's canonical `.env.br-bv.local` identity.
 export HSM_BR_BV_BINDING_FILE="${_explicit_br_bv_binding_file:-$ROOT/.env.br-bv.local}"
 if [[ -n "$_explicit_br_bv_binding_file" && -f "$HSM_BR_BV_BINDING_FILE" ]]; then
-  if [[ -L "$HSM_BR_BV_BINDING_FILE" ]]; then
-    echo "error: refusing symlink Beads binding file: $HSM_BR_BV_BINDING_FILE" >&2
-    exit 1
-  fi
+  assert_private_env_file "$HSM_BR_BV_BINDING_FILE"
   set -a
   # shellcheck disable=SC1090
   . "$HSM_BR_BV_BINDING_FILE"

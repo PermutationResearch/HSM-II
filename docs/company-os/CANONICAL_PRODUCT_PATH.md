@@ -10,7 +10,7 @@ This document labels the **supported product spine** vs legacy/research surfaces
 | HTTP API | `src/bin/hsm_console.rs` → `src/company_os/` |
 | Database | `migrations/` (Postgres via `HSM_COMPANY_OS_DATABASE_URL`) |
 | Internal/admin web UI | `web/company-console/` |
-| One-command up | `bash scripts/company-os-up.sh` |
+| One-command up | `./company-os` (`scripts/company-os-up.sh` is the internal supervisor) |
 | Sacred loop tests | `bash scripts/company-os-sacred-loops.sh` |
 | Eval → runtime promotion | `scripts/meta-harness/company_os_promote_runtime_policy.py` |
 
@@ -31,7 +31,7 @@ The supported product is one line:
 | Authored company/agent surface | A company and its agents are authored once — a Passport industry pack (`starter_roster` + `first_task`) or an on-disk pack (`agents/*/AGENTS.md`, `skills/**/SKILL.md`) — and land as rows in Postgres | `config/company-passport-industry-packs.v1.json`, `src/company_os/http_company_passport.rs`, `hire-pack` in `src/company_os/agents.rs`, `src/company_os/paperclip_import.rs` |
 | One turn runtime | One dependency-light kernel owns the agent turn; Company OS drives it through one runtime session from the execute-worker path | `Turn` / `TurnExecutor` in `crates/hsm-agent-core`, `RuntimeSession` in `crates/hsm-agent-runtime`, `src/company_os/http_worker.rs` |
 | Postgres Company OS ledger | The only world model: tasks, runs, agents, memory, governance receipts; every mutation takes the company authority lock in its own transaction and commits with its receipt or not at all | `migrations/`, `connect_optional_pools`, `lock_mutation_authority_tx`, `record_governed_receipt_tx` |
-| Console | `hsm_console` serves the ledger over HTTP; the Company Console reads and acts through that API only | `src/bin/hsm_console.rs`, `console_router`, `web/company-console/app`, `scripts/company-os-up.sh` |
+| Console | `hsm_console` serves the ledger over HTTP; the Company Console reads and acts through that API only | `src/bin/hsm_console.rs`, `console_router`, `web/company-console/app`, `./company-os` |
 
 Cross-cutting authority is recorded in
 `config/company-os-canonical-authority-matrix.v1.json`. Entries are classified
