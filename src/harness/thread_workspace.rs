@@ -392,17 +392,34 @@ mod task_local_workspace_tests {
 
     #[test]
     fn rootless_paths_follow_the_process_requirement_unless_env_overrides() {
-        assert!(rootless_resolution_refused(None, true), "hsm_console refuses");
-        assert!(!rootless_resolution_refused(None, false), "local tools resolve");
-        assert!(!rootless_resolution_refused(Some("0"), true), "explicit opt-out");
-        assert!(rootless_resolution_refused(Some("1"), false), "explicit strict");
+        assert!(
+            rootless_resolution_refused(None, true),
+            "hsm_console refuses"
+        );
+        assert!(
+            !rootless_resolution_refused(None, false),
+            "local tools resolve"
+        );
+        assert!(
+            !rootless_resolution_refused(Some("0"), true),
+            "explicit opt-out"
+        );
+        assert!(
+            rootless_resolution_refused(Some("1"), false),
+            "explicit strict"
+        );
         assert!(rootless_resolution_refused(Some(" yes "), false));
     }
 
     #[tokio::test]
     async fn rootless_host_fallback_still_refuses_agent_credential_directories() {
         let base = std::env::temp_dir().join(format!("hsm-rootless-{}", uuid::Uuid::new_v4()));
-        for relative in [".codex/auth.json", ".claude/settings.json", ".git/config", ".env.local"] {
+        for relative in [
+            ".codex/auth.json",
+            ".claude/settings.json",
+            ".git/config",
+            ".env.local",
+        ] {
             let path = base.join(relative);
             assert!(
                 resolve_tool_fs_path(&path.to_string_lossy()).is_err(),
