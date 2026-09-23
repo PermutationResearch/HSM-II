@@ -3149,8 +3149,7 @@ impl EnhancedPersonalAgent {
                         // Push both sides of the exchange so the model retains
                         // full task context (including the original instruction) on
                         // every subsequent turn.
-                        conversation.push(("user".to_string(), current_query.clone()));
-                        conversation.push(("assistant".to_string(), response_text.clone()));
+                        conversation.push((current_query.clone(), response_text.clone()));
                         current_query = format!(
                             "Tool '{}' returned:\n{}\n\nContinue with the task or provide the final answer.",
                             tool_name, tool_output
@@ -3158,8 +3157,7 @@ impl EnhancedPersonalAgent {
                         continue;
                     } else {
                         warn!("Agent Loop turn {}: unknown tool '{}'", turn + 1, tool_name);
-                        conversation.push(("user".to_string(), current_query.clone()));
-                        conversation.push(("assistant".to_string(), response_text.clone()));
+                        conversation.push((current_query.clone(), response_text.clone()));
                         current_query = format!(
                             "Tool '{}' does not exist. Pick from the available tools list.",
                             tool_name
@@ -3178,8 +3176,7 @@ impl EnhancedPersonalAgent {
                     "Agent Loop turn {}: prose or non-tool output before any tool call; nudging JSON tool (company OS worker)",
                     turn + 1
                 );
-                conversation.push(("user".to_string(), current_query.clone()));
-                conversation.push(("assistant".to_string(), response_text.clone()));
+                conversation.push((current_query.clone(), response_text.clone()));
                 current_query = "INVALID RESPONSE. You MUST output ONLY a JSON object to call a tool. No text, no markdown, no explanation.\n\n\
                      Your response must start with { and end with }. Nothing else.\n\n\
                      Pick the most relevant tool for the task. Examples:\n\
@@ -3206,8 +3203,7 @@ impl EnhancedPersonalAgent {
                     turn + 1,
                     create_intent_enforce_attempts
                 );
-                conversation.push(("user".to_string(), current_query.clone()));
-                conversation.push(("assistant".to_string(), response_text.clone()));
+                conversation.push((current_query.clone(), response_text.clone()));
                 current_query =
                     "System: Do not answer in prose yet. A notes-only company_update_task does NOT \
                      count. Do ONE of these, emitting ONLY the JSON:\n\
