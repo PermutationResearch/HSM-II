@@ -41,6 +41,8 @@ struct EffectiveRunConsumption {
     retries: i64,
     subagent_spawns: i64,
     prompt_tokens: Option<i64>,
+    cached_input_tokens: Option<i64>,
+    cache_creation_input_tokens: Option<i64>,
     completion_tokens: Option<i64>,
     total_tokens: Option<i64>,
     cost_usd: Option<f64>,
@@ -126,6 +128,8 @@ pub(super) fn project_effective_run_contract(
         retries: evidence.retry_total.max(0),
         subagent_spawns: evidence.subagent_total.max(0),
         prompt_tokens: signed_field(evidence.usage, &["prompt_tokens"]),
+        cached_input_tokens: signed_field(evidence.usage, &["cached_input_tokens"]),
+        cache_creation_input_tokens: signed_field(evidence.usage, &["cache_creation_input_tokens"]),
         completion_tokens: signed_field(evidence.usage, &["completion_tokens"]),
         total_tokens: signed_field(evidence.usage, &["total_tokens"]),
         cost_usd: finite_non_negative_number(evidence.usage.get("cost_usd")),
@@ -305,6 +309,8 @@ mod tests {
             }),
             usage: &json!({
                 "prompt_tokens":100,
+                "cached_input_tokens":40,
+                "cache_creation_input_tokens":5,
                 "completion_tokens":25,
                 "total_tokens":125,
                 "cost_usd":0.04
@@ -324,6 +330,8 @@ mod tests {
         assert_eq!(value["limits"]["max_tool_calls"], 8);
         assert_eq!(value["limits"]["worker_lane"], "worker_full");
         assert_eq!(value["consumption"]["tool_calls"], 3);
+        assert_eq!(value["consumption"]["cached_input_tokens"], 40);
+        assert_eq!(value["consumption"]["cache_creation_input_tokens"], 5);
         assert_eq!(value["consumption"]["retries"], 1);
         assert_eq!(value["terminal"]["code"], "completed");
         assert_eq!(value["terminal"]["terminal"], true);

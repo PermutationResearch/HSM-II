@@ -193,6 +193,8 @@ export type EffectiveRunConsumption = {
   retries: number;
   subagent_spawns: number;
   prompt_tokens: number | null;
+  cached_input_tokens?: number | null;
+  cache_creation_input_tokens?: number | null;
   completion_tokens: number | null;
   total_tokens: number | null;
   cost_usd: number | null;

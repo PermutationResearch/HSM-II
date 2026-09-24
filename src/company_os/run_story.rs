@@ -266,6 +266,8 @@ worker_usage_turns AS (
            event.payload->>'model' AS model,
            (event.payload->'usage'->>'input_tokens')::numeric AS input_tokens,
            (event.payload->'usage'->>'output_tokens')::numeric AS output_tokens,
+           (event.payload->'usage'->>'cached_input_tokens')::numeric AS cached_input_tokens,
+           (event.payload->'usage'->>'cache_creation_input_tokens')::numeric AS cache_creation_input_tokens,
            (event.payload->'usage'->>'cost_usd')::numeric AS cost_usd
       FROM task_events event JOIN target_run run
         ON event.company_id=run.company_id AND event.task_id=run.task_id
@@ -501,7 +503,12 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
        THEN (SELECT jsonb_build_object(
            'known',true,'source','llm_gateway_events','completion_count',count(*),
            'prompt_tokens',sum(prompt_tokens),'completion_tokens',sum(completion_tokens),
-           'total_tokens',sum(total_tokens),'cost_usd',
+           'total_tokens',sum(total_tokens),
+           'cached_input_tokens',CASE WHEN count(cached_input_tokens)=count(*) THEN sum(cached_input_tokens) ELSE NULL END,
+           'cache_creation_input_tokens',CASE WHEN count(cache_creation_input_tokens)=count(*) THEN sum(cache_creation_input_tokens) ELSE NULL END,
+           'cache_usage_known_completions',count(cached_input_tokens),
+           'cache_creation_usage_known_completions',count(cache_creation_input_tokens),
+           'cost_usd',
                CASE WHEN count(cost_usd)=count(*) THEN sum(cost_usd) ELSE NULL END,
            'providers',COALESCE(jsonb_agg(DISTINCT provider),'[]'::jsonb),
            'models',COALESCE(jsonb_agg(DISTINCT model),'[]'::jsonb)
@@ -510,6 +517,10 @@ SELECT run.id AS run_id, run.task_id, run.company_agent_id, run.external_system,
            'known',count(*)>0,'source','provider_reported_worker_receipts',
            'completion_count',count(*),'prompt_tokens',sum(input_tokens),
            'completion_tokens',sum(output_tokens),'total_tokens',sum(input_tokens+output_tokens),
+           'cached_input_tokens',CASE WHEN count(cached_input_tokens)=count(*) THEN sum(cached_input_tokens) ELSE NULL END,
+           'cache_creation_input_tokens',CASE WHEN count(cache_creation_input_tokens)=count(*) THEN sum(cache_creation_input_tokens) ELSE NULL END,
+           'cache_usage_known_completions',count(cached_input_tokens),
+           'cache_creation_usage_known_completions',count(cache_creation_input_tokens),
            'cost_usd',(SELECT CASE WHEN count(cost_usd)=count(*) THEN sum(cost_usd) ELSE NULL END
                          FROM worker_usage_attempt_costs),
            'providers',COALESCE(jsonb_agg(DISTINCT provider),'[]'::jsonb),
@@ -2194,7 +2205,7 @@ mod tests {
             "CLI cumulative cost must not be summed per turn"
         );
 
-        sqlx::query("INSERT INTO llm_gateway_events(company_id,task_id,run_id,provider,model,prompt_tokens,completion_tokens,total_tokens,cost_usd,latency_ms) VALUES($1,$2,$3,'gateway','fixture',10,5,15,0.25,100)")
+        sqlx::query("INSERT INTO llm_gateway_events(company_id,task_id,run_id,provider,model,prompt_tokens,cached_input_tokens,cache_creation_input_tokens,completion_tokens,total_tokens,cost_usd,latency_ms) VALUES($1,$2,$3,'gateway','fixture',10,3,2,5,15,0.25,100)")
             .bind(company_id).bind(task_id).bind(run_id).execute(&pool).await.unwrap();
         let mut tx = company_os_core::database::begin_tenant_transaction(&pool, company_id)
             .await
@@ -2209,6 +2220,9 @@ mod tests {
             "gateway and provider receipts must not be added together"
         );
         assert_eq!(story.economics["usage"]["source"], "llm_gateway_events");
+        assert_eq!(story.economics["usage"]["cached_input_tokens"], 3);
+        assert_eq!(story.economics["usage"]["cache_creation_input_tokens"], 2);
+        assert_eq!(story.economics["usage"]["cache_usage_known_completions"], 1);
     }
 
     #[sqlx::test(migrations = "./migrations")]

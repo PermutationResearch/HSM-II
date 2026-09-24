@@ -10,8 +10,8 @@ function JsonValue({ value }: { value: unknown }) {
   );
 }
 
-function recordedNumber(value: number | null) {
-  return value === null ? "Not recorded" : value.toLocaleString();
+function recordedNumber(value: number | null | undefined) {
+  return value == null ? "Not recorded" : value.toLocaleString();
 }
 
 function recordedCurrency(value: number | null, unit: "usd" | "cents") {
@@ -76,6 +76,7 @@ export function RunStoryInspector({
           <div><dt className="text-muted-foreground">Retries</dt><dd className="font-mono text-foreground">{consumption.retries.toLocaleString()}</dd></div>
           <div><dt className="text-muted-foreground">Subagent spawns</dt><dd className="font-mono text-foreground">{consumption.subagent_spawns.toLocaleString()}</dd></div>
           <div><dt className="text-muted-foreground">Tokens</dt><dd className="font-mono text-foreground">{recordedNumber(consumption.total_tokens)} total · {recordedNumber(consumption.prompt_tokens)} prompt · {recordedNumber(consumption.completion_tokens)} completion</dd></div>
+          <div><dt className="text-muted-foreground">Prompt cache</dt><dd className="font-mono text-foreground">{recordedNumber(consumption.cached_input_tokens)} cached · {recordedNumber(consumption.cache_creation_input_tokens)} cache created</dd></div>
           <div><dt className="text-muted-foreground">Gateway cost</dt><dd className="font-mono text-foreground">{recordedCurrency(consumption.cost_usd, "usd")}</dd></div>
         </dl>
         <ul className="mt-3 space-y-1 border-t border-admin-border/40 pt-2" aria-label="Effective run contract evidence references">

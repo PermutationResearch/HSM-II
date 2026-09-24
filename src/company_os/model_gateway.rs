@@ -1015,6 +1015,8 @@ pub fn spawn_log_llm_gateway_event(
     run_id: Uuid,
     model: String,
     prompt_tokens: i32,
+    cached_input_tokens: Option<i32>,
+    cache_creation_input_tokens: Option<i32>,
     completion_tokens: i32,
     total_tokens: i32,
     cost_usd: Option<f64>,
@@ -1031,6 +1033,8 @@ pub fn spawn_log_llm_gateway_event(
             run_id,
             &model,
             prompt_tokens,
+            cached_input_tokens,
+            cache_creation_input_tokens,
             completion_tokens,
             total_tokens,
             cost_usd,
@@ -1045,7 +1049,7 @@ pub fn spawn_log_llm_gateway_event(
     });
 }
 
-// Same 13 columns as `spawn_log_llm_gateway_event`, which is its only caller.
+// Same fields as `spawn_log_llm_gateway_event`, which is its only caller.
 #[allow(clippy::too_many_arguments)]
 async fn record_llm_gateway_event(
     pool: &PgPool,
@@ -1055,6 +1059,8 @@ async fn record_llm_gateway_event(
     run_id: Uuid,
     model: &str,
     prompt_tokens: i32,
+    cached_input_tokens: Option<i32>,
+    cache_creation_input_tokens: Option<i32>,
     completion_tokens: i32,
     total_tokens: i32,
     cost_usd: Option<f64>,
@@ -1064,8 +1070,8 @@ async fn record_llm_gateway_event(
 ) -> Result<(), sqlx::Error> {
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     sqlx::query(
-        r#"SELECT public.company_record_llm_gateway_event(
-               $1,$2,$3,$4,$5,$6,$7,$8,$9::numeric,$10,$11,$12
+        r#"SELECT public.company_record_llm_gateway_event_with_cache(
+               $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::numeric,$12,$13,$14
            )"#,
     )
     .bind(company_id)
@@ -1074,6 +1080,8 @@ async fn record_llm_gateway_event(
     .bind(run_id)
     .bind(model)
     .bind(prompt_tokens)
+    .bind(cached_input_tokens)
+    .bind(cache_creation_input_tokens)
     .bind(completion_tokens)
     .bind(total_tokens)
     .bind(cost_usd)
@@ -1098,6 +1106,7 @@ pub fn log_from_active_response(
         .get("prompt_tokens")
         .and_then(|v| v.as_i64())
         .unwrap_or(0) as i32;
+    let (cached_input_tokens, cache_creation_input_tokens) = cache_token_counts(usage);
     let ct = usage
         .get("completion_tokens")
         .and_then(|v| v.as_i64())
@@ -1118,6 +1127,8 @@ pub fn log_from_active_response(
         g.run_id,
         model.to_string(),
         pt,
+        cached_input_tokens,
+        cache_creation_input_tokens,
         ct,
         tt,
         cost,
@@ -1133,6 +1144,8 @@ pub fn log_from_active_response(
         run_id = %g.run_id,
         model = %model,
         prompt_tokens = pt,
+        cached_input_tokens = ?cached_input_tokens,
+        cache_creation_input_tokens = ?cache_creation_input_tokens,
         completion_tokens = ct,
         total_tokens = tt,
         cost_usd = ?cost,
@@ -1141,6 +1154,35 @@ pub fn log_from_active_response(
         api_token_sha256 = ?g.api_token_sha256,
         "openrouter completion"
     );
+}
+
+fn cache_token_counts(usage: &Value) -> (Option<i32>, Option<i32>) {
+    let to_nonnegative_i32 = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_i64)
+            .filter(|value| *value >= 0)
+            .and_then(|value| i32::try_from(value).ok())
+    };
+    let details = usage
+        .get("prompt_tokens_details")
+        .or_else(|| usage.get("input_tokens_details"));
+    let cached = to_nonnegative_i32(
+        details
+            .and_then(|details| details.get("cached_tokens"))
+            .or_else(|| usage.get("cached_input_tokens"))
+            .or_else(|| usage.get("cache_read_input_tokens")),
+    );
+    let created = to_nonnegative_i32(
+        details
+            .and_then(|details| {
+                details
+                    .get("cache_creation_tokens")
+                    .or_else(|| details.get("cache_write_tokens"))
+            })
+            .or_else(|| usage.get("cache_creation_input_tokens"))
+            .or_else(|| usage.get("cache_write_input_tokens")),
+    );
+    (cached, created)
 }
 
 pub fn gateway_status_json() -> Value {
@@ -1157,6 +1199,31 @@ pub fn gateway_status_json() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_token_counts_preserve_missing_and_supported_provider_fields() {
+        let openrouter = serde_json::json!({
+            "prompt_tokens_details": {"cached_tokens": 17, "cache_write_tokens": 4}
+        });
+        assert_eq!(cache_token_counts(&openrouter), (Some(17), Some(4)));
+
+        let openai = serde_json::json!({
+            "input_tokens_details": {"cached_tokens": 12}
+        });
+        assert_eq!(cache_token_counts(&openai), (Some(12), None));
+
+        let anthropic_style = serde_json::json!({
+            "cache_read_input_tokens": 9,
+            "cache_creation_input_tokens": 3
+        });
+        assert_eq!(cache_token_counts(&anthropic_style), (Some(9), Some(3)));
+
+        assert_eq!(cache_token_counts(&serde_json::json!({})), (None, None));
+        assert_eq!(
+            cache_token_counts(&serde_json::json!({"cached_input_tokens": -1})),
+            (None, None)
+        );
+    }
 
     #[test]
     fn ceilings_fall_back_to_finite_platform_defaults() {
@@ -1235,6 +1302,8 @@ mod tests {
             run_id,
             "openrouter/test",
             1,
+            None,
+            None,
             2,
             3,
             Some(0.125_f64),
