@@ -1,8 +1,9 @@
 //! Persistent human-approval store for sensitive tool actions.
 
 use std::collections::HashMap;
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
@@ -63,14 +64,61 @@ impl ApprovalService {
     }
 
     fn save(&self, store: &ApprovalStore) -> Result<()> {
-        if let Some(parent) = self.store_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&self.store_path, serde_json::to_vec_pretty(store)?)?;
+        let parent = self
+            .store_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+        staged.write_all(&serde_json::to_vec_pretty(store)?)?;
+        staged.as_file().sync_all()?;
+        staged
+            .persist(&self.store_path)
+            .map_err(|error| error.error)?;
         Ok(())
     }
 
+    #[cfg(unix)]
+    fn lock_store(&self) -> Result<File> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let mut lock_name = self.store_path.as_os_str().to_os_string();
+        lock_name.push(".lock");
+        let lock_path = PathBuf::from(lock_name);
+        if let Some(parent) = lock_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(lock_path)?;
+        loop {
+            // SAFETY: the open file descriptor remains owned by `lock` until it is dropped.
+            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                return Ok(lock);
+            }
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(error.into());
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn lock_store(&self) -> Result<File> {
+        anyhow::bail!("approval store requires an operating-system file lock")
+    }
+
     pub fn evaluate_or_queue(&self, key: &str, summary: &str) -> Result<ApprovalOutcome> {
+        let _lock = self.lock_store()?;
         let mut store = self.load()?;
         if let Some(rule) = store.rules.iter().find(|r| r.key == key) {
             return Ok(rule.outcome.clone());
@@ -94,10 +142,12 @@ impl ApprovalService {
     }
 
     pub fn list_pending(&self) -> Result<Vec<PendingApproval>> {
+        let _lock = self.lock_store()?;
         Ok(self.load()?.pending)
     }
 
     pub fn decide(&self, key: &str, outcome: ApprovalOutcome, actor: &str) -> Result<()> {
+        let _lock = self.lock_store()?;
         let mut store = self.load()?;
         store.pending.retain(|p| p.key != key);
         let mut index: HashMap<String, usize> = HashMap::new();
@@ -125,4 +175,36 @@ fn now_unix() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn concurrent_decisions_preserve_every_rule() {
+        const COUNT: usize = 48;
+        let dir = tempfile::tempdir().expect("approval directory");
+        let service = ApprovalService {
+            store_path: dir.path().join("approvals.json"),
+            interactive: true,
+        };
+        let barrier = Arc::new(Barrier::new(COUNT));
+        let handles: Vec<_> = (0..COUNT)
+            .map(|index| {
+                let service = service.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    service.decide(&format!("rule-{index}"), ApprovalOutcome::Allow, "test")
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("decision thread").expect("decision");
+        }
+        let store = service.load().expect("complete approval store");
+        assert_eq!(store.rules.len(), COUNT, "concurrent decisions lost rules");
+    }
 }

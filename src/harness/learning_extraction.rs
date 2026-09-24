@@ -203,7 +203,7 @@ pub fn format_learnings_for_memory(learnings: &[ConversationLearning]) -> String
             "[LEARNING] ({}) {} — Rule: {} | Apply when: {}",
             learning.source_str(),
             learning.insight,
-            truncate(&learning.rule, 100),
+            super::truncate_utf8(&learning.rule, 100),
             learning.when_to_apply
         ));
     }
@@ -218,14 +218,6 @@ impl ConversationLearning {
             LearningSource::ExplicitInstruction => "instruction",
             LearningSource::InferredFromSuccess => "inferred",
         }
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        s.to_string()
-    } else {
-        format!("{}...", &s[..max])
     }
 }
 

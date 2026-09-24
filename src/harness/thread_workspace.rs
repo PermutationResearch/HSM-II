@@ -176,21 +176,32 @@ fn lexical_normalize(path: PathBuf) -> PathBuf {
 }
 
 fn canonicalize_existing_or_parent(path: &Path) -> Result<PathBuf, String> {
-    if path.exists() {
-        return path
-            .canonicalize()
-            .map_err(|e| format!("canonicalize path {}: {e}", path.display()));
+    let mut existing = path;
+    let mut missing = Vec::new();
+    loop {
+        match existing.symlink_metadata() {
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(
+                    existing
+                        .file_name()
+                        .ok_or_else(|| format!("path has no file name: {}", existing.display()))?
+                        .to_os_string(),
+                );
+                existing = existing
+                    .parent()
+                    .ok_or_else(|| format!("path has no parent: {}", existing.display()))?;
+            }
+            Err(error) => return Err(format!("inspect path {}: {error}", existing.display())),
+        }
     }
-    let parent = path
-        .parent()
-        .ok_or_else(|| format!("path has no parent: {}", path.display()))?;
-    let parent_canon = parent
+    let mut resolved = existing
         .canonicalize()
-        .map_err(|e| format!("canonicalize parent {}: {e}", parent.display()))?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| format!("path has no file name: {}", path.display()))?;
-    Ok(parent_canon.join(name))
+        .map_err(|error| format!("canonicalize path {}: {error}", existing.display()))?;
+    for component in missing.into_iter().rev() {
+        resolved.push(component);
+    }
+    Ok(resolved)
 }
 
 /// Returns true if `candidate` is `base` or a path inside it (lexical, no symlink chase).
@@ -380,5 +391,33 @@ mod task_local_workspace_tests {
         .await;
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn resolves_nested_new_paths_without_allowing_symlink_escape() {
+        let root = tempfile::tempdir().expect("workspace");
+        let outside = tempfile::tempdir().expect("outside");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), root.path().join("escape"))
+            .expect("outside symlink");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path().join("missing"), root.path().join("dangling"))
+            .expect("dangling symlink");
+
+        with_tool_workspace_root(root.path().to_path_buf(), async {
+            let resolved = resolve_tool_fs_path("new/deep/file.txt").expect("nested new path");
+            assert_eq!(
+                resolved,
+                root.path()
+                    .canonicalize()
+                    .expect("canonical workspace")
+                    .join("new/deep/file.txt")
+            );
+            #[cfg(unix)]
+            assert!(resolve_tool_fs_path("escape/new/deep/file.txt").is_err());
+            #[cfg(unix)]
+            assert!(resolve_tool_fs_path("dangling/new/deep/file.txt").is_err());
+        })
+        .await;
     }
 }

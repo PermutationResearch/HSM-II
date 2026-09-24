@@ -138,7 +138,7 @@ pub fn render_filtered_context(context: &RoleFilteredContext) -> String {
                 "[{}] (relevance: {:.0}%): {}",
                 output.worker_role,
                 output.relevance * 100.0,
-                truncate(&output.output, 200)
+                super::truncate_utf8(&output.output, 200)
             ));
         }
     }
@@ -153,17 +153,23 @@ pub fn render_filtered_context(context: &RoleFilteredContext) -> String {
     parts.join("\n")
 }
 
-fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        s.to_string()
-    } else {
-        format!("{}...", &s[..max])
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rendered_context_truncates_unicode_without_panicking() {
+        let context = RoleFilteredContext {
+            task: "review".into(),
+            prior_outputs: vec![PriorOutput {
+                worker_role: "reviewer".into(),
+                output: format!("{}é trailing", "a".repeat(199)),
+                relevance: 1.0,
+            }],
+            ..Default::default()
+        };
+        assert!(render_filtered_context(&context).contains("..."));
+    }
 
     #[test]
     fn planner_gets_strategy_context() {

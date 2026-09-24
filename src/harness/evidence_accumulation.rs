@@ -100,7 +100,7 @@ impl EvidenceAccumulator {
                 ev.action,
                 ev.worker_role
             ));
-            parts.push(format!("Output: {}", truncate(&ev.output, 300)));
+            parts.push(format!("Output: {}", super::truncate_utf8(&ev.output, 300)));
 
             if !ev.supporting.is_empty() {
                 parts.push("Supporting:".into());
@@ -108,7 +108,7 @@ impl EvidenceAccumulator {
                     parts.push(format!(
                         "- [{:?}] {}",
                         item.kind,
-                        truncate(&item.content, 100)
+                        super::truncate_utf8(&item.content, 100)
                     ));
                 }
             }
@@ -143,17 +143,32 @@ impl EvidenceAccumulator {
     }
 }
 
-fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        s.to_string()
-    } else {
-        format!("{}...", &s[..max])
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rendered_evidence_truncates_unicode_without_panicking() {
+        let mut evidence = EvidenceAccumulator::new();
+        evidence.accumulate(WorkerEvidence {
+            worker_role: "reviewer".into(),
+            action: "inspect".into(),
+            output: format!("{}é trailing", "a".repeat(299)),
+            supporting: vec![EvidenceItem {
+                kind: EvidenceKind::CodeSnippet,
+                content: format!("{}é trailing", "a".repeat(99)),
+                source: None,
+            }],
+            confidence: 1.0,
+            metadata: EvidenceMetadata {
+                execution_time_ms: 0,
+                tools_used: vec![],
+                files_modified: vec![],
+                tokens_used: None,
+            },
+        });
+        assert!(evidence.render_for_prompt().contains("..."));
+    }
 
     #[test]
     fn accumulate_evidence() {

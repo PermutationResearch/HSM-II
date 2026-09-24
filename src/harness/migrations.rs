@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -44,9 +45,9 @@ impl MigrationRunner {
             }
             (m.run)(&self.state_dir)?;
             applied.insert(m.id.to_string());
+            self.save_applied(&applied)?;
             ran.push(m.id.to_string());
         }
-        self.save_applied(&applied)?;
         Ok(ran)
     }
 
@@ -61,7 +62,53 @@ impl MigrationRunner {
 
     fn save_applied(&self, applied: &BTreeSet<String>) -> Result<()> {
         let v: Vec<String> = applied.iter().cloned().collect();
-        fs::write(&self.marker_path, serde_json::to_vec_pretty(&v)?)?;
+        let mut staged = tempfile::NamedTempFile::new_in(&self.state_dir)?;
+        staged.write_all(&serde_json::to_vec_pretty(&v)?)?;
+        staged.as_file().sync_all()?;
+        staged
+            .persist(&self.marker_path)
+            .map_err(|error| error.error)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn first(state_dir: &Path) -> Result<()> {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(state_dir.join("first-ran"))?;
+        Ok(())
+    }
+
+    fn fail(_state_dir: &Path) -> Result<()> {
+        anyhow::bail!("second migration failed")
+    }
+
+    #[test]
+    fn successful_migration_remains_recorded_when_later_migration_fails() {
+        let dir = tempfile::tempdir().expect("migration directory");
+        let runner = MigrationRunner::new(dir.path().to_path_buf())
+            .register(Migration {
+                id: "first",
+                run: first,
+            })
+            .register(Migration {
+                id: "second",
+                run: fail,
+            });
+        assert!(runner
+            .run_pending()
+            .expect_err("second migration fails")
+            .to_string()
+            .contains("second migration failed"));
+        assert!(runner
+            .run_pending()
+            .expect_err("second migration still fails")
+            .to_string()
+            .contains("second migration failed"));
     }
 }

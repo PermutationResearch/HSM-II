@@ -148,3 +148,14 @@ pub use thread_workspace::{
 };
 pub use tool_checkpoint::append_tool_checkpoint;
 pub use types::{ErrorClass, HarnessState, HarnessStepKey, ResumeToken, TaskOutcome};
+
+pub(crate) fn truncate_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &s[..end])
+}

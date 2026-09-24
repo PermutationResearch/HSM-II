@@ -144,7 +144,7 @@ fn check_zero_rows(result: &QueryResult, context: &VerificationContext) -> Check
         let detail = if context.expect_results {
             format!(
                 "Expected rows but got 0. Query: {}",
-                truncate_query(&result.query)
+                super::truncate_utf8(&result.query, 200)
             )
         } else {
             "0 rows returned (expected for this query type)".into()
@@ -390,31 +390,28 @@ pub struct VerificationContext {
 
 // ── Helpers ────────────────────────────────────────────────────────────
 
-fn truncate_query(query: &str) -> String {
-    if query.len() > 200 {
-        format!("{}...", &query[..200])
-    } else {
-        query.to_string()
-    }
-}
-
-/// Try to parse a cell value as age in hours (from "2026-01-15" or "2026-01-15T10:30:00" etc).
+/// Parse a timestamp (or a date at UTC midnight) as age in hours.
 fn parse_age_hours(cell: &str) -> Option<f64> {
-    // Simple heuristic: check if it looks like a date
-    if cell.len() >= 10 && cell.as_bytes()[4] == b'-' && cell.as_bytes()[7] == b'-' {
-        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(
-            &format!("{}T00:00:00", &cell[..10]),
-            "%Y-%m-%dT%H:%M:%S",
-        ) {
-            let now = chrono::Utc::now().naive_utc();
-            let diff = now - naive;
-            Some(diff.num_hours() as f64)
-        } else {
-            None
-        }
-    } else {
-        None
-    }
+    let timestamp = chrono::DateTime::parse_from_rfc3339(cell)
+        .map(|value| value.with_timezone(&chrono::Utc).naive_utc())
+        .ok()
+        .or_else(|| {
+            [
+                "%Y-%m-%dT%H:%M:%S%.f",
+                "%Y-%m-%dT%H:%M:%S",
+                "%Y-%m-%d %H:%M:%S%.f",
+                "%Y-%m-%d %H:%M:%S",
+            ]
+            .iter()
+            .find_map(|format| chrono::NaiveDateTime::parse_from_str(cell, format).ok())
+        })
+        .or_else(|| {
+            chrono::NaiveDate::parse_from_str(cell, "%Y-%m-%d")
+                .ok()?
+                .and_hms_opt(0, 0, 0)
+        })?;
+    let elapsed = chrono::Utc::now().naive_utc() - timestamp;
+    Some(elapsed.num_seconds() as f64 / 3600.0)
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
@@ -422,6 +419,59 @@ fn parse_age_hours(cell: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{Duration, Timelike};
+
+    #[test]
+    fn unicode_query_failure_is_reported_without_panicking() {
+        let result = QueryResult::empty(&format!("{}é trailing", "a".repeat(199)));
+        let verification = verify_query_result(
+            &result,
+            &VerificationContext {
+                expect_results: true,
+                ..Default::default()
+            },
+        );
+        assert!(!verification.passed);
+    }
+
+    #[test]
+    fn recent_timestamp_is_not_marked_stale() {
+        let now = chrono::Utc::now();
+        let (recent, max_age_hours) = if now.hour() < 2 {
+            (
+                now - Duration::minutes(i64::from(now.hour() * 60 + now.minute()) + 1),
+                3,
+            )
+        } else {
+            (now, u64::from(now.hour()) - 1)
+        };
+        for timestamp in [
+            recent.to_rfc3339(),
+            recent.format("%Y-%m-%dT%H:%M:%S").to_string(),
+        ] {
+            let result = QueryResult {
+                columns: vec!["updated_at".into()],
+                rows: vec![vec![timestamp.clone()]],
+                row_count: 1,
+                execution_time_ms: 0,
+                query: "SELECT updated_at FROM items".into(),
+            };
+            let verification = verify_query_result(
+                &result,
+                &VerificationContext {
+                    max_data_age_hours: Some(max_age_hours),
+                    ..Default::default()
+                },
+            );
+            assert!(
+                verification
+                    .checks
+                    .iter()
+                    .any(|check| check.check_name == "data_freshness" && check.passed),
+                "recent timestamp was marked stale: {timestamp}"
+            );
+        }
+    }
 
     #[test]
     fn zero_rows_with_expectation_fails() {

@@ -160,7 +160,7 @@ where
                 Some(CorrectionLearning {
                     insight: format!(
                         "Query '{}' succeeded after {} adjustment(s)",
-                        truncate_query_for_learning(initial_query),
+                        super::truncate_utf8(initial_query, 100),
                         attempt_num - 1
                     ),
                     constraint: format!(
@@ -382,14 +382,6 @@ fn optimize_slow_query(query: &str) -> String {
             "{} /* TODO: Replace SELECT * with specific columns */",
             query
         )
-    } else {
-        query.to_string()
-    }
-}
-
-fn truncate_query_for_learning(query: &str) -> String {
-    if query.len() > 100 {
-        format!("{}...", &query[..100])
     } else {
         query.to_string()
     }
