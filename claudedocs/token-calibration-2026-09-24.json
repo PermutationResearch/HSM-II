@@ -1,0 +1,103 @@
+{
+ "model": "nvidia/nemotron-3-super-120b-a12b:free",
+ "date": "2026-09-24",
+ "requests_sent": 19,
+ "results": {
+  "baseline_ok": {
+   "chars": 2,
+   "prompt_tokens": 17,
+   "provider": "Nvidia",
+   "error": null,
+   "body_error": null,
+   "retried": null
+  },
+  "worker_system_rules": {
+   "chars": 2105,
+   "prompt_tokens": null,
+   "provider": null,
+   "error": null,
+   "body_error": "{\"message\": \"Upstream error from Nvidia: Service temporarily overloaded\", \"code\": 503, \"metadata\": {\"error_type\": \"provider_overloaded\"}}",
+   "retried": true
+  },
+  "worker_tool_list": {
+   "chars": 2764,
+   "prompt_tokens": 736,
+   "provider": "Nvidia",
+   "error": null,
+   "body_error": null,
+   "retried": true
+  },
+  "worker_first_user_message": {
+   "chars": 9906,
+   "prompt_tokens": 2416,
+   "provider": "Nvidia",
+   "error": null,
+   "body_error": null,
+   "retried": true
+  },
+  "tool_result_list_directory": {
+   "chars": 2286,
+   "prompt_tokens": null,
+   "provider": null,
+   "error": null,
+   "body_error": "{\"message\": \"Upstream error from Nvidia: Service temporarily overloaded\", \"code\": 503, \"metadata\": {\"error_type\": \"provider_overloaded\"}}",
+   "retried": true
+  },
+  "tool_result_grep": {
+   "chars": 12288,
+   "prompt_tokens": 5094,
+   "provider": "Nvidia",
+   "error": null,
+   "body_error": null,
+   "retried": null
+  },
+  "tool_result_bash": {
+   "chars": 801,
+   "prompt_tokens": 514,
+   "provider": "Nvidia",
+   "error": null,
+   "body_error": null,
+   "retried": true
+  },
+  "tool_result_read": {
+   "chars": 12288,
+   "prompt_tokens": 4464,
+   "provider": "Nvidia",
+   "error": null,
+   "body_error": null,
+   "retried": null
+  },
+  "tool_result_company_memory_search": {
+   "chars": 3729,
+   "prompt_tokens": 1349,
+   "provider": "Nvidia",
+   "error": null,
+   "body_error": null,
+   "retried": true
+  },
+  "console_policy_full": {
+   "chars": 5868,
+   "prompt_tokens": 1291,
+   "provider": "Nvidia",
+   "error": null,
+   "body_error": null,
+   "retried": null
+  },
+  "console_policy_lean": {
+   "chars": 2190,
+   "prompt_tokens": 488,
+   "provider": "Nvidia",
+   "error": null,
+   "body_error": null,
+   "retried": true
+  },
+  "worker_first_call_replica": {
+   "chars": 14775,
+   "prompt_tokens": 3670,
+   "provider": "Nvidia",
+   "error": null,
+   "body_error": null,
+   "retried": null
+  }
+ }
+}
