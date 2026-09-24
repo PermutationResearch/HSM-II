@@ -1008,9 +1008,10 @@ pub fn note_completion_tokens_for_run(completion_tokens: usize) -> Result<(), St
     assert_tokens_per_run_before_llm_call()
 }
 
-// 13 arguments: this is the gateway event record, one parameter per column the
-// receipt carries. A params struct here would be the same 13 fields with an extra
-// name, and both call sites already pass them positionally from a single site.
+// 13 arguments plus the usage detail: this is the gateway event record, one
+// parameter per column the receipt carries. A params struct here would be the
+// same fields with an extra name, and both call sites already pass them
+// positionally from a single site.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_log_llm_gateway_event(
     pool: PgPool,
@@ -1026,6 +1027,7 @@ pub fn spawn_log_llm_gateway_event(
     latency_ms: i64,
     key_mode: String,
     api_token_sha256: Option<String>,
+    detail: GatewayUsageDetail,
 ) {
     tokio::spawn(async move {
         if let Err(e) = record_llm_gateway_event(
@@ -1042,6 +1044,7 @@ pub fn spawn_log_llm_gateway_event(
             latency_ms,
             &key_mode,
             api_token_sha256.as_deref(),
+            detail,
         )
         .await
         {
@@ -1050,7 +1053,7 @@ pub fn spawn_log_llm_gateway_event(
     });
 }
 
-// Same 13 columns as `spawn_log_llm_gateway_event`, which is its only caller.
+// Same columns as `spawn_log_llm_gateway_event`, which is its only caller.
 #[allow(clippy::too_many_arguments)]
 async fn record_llm_gateway_event(
     pool: &PgPool,
@@ -1066,11 +1069,12 @@ async fn record_llm_gateway_event(
     latency_ms: i64,
     key_mode: &str,
     api_token_sha256: Option<&str>,
+    detail: GatewayUsageDetail,
 ) -> Result<(), sqlx::Error> {
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     sqlx::query(
         r#"SELECT public.company_record_llm_gateway_event(
-               $1,$2,$3,$4,$5,$6,$7,$8,$9::numeric,$10,$11,$12
+               $1,$2,$3,$4,$5,$6,$7,$8,$9::numeric,$10,$11,$12,$13,$14,$15,$16
            )"#,
     )
     .bind(company_id)
@@ -1085,9 +1089,52 @@ async fn record_llm_gateway_event(
     .bind(latency_ms)
     .bind(key_mode)
     .bind(api_token_sha256)
+    .bind(detail.cache_read_input_tokens)
+    .bind(detail.cache_creation_input_tokens)
+    .bind(detail.reasoning_output_tokens)
+    .bind(detail.call_seq)
     .execute(&mut *tx)
     .await?;
     tx.commit().await
+}
+
+/// Billing classes beyond the prompt/completion totals, `None` when the
+/// provider did not report them (migration 20260924010000).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GatewayUsageDetail {
+    pub cache_read_input_tokens: Option<i32>,
+    pub cache_creation_input_tokens: Option<i32>,
+    pub reasoning_output_tokens: Option<i32>,
+    pub call_seq: Option<i32>,
+}
+
+impl GatewayUsageDetail {
+    /// Keeps only classes consistent with the row's totals. The recorder
+    /// refuses cache tokens above `prompt_tokens` or reasoning above
+    /// `completion_tokens`, and a refusal would drop the whole receipt, so an
+    /// inconsistent provider report is recorded as not reported instead.
+    fn from_billing(
+        billing: &hsm_agent_transport::TokenUsage,
+        call_seq: usize,
+        prompt_tokens: i32,
+        completion_tokens: i32,
+    ) -> Self {
+        let narrow = |value: Option<u64>| value.and_then(|value| i32::try_from(value).ok());
+        let (cache_read, cache_write) = (
+            narrow(billing.cache_read_input_tokens),
+            narrow(billing.cache_creation_input_tokens),
+        );
+        let cache_fits = i64::from(cache_read.unwrap_or(0)) + i64::from(cache_write.unwrap_or(0))
+            <= i64::from(prompt_tokens);
+        let reasoning = narrow(billing.reasoning_output_tokens)
+            .filter(|reasoning| *reasoning <= completion_tokens);
+        Self {
+            cache_read_input_tokens: cache_read.filter(|_| cache_fits),
+            cache_creation_input_tokens: cache_write.filter(|_| cache_fits),
+            reasoning_output_tokens: reasoning,
+            call_seq: i32::try_from(call_seq).ok(),
+        }
+    }
 }
 
 /// Top-level `cache_control` marker for an OpenRouter request, when it pays.
@@ -1150,6 +1197,7 @@ pub fn log_from_active_response(
         latency_ms as i64,
         g.key_mode.clone(),
         g.api_token_sha256.clone(),
+        GatewayUsageDetail::from_billing(&billing, call_seq, pt, ct),
     );
     tracing::info!(
         target: "hsm_llm_gateway",
@@ -1189,6 +1237,32 @@ pub fn gateway_status_json() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gateway_usage_detail_keeps_only_classes_consistent_with_totals() {
+        let billing = hsm_agent_transport::TokenUsage {
+            input_tokens: Some(50),
+            cache_read_input_tokens: Some(800),
+            cache_creation_input_tokens: Some(150),
+            output_tokens: Some(40),
+            reasoning_output_tokens: Some(20),
+        };
+        assert_eq!(
+            GatewayUsageDetail::from_billing(&billing, 3, 1000, 40),
+            GatewayUsageDetail {
+                cache_read_input_tokens: Some(800),
+                cache_creation_input_tokens: Some(150),
+                reasoning_output_tokens: Some(20),
+                call_seq: Some(3),
+            }
+        );
+        let unfit = GatewayUsageDetail::from_billing(&billing, 1, 0, 10);
+        assert_eq!(
+            (unfit.cache_read_input_tokens, unfit.cache_creation_input_tokens, unfit.reasoning_output_tokens),
+            (None, None, None),
+            "a report the recorder would refuse is kept as not reported, so the receipt still lands"
+        );
+    }
 
     #[test]
     fn openrouter_prompt_cache_marker_only_targets_anthropic_on_openrouter() {
@@ -1299,6 +1373,7 @@ mod tests {
             10,
             "platform",
             None,
+            GatewayUsageDetail::default(),
         )
         .await
         .expect("f64 application cost must resolve the NUMERIC procedure signature");
