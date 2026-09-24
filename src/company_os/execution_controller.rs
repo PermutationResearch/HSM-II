@@ -961,6 +961,11 @@ fn parse_harness_base_url(raw: &str) -> anyhow::Result<Url> {
     Ok(url)
 }
 
+/// Why `claude_harness` / `ax_harness` task execution answers 410. Shared with
+/// the runtime console so the lane status cannot claim a usable sidecar lane.
+pub(crate) const LEGACY_HARNESS_REFUSAL: &str =
+    "legacy harness execution is isolated from Company task settlement";
+
 fn harness_endpoint_url(base: &Url, backend: &str) -> anyhow::Result<Url> {
     let segment = match backend {
         "claude_harness" => "run",
@@ -1377,7 +1382,7 @@ async fn post_controlled_execute(
         "claude_harness" | "ax_harness" => Err((
             StatusCode::GONE,
             Json(json!({
-                "error": "legacy harness execution is isolated from Company task settlement",
+                "error": LEGACY_HARNESS_REFUSAL,
                 "backend": backend,
                 "supported": [HSM_NATIVE_WORKER_ID, "rlm_repl"],
             })),

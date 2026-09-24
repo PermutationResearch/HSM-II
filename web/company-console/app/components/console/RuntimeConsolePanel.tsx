@@ -54,7 +54,7 @@ function statusColor(status: string) {
   if (status === "default" || status === "enabled") return "text-emerald-400";
   if (status === "offline" || status === "error") return "text-red-400";
   if (status === "missing_provider") return "text-red-400";
-  if (status === "off") return "text-gray-500";
+  if (status === "off" || status === "retired") return "text-gray-500";
   return "text-amber-400";
 }
 

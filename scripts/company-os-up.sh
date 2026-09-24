@@ -465,7 +465,9 @@ export HSM_TOOL_SANDBOX="${HSM_TOOL_SANDBOX:-docker}"
 # Execution backend:
 #   native (default): HSM-II native execute-worker loop using the selected chat provider
 #   codex: governed vendor_cli:codex lane using the local Codex subscription + executor MCP
-#   claude: TypeScript claude-harness + executor + local Claude CLI path
+#   claude: executor + local Claude CLI path (the claude-harness sidecar is
+#           eval tooling that task execution refuses with 410; start it
+#           explicitly with HSM_CLAUDE_HARNESS=1)
 #   openrouter: compatibility label for explicit cloud/free-model runs
 export HSM_EXECUTION_BACKEND="${HSM_EXECUTION_BACKEND:-native}"
 export HSM_EXECUTE_WORKER_BACKEND="${HSM_EXECUTE_WORKER_BACKEND:-hsm_native_worker}"
@@ -475,8 +477,13 @@ if [[ "${HSM_EXECUTION_BACKEND}" == "codex" ]]; then
 fi
 if [[ "${HSM_EXECUTION_BACKEND}" == "claude" ]]; then
   export HSM_OPERATOR_CLAUDE_CODE_MODE=1
-  export HSM_CLAUDE_HARNESS=1
-  export HSM_CLAUDE_HARNESS_REQUIRED=1
+  # Nothing on the Company path calls the sidecar (execute answers 410), so the
+  # claude backend neither starts nor requires it unless a caller opts in.
+  export HSM_CLAUDE_HARNESS="${HSM_CLAUDE_HARNESS:-0}"
+  export HSM_CLAUDE_HARNESS_REQUIRED="${HSM_CLAUDE_HARNESS_REQUIRED:-0}"
+  if [[ "${HSM_CLAUDE_HARNESS}" != "1" ]]; then
+    export HSM_CLAUDE_HARNESS_URL=""
+  fi
   export HSM_EXECUTOR=1
   export HSM_CLAUDE_CLI_REQUIRE_LOCAL=1
 else

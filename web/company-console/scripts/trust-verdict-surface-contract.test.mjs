@@ -75,6 +75,16 @@ test("the run story UI never presents lifecycle success as the quality verdict",
   assert.doesNotMatch(component, /if \(outcome === "succeeded"\) return "default"/);
 });
 
+test("the quality workspace labels meta-harness scores as evidence kept outside Company OS", () => {
+  // The verdict is parsed in the browser from meta_harness.py output, and
+  // scripts/meta-harness/persist.py writes Supabase, not company_eval_runs.
+  const qualityPage = read("web/company-console/app/workspace/quality/page.tsx");
+  const evalRoute = read("web/company-console/app/api/eval-run/route.ts");
+  assert.match(qualityPage, /stored outside Company OS/, "the verdict panel must say where the score lives");
+  assert.match(qualityPage, /not a governed Company OS quality verdict/, "the verdict panel must not read as a governed verdict");
+  assert.match(evalRoute, /scores are stored outside Company OS/, "the eval stream must announce where scores go");
+});
+
 test("quality and native desktop surfaces preserve the two-axis distinction", () => {
   const qualityPage = read("web/company-console/app/workspace/quality/page.tsx");
   const nativeContract = read("external/company-os-desktop/crates/company-os-viewport/src/workflow_story.rs");

@@ -34,11 +34,14 @@ HSM_AGENT_CHAT_MODEL=openai/gpt-oss-120b:free
 ## Optional Claude Code CLI
 
 ```bash
+HSM_CLAUDE_HARNESS=1
 HSM_HARNESS_DRIVER=claude
 HSM_EXECUTION_BACKEND=claude
 ```
 
 Uses `claude -p` in `runner.ts` — only when you explicitly want Anthropic's CLI.
+`HSM_EXECUTION_BACKEND=claude` alone no longer starts this sidecar: nothing on
+the Company path calls it, so `HSM_CLAUDE_HARNESS=1` is the explicit opt-in.
 
 ## Meta-harness smol_code
 
