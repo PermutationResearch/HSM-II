@@ -1035,8 +1035,12 @@ async fn cmd_memory(home: &PathBuf, action: MemoryAction) -> Result<()> {
 
 /// Run DKS evolution tick
 async fn cmd_heartbeat(home: &PathBuf) -> Result<()> {
+    let mut agent = EnhancedPersonalAgent::initialize(home).await?;
     let mut heartbeat = Heartbeat::load(home).await?;
-    let hb_results = heartbeat.tick(home).await?;
+    let hb_results = heartbeat
+        .tick_with_registry(home, &mut agent.tool_registry)
+        .await?;
+    let failed_actions = hb_results.iter().filter(|result| !result.success).count();
     if hb_results.is_empty() {
         println!("Heartbeat: no checklist/routine actions due.");
     } else {
@@ -1047,7 +1051,6 @@ async fn cmd_heartbeat(home: &PathBuf) -> Result<()> {
         }
     }
 
-    let mut agent = EnhancedPersonalAgent::initialize(home).await?;
     println!("\nRunning DKS evolution tick...\n");
     let tick = agent.services.dks.tick();
     let stats = agent.services.dks.stats();
@@ -1056,6 +1059,10 @@ async fn cmd_heartbeat(home: &PathBuf) -> Result<()> {
     println!("Avg persistence: {:.3}", stats.average_persistence);
     agent.save().await?;
     println!("\nState saved to LadybugDB");
+
+    if failed_actions > 0 {
+        anyhow::bail!("{failed_actions} heartbeat action(s) failed");
+    }
 
     Ok(())
 }

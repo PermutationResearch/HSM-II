@@ -1028,13 +1028,22 @@ impl EnhancedPersonalAgent {
         }
         self.last_heartbeat_tick = Instant::now();
         match crate::personal::heartbeat::Heartbeat::load(&self.base_path).await {
-            Ok(mut hb) => match hb.tick(&self.base_path).await {
+            Ok(mut hb) => match hb
+                .tick_with_registry(&self.base_path, &mut self.tool_registry)
+                .await
+            {
                 Ok(results) => {
+                    let failed = results.iter().filter(|result| !result.success).count();
                     self.record_ops_heartbeat_state(
-                        "ok",
-                        Some(format!("{} heartbeat actions", results.len())),
+                        if failed == 0 { "ok" } else { "error" },
+                        Some(format!(
+                            "{} heartbeat actions, {failed} failed",
+                            results.len()
+                        )),
                     );
-                    if !results.is_empty() {
+                    if failed > 0 {
+                        warn!(target: "hsm_heartbeat", failed, "heartbeat actions failed");
+                    } else if !results.is_empty() {
                         info!(
                             target: "hsm_heartbeat",
                             n = results.len(),

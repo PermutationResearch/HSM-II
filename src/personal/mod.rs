@@ -21,6 +21,7 @@ pub mod enhanced_agent;
 pub mod gateway;
 pub mod harness_verification_gate;
 pub mod heartbeat;
+mod heartbeat_state;
 pub mod hsm_cron;
 pub mod hypergraph_client;
 #[cfg(feature = "email-imap")]
@@ -216,7 +217,9 @@ impl PersonalAgent {
 
     /// Run heartbeat check
     pub async fn heartbeat(&mut self) -> Result<Vec<HeartbeatResult>> {
-        self.heartbeat.tick(&self.base_path).await
+        self.heartbeat
+            .tick_with_registry(&self.base_path, &mut self.tool_registry)
+            .await
     }
 
     /// Start gateway for external communication
