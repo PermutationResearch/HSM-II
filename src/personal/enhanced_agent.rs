@@ -262,6 +262,20 @@ fn format_tool_output_for_agent(output: &crate::tools::ToolOutput) -> String {
     }
 }
 
+/// One finished exchange for the next call's history, carrying the reasoning
+/// the provider returned with `assistant` so it is replayed rather than lost.
+fn completed_turn(
+    user: &str,
+    assistant: &str,
+    result: &crate::ollama_client::LlmResult,
+) -> crate::ollama_client::ChatTurn {
+    crate::ollama_client::ChatTurn {
+        user: user.to_owned(),
+        assistant: assistant.to_owned(),
+        reasoning_details: result.reasoning_details.clone(),
+    }
+}
+
 /// Characters of a large tool result shown on each side of the offload preview.
 const TOOL_OUTPUT_PREVIEW_EDGE_CHARS: usize = 1_500;
 
@@ -2622,7 +2636,7 @@ impl EnhancedPersonalAgent {
             cap.push_user(task).await;
         }
 
-        let mut conversation: Vec<(String, String)> = Vec::new();
+        let mut conversation: Vec<crate::ollama_client::ChatTurn> = Vec::new();
         let mut current_query = task.to_string();
         let mut final_content = String::new();
         let mut tools_executed: Vec<String> = Vec::new();
@@ -2775,6 +2789,7 @@ impl EnhancedPersonalAgent {
                         cached: true,
                         timed_out: false,
                         provider_finished: true,
+                        reasoning_details: None,
                     },
                     0u32,
                     true,
@@ -2799,7 +2814,7 @@ impl EnhancedPersonalAgent {
                 let turn0_attempts = provider_turn_max_attempts(private_scope_active, turn);
                 let mut llm_result = self
                     .llm
-                    .chat(&system_prompt, &provider_query, &conversation)
+                    .chat_turns(&system_prompt, &provider_query, &conversation)
                     .await;
                 let mut attempt = 1u32;
                 while (llm_result.timed_out
@@ -2821,7 +2836,7 @@ impl EnhancedPersonalAgent {
                     attempt += 1;
                     llm_result = self
                         .llm
-                        .chat(&system_prompt, &provider_query, &conversation)
+                        .chat_turns(&system_prompt, &provider_query, &conversation)
                         .await;
                 }
                 (llm_result, attempt, false)
@@ -2950,7 +2965,11 @@ impl EnhancedPersonalAgent {
                             "System: Tool '{}' is not available. Use workspace tools like bash, list_directory, read, grep, or finalize_response.",
                             tool_name
                         );
-                        conversation.push((current_query.clone(), response_text.clone()));
+                        conversation.push(completed_turn(
+                            &current_query,
+                            &response_text,
+                            &llm_result,
+                        ));
                         current_query = nudge;
                         continue;
                     }
@@ -2971,7 +2990,11 @@ impl EnhancedPersonalAgent {
                              (themes, priorities, suggested owners/dates) via finalize_response. \
                              Ask: \"Want me to file any of these as tasks?\""
                             .to_string();
-                        conversation.push((current_query.clone(), response_text.clone()));
+                        conversation.push(completed_turn(
+                            &current_query,
+                            &response_text,
+                            &llm_result,
+                        ));
                         current_query = nudge;
                         continue;
                     }
@@ -3007,7 +3030,11 @@ impl EnhancedPersonalAgent {
                                 if missing_due { "due_at " } else { "" },
                                 if missing_prio { "priority" } else { "" },
                             );
-                            conversation.push((current_query.clone(), response_text.clone()));
+                            conversation.push(completed_turn(
+                                &current_query,
+                                &response_text,
+                                &llm_result,
+                            ));
                             current_query = nudge;
                             continue;
                         }
@@ -3042,7 +3069,11 @@ impl EnhancedPersonalAgent {
                              `company_tool_call` (or `company_tools_batch`) to run the right one. \
                              Do not use bash/find/list_directory for tool discovery."
                                 .to_string();
-                        conversation.push((current_query.clone(), response_text.clone()));
+                        conversation.push(completed_turn(
+                            &current_query,
+                            &response_text,
+                            &llm_result,
+                        ));
                         current_query = nudge;
                         continue;
                     }
@@ -3073,7 +3104,11 @@ impl EnhancedPersonalAgent {
                              priority is an integer (urgent/high ⇒ ≥70); due_at is a concrete \
                              ISO-8601 timestamp (resolve any relative deadline). Emit ONLY that JSON."
                                 .to_string();
-                        conversation.push((current_query.clone(), response_text.clone()));
+                        conversation.push(completed_turn(
+                            &current_query,
+                            &response_text,
+                            &llm_result,
+                        ));
                         current_query = nudge;
                         continue;
                     }
@@ -3125,7 +3160,11 @@ impl EnhancedPersonalAgent {
                             cap.push_tool_result(tool_name, &tool_output, batch_output.success)
                                 .await;
                         }
-                        conversation.push((current_query.clone(), response_text.clone()));
+                        conversation.push(completed_turn(
+                            &current_query,
+                            &response_text,
+                            &llm_result,
+                        ));
                         current_query = format!(
                             "Tool batch result:\n{}\n\nContinue with your task or call finalize_response when done.",
                             tool_output
@@ -3146,7 +3185,11 @@ impl EnhancedPersonalAgent {
                                 tool_name,
                                 error
                             );
-                            conversation.push((current_query.clone(), response_text.clone()));
+                            conversation.push(completed_turn(
+                                &current_query,
+                                &response_text,
+                                &llm_result,
+                            ));
                             current_query = format!(
                                 "Tool '{}' was not executed because its private Company OS checkpoint binding failed: {}",
                                 tool_name, error
@@ -3210,7 +3253,11 @@ impl EnhancedPersonalAgent {
                         // Push both sides of the exchange so the model retains
                         // full task context (including the original instruction) on
                         // every subsequent turn.
-                        conversation.push((current_query.clone(), response_text.clone()));
+                        conversation.push(completed_turn(
+                            &current_query,
+                            &response_text,
+                            &llm_result,
+                        ));
                         let tool_output =
                             offload_large_tool_output(tool_output, tool_name, &call_id);
                         current_query = format!(
@@ -3220,7 +3267,11 @@ impl EnhancedPersonalAgent {
                         continue;
                     } else {
                         warn!("Agent Loop turn {}: unknown tool '{}'", turn + 1, tool_name);
-                        conversation.push((current_query.clone(), response_text.clone()));
+                        conversation.push(completed_turn(
+                            &current_query,
+                            &response_text,
+                            &llm_result,
+                        ));
                         current_query = format!(
                             "Tool '{}' does not exist. Pick from the available tools list.",
                             tool_name
@@ -3239,7 +3290,7 @@ impl EnhancedPersonalAgent {
                     "Agent Loop turn {}: prose or non-tool output before any tool call; nudging JSON tool (company OS worker)",
                     turn + 1
                 );
-                conversation.push((current_query.clone(), response_text.clone()));
+                conversation.push(completed_turn(&current_query, &response_text, &llm_result));
                 current_query = "INVALID RESPONSE. You MUST output ONLY a JSON object to call a tool. No text, no markdown, no explanation.\n\n\
                      Your response must start with { and end with }. Nothing else.\n\n\
                      Pick the most relevant tool for the task. Examples:\n\
@@ -3266,7 +3317,7 @@ impl EnhancedPersonalAgent {
                     turn + 1,
                     create_intent_enforce_attempts
                 );
-                conversation.push((current_query.clone(), response_text.clone()));
+                conversation.push(completed_turn(&current_query, &response_text, &llm_result));
                 current_query =
                     "System: Do not answer in prose yet. A notes-only company_update_task does NOT \
                      count. Do ONE of these, emitting ONLY the JSON:\n\
@@ -3299,7 +3350,7 @@ impl EnhancedPersonalAgent {
             };
             let llm_result = self
                 .llm
-                .chat(&system_prompt, &finalize_query, &conversation)
+                .chat_turns(&system_prompt, &finalize_query, &conversation)
                 .await;
             if !llm_result.timed_out && !llm_result.text.is_empty() {
                 let response_text = Self::clean_response(&llm_result.text);
