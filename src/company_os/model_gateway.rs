@@ -30,6 +30,9 @@ pub struct ActiveLlmGateway {
     pub openrouter_base_url: String,
     pub ollama_base_url: Option<String>,
     pub tokens_this_run: std::sync::Arc<AtomicUsize>,
+    /// Provider calls logged so far in this run; the 1-based sequence number
+    /// is the call's turn index in the gateway usage log.
+    pub calls_this_run: std::sync::Arc<AtomicUsize>,
     pub api_token_sha256: Option<String>,
     pub max_completion_tokens_per_run: Option<i32>,
     /// Immutable tenant identity for agent-attributed `spend_events`.
@@ -74,6 +77,7 @@ impl ActiveLlmGateway {
             openrouter_base_url: "https://openrouter.ai/api/v1".into(),
             ollama_base_url: None,
             tokens_this_run: Arc::new(AtomicUsize::new(0)),
+            calls_this_run: Arc::new(AtomicUsize::new(0)),
             api_token_sha256: None,
             max_completion_tokens_per_run: None,
             spend_company_agent_id: None,
@@ -964,6 +968,7 @@ pub async fn enter_company_llm_scope(
         openrouter_base_url,
         ollama_base_url,
         tokens_this_run: std::sync::Arc::new(AtomicUsize::new(0)),
+        calls_this_run: std::sync::Arc::new(AtomicUsize::new(0)),
         api_token_sha256: bearer_sha256,
         max_completion_tokens_per_run,
         spend_company_agent_id,
@@ -1129,6 +1134,7 @@ pub fn log_from_active_response(
         .or_else(|| usage.get("cost").and_then(|v| v.as_f64()))
         .or_else(|| usage.get("total_cost").and_then(|v| v.as_f64()));
     let billing = hsm_agent_transport::TokenUsage::from_openai_chat(usage);
+    let call_seq = g.calls_this_run.fetch_add(1, Ordering::Relaxed) + 1;
     let pool = g.evidence_pool.clone();
     spawn_log_llm_gateway_event(
         pool,
@@ -1151,6 +1157,7 @@ pub fn log_from_active_response(
         thread_id = ?g.thread_id,
         task_id = ?g.task_id,
         run_id = %g.run_id,
+        call_seq,
         model = %model,
         prompt_tokens = pt,
         completion_tokens = ct,
@@ -1158,6 +1165,7 @@ pub fn log_from_active_response(
         uncached_input_tokens = ?billing.input_tokens,
         cache_read_input_tokens = ?billing.cache_read_input_tokens,
         cache_creation_input_tokens = ?billing.cache_creation_input_tokens,
+        cache_hit = billing.cache_read_input_tokens.is_some_and(|read| read > 0),
         reasoning_output_tokens = ?billing.reasoning_output_tokens,
         cost_usd = ?cost,
         latency_ms,

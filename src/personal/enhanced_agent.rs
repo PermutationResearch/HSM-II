@@ -262,6 +262,67 @@ fn format_tool_output_for_agent(output: &crate::tools::ToolOutput) -> String {
     }
 }
 
+/// Characters of a large tool result shown on each side of the offload preview.
+const TOOL_OUTPUT_PREVIEW_EDGE_CHARS: usize = 1_500;
+
+/// Returns `output` unchanged when it fits the spill budget
+/// (`HSM_TOOL_SPILL_PREVIEW_BYTES`, default 12 KiB). Larger results are
+/// written in full to the tool workspace and the model receives the path,
+/// size, and first and last lines instead. The loop resends every earlier
+/// result on each later call, so one directory listing or grep dump would
+/// otherwise be paid for again on every remaining turn. If the file cannot
+/// be written the full output is returned: never a silent truncation.
+fn offload_large_tool_output(output: String, tool_name: &str, call_id: &str) -> String {
+    if output.len() <= crate::company_os::agent_transport_adapter::governed_spill_preview_bytes() {
+        return output;
+    }
+    let dir = crate::harness::current_root()
+        .map(|root| root.join(".hsm-tool-results"))
+        .unwrap_or_else(|| std::env::temp_dir().join("hsm-tool-results"));
+    let file_name = format!(
+        "{}-{}.txt",
+        crate::harness::sanitize_thread_id(tool_name),
+        crate::harness::sanitize_thread_id(call_id)
+    );
+    let path = dir.join(file_name);
+    match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, &output)) {
+        Ok(()) => tool_output_preview(&output, tool_name, &path, TOOL_OUTPUT_PREVIEW_EDGE_CHARS),
+        Err(error) => {
+            warn!(
+                "tool output offload for {tool_name} to {} failed: {error}; sending it inline",
+                path.display()
+            );
+            output
+        }
+    }
+}
+
+/// Model-facing stand-in for a tool result saved at `path`.
+fn tool_output_preview(
+    output: &str,
+    tool_name: &str,
+    path: &std::path::Path,
+    edge_chars: usize,
+) -> String {
+    let char_count = output.chars().count();
+    let head: String = output.chars().take(edge_chars).collect();
+    let tail: String = output
+        .chars()
+        .skip(char_count.saturating_sub(edge_chars).max(edge_chars))
+        .collect();
+    let mut preview = format!(
+        "[{tool_name} output: {} bytes, {} lines. The full text is saved at {}; read line ranges with `read` (offset, limit) or search it with `grep`.]\n--- first lines ---\n{head}",
+        output.len(),
+        output.lines().count(),
+        path.display()
+    );
+    if !tail.is_empty() {
+        preview.push_str("\n--- last lines ---\n");
+        preview.push_str(&tail);
+    }
+    preview
+}
+
 /// A replay identity must not depend on a generated UUID or JSON object order.
 /// `cycle_id` is the durable incoming-message/run boundary; `ordinal` is the
 /// native agent loop turn that produced this tool request.
@@ -3150,6 +3211,8 @@ impl EnhancedPersonalAgent {
                         // full task context (including the original instruction) on
                         // every subsequent turn.
                         conversation.push((current_query.clone(), response_text.clone()));
+                        let tool_output =
+                            offload_large_tool_output(tool_output, tool_name, &call_id);
                         current_query = format!(
                             "Tool '{}' returned:\n{}\n\nContinue with the task or provide the final answer.",
                             tool_name, tool_output
@@ -4706,10 +4769,61 @@ pub struct ChannelMessageHandler {
 )]
 mod telemetry_contract_tests {
     use super::{
-        build_visible_tool_lines, provider_turn_max_attempts, stable_tool_call_identity,
-        EnhancedPersonalAgent,
+        build_visible_tool_lines, offload_large_tool_output, provider_turn_max_attempts,
+        stable_tool_call_identity, tool_output_preview, EnhancedPersonalAgent,
     };
     use serde_json::json;
+
+    #[test]
+    fn small_tool_output_reaches_the_model_unchanged() {
+        let output = "src\nCargo.toml\n".to_string();
+        assert_eq!(
+            offload_large_tool_output(output.clone(), "list_directory", "call-small"),
+            output
+        );
+    }
+
+    #[test]
+    fn large_tool_output_is_saved_whole_and_previewed_by_path() {
+        let output: String = (0..20_000).map(|line| format!("entry-{line}\n")).collect();
+        let call_id = format!("offload-test-{}", std::process::id());
+
+        let preview = offload_large_tool_output(output.clone(), "list_directory", &call_id);
+
+        // Other tests may activate a workspace root, so read the path the
+        // preview names rather than assuming the temp-dir fallback.
+        let path = preview
+            .split_once("saved at ")
+            .and_then(|(_, rest)| rest.split_once("; read line ranges"))
+            .map(|(path, _)| std::path::PathBuf::from(path))
+            .expect("preview names the saved file");
+        let saved = std::fs::read_to_string(&path).expect("full output is written to disk");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(saved, output, "the file holds the complete result");
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        assert!(
+            name.starts_with("list_directory-")
+                && name.contains(&call_id)
+                && name.ends_with(".txt"),
+            "{name}"
+        );
+        assert!(preview.contains("entry-0\n") && preview.contains("entry-19999"));
+        assert!(preview.len() < 4_000, "preview is {} bytes", preview.len());
+    }
+
+    #[test]
+    fn tool_output_preview_names_size_path_and_both_ends() {
+        let preview = tool_output_preview(
+            "a\nb\nc\nd\n",
+            "grep",
+            std::path::Path::new("/w/.hsm-tool-results/grep-1.txt"),
+            2,
+        );
+        assert_eq!(
+            preview,
+            "[grep output: 8 bytes, 4 lines. The full text is saved at /w/.hsm-tool-results/grep-1.txt; read line ranges with `read` (offset, limit) or search it with `grep`.]\n--- first lines ---\na\n\n--- last lines ---\nd\n"
+        );
+    }
     use tokio::time::{timeout, Duration};
 
     #[test]
