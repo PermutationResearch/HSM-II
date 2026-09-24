@@ -977,6 +977,15 @@ async fn apply_redecompose_tx(
     ])))
     .fetch_one(&mut **tx)
     .await?;
+    // A replacement continues the failed task's work even when that task was
+    // bound directly and its parent (if any) was not.
+    super::human_preferences::inherit_task_subject_tx(
+        tx,
+        company_id,
+        replacement_id,
+        failed_task_id,
+    )
+    .await?;
 
     let copied_prerequisites = sqlx::query(
         r#"INSERT INTO task_dependencies
@@ -1167,6 +1176,13 @@ async fn propose_recovery(pool: &PgPool, failed: &FailedTaskRow) -> Result<(), s
         json!([{ "kind": "replanner", "ref": PROPOSAL_MARKER }]),
     ))
     .fetch_one(&mut *tx)
+    .await?;
+    super::human_preferences::inherit_task_subject_tx(
+        &mut tx,
+        failed.company_id,
+        proposal_id,
+        failed.task_id,
+    )
     .await?;
     append_recovery_event_tx(
         &mut tx,

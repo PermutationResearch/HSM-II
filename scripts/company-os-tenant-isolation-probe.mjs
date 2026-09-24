@@ -85,13 +85,19 @@ SELECT current_user, session_user;
 SELECT t, pg_temp.probe_count(t) FROM unnest(ARRAY[${list}]::text[]) AS t;
 ROLLBACK;`;
   const out = psql(databaseUrl, sql, psqlBinary);
-  const lines = out.split("\n").filter(Boolean);
-  const [currentUser, sessionUser] = lines[0].split("\t");
-  const counts = new Map(lines.slice(1).map((line) => {
-    const [table, count] = line.split("\t");
-    return [table, Number(count)];
-  }));
-  return { currentUser, sessionUser, counts };
+  return parseProbeOutput(out, role, tables);
+}
+
+export function parseProbeOutput(out, role, tables) {
+  const rows = out.split("\n").filter(Boolean).map((line) => line.split("\t"));
+  const identity = rows.find(([currentUser, sessionUser]) => currentUser === role && sessionUser);
+  if (!identity) throw new Error(`probe role identity missing for ${role}`);
+  const tableSet = new Set(tables);
+  const counts = new Map(rows
+    .filter(([table, count]) => tableSet.has(table) && /^-?\d+$/.test(count ?? ""))
+    .map(([table, count]) => [table, Number(count)]));
+  if (counts.size !== tableSet.size) throw new Error(`probe count rows incomplete for ${role}`);
+  return { currentUser: identity[0], sessionUser: identity[1], counts };
 }
 
 function baselineCounts({ databaseUrl, psqlBinary, company, tables }) {

@@ -1026,6 +1026,16 @@ pub async fn prepare_branch_execution(
             .fetch_one(&mut *tx)
             .await
             .map_err(|error| format!("branch task creation failed for `{label}`: {error}"))?;
+            super::human_preferences::inherit_task_subject_tx(
+                &mut tx,
+                company_id,
+                branch_task_id,
+                parent_task_id,
+            )
+            .await
+            .map_err(|error| {
+                format!("branch human subject inheritance failed for `{label}`: {error}")
+            })?;
 
             let intent_id: Uuid = sqlx::query_scalar(
                 "INSERT INTO company_os_run_fork_branch_execution_intents (

@@ -27,6 +27,7 @@ pub mod agent_transport_adapter;
 #[cfg(feature = "agent-substrate")]
 pub(crate) mod agent_substrate_state;
 mod agents;
+mod human_preferences;
 pub mod asupersync_region;
 #[cfg(unix)]
 pub mod attended_session;

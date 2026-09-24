@@ -5735,7 +5735,7 @@ async fn run_news_digest(
         super::work_package_governance::SCOPE_POLICY,
     )
     .await?;
-    let (actor, _) = revalidate_mutation_admission_tx(
+    let (actor, governance) = revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -5827,6 +5827,9 @@ async fn run_news_digest(
     .fetch_one(&mut *tx)
     .await
     .map_err(db_err_json)?;
+    super::human_preferences::bind_task_subject_tx(&mut tx, company_id, task_id, None, &governance)
+        .await
+        .map_err(db_err_json)?;
     // `task_lifecycle_authority: none` is the accurate declaration, not a
     // dodge: this handler settles the run AND its task itself, in one
     // transaction, so the run never drives task lifecycle implicitly.

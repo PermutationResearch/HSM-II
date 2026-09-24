@@ -309,7 +309,7 @@ pub(super) async fn materialize_child_task(
     }
     let step_policy = serde_json::to_value(execution_policy)
         .map_err(|error| internal_message(error.to_string()))?;
-    sqlx::query_scalar(
+    let task_id = sqlx::query_scalar(
         r#"INSERT INTO tasks(
                company_id,title,specification,state,display_number,parent_task_id,
                capability_refs,owner_persona,step_policy
@@ -329,7 +329,11 @@ pub(super) async fn materialize_child_task(
     .bind(SqlxJson(step_policy))
     .fetch_one(&mut **tx)
     .await
-    .map_err(internal)
+    .map_err(internal)?;
+    super::super::human_preferences::inherit_task_subject_tx(tx, company_id, task_id, root_task_id)
+        .await
+        .map_err(internal)?;
+    Ok(task_id)
 }
 
 async fn reconcile_active_frame(

@@ -3,7 +3,16 @@ import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 
-import { judge, LANE_ROLES, OWNER_ROLE, SCHEMA } from "./company-os-tenant-isolation-probe.mjs";
+import { judge, LANE_ROLES, OWNER_ROLE, parseProbeOutput, SCHEMA } from "./company-os-tenant-isolation-probe.mjs";
+
+test("probe output skips psql command tags and requires the effective role", () => {
+  const out = "BEGIN\nSET\nCREATE FUNCTION\nSET\nhsm_company_runtime\tbootstrap\nfirst_table\t2\nsecond_table\t0\nROLLBACK\n";
+  const parsed = parseProbeOutput(out, "hsm_company_runtime", ["first_table", "second_table"]);
+  assert.equal(parsed.currentUser, "hsm_company_runtime");
+  assert.equal(parsed.sessionUser, "bootstrap");
+  assert.equal(parsed.counts.get("first_table"), 2);
+  assert.throws(() => parseProbeOutput(out, "hsm_company_executor", ["first_table"]), /identity missing/);
+});
 
 const root = resolve(new URL("..", import.meta.url).pathname);
 const evidenceDir = resolve(root, "docs/company-os/evidence/tenant-isolation");
@@ -69,6 +78,9 @@ test("the newest committed probe evidence passes for every lane at the inventory
   assert.equal(evidence.summary.lane_verdict, "pass");
   for (const role of LANE_ROLES) {
     assert.equal(evidence.roles[role].verdict, "pass", `${role} must pass`);
+    assert.equal(evidence.roles[role].current_user, role, `${role} must be the effective database role`);
+    assert.equal(typeof evidence.roles[role].session_user, "string", `${role} must record its login role`);
+    assert.ok(evidence.roles[role].session_user.length > 0, `${role} login role must be nonempty`);
     assert.deepEqual(evidence.roles[role].enforced_absent_leaks, []);
     assert.deepEqual(evidence.roles[role].enforced_forged_leaks, []);
   }

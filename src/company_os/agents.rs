@@ -2049,6 +2049,15 @@ async fn get_task_llm_context(
             company_identity.as_ref().map(|(_, metadata)| &metadata.0),
         );
     let task_memory_query = task_memory_query_text(&t);
+    let human_preferences_addon =
+        super::human_preferences::task_context_addon(pool, t.company_id, task_id)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": format!("human preference context: {e}")})),
+                )
+            })?;
     let reputation_agent = t.checked_out_by.as_deref().or(t.owner_persona.as_deref());
     let reputation_score =
         match reputation_agent.and_then(|agent| ReputationSubject::agent(t.company_id, agent)) {
@@ -2378,7 +2387,7 @@ async fn get_task_llm_context(
     let pack_context_addon_bytes = pack_context.addon.len();
     let task_context_addon_bytes = task_addon.len();
     let combined_system_addon = format!(
-        "{company_addon}{document_profile_addon}{pack_addon}{vision_alignment_addon}{shared_mem_addon}{agent_mem_addon}{task_addon}{profile_addon}",
+        "{company_addon}{document_profile_addon}{pack_addon}{vision_alignment_addon}{shared_mem_addon}{agent_mem_addon}{human_preferences_addon}{task_addon}{profile_addon}",
         pack_addon = pack_context.addon.as_str(),
         profile_addon = profile.system_context_addon.as_str(),
     );
@@ -2422,6 +2431,8 @@ async fn get_task_llm_context(
                 Section::new("shared_memory", shared_mem_addon.as_str())
                     .with_source(shared_mem_source),
                 agent_memory,
+                Section::new("human_preferences", human_preferences_addon.as_str())
+                    .with_source("reviewed_human_preference_events"),
                 Section::new("task", task_addon.as_str()),
                 Section::new("agent_profile", profile.system_context_addon.as_str()),
             ],
@@ -2547,6 +2558,7 @@ async fn get_task_llm_context(
         "vision_alignment_addon_bytes": vision_alignment_addon_bytes,
         "shared_memory_addon_bytes": shared_memory_addon_bytes,
         "agent_memory_addon_bytes": agent_memory_addon_bytes,
+        "human_preferences_addon_bytes": human_preferences_addon.len(),
         "task_context_addon_bytes": task_context_addon_bytes,
         "agent_run_profile": profile,
         "combined_system_addon": combined_system_addon,

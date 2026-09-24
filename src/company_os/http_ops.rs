@@ -680,6 +680,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/customers", SCOPE_CUSTOMERS),
     MutationScopeRule::contains("/customer-requests", SCOPE_CUSTOMERS),
     MutationScopeRule::contains("/memory", SCOPE_MEMORY),
+    MutationScopeRule::contains("/human-preferences", SCOPE_MEMORY),
     MutationScopeRule::contains("/connectors", SCOPE_CONNECTORS),
     MutationScopeRule::contains("/email", SCOPE_CONNECTORS),
     MutationScopeRule::contains("/external-adapter", SCOPE_CONNECTORS),
@@ -1628,6 +1629,8 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // admission, so the single-segment wildcards capture no read route.
     MutationRoutePattern::template("/api/company/companies/*/memory"),
     MutationRoutePattern::template("/api/company/companies/*/memory/*"),
+    MutationRoutePattern::template("/api/company/companies/*/human-preferences/*/events"),
+    MutationRoutePattern::template("/api/company/companies/*/tasks/*/human-preference-subject"),
     MutationRoutePattern::template("/api/company/companies/*/memory/*/delete"),
     MutationRoutePattern::template("/api/company/companies/*/memory/*/edges"),
     MutationRoutePattern::template("/api/company/companies/*/memory-edges/*"),

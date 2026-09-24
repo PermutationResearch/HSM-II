@@ -204,6 +204,7 @@ Treat **Postgres Company OS** as the **single source of operational truth** for 
 | **Tasks** | Work units: state, checkout, `requires_human`, attachments, `context_notes`, **`capability_refs`** (links to skills/SOPs/tools/packs/agents), spawn/handoffs, spend links. |
 | **Runs / telemetry** | Honest signals: terminal status, tool usage, logs — surfaced on tasks and in governance-style events where wired. |
 | **`company_memory_entries`** | Durable shared and agent-scoped facts; search/append via API and tools. |
+| **`company_human_preference_events`** | Human-reviewed working preferences, scoped to a company membership and included only for tasks bound to that human; see [human working preferences](./HUMAN_WORKING_PREFERENCES.md). |
 | **`companies.context_markdown`** | Company-wide narrative the LLM layer always sees (with memory and task context). |
 | **`GET …/tasks/:id/llm-context`** | Composed **read model** for agents: context markdown, memory pool, task block, workforce profile, headings/TOC as implemented. |
 | **Goals, governance events, spend** | Alignment, policy trail, and cost — same `company_id`. |

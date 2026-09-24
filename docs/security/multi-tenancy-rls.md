@@ -8,7 +8,7 @@ Until that inventory and exact-candidate proof exist, TM-03 in the
 [Company OS system threat and abuse model](company-os-threat-model.md) is the
 release posture: shared multi-tenant serving remains closed.
 
-## Current inventory (2026-09-22, migration head `20260922030000`)
+## Current inventory (2026-09-24, migration head `20260924020000`)
 
 The statements below come from a generated inventory, not from this plan.
 `scripts/company-os-tenant-isolation-inventory.mjs` reads the live catalog
@@ -24,13 +24,13 @@ silently go stale the way the 2026-05 table below did.
 
 | Coverage class | Tables | Meaning today |
 |---|---:|---|
-| `enforced` | 187 | RLS enabled with a policy; 56 of them are also `FORCE` |
-| `structural_only` | 263 | `company_id` exists, PostgreSQL enforces nothing |
+| `enforced` | 189 | RLS enabled with a policy; 58 of them are also `FORCE` |
+| `structural_only` | 261 | `company_id` exists, PostgreSQL enforces nothing |
 | `derived_scope` | 3 | no `company_id`; scoped through a join to a company-scoped parent (bead outbox children) |
 | `rls_without_policy` | 0 | would be an accidental deny-all |
 | `policy_without_rls` | 0 | would be an inert policy |
 
-Total: 434 scoped tables of 459 public tables.
+Total: 453 scoped tables of 476 public tables.
 
 What `enforced` means now, and how it differs from the plan below:
 
@@ -58,16 +58,26 @@ What `enforced` means now, and how it differs from the plan below:
 - **The historical exceptions list is wrong now.** `agent_bindings` has a
   `NOT NULL company_id` and is `structural_only`, not operator-scoped.
 
-The gap this inventory makes explicit: the 263 `structural_only` tables
+The gap this inventory makes explicit: the 261 `structural_only` tables
 (the 2026-05 baseline plus the tables added since) are isolated only by each
-handler's `WHERE` clause. 215 of them accept `INSERT`, `UPDATE`, or `DELETE`
+handler's `WHERE` clause. 213 of them accept `INSERT`, `UPDATE`, or `DELETE`
 from at least one runtime lane, and 7 have a nullable `company_id`
 (`company_command_execution_claims`, `company_command_execution_receipts`, `company_extension_kill_switches`, `company_mcp_connectors`, `company_passport_sessions`, `company_reputation_events`, `human_access_events`). That, plus everything the inventory does not see, is
 what TM-03 calls unproven.
 
-### Adversarial database-layer probe (2026-09-15)
+### Adversarial database-layer probes
 
-`scripts/company-os-tenant-isolation-probe.mjs` reads every scoped table as
+The latest isolated-schema probe at migration head `20260924020000` is recorded
+in [`2026-09-24T20-02-41Z-database-layer-probe.json`](../company-os/evidence/tenant-isolation/2026-09-24T20-02-41Z-database-layer-probe.json).
+It covered all 453 scoped tables in a freshly migrated database seeded with
+one synthetic company, membership, and preference event. All four serving
+lanes passed: zero absent-context or forged-context leaks and zero signed
+count mismatches. The runtime lane read seven enforced tables with signed
+context, so the positive check was not vacuous. Because the database held
+only synthetic probe rows, this result does not measure the breadth of
+structural-only exposure in a populated installation.
+
+The 2026-09-15 probe used `scripts/company-os-tenant-isolation-probe.mjs` to read every scoped table as
 each of the four serving lanes under three contexts, inside rolled-back
 transactions: no context, a forged signature over a real company id, and the
 exact signed context the runtime installs. Result at migration head
@@ -93,7 +103,7 @@ HTTP handlers, so it does not close TM-03 for the structural-only tables.
 What this inventory does **not** establish, and what a shared-hosted release
 still needs from the exact candidate:
 
-- handler predicates on the 259 `structural_only` tables, and the adversarial
+- handler predicates on the 261 `structural_only` tables, and the adversarial
   forged-tenant, absent-context, wrong-role tests against every enforced table
   through the HTTP layer rather than through `psql`;
 - read paths that open a transaction without installing signed context: on an

@@ -79,6 +79,21 @@ async fn route_agent_chat() {
 }
 
 #[tokio::test]
+async fn route_human_working_preferences() {
+    let company = "00000000-0000-0000-0000-000000000001";
+    let membership = "00000000-0000-0000-0000-000000000002";
+    let task = "00000000-0000-0000-0000-000000000003";
+    let events = format!("/api/company/companies/{company}/human-preferences/{membership}/events");
+    assert_route_exists("GET", &events).await;
+    assert_route_exists("POST", &events).await;
+    assert_route_exists(
+        "POST",
+        &format!("/api/company/companies/{company}/tasks/{task}/human-preference-subject"),
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn route_tasks() {
     assert_route_exists(
         "GET",

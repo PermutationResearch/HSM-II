@@ -2637,6 +2637,15 @@ pub(crate) async fn create_task_tx(
     .fetch_one(&mut **tx)
     .await
     .map_err(task_db_err)?;
+    super::human_preferences::bind_task_subject_tx(
+        tx,
+        company_id,
+        row.id,
+        row.parent_task_id,
+        governance,
+    )
+    .await
+    .map_err(task_db_err)?;
     // Part of the same transaction as the task insert: if the receipt fails we
     // must roll the task back too, not silently ship a 201 for a task that the
     // aborted transaction will discard at commit.
@@ -5061,6 +5070,9 @@ async fn spawn_subagent_tasks(
             .fetch_one(&mut *tx)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+            super::human_preferences::inherit_task_subject_tx(&mut tx, company_id, row.id, task_id)
+                .await
+                .map_err(task_db_err)?;
             created.push(row);
         }
     }

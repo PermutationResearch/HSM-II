@@ -53,6 +53,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(agent_hooks::router())
         .merge(super::model_governance::router())
         .merge(agents::router())
+        .merge(super::human_preferences::router())
         .merge(agent_runs::router())
         .merge(run_capability_actions::router())
         .merge(run_capability_actions::approval_router())

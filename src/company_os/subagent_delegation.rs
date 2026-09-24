@@ -940,6 +940,14 @@ pub async fn prepare_subagent_spawn_with_approval(
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| format!("subagent child task creation failed: {error}"))?;
+    super::human_preferences::inherit_task_subject_tx(
+        &mut tx,
+        company_id,
+        child_task_id,
+        parent_task_id,
+    )
+    .await
+    .map_err(|error| format!("subagent human subject inheritance failed: {error}"))?;
 
     // Prompt-prefix contract: the child runs under the parent's byte-exact
     // prefix (charter travels in the task specification), so it is hot and

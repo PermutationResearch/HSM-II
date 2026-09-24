@@ -1,0 +1,108 @@
+{
+  "schema": "hsm.company_os.tenant_isolation_probe.v1",
+  "generated_at": "2026-09-24T20:03:35.206Z",
+  "release_authority": "none",
+  "evidence_class": "database_layer_adversarial_probe",
+  "scope": "Every scoped table from the tenant-isolation inventory, read as each database authority lane with absent, forged, and correctly signed tenant context, bounded to 1000 rows per table, inside rolled-back transactions. Proves the PostgreSQL layer only; HTTP handlers, caches, logs, prompts, and artifacts are not exercised.",
+  "caveats": [
+    "The probe connects as the bootstrap superuser and SET LOCAL ROLE to each lane, so session_user is the superuser login; the signed case therefore proves the signature mechanism, not the exact runtime login identity.",
+    "Structural-only tables are expected to be readable without context; that number is the measured gap, not a pass."
+  ],
+  "source": {
+    "database": "codex_human_prefs_review_01a0d470",
+    "server_version": "16.14 (Homebrew)",
+    "migration_head": "20260924020000",
+    "inventory": "config/company-os-tenant-isolation-inventory.v1.json",
+    "inventory_generated_at": "2026-09-24T20:02:07.602Z"
+  },
+  "company_probed": "00000000-0000-0000-0000-00000000a501",
+  "summary": {
+    "lane_verdict": "pass",
+    "enforced_tables": 189,
+    "structural_only_tables": 261,
+    "derived_scope_tables": 3
+  },
+  "roles": {
+    "hsm_company_runtime": {
+      "session_user": "cno",
+      "current_user": "hsm_company_runtime",
+      "enforced_absent_leaks": [],
+      "enforced_forged_leaks": [],
+      "enforced_signed_mismatches": [],
+      "declared_cross_tenant_reads": [],
+      "owner_bypass_without_force": [],
+      "structural_readable_without_context": 4,
+      "structural_no_select_grant": 15,
+      "enforced_no_select_grant": 12,
+      "enforced_signed_rows_seen": 7,
+      "tables_probed": 453,
+      "verdict": "pass"
+    },
+    "hsm_company_executor": {
+      "session_user": "cno",
+      "current_user": "hsm_company_executor",
+      "enforced_absent_leaks": [],
+      "enforced_forged_leaks": [],
+      "enforced_signed_mismatches": [],
+      "declared_cross_tenant_reads": [],
+      "owner_bypass_without_force": [],
+      "structural_readable_without_context": 1,
+      "structural_no_select_grant": 250,
+      "enforced_no_select_grant": 180,
+      "enforced_signed_rows_seen": 0,
+      "tables_probed": 453,
+      "verdict": "pass"
+    },
+    "hsm_company_reconciler": {
+      "session_user": "cno",
+      "current_user": "hsm_company_reconciler",
+      "enforced_absent_leaks": [],
+      "enforced_forged_leaks": [],
+      "enforced_signed_mismatches": [],
+      "declared_cross_tenant_reads": [],
+      "owner_bypass_without_force": [],
+      "structural_readable_without_context": 1,
+      "structural_no_select_grant": 243,
+      "enforced_no_select_grant": 168,
+      "enforced_signed_rows_seen": 0,
+      "tables_probed": 453,
+      "verdict": "pass"
+    },
+    "hsm_company_readonly": {
+      "session_user": "cno",
+      "current_user": "hsm_company_readonly",
+      "enforced_absent_leaks": [],
+      "enforced_forged_leaks": [],
+      "enforced_signed_mismatches": [],
+      "declared_cross_tenant_reads": [],
+      "owner_bypass_without_force": [],
+      "structural_readable_without_context": 4,
+      "structural_no_select_grant": 151,
+      "enforced_no_select_grant": 4,
+      "enforced_signed_rows_seen": 7,
+      "tables_probed": 453,
+      "verdict": "pass"
+    },
+    "hsm_company_migration_owner": {
+      "session_user": "cno",
+      "current_user": "hsm_company_migration_owner",
+      "enforced_absent_leaks": [],
+      "enforced_forged_leaks": [],
+      "enforced_signed_mismatches": [],
+      "declared_cross_tenant_reads": [],
+      "owner_bypass_without_force": [
+        "company_configuration_events",
+        "company_task_context_events",
+        "company_task_metadata_events",
+        "company_task_operational_events",
+        "company_task_state_events"
+      ],
+      "structural_readable_without_context": 4,
+      "structural_no_select_grant": 0,
+      "enforced_no_select_grant": 0,
+      "enforced_signed_rows_seen": 2,
+      "tables_probed": 453,
+      "verdict": "pass"
+    }
+  }
+}

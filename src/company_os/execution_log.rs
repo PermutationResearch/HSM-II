@@ -684,6 +684,9 @@ async fn fork_task_tx(
     .fetch_one(&mut **tx)
     .await
     .map_err(ForkError::Db)?;
+    super::human_preferences::inherit_task_subject_tx(tx, src.company_id, new_id, src_task_id)
+        .await
+        .map_err(ForkError::Db)?;
 
     let copied: Vec<(Uuid, i64, String, String, SqlxJson<Value>)> = sqlx::query_as(
         r#"SELECT id, seq, event_type, actor, payload

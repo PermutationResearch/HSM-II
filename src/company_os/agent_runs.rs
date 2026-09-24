@@ -1474,6 +1474,20 @@ async fn post_agent_run(
                 Json(json!({"error": error.to_string()})),
             )
         })?;
+        super::human_preferences::bind_task_subject_tx(
+            &mut tx,
+            company_id,
+            task_id,
+            None,
+            &governance,
+        )
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": error.to_string()})),
+            )
+        })?;
         sqlx::query(
             r#"INSERT INTO governance_events
                (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
@@ -2621,7 +2635,7 @@ async fn post_promote_feedback_to_task(
         super::work_package_governance::SCOPE_TASKS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (_, governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -2696,6 +2710,14 @@ async fn post_promote_feedback_to_task(
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    super::human_preferences::bind_task_subject_tx(&mut tx, company_id, row.id, None, &governance)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
 
     let feedback_bound: bool =
         sqlx::query_scalar("SELECT company_runtime_bind_feedback_spawned_task($1,$2,$3,$4)")
