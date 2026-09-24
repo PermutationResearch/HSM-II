@@ -291,6 +291,9 @@ pub fn resolve_tool_fs_path(user_path: &str) -> Result<PathBuf, String> {
             base_norm.display()
         ));
     }
+    // A root at or above the home directory would otherwise expose the
+    // approval store and operator secrets under ~/.hsmii.
+    crate::tools::security::deny_sensitive_tool_path(&candidate)?;
     crate::tools::security::deny_untrusted_workspace_path(&candidate)?;
 
     Ok(candidate)
@@ -491,6 +494,28 @@ mod task_local_workspace_tests {
             assert!(resolve_tool_fs_path("escape/new/deep/file.txt").is_err());
             #[cfg(unix)]
             assert!(resolve_tool_fs_path("dangling/new/deep/file.txt").is_err());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn home_rooted_workspace_still_refuses_the_approval_store_and_secrets() {
+        if crate::tools::security::sensitive_paths_allowed() {
+            return;
+        }
+        let Some(home) = dirs::home_dir() else {
+            return;
+        };
+        with_tool_workspace_root(home, async {
+            for relative in [
+                ".hsmii/runtime/approvals.json",
+                ".hsmii/company-os-operator.secret",
+            ] {
+                assert!(
+                    resolve_tool_fs_path(relative).is_err(),
+                    "{relative} must be refused even when the workspace root is the home directory"
+                );
+            }
         })
         .await;
     }
