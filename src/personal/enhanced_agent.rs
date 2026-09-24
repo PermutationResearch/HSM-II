@@ -262,6 +262,68 @@ fn format_tool_output_for_agent(output: &crate::tools::ToolOutput) -> String {
     }
 }
 
+/// Tool-loop guard strikes before the worker spends its next turn on the
+/// final answer instead of running out the turn cap.
+const WORKER_LOOP_STRIKES_BEFORE_FINALIZE: usize = 2;
+
+/// Event type carrying why the worker loop ended (see [`publish_agent_loop_stop`]).
+pub(crate) const AGENT_LOOP_STOP_EVENT: &str = "agent_loop_stop";
+
+/// Failure class for a failed or cancelled run from why its worker loop
+/// ended, as `agent_loop_<reason>`. A loop that produced an answer
+/// (`finalize_tool`, `plain_answer`) did not cause the failure.
+pub(crate) fn agent_loop_failure_class(
+    run_status: &str,
+    stop_reason: Option<&str>,
+) -> Option<String> {
+    if !matches!(run_status, "error" | "cancelled") {
+        return None;
+    }
+    stop_reason
+        .filter(|reason| !matches!(*reason, "finalize_tool" | "plain_answer"))
+        .map(|reason| format!("agent_loop_{reason}"))
+}
+
+/// Refuses repeated no-progress tool calls: an identical call with an
+/// identical result, repeated failures of one call, or a short cycle.
+/// `finalize_response` is exempt so answering is never blocked.
+/// `HSM_WORKER_LOOP_GUARD=0|false|off` disables it.
+fn worker_loop_guard() -> Option<hsm_agent_transport::ToolLoopGuard> {
+    if std::env::var("HSM_WORKER_LOOP_GUARD")
+        .is_ok_and(|value| matches!(value.trim(), "0" | "false" | "off"))
+    {
+        return None;
+    }
+    let mut policy = hsm_agent_transport::ToolLoopPolicy::default();
+    policy.exempt_tools.insert("finalize_response".to_owned());
+    hsm_agent_transport::ToolLoopGuard::new(policy).ok()
+}
+
+/// Publishes why the worker loop ended, for the run trace and failure class:
+/// `finalize_tool`, `plain_answer`, `turn_cap`, `loop_guard`,
+/// `provider_unavailable`, `provider_reconciliation`, or `harness_checkpoint`.
+fn publish_agent_loop_stop(
+    reason: &str,
+    turns_used: usize,
+    max_turns: usize,
+    tool_calls: usize,
+    loop_strikes: usize,
+) {
+    let mut event = crate::runtime_control::CompletionEvent::model_call(
+        true,
+        format!("agent loop stopped: {reason}"),
+    );
+    event.event_type = AGENT_LOOP_STOP_EVENT.into();
+    event.input = Some(serde_json::json!({
+        "reason": reason,
+        "turns_used": turns_used,
+        "max_turns": max_turns,
+        "tool_calls": tool_calls,
+        "loop_strikes": loop_strikes,
+    }));
+    crate::runtime_control::publish_completion(event);
+}
+
 /// One finished exchange for the next call's history, carrying the reasoning
 /// the provider returned with `assistant` so it is replayed rather than lost.
 fn completed_turn(
@@ -2731,12 +2793,19 @@ impl EnhancedPersonalAgent {
         let mut create_intent_enforce_attempts: u32 = 0;
         let mut task_fields_satisfied = false;
 
+        let mut loop_guard = worker_loop_guard();
+        let mut loop_strikes = 0usize;
+        let mut force_finalization = false;
+        let mut stop_reason: Option<&'static str> = None;
+        let mut turns_used = 0usize;
         for turn in 0..max_turns {
             // Reserve the last available provider turn for synthesis once the
             // worker has gathered evidence. Previously the model could spend
             // every turn on tools and fall through to a raw JSON recovery
             // record, leaving the operator with no readable answer.
-            let finalization_turn = turn + 1 == max_turns && !tools_executed.is_empty();
+            turns_used = turn + 1;
+            let finalization_turn =
+                (turn + 1 == max_turns || force_finalization) && !tools_executed.is_empty();
             let provider_query = if finalization_turn {
                 "FINAL RESPONSE TURN. Use the evidence already gathered in this conversation. \
                  Do not call any research or workspace tools now. Call finalize_response exactly once \
@@ -2765,12 +2834,14 @@ impl EnhancedPersonalAgent {
                     crate::company_os::provider_recovery::RecoveredProviderTurn::ReconciliationRequired,
                 )) => {
                     final_content = "Company OS provider recovery requires reconciliation; the prior provider outcome is ambiguous and no new provider request was sent.".to_string();
+                    stop_reason = Some("provider_reconciliation");
                     break;
                 }
                 Err(error) => {
                     final_content = format!(
                         "Company OS provider request was not started because private recovery validation failed: {error}"
                     );
+                    stop_reason = Some("harness_checkpoint");
                     break;
                 }
             };
@@ -2805,6 +2876,7 @@ impl EnhancedPersonalAgent {
                         final_content = format!(
                                 "Company OS provider request was not started because its private dispatch checkpoint failed: {error}"
                             );
+                        stop_reason = Some("harness_checkpoint");
                         break;
                     }
                 };
@@ -2856,6 +2928,7 @@ impl EnhancedPersonalAgent {
                         final_content = format!(
                             "Company OS provider response was not accepted because its private response checkpoint failed: {error}"
                         );
+                        stop_reason = Some("harness_checkpoint");
                         break;
                     }
                 }
@@ -2867,6 +2940,7 @@ impl EnhancedPersonalAgent {
                     final_content = format!(
                         "Company OS provider response was not accepted because its private resume checkpoint failed: {error}"
                     );
+                    stop_reason = Some("harness_checkpoint");
                     break;
                 }
             }
@@ -2884,6 +2958,7 @@ impl EnhancedPersonalAgent {
                         preview
                     );
                 }
+                stop_reason = Some("provider_unavailable");
                 break;
             }
 
@@ -2911,6 +2986,11 @@ impl EnhancedPersonalAgent {
                     if json_candidate.is_none() && response_text.len() >= 40 {
                         final_content = response_text;
                     }
+                    stop_reason = Some(if force_finalization {
+                        "loop_guard"
+                    } else {
+                        "turn_cap"
+                    });
                     break;
                 }
             }
@@ -3196,6 +3276,34 @@ impl EnhancedPersonalAgent {
                             );
                             continue;
                         }
+                        let loop_token = match loop_guard
+                            .as_ref()
+                            .map(|guard| guard.admit(tool_name, &params.to_string()))
+                        {
+                            Some(Err(loop_error)) => {
+                                loop_strikes += 1;
+                                warn!(
+                                    "Agent Loop turn {}: {loop_error} ({tool_name}, strike {loop_strikes})",
+                                    turn + 1
+                                );
+                                // The second strike spends the next turn on the
+                                // answer instead of running out the turn cap.
+                                force_finalization =
+                                    loop_strikes >= WORKER_LOOP_STRIKES_BEFORE_FINALIZE;
+                                conversation.push(completed_turn(
+                                    &current_query,
+                                    &response_text,
+                                    &llm_result,
+                                ));
+                                current_query = format!(
+                                    "Tool '{tool_name}' was not run: {loop_error}. That call already returned the same result. \
+                                     Use the evidence you have: try a different approach, or give your final answer."
+                                );
+                                continue;
+                            }
+                            Some(Ok(token)) => Some(token),
+                            None => None,
+                        };
                         Self::publish_tool_input_deltas(tool_name, &call_id, params);
                         let call = ToolCallEntry {
                             name: tool_name.to_string(),
@@ -3237,6 +3345,9 @@ impl EnhancedPersonalAgent {
                         } else {
                             format_tool_output_for_agent(&result.output)
                         };
+                        if let (Some(guard), Some(token)) = (loop_guard.as_mut(), loop_token) {
+                            guard.complete(token, result.output.success, &tool_output);
+                        }
 
                         // ── SFT capture: record tool result ────────────────
                         if let Some(ref cap) = self.sft_capture {
@@ -3246,6 +3357,13 @@ impl EnhancedPersonalAgent {
 
                         if tool_name == "finalize_response" {
                             final_content = tool_output;
+                            stop_reason = Some(if !finalization_turn {
+                                "finalize_tool"
+                            } else if force_finalization {
+                                "loop_guard"
+                            } else {
+                                "turn_cap"
+                            });
                             break;
                         }
 
@@ -3331,8 +3449,17 @@ impl EnhancedPersonalAgent {
 
             // No tool call detected — this is the final answer
             final_content = response_text;
+            stop_reason = Some("plain_answer");
             break;
         }
+
+        publish_agent_loop_stop(
+            stop_reason.unwrap_or("turn_cap"),
+            turns_used,
+            max_turns,
+            tools_executed.len(),
+            loop_strikes,
+        );
 
         if final_content.is_empty()
             && !tools_executed.is_empty()
@@ -4820,9 +4947,47 @@ pub struct ChannelMessageHandler {
 )]
 mod telemetry_contract_tests {
     use super::{
-        build_visible_tool_lines, offload_large_tool_output, provider_turn_max_attempts,
-        stable_tool_call_identity, tool_output_preview, EnhancedPersonalAgent,
+        agent_loop_failure_class, build_visible_tool_lines, offload_large_tool_output,
+        provider_turn_max_attempts, stable_tool_call_identity, tool_output_preview,
+        worker_loop_guard, EnhancedPersonalAgent,
     };
+
+    #[test]
+    fn worker_loop_guard_stops_repeats_but_never_the_final_answer() {
+        let mut guard = worker_loop_guard().expect("guard is on by default");
+        for _ in 0..3 {
+            let token = guard.admit("read", r#"{"path":"a"}"#).expect("admitted");
+            guard.complete(token, true, "unchanged");
+        }
+        assert!(
+            guard.admit("read", r#"{"path":"a"}"#).is_err(),
+            "a fourth identical call with an identical result is a loop"
+        );
+        for _ in 0..5 {
+            let token = guard
+                .admit("finalize_response", r#"{"message":"done"}"#)
+                .expect("answering is exempt");
+            guard.complete(token, true, "done");
+        }
+    }
+
+    #[test]
+    fn loop_stop_reason_classifies_only_failed_runs_it_explains() {
+        assert_eq!(
+            agent_loop_failure_class("error", Some("turn_cap")).as_deref(),
+            Some("agent_loop_turn_cap")
+        );
+        assert_eq!(
+            agent_loop_failure_class("cancelled", Some("loop_guard")).as_deref(),
+            Some("agent_loop_loop_guard")
+        );
+        assert_eq!(
+            agent_loop_failure_class("error", Some("plain_answer")),
+            None
+        );
+        assert_eq!(agent_loop_failure_class("success", Some("turn_cap")), None);
+        assert_eq!(agent_loop_failure_class("error", None), None);
+    }
     use serde_json::json;
 
     #[test]
