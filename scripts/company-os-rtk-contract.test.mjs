@@ -76,6 +76,8 @@ test("Zeron bundles pinned RTK and hands its absolute path to Company OS", () =>
   assert.match(desktopMain, /const COMPANY_OS_RTK_RECALL_DB_ENV: &str = "HSM_RTK_RECALL_DB"/);
   assert.match(desktopMain, /join\("Resources\/bin\/rtk"\)/);
   assert.match(desktopMain, /join\("lib\/company-os-desktop\/rtk"\)/);
+  // Current Linux packages put rtk beside the binary in app/<version>/.
+  assert.match(desktopMain, /executable_dir\.join\("rtk"\)/);
   assert.match(desktopMain, /data_dir\.join\("rtk\/recall\.db"\)/);
 
   assert.match(fetchRtk, /readonly RTK_VERSION="0\.49\.0"/);
@@ -90,8 +92,8 @@ test("Zeron bundles pinned RTK and hands its absolute path to Company OS", () =>
   assert.match(packageMacos, /Contents\/Resources\/bin\/rtk/);
   assert.match(packageMacos, /Contents\/Resources\/licenses\/rtk\/LICENSE/);
   assert.match(packageLinux, /scripts\/fetch-rtk\.sh/);
-  assert.match(packageLinux, /\.local\/lib\/company-os-desktop\/rtk/);
-  assert.match(packageLinux, /\.local\/share\/licenses\/company-os-desktop\/RTK-LICENSE/);
+  assert.match(packageLinux, /install -m 755 "\$BIN" "\$STAGE\/company-os-desktop"/);
+  assert.match(packageLinux, /scripts\/fetch-rtk\.sh" "\$STAGE\/rtk" "\$STAGE\/RTK-LICENSE"/);
   assert.match(installer, /Contents\/Resources\/bin\/rtk/);
   assert.match(installer, /Contents\/Resources\/licenses\/rtk\/LICENSE/);
   assert.match(installer, /rtk 0\.49\.0/);
