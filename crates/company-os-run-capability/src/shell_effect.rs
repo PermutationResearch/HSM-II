@@ -73,8 +73,15 @@ const MUTATING_PROGRAMS: &[&str] = &[
 ];
 
 /// Read-only programs whose *subcommand* decides the effect.
-fn subcommand_effect(program: &str, subcommand: Option<&str>) -> Option<ShellEffect> {
+fn subcommand_effect(
+    program: &str,
+    subcommand: Option<&str>,
+    arguments: &[String],
+) -> Option<ShellEffect> {
     match program {
+        "git" if arguments.iter().any(|argument| {
+            argument == "--output" || argument.starts_with("--output=")
+        }) => Some(ShellEffect::Mutating),
         "git" => Some(match subcommand {
             Some(
                 "status" | "log" | "diff" | "show" | "rev-parse" | "ls-files" | "blame"
@@ -281,7 +288,7 @@ fn classify_command(
         .iter()
         .find(|argument| !argument.starts_with('-') || argument.starts_with("--version") || *argument == "-V" || *argument == "-v")
         .map(String::as_str);
-    if let Some(effect) = subcommand_effect(&program, subcommand) {
+    if let Some(effect) = subcommand_effect(&program, subcommand, &arguments) {
         match effect {
             ShellEffect::ReadOnly => {}
             ShellEffect::Mutating => {
