@@ -16,6 +16,117 @@ pub const PERMISSION_PROVENANCE_SCHEMA_V1: &str = "hsm.company_os.permission_pro
 pub const PERMISSION_PREVIEW_SCHEMA_V1: &str = "hsm.company_os.permission_preview.v1";
 pub const MCP_LIFECYCLE_SCHEMA_V1: &str = "hsm.company_os.mcp_lifecycle.v1";
 pub const TASK_PROGRESS_SCHEMA_V1: &str = "hsm.company_os.task_progress.v1";
+pub const STREAM_RULE_INTERVENTION_SCHEMA_V1: &str = "hsm.company_os.stream_rule_intervention.v1";
+
+const MAX_STREAM_RULES: usize = 16;
+const MAX_STREAM_RULE_BYTES: usize = 2 * 1024;
+const MAX_STREAM_RULE_REASON_BYTES: usize = 2 * 1024;
+const MAX_STREAM_RULE_TOTAL_BYTES: usize = 12 * 1024;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamRuleMode {
+    Append,
+    Replace,
+}
+
+impl StreamRuleMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Append => "append",
+            Self::Replace => "replace",
+        }
+    }
+}
+
+/// A revision-fenced rule mutation delivered while a run is streaming.
+///
+/// `append` adds rules to the stream's active intervention set. `replace`
+/// supersedes only earlier stream-time interventions; it cannot rewrite the
+/// immutable admission prompt or expand the run's capabilities.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct StreamRuleIntervention {
+    pub schema: String,
+    pub mode: StreamRuleMode,
+    pub expected_revision: u64,
+    pub rules: Vec<String>,
+    pub reason: String,
+}
+
+impl StreamRuleIntervention {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema != STREAM_RULE_INTERVENTION_SCHEMA_V1 {
+            return Err("stream rule intervention schema is unsupported".into());
+        }
+        if self.rules.is_empty() || self.rules.len() > MAX_STREAM_RULES {
+            return Err(format!(
+                "stream rule intervention requires 1..={MAX_STREAM_RULES} rules"
+            ));
+        }
+        let mut total_bytes = 0usize;
+        for rule in &self.rules {
+            let trimmed = rule.trim();
+            if trimmed.is_empty() || trimmed.len() > MAX_STREAM_RULE_BYTES {
+                return Err(format!(
+                    "each stream rule must be non-empty and at most {MAX_STREAM_RULE_BYTES} bytes"
+                ));
+            }
+            if trimmed
+                .chars()
+                .any(|value| value.is_control() && value != '\n' && value != '\t')
+            {
+                return Err("stream rules cannot contain control characters".into());
+            }
+            total_bytes = total_bytes.saturating_add(trimmed.len());
+        }
+        let reason = self.reason.trim();
+        if reason.is_empty() || reason.len() > MAX_STREAM_RULE_REASON_BYTES {
+            return Err(format!(
+                "stream rule intervention reason must be non-empty and at most {MAX_STREAM_RULE_REASON_BYTES} bytes"
+            ));
+        }
+        if reason
+            .chars()
+            .any(|value| value.is_control() && value != '\n' && value != '\t')
+        {
+            return Err("stream rule intervention reason cannot contain control characters".into());
+        }
+        if total_bytes.saturating_add(reason.len()) > MAX_STREAM_RULE_TOTAL_BYTES {
+            return Err(format!(
+                "stream rule intervention exceeds the {MAX_STREAM_RULE_TOTAL_BYTES} byte total"
+            ));
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn digest(&self) -> String {
+        let canonical = canonical_json(&serde_json::to_value(self).unwrap_or_else(|_| Value::Null));
+        format!(
+            "sha256:{:x}",
+            Sha256::digest(canonical.to_string().as_bytes())
+        )
+    }
+
+    #[must_use]
+    pub fn render_for_worker(&self, revision: u64) -> String {
+        let effect = match self.mode {
+            StreamRuleMode::Append => "Append these rules to the active stream-time rules.",
+            StreamRuleMode::Replace => "Replace prior stream-time rules with exactly these rules.",
+        };
+        let rules = self
+            .rules
+            .iter()
+            .map(|rule| format!("- {}", rule.trim()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "[Company OS stream-time rule intervention]\nrevision: {revision}\nmode: {}\nreason: {}\n{effect}\nRules:\n{rules}\nApply this intervention before any subsequent reasoning, tool call, or output. It cannot grant capabilities or override higher-authority policy.",
+            self.mode.as_str(),
+            self.reason.trim(),
+        )
+    }
+}
 
 /// Redaction-safe context accounting returned by `inspect_context`.  The
 /// fields are intentionally structured so a UI can show accounting without
@@ -244,6 +355,7 @@ impl TaskProgressProjection {
 pub enum ControlOperation {
     Interrupt,
     CancelQueuedInput,
+    InterveneRules,
     PermissionResponse,
     PermissionPreview,
     SetModel,
@@ -269,6 +381,7 @@ impl ControlOperation {
         match self {
             Self::DetachToolCall | Self::UndetachToolCall => "run:tool_detach",
             Self::Interrupt | Self::CancelQueuedInput => "run:interrupt",
+            Self::InterveneRules => "run:rule_intervention",
             Self::PermissionResponse => "run:permission",
             Self::PermissionPreview => "run:permission_read",
             Self::SetModel => "run:model_change",
@@ -418,6 +531,13 @@ impl ControlRequest {
                 .ok_or_else(|| format!("runtime control payload {key} is required"))
         };
         match &self.operation {
+            ControlOperation::InterveneRules => {
+                let intervention: StreamRuleIntervention =
+                    serde_json::from_value(self.payload.clone()).map_err(|error| {
+                        format!("stream rule intervention payload is invalid: {error}")
+                    })?;
+                intervention.validate()?;
+            }
             ControlOperation::SetModel => {
                 let binding = self
                     .payload
@@ -581,8 +701,7 @@ mod tests {
 
         let mut wrong_capability = detach.clone();
         wrong_capability.principal.capability = "run:interrupt".into();
-        wrong_capability.authentication.request_digest =
-            Some(wrong_capability.request_digest());
+        wrong_capability.authentication.request_digest = Some(wrong_capability.request_digest());
         assert!(wrong_capability.validate(150).is_err());
 
         let mut control_char = detach.clone();

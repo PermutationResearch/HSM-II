@@ -8,6 +8,7 @@ import { CodeModeHost } from './code-mode-host.js';
 import { CodeModeSessionRegistry } from './code-mode-sessions.js';
 import { ExecutionEvidenceStore } from './execution-evidence.js';
 import { routeRequiresExecutorControl } from './executor-control.js';
+import { KernelJudgeClient, PinnedKernelJudgeAdapter } from './kernel-judge.js';
 
 const EXPECTED_KERNEL_MECHANISM = process.platform === 'linux'
   ? 'landlock-seccomp'
@@ -322,7 +323,7 @@ test('a terminal error frame records a failed cell instead of successful evidenc
   }
 });
 
-test('EOF interrupts and retains the active cell as unresolved evidence', async () => {
+test('EOF is judged as an advisory stop but retains the active cell as unresolved evidence', async () => {
   const root = workspace();
   const evidence = new ExecutionEvidenceStore();
   const host = {
@@ -340,17 +341,26 @@ test('EOF interrupts and retains the active cell as unresolved evidence', async 
     nextLine: async () => null,
     terminate: async () => true,
   } as unknown as CodeModeHost;
-  const registry = new CodeModeSessionRegistry(evidence, () => host);
+  const registry = new CodeModeSessionRegistry(
+    evidence,
+    () => host,
+    new KernelJudgeClient([new PinnedKernelJudgeAdapter()]),
+  );
   const id = await create(registry, root);
   try {
     registry.send(id, {
       type: 'execute', cell_id: 1, source: 'await new Promise(() => {})', tools: [], stored: {},
     });
-    assert.deepEqual(await registry.next(id, 100), { eof: true });
+    const outcome = await registry.next(id, 100);
+    assert.equal(outcome.eof, true);
+    assert.equal(outcome.stop?.judge.choice, 'unexpected_stop');
+    assert.equal(outcome.stop?.judge.provider, 'pinned');
+    assert.equal(outcome.stop?.recoveryRoute, 'reconciliation_required');
     assert.equal(evidence.isActive(`code-mode:${id}:1`), false);
     const retained = evidence.get(`code-mode:${id}:1`);
     assert.deepEqual(retained?.outcome, { status: 'unknown' });
     assert.equal(retained?.cleanup, 'unconfirmed');
+    assert.equal(retained?.judgeReceipts?.[0]?.choice, 'unexpected_stop');
   } finally {
     await registry.terminate(id);
     rmSync(root, { recursive: true, force: true });
@@ -432,7 +442,10 @@ test('a typed code-mode tool result records exact evidence and continues the cel
       cleanup: 'not_required',
     });
     assert.equal(sent.length, 2, 'typed result must reach the sandbox runtime');
-    assert.deepEqual(await registry.next(id, 100), { eof: true });
+    const outcome = await registry.next(id, 100);
+    assert.equal(outcome.eof, true);
+    assert.equal(outcome.stop?.judge.choice, 'unexpected_stop');
+    assert.equal(outcome.stop?.recoveryRoute, 'reconciliation_required');
     const retained = evidence.get(`code-mode:${id}:1`);
     assert.deepEqual(retained?.toolResults[0]?.outcome, { status: 'succeeded' });
     assert.equal(retained?.toolResults[0]?.cleanup, 'not_required');

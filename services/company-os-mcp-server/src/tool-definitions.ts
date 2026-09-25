@@ -341,13 +341,14 @@ tool(
 
 tool(
   "company_os_runtime_control",
-  "Send one authenticated, idempotent typed control to an admitted agent run. Read-only context/MCP status controls complete when supported; provider-bound effects return an explicit typed refusal until their executor is wired.",
+  "Send one authenticated, idempotent typed control to an admitted agent run. Stream rule interventions append or replace revision-fenced rules for subsequent live activity; read-only context/MCP status controls complete when supported, and unavailable provider effects return explicit typed refusals.",
   {
     company_id: companyId,
     run_id: z.string().uuid(),
     operation: z.enum([
       "interrupt",
       "cancel_queued_input",
+      "intervene_rules",
       "permission_response",
       "permission_preview",
       "set_model",

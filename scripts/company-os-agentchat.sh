@@ -43,7 +43,6 @@ WEB_HEALTH_URL="${WEB_BASE}/api/agent-chat-runtime"
 OPEN_PATH="${HSM_AGENTCHAT_OPEN_PATH:-/workspace/start}"
 OPEN_URL="${WEB_BASE}${OPEN_PATH}"
 STACK_LOG="${HSM_AGENTCHAT_STACK_LOG:-/tmp/hsm-company-os-agentchat.log}"
-WAIT_SECS="${HSM_AGENTCHAT_WAIT_SECS:-240}"
 PROBE_TIMEOUT_SECS="${HSM_AGENTCHAT_PROBE_TIMEOUT_SECS:-30}"
 STACK_COMMAND="${HSM_AGENTCHAT_STACK_COMMAND:-$ROOT/scripts/company-os-up.sh}"
 STAY_RESIDENT="${HSM_AGENTCHAT_STAY_RESIDENT:-}"
@@ -68,6 +67,17 @@ if [[ "${HSM_COMPANY_OS_DESKTOP_MANAGED_RUNTIME:-0}" == "1" \
   unset managed_runtime_target
 fi
 
+# Source startup builds hsm_console before either health endpoint can answer.
+# A cold Cargo build can take several minutes, while a managed binary normally
+# starts within the shorter listener deadline.
+if [[ "$STACK_COMMAND" == "$ROOT/scripts/company-os-up.sh" \
+  && "${HSM_COMPANY_OS_SKIP_BUILD:-0}" != "1" ]]; then
+  DEFAULT_WAIT_SECS=600
+else
+  DEFAULT_WAIT_SECS=30
+fi
+WAIT_SECS="${HSM_AGENTCHAT_WAIT_SECS:-$DEFAULT_WAIT_SECS}"
+
 OPEN_BROWSER=1
 FORCE_RESTART="${HSM_AGENTCHAT_FORCE_RESTART:-0}"
 RUN_SMOKE=0
@@ -78,11 +88,11 @@ usage() {
 Friendly Company OS + AgentChat launcher.
 
 Default:
-  bash scripts/company-os
+  company-os up
 
 Aliases:
-  bash scripts/company-os-agentchat.sh
-  bash scripts/agentchat
+  scripts/company-os-agentchat.sh
+  scripts/agentchat
 
 Useful flags:
   --no-open          Start/reuse the stack without opening a browser.
@@ -98,6 +108,11 @@ Environment:
   HSM_AGENTCHAT_PROBE_TIMEOUT_SECS=30
   HSM_AGENTCHAT_FORCE_RESTART=1
 EOF
+}
+
+fail() {
+  printf 'company-os failed: %s\nlog: %s\n' "$1" "$STACK_LOG" >&2
+  exit 1
 }
 
 while [[ $# -gt 0 ]]; do
@@ -122,9 +137,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     *)
-      echo "error: unknown option: $1" >&2
-      usage >&2
-      exit 2
+      fail "unknown option $1"
       ;;
   esac
   shift
@@ -140,13 +153,11 @@ fi
 case "$STAY_RESIDENT" in
   0|1) ;;
   *)
-    echo "error: HSM_AGENTCHAT_STAY_RESIDENT must be 0 or 1." >&2
-    exit 2
+    fail 'HSM_AGENTCHAT_STAY_RESIDENT must be 0 or 1'
     ;;
 esac
 if [[ ! "$RESIDENT_FAILURE_THRESHOLD" =~ ^[1-9][0-9]*$ ]]; then
-  echo "error: HSM_AGENTCHAT_RESIDENT_FAILURE_THRESHOLD must be a positive integer." >&2
-  exit 2
+  fail 'HSM_AGENTCHAT_RESIDENT_FAILURE_THRESHOLD must be a positive integer'
 fi
 
 export HSM_OPERATOR_CHAT_WORKER_FIRST="${HSM_OPERATOR_CHAT_WORKER_FIRST:-1}"
@@ -256,15 +267,7 @@ open_workspace() {
 }
 
 print_ready() {
-  cat <<EOF
-
-Company OS AgentChat is ready.
-  Workspace:  ${OPEN_URL}
-  Runtime:    ${WEB_HEALTH_URL}
-  API health: ${API_HEALTH_URL}
-
-Keep this terminal open if this script started the stack. Ctrl+C stops it.
-EOF
+  printf 'company-os: %s\n' "$OPEN_URL"
 }
 
 run_smoke_if_requested() {
@@ -279,23 +282,20 @@ run_smoke_if_requested() {
 
 if [[ "$MODE" == "status" ]]; then
   if stack_healthy; then
-    echo "Company OS AgentChat is healthy: ${OPEN_URL}"
+    printf 'company-os: %s\n' "$OPEN_URL"
     exit 0
   fi
-  echo "Company OS AgentChat is not healthy."
-  echo "  API:     ${API_HEALTH_URL}"
-  echo "  Runtime: ${WEB_HEALTH_URL}"
-  exit 1
+  fail 'the workspace is not ready'
 fi
 
 if [[ "$MODE" == "stop" ]]; then
-  stop_repo_listeners
-  echo "Company OS repo-owned listeners stopped."
+  stop_repo_listeners >>"$STACK_LOG" 2>&1 || fail 'local services could not be stopped safely'
+  printf 'company-os: stopped\n'
   exit 0
 fi
 
 if [[ "$FORCE_RESTART" == "1" ]]; then
-  stop_repo_listeners
+  stop_repo_listeners >>"$STACK_LOG" 2>&1 || fail 'local services could not be restarted safely'
 fi
 
 if stack_healthy; then
@@ -319,15 +319,10 @@ if stack_healthy; then
 fi
 
 if [[ -n "$(listener_pids "$HSM_COMPANY_CONSOLE_PORT")$(listener_pids "$HSM_CONSOLE_PORT")" ]]; then
-  echo "Existing Company OS ports are occupied but health checks failed; clearing repo-owned stale listeners."
-  stop_repo_listeners
+  stop_repo_listeners >>"$STACK_LOG" 2>&1 || fail 'a stale local service could not be recovered'
 fi
 
-maybe_start_homebrew_postgres
-
-echo "Starting Company OS AgentChat..."
-echo "  log: ${STACK_LOG}"
-echo "  open: ${OPEN_URL}"
+maybe_start_homebrew_postgres >>"$STACK_LOG" 2>&1 || fail 'the local database could not be started'
 
 bash "$STACK_COMMAND" >"$STACK_LOG" 2>&1 &
 STACK_PID=$!
@@ -345,22 +340,17 @@ for _ in $(seq 1 "$WAIT_SECS"); do
     print_ready
     open_workspace
     run_smoke_if_requested
-    wait "$STACK_PID"
-    exit $?
+    if [[ "$STAY_RESIDENT" == "1" ]]; then
+      wait "$STACK_PID"
+      exit $?
+    fi
+    exit 0
   fi
   if ! kill -0 "$STACK_PID" 2>/dev/null; then
-    echo "error: Company OS stack exited before AgentChat became ready." >&2
-    echo "Last log lines from ${STACK_LOG}:" >&2
-    tail -80 "$STACK_LOG" >&2 || true
     wait "$STACK_PID" 2>/dev/null || true
-    exit 1
+    fail 'local services exited before the workspace became ready'
   fi
   sleep 1
 done
 
-echo "error: Company OS AgentChat did not become ready within ${WAIT_SECS}s." >&2
-echo "API: ${API_HEALTH_URL}" >&2
-echo "Runtime: ${WEB_HEALTH_URL}" >&2
-echo "Last log lines from ${STACK_LOG}:" >&2
-tail -100 "$STACK_LOG" >&2 || true
-exit 1
+fail "the workspace did not become ready within ${WAIT_SECS}s"

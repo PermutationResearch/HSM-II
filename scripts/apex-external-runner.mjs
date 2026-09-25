@@ -194,11 +194,13 @@ export function summarizeHarborJob(jobPath, exitCode) {
   const atif = walkFiles(jobPath, (path) => path.endsWith("/trajectory.json"));
   const preflights = walkFiles(jobPath, (path) => path.endsWith("/mcp-preflight.txt"));
   const results = walkFiles(jobPath, (path) => path.endsWith("/result.json"));
+  const gradeDetails = walkFiles(jobPath, (path) => path.endsWith("/grade_details.json"));
   const artifacts = {
     native_trajectories: artifactEvidence(native),
     atif_trajectories: artifactEvidence(atif),
     mcp_preflights: artifactEvidence(preflights),
     harbor_results: artifactEvidence(results),
+    verifier_details: artifactEvidence(gradeDetails),
   };
   if (native.length === 0 || atif.length === 0) {
     return {
@@ -215,6 +217,19 @@ export function summarizeHarborJob(jobPath, exitCode) {
       reason: "APEX job is missing Harbor's verifier result",
       artifacts,
     };
+  }
+  if (gradeDetails.length > 0) {
+    const details = readJson(gradeDetails[0]);
+    const verifierResults = details?.verifier_results;
+    if (!["completed", "success"].includes(details?.grading_run_status) || !Array.isArray(verifierResults) || verifierResults.length === 0) {
+      return {
+        status: "error",
+        score: null,
+        reason: "APEX verifier did not return a successful non-empty verifier_results list",
+        artifacts,
+        gates: { passed: false, failures: ["invalid or empty verifier result"] },
+      };
+    }
   }
   const nativeFailure = inspectNativeTrajectory(native[0]);
   if (nativeFailure) {

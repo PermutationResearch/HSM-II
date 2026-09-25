@@ -40,7 +40,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, Mutex as AsyncMutex, OwnedMutexGuard};
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 use crate::console::ConsoleState;
@@ -62,11 +62,70 @@ pub(crate) const INTERNAL_CANCEL_QUEUED_SENTINEL: &str = "\u{0000}hsm:cancel_que
 /// deliver the frame. Recording it here lets the API refuse honestly instead of
 /// reporting a delivery the CLI will discard.
 struct LiveRun {
-    sender: mpsc::Sender<String>,
+    sender: mpsc::Sender<SteerInput>,
     accepts_steer: bool,
+    rule_revision: u64,
     registration_id: Uuid,
     cancel: Arc<dyn Fn() -> bool + Send + Sync>,
     cancel_queued: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+/// One worker input. Rule controls carry an acknowledgment that the worker
+/// resolves only after its frame has been written to the child process.
+#[derive(Debug)]
+pub struct SteerInput {
+    text: String,
+    rule_ack: Option<oneshot::Sender<Result<(), RuleInterventionError>>>,
+    rule_commit: Option<(Uuid, Uuid, u64)>,
+    _delivery_guard: Option<OwnedMutexGuard<()>>,
+}
+
+impl SteerInput {
+    fn plain(text: String) -> Self {
+        Self {
+            text,
+            rule_ack: None,
+            rule_commit: None,
+            _delivery_guard: None,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn acknowledge(self, result: Result<(), RuleInterventionError>) {
+        // Commit independently of the HTTP future: a client disconnect after
+        // the write must not leave the worker on a revision the host forgot.
+        let result = if result.is_ok() {
+            match self.rule_commit {
+                Some((run_id, registration_id, revision)) => {
+                    let mut registry = lock();
+                    match registry.get_mut(&run_id) {
+                        Some(live) if live.registration_id == registration_id => {
+                            live.rule_revision = revision;
+                            Ok(())
+                        }
+                        _ => Err(RuleInterventionError::SessionClosed),
+                    }
+                }
+                None => Ok(()),
+            }
+        } else {
+            result
+        };
+        if let Some(ack) = self.rule_ack {
+            let _ = ack.send(result);
+        }
+    }
+}
+
+impl std::ops::Deref for SteerInput {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.text
+    }
 }
 
 type Registry = Mutex<HashMap<Uuid, LiveRun>>;
@@ -177,7 +236,7 @@ impl Drop for SteerSession {
 /// A second registration for the same run replaces the first: a re-dispatched
 /// attempt is the live one, and the superseded loop's sender simply closes.
 #[must_use]
-pub fn register(run_id: Uuid, accepts_steer: bool) -> (SteerSession, mpsc::Receiver<String>) {
+pub fn register(run_id: Uuid, accepts_steer: bool) -> (SteerSession, mpsc::Receiver<SteerInput>) {
     register_with_cancel(run_id, accepts_steer, Arc::new(|| false))
 }
 
@@ -188,7 +247,7 @@ pub fn register_with_cancel(
     run_id: Uuid,
     accepts_steer: bool,
     cancel: Arc<dyn Fn() -> bool + Send + Sync>,
-) -> (SteerSession, mpsc::Receiver<String>) {
+) -> (SteerSession, mpsc::Receiver<SteerInput>) {
     let (sender, rx) = mpsc::channel(STEER_QUEUE_DEPTH);
     let sender_for_queue_cancel = sender.clone();
     let registration_id = Uuid::new_v4();
@@ -197,11 +256,14 @@ pub fn register_with_cancel(
         LiveRun {
             sender,
             accepts_steer,
+            rule_revision: 0,
             registration_id,
             cancel,
             cancel_queued: Arc::new(move || {
                 sender_for_queue_cancel
-                    .try_send(INTERNAL_CANCEL_QUEUED_SENTINEL.to_owned())
+                    .try_send(SteerInput::plain(
+                        INTERNAL_CANCEL_QUEUED_SENTINEL.to_owned(),
+                    ))
                     .is_ok()
             }),
         },
@@ -301,7 +363,7 @@ fn deliver_while_ordered(run_id: Uuid, text: &str) -> Result<(), SteerError> {
         return Err(SteerError::Unsupported);
     }
     live.sender
-        .try_send(trimmed.to_string())
+        .try_send(SteerInput::plain(trimmed.to_string()))
         .map_err(|error| match error {
             mpsc::error::TrySendError::Full(_) => SteerError::QueueFull,
             mpsc::error::TrySendError::Closed(_) => SteerError::SessionClosed,
@@ -317,6 +379,92 @@ fn deliver_while_ordered(run_id: Uuid, text: &str) -> Result<(), SteerError> {
 pub async fn deliver(run_id: Uuid, text: &str) -> Result<(), SteerError> {
     let _boundary = acquire_delivery_boundary(run_id).await;
     deliver_while_ordered(run_id, text)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeliveredRuleIntervention {
+    pub revision: u64,
+    pub digest: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuleInterventionError {
+    NoLiveSession,
+    SessionClosed,
+    QueueFull,
+    InvalidPayload,
+    Unsupported,
+    RevisionConflict { expected: u64, received: u64 },
+}
+
+impl std::fmt::Display for RuleInterventionError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoLiveSession => write!(formatter, "no live run session to intervene"),
+            Self::SessionClosed => write!(formatter, "run session is shutting down"),
+            Self::QueueFull => write!(formatter, "run has not drained its intervention queue"),
+            Self::InvalidPayload => write!(formatter, "stream rule intervention is invalid"),
+            Self::Unsupported => write!(
+                formatter,
+                "this run's worker cannot accept rules during an active stream"
+            ),
+            Self::RevisionConflict { expected, received } => write!(
+                formatter,
+                "stream rule revision conflict: expected {expected}, received {received}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RuleInterventionError {}
+
+/// Delivers one typed rule mutation at the same ordered boundary as ordinary
+/// steering. The revision advances only after the worker confirms a successful
+/// frame write. A closed worker or failed write cannot manufacture a revision.
+pub async fn deliver_rule_intervention(
+    run_id: Uuid,
+    intervention: super::runtime_control_protocol::StreamRuleIntervention,
+) -> Result<DeliveredRuleIntervention, RuleInterventionError> {
+    intervention
+        .validate()
+        .map_err(|_| RuleInterventionError::InvalidPayload)?;
+    let boundary = acquire_delivery_boundary(run_id).await;
+    let (ack_tx, ack_rx) = oneshot::channel();
+    let revision = {
+        let registry = lock();
+        let live = registry
+            .get(&run_id)
+            .ok_or(RuleInterventionError::NoLiveSession)?;
+        if !live.accepts_steer {
+            return Err(RuleInterventionError::Unsupported);
+        }
+        if live.rule_revision != intervention.expected_revision {
+            return Err(RuleInterventionError::RevisionConflict {
+                expected: live.rule_revision,
+                received: intervention.expected_revision,
+            });
+        }
+        let revision = live.rule_revision.saturating_add(1);
+        live.sender
+            .try_send(SteerInput {
+                text: intervention.render_for_worker(revision),
+                rule_ack: Some(ack_tx),
+                rule_commit: Some((run_id, live.registration_id, revision)),
+                _delivery_guard: Some(boundary),
+            })
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => RuleInterventionError::QueueFull,
+                mpsc::error::TrySendError::Closed(_) => RuleInterventionError::SessionClosed,
+            })?;
+        revision
+    };
+    ack_rx
+        .await
+        .map_err(|_| RuleInterventionError::SessionClosed)??;
+    Ok(DeliveredRuleIntervention {
+        revision,
+        digest: intervention.digest(),
+    })
 }
 
 /// Whether a run is currently steerable on this host. Advisory only — a run can
@@ -1214,7 +1362,10 @@ mod tests {
         );
         // Distinguishable from an unknown run — the run IS live.
         assert!(is_live(run));
-        assert_eq!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
     }
 
     /// The guard is the whole safety story: if a run's registration outlived it,
@@ -1531,7 +1682,7 @@ mod tests {
             Some("to the live attempt")
         );
         // The superseded loop sees its channel close rather than stealing work.
-        assert_eq!(first_rx.recv().await, None);
+        assert!(first_rx.recv().await.is_none());
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1568,7 +1719,7 @@ mod tests {
         drop(old_session);
 
         deliver(run, "still live").await.expect("delivered");
-        assert_eq!(old_rx.recv().await, None);
+        assert!(old_rx.recv().await.is_none());
         assert_eq!(live_rx.recv().await.as_deref(), Some("still live"));
     }
 

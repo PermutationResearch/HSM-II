@@ -1,0 +1,23 @@
+#!/usr/bin/env node
+/**
+ * Public source-checkout entrypoint. The process supervisor intentionally
+ * remains in scripts/ so this command stays a stable product surface.
+ */
+import { spawnSync } from "node:child_process";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = dirname(fileURLToPath(import.meta.url));
+const launcher = resolve(root, "scripts", "company-os");
+const result = spawnSync("bash", [launcher, ...process.argv.slice(2)], {
+  cwd: root,
+  stdio: "inherit",
+});
+
+if (result.error) {
+  const log = process.env.HSM_AGENTCHAT_STACK_LOG ?? "/tmp/hsm-company-os-agentchat.log";
+  process.stderr.write(`company-os failed: could not start the local launcher (${result.error.message})\nlog: ${log}\n`);
+  process.exitCode = 1;
+} else {
+  process.exitCode = result.status ?? 1;
+}

@@ -853,6 +853,61 @@ pub(crate) async fn post_runtime_control(
                 ),
             }
         }
+        super::runtime_control_protocol::ControlOperation::InterveneRules => {
+            let intervention = serde_json::from_value::<
+                super::runtime_control_protocol::StreamRuleIntervention,
+            >(request.payload.clone())
+            .map_err(|error| {
+                api_error(
+                    StatusCode::BAD_REQUEST,
+                    "runtime_control_rule_intervention_invalid",
+                    format!("stream rule intervention payload is invalid: {error}"),
+                )
+            })?;
+            match super::run_steer::deliver_rule_intervention(run_id, intervention.clone()).await {
+                Ok(delivery) => ControlResponse {
+                    schema: RUNTIME_CONTROL_SCHEMA_V1.into(),
+                    request_id: request.request_id,
+                    run_id,
+                    accepted: true,
+                    status: "delivered".into(),
+                    error_code: None,
+                    capability: request.operation.clone().capability().into(),
+                    receipt_event_id: None,
+                    payload: json!({
+                        "effect": "stream_rule_intervention_delivered",
+                        "mode": intervention.mode.as_str(),
+                        "previous_revision": intervention.expected_revision,
+                        "rule_revision": delivery.revision,
+                        "intervention_digest": delivery.digest,
+                        "rules": intervention.rules.iter().map(|rule| {
+                            super::work_package_governance::redact_text(rule)
+                        }).collect::<Vec<_>>(),
+                        "reason": super::work_package_governance::redact_text(&intervention.reason),
+                        "delivery": "worker_stdin_write_confirmed",
+                        "scope": "subsequent_stream_activity",
+                        "capability_expansion": false,
+                    }),
+                },
+                Err(error) => request.typed_refusal(
+                    match error {
+                        super::run_steer::RuleInterventionError::NoLiveSession => "no_live_session",
+                        super::run_steer::RuleInterventionError::SessionClosed => "session_closed",
+                        super::run_steer::RuleInterventionError::QueueFull => "queue_full",
+                        super::run_steer::RuleInterventionError::InvalidPayload => {
+                            "invalid_rule_intervention"
+                        }
+                        super::run_steer::RuleInterventionError::Unsupported => {
+                            "rule_intervention_unsupported"
+                        }
+                        super::run_steer::RuleInterventionError::RevisionConflict { .. } => {
+                            "rule_revision_conflict"
+                        }
+                    },
+                    &error.to_string(),
+                ),
+            }
+        }
         super::runtime_control_protocol::ControlOperation::Interrupt => {
             match request_durable_cancel_tx(&mut tx, company_id, run_id, &run, &actor).await? {
                 Ok(cancel) => ControlResponse {

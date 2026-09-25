@@ -558,6 +558,7 @@ type SteerRunParams = WithConfirm &
 export type RuntimeControlOperation =
   | "interrupt"
   | "cancel_queued_input"
+  | "intervene_rules"
   | "permission_response"
   | "permission_preview"
   | "set_model"
@@ -622,6 +623,8 @@ function runtimeControlCapability(operation: RuntimeControlOperation): string {
     case "interrupt":
     case "cancel_queued_input":
       return "run:interrupt";
+    case "intervene_rules":
+      return "run:rule_intervention";
     case "permission_response":
       return "run:permission";
     case "permission_preview":

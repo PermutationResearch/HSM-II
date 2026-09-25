@@ -15,6 +15,38 @@ Later layers may narrow authority. Browser preferences, model output, tool
 arguments, and project files cannot widen it. RuntimePolicy activation remains
 the only company-policy writer; runtime modules consume typed policy slices.
 
+## Stream-time rule intervention
+
+An authenticated operator can narrow or redirect the subsequent activity of a
+currently streaming run through the existing runtime-control endpoint:
+
+```text
+POST /api/company/companies/{company_id}/agent-runs/{run_id}/control
+operation: intervene_rules
+capability: run:rule_intervention
+```
+
+The payload is a versioned `hsm.company_os.stream_rule_intervention.v1`
+contract with `mode` (`append` or `replace`), `expected_revision`, one or more
+bounded `rules`, and a non-empty audit `reason`. `replace` supersedes earlier
+stream-time interventions only; it does not rewrite the immutable admission
+prompt, grant tools, expand budgets, or override higher-authority policy.
+
+Interventions share the live worker's ordered input boundary with ordinary
+steering. The host checks the optimistic revision before enqueueing and advances
+it only after a successful write to the worker's stdin. A failed write, closed
+worker, canceled queued input, or dropped message yields a refusal without an
+applied receipt. Successful responses use status `delivered` and retain the
+redacted rule set and reason, intervention digest, and delivered revision. This
+transport acknowledgment does not establish that the model attended to or
+complied with the rules. The MCP surface exposes the same operation and requires
+explicit confirmation because changing an active run is an effectful action.
+
+This is deliberately stream-scoped. It affects activity after the ordered
+delivery point; bytes or external effects already emitted cannot be recalled.
+Workers without a real mid-run input mode return a typed refusal instead of a
+false success.
+
 ## Implemented provider-resilience slice
 
 The portable provider router lives in

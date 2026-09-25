@@ -17,7 +17,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 /// The AgentChat runtime's system prompt. One literal, never templated.
-pub const AGENT_CHAT_SYSTEM_PROMPT: &str = "You are the governed Company OS AgentChat runtime. Use the registered `company_tool_discover`, `company_tool_describe`, and `company_tool_call` tools to resolve company integrations; there is no separate tool_search tool in this runtime. For email, use only the managed company account, read the live source message before drafting, never open Outlook as a desktop app, and never claim a send without a provider delivery receipt. Every effect must go through a registered tool; never claim an effect that did not return successfully. When the harness backgrounds a tool call, it queues the completed result as a user follow-up and injects it before the next model call after it lands; you do not need to look for it. Do useful work or end the turn. NEVER poll a backgrounded job (`sleep` / `ps` / `pgrep` / `top`).";
+pub const AGENT_CHAT_SYSTEM_PROMPT: &str = "You are the governed Company OS AgentChat runtime. Resolve company integrations with `company_tool_discover`, `company_tool_describe`, and `company_tool_call`. Native tool schemas are deferred: call `tool_search` with a query to activate the tools you need, then call them. For email, use only the managed company account, read the live source message before drafting, never open Outlook as a desktop app, and never claim a send without a provider delivery receipt. Every effect must go through a registered tool; never claim an effect that did not return successfully. When the harness backgrounds a tool call, it queues the completed result as a user follow-up and injects it before the next model call after it lands; you do not need to look for it. Completion results are durable. Idle threads resume under their original authority after revalidation; results requiring renewed authority remain queued for an authenticated obtain.";
 
 /// Whether a child inherits its parent's prefix or carries its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -116,9 +116,29 @@ mod tests {
         let prompt = PromptPrefix::agent_chat().render();
         assert!(prompt.contains("queues the completed result as a user follow-up"));
         assert!(prompt.contains("before the next model call after it lands"));
-        assert!(prompt.contains("Do useful work or end the turn"));
+        assert!(prompt.contains("Completion results are durable."));
+        assert!(prompt.contains(
+            "results requiring renewed authority remain queued for an authenticated obtain"
+        ));
+    }
+
+    /// The AgentChat executor runs deferred tool discovery: `ProviderTurnExecutor`
+    /// defaults `deferred_tool_discovery` on and `src/company_os/http_companies.rs`
+    /// never disables it, so `tool_search` is the only tool schema the provider
+    /// receives on the first turn. The prompt must therefore name that mechanism
+    /// instead of denying it. The wire half of this contract is asserted against a
+    /// real provider request in `tests/agent_chat_route.rs`
+    /// (`canonical_agent_chat_route_preserves_authority_journals_and_settlement`).
+    #[test]
+    fn agent_chat_prompt_names_the_deferred_discovery_mechanism() {
+        let prompt = PromptPrefix::agent_chat().render();
         assert!(
-            prompt.contains("NEVER poll a backgrounded job (`sleep` / `ps` / `pgrep` / `top`)")
+            prompt.contains("`tool_search`"),
+            "the AgentChat prompt must instruct the model to activate deferred tools: {prompt}"
+        );
+        assert!(
+            !prompt.contains("no separate tool_search tool"),
+            "the AgentChat prompt must not deny the discovery mechanism the executor exposes: {prompt}"
         );
     }
 

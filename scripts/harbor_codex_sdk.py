@@ -1,4 +1,4 @@
-"""Harbor adapter that runs a ChatGPT-authenticated Codex SDK thread."""
+"""Harbor adapter that runs a Codex SDK thread with a task credential."""
 
 import hashlib
 import json
@@ -80,31 +80,18 @@ class HarborCodexSdk(Codex):
             raise ValueError("Model name is required")
 
         model = self.model_name.split("/")[-1]
-        # Benchmark instructions and tool results are untrusted. Never copy a
-        # host subscription credential into their container; dispatch requires
-        # a task-scoped credential issued by the benchmark control plane.
-        if self._resolve_auth_json_path():
-            raise RuntimeError(
-                "HarborCodexSdk refuses host Codex auth; provide a task-scoped "
-                "HARBOR_CODEX_EPHEMERAL_API_KEY instead"
-            )
         task_api_key = self._get_env("HARBOR_CODEX_EPHEMERAL_API_KEY")
         if not task_api_key:
-            raise RuntimeError(
-                "HarborCodexSdk requires HARBOR_CODEX_EPHEMERAL_API_KEY; "
-                "host API credentials are intentionally not accepted"
-            )
+            raise RuntimeError("HarborCodexSdk requires HARBOR_CODEX_EPHEMERAL_API_KEY")
         capture_codex_execution(
             self.logs_dir, instruction=instruction, model_name=self.model_name,
             invocation_model=model, agent_version=self._version or SDK_VERSION,
             harness_name="harbor_codex_sdk", mcp_servers=self.mcp_servers,
-            builtin_config={"apps": False, "tool_search": True, "tool_search_always_defer_mcp_tools": True,
+            builtin_config={"apps": False, "tool_search": True, "tool_search_always_defer_mcp_tools": False,
                             "web_search": "disabled", "sandbox": "workspace-write", "approval_policy": "on-request", "network_access": False},
             implementation_paths=[Path(__file__), SDK_DRIVER_LOCAL_PATH, Path(__file__).with_name("company_os_harbor_codex.py")],
         )
         remote_codex_home = self._REMOTE_CODEX_HOME.as_posix()
-        remote_secrets_dir = self._REMOTE_CODEX_SECRETS_DIR.as_posix()
-        remote_auth_path = (self._REMOTE_CODEX_SECRETS_DIR / "auth.json").as_posix()
         env = {
             "CODEX_HOME": remote_codex_home,
             "HARBOR_CODEX_MODEL": model,
@@ -114,16 +101,12 @@ class HarborCodexSdk(Codex):
         await self.exec_as_agent(
             environment,
             command=(
-                f'mkdir -p "$CODEX_HOME" {shlex.quote(remote_secrets_dir)} '
+                f'mkdir -p "$CODEX_HOME" '
                 f"{shlex.quote(EnvironmentPaths.agent_dir.as_posix())}"
             ),
             env=env,
         )
-        setup_command = (
-            f"cat >{shlex.quote(remote_auth_path)} <<EOF\n"
-            '{\n  "OPENAI_API_KEY": "${OPENAI_API_KEY}"\n}\nEOF\n'
-            f'ln -sf {shlex.quote(remote_auth_path)} "$CODEX_HOME/auth.json"\n'
-        )
+        setup_command = ""
 
         openai_base_url = self._get_env("OPENAI_BASE_URL")
         if openai_base_url:
@@ -138,7 +121,11 @@ class HarborCodexSdk(Codex):
             '[features]\n'
             'apps = false\n'
             'tool_search = true\n'
-            'tool_search_always_defer_mcp_tools = true\n'
+            # The fail-closed preflight above waits for the required world
+            # server before Codex starts the model turn. Keep the MCP catalog
+            # eager after that preflight; forcing deferred discovery makes
+            # every tool turn re-list all nine emulated world servers.
+            'tool_search_always_defer_mcp_tools = false\n'
             '\n[sandbox_workspace_write]\n'
             'network_access = false\n'
         )
@@ -200,7 +187,7 @@ class HarborCodexSdk(Codex):
             finally:
                 await self.exec_as_agent(
                     environment,
-                    command=f'rm -rf {shlex.quote(remote_secrets_dir)} "$CODEX_HOME"',
+                    command='rm -rf "$CODEX_HOME"',
                     env=env,
                 )
 

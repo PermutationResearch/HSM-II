@@ -138,6 +138,12 @@ test("MCP initialize handshake publishes the operator contract to clients", asyn
     assert.ok(runtimeControlTool, "typed runtime control must be advertised");
     assert.match(runtimeControlTool.description ?? "", /typed control/);
     assert.deepEqual(runtimeControlTool.inputSchema.required, ["run_id", "operation", "idempotency_key"]);
+    assert.ok(
+      (runtimeControlTool.inputSchema.properties?.operation as { enum?: string[] }).enum?.includes(
+        "intervene_rules",
+      ),
+      "stream rule intervention must be callable from the non-terminal MCP surface",
+    );
     for (const lifecycleTool of [
       "company_os_mcp_connectors",
       "company_os_mcp_connector",

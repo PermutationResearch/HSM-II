@@ -1,13 +1,62 @@
 #!/usr/bin/env bash
-# Friendly one-command Company OS launcher.
-# Usage: bash scripts/company-os
+# Company OS product command implementation. The public source-checkout
+# command is ./company-os; this script stays a small, testable seam around the
+# process supervisors.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WEB_LAUNCHER="${HSM_COMPANY_OS_WEB_LAUNCHER:-$ROOT/scripts/company-os-agentchat.sh}"
+DESKTOP_LAUNCHER="${HSM_COMPANY_OS_DESKTOP_LAUNCHER:-$ROOT/scripts/company-os-desktop.sh}"
+LAUNCH_LOG="${HSM_AGENTCHAT_STACK_LOG:-/tmp/hsm-company-os-agentchat.log}"
+
+usage() {
+  cat <<'EOF'
+Company OS
+
+Usage:
+  company-os [up]                 Start or reuse the local workspace and open it.
+  company-os desktop              Start or reuse Company OS through the Zeron desktop app.
+  company-os status               Print the workspace URL when it is ready.
+  company-os down                 Stop local services started from this checkout.
+
+The ready output is exactly one workspace URL. `company-os` daemonizes its
+local services; use `company-os down` to stop them. `company-os desktop`
+focuses the installed Zeron app, which owns its own service lifecycle.
+
+Advanced:
+  company-os up --no-open|--force-restart|--smoke
+  company-os install|upgrade|rollback|uninstall|purge [options]
+  company-os pack|registry|doctor|external-runner [options]
+EOF
+}
+
+run_web() {
+  exec bash "$WEB_LAUNCHER" "$@"
+}
 
 # The checkout and published curl installer share these lifecycle verbs. The
-# no-argument command remains the source-development AgentChat launcher.
-case "${1:-}" in
+# public launch verbs stay separate from the lower-level stack script.
+case "${1:-up}" in
+  up|web)
+    if [[ $# -gt 0 ]]; then shift; fi
+    run_web "$@"
+    ;;
+  desktop)
+    shift
+    exec bash "$DESKTOP_LAUNCHER" "$@"
+    ;;
+  down|stop)
+    shift
+    run_web --stop "$@"
+    ;;
+  status|--status)
+    if [[ "${1:-}" != "--status" ]]; then shift; fi
+    run_web --status "$@"
+    ;;
+  -h|--help|help)
+    usage
+    exit 0
+    ;;
   install)
     shift
     exec bash "$ROOT/install.sh" "$@"
@@ -53,4 +102,13 @@ if [[ "${1:-}" == "external-runner" ]]; then
   exec node "$ROOT/scripts/company-os-external-runner.mjs" "$@"
 fi
 
-exec bash "$ROOT/scripts/company-os-agentchat.sh" "$@"
+case "${1:-}" in
+  --no-open|--force-restart|--smoke|--stop)
+    run_web "$@"
+    ;;
+  *)
+    printf 'company-os failed: unknown command %q\n' "${1:-}" >&2
+    printf 'log: %s\n' "$LAUNCH_LOG" >&2
+    exit 2
+    ;;
+esac

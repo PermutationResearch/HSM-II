@@ -3051,22 +3051,25 @@ async fn execute_coding_worker_in_workspace(
                     stream_failure = Some("coding_worker: runtime cancellation requested".to_string());
                     None
                 }
-                Some(text) = steer_rx.recv() => {
-                    if text == super::run_steer::INTERNAL_CANCEL_QUEUED_SENTINEL {
+                Some(input) = steer_rx.recv() => {
+                    if input.text() == super::run_steer::INTERNAL_CANCEL_QUEUED_SENTINEL {
                         while steer_rx.try_recv().is_ok() {}
                         continue;
                     }
-                    let frame = session.emit_steer(text);
+                    let frame = session.emit_steer(input.text().to_owned());
                     match serde_json::to_string(&frame) {
                         Ok(encoded) => {
                             if stdin.write_all(format!("{encoded}\n").as_bytes()).await.is_err() {
+                                input.acknowledge(Err(super::run_steer::RuleInterventionError::SessionClosed));
                                 stream_failure =
                                     Some("coding_worker: steer write failed".to_string());
                                 break;
                             }
+                            input.acknowledge(Ok(()));
                             continue;
                         }
                         Err(error) => {
+                            input.acknowledge(Err(super::run_steer::RuleInterventionError::SessionClosed));
                             stream_failure =
                                 Some(format!("coding_worker: steer encode failed: {error}"));
                             break;

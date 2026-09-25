@@ -1,10 +1,11 @@
 import unittest
 import json
 import tempfile
+from pathlib import Path
 from unittest import mock
+
 from harbor.models.agent.context import AgentContext
 from harbor.models.task.config import MCPServerConfig
-from pathlib import Path
 
 from scripts.harbor_codex_sdk import HarborCodexSdk, SDK_DRIVER_LOCAL_PATH, SDK_VERSION
 
@@ -40,7 +41,6 @@ class ExecutionCaptureTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(capture["task_id"], "task-1")
                 self.assertEqual(capture["budget"]["agent_timeout_sec"], 600)
                 self.assertEqual(capture["model"], "gpt-test")
-                self.assertIs(capture["tool_exposure"]["builtin_config"]["tool_search_always_defer_mcp_tools"], True)
                 self.assertEqual(capture["tool_exposure"]["mcp_servers"][0]["name"], "world")
                 with self.assertRaises(FileExistsError):
                     await adapter.run("different prompt", environment, AgentContext())
@@ -78,10 +78,10 @@ class HarborCodexSdkTest(unittest.TestCase):
         self.assertIn('wire_api = "responses"', source)
         self.assertIn("apps = false", source)
         self.assertIn("tool_search = true", source)
-        self.assertIn("tool_search_always_defer_mcp_tools = true", source)
+        self.assertIn("tool_search_always_defer_mcp_tools = false", source)
         self.assertIn("mcp_optional_startup_grace_ms = 0", source)
         self.assertIn("HARBOR_CODEX_EPHEMERAL_API_KEY", source)
-        self.assertIn("host Codex auth", source)
+        self.assertNotIn("upload_file(auth_json_path, remote_auth_path)", source)
         self.assertIn("network_access = false", source)
         self.assertIn("mcp_servers_config_command(self.mcp_servers)", source)
         self.assertIn("mcp_preflight_command(self.mcp_servers)", source)

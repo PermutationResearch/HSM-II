@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SandboxAttestation } from './kernel-sandbox.js';
+import type { KernelJudgeReceipt } from './kernel-judge.js';
 import { EXECUTION_EVIDENCE_SCHEMA, cleanupIsFinal, normalizeExecutionEvidence, requiresReconciliation, unresolvedToolEvidence, toolResult, type ToolOutcome, type CleanupStatus, type ToolResultRecord, type ExecutionFacts } from './execution-outcome.js';
 export type { ToolResultRecord } from './execution-outcome.js';
 
@@ -9,6 +10,8 @@ export interface TerminalRecord {
 
 export interface ExecutionEvidence extends ExecutionFacts {
   toolResults: ToolResultRecord[];
+  /** Advisory bounded-decision receipts recorded by the host during this run. */
+  judgeReceipts?: KernelJudgeReceipt[];
   terminal?: TerminalRecord;
   /**
    * The sandbox posture that governed this execution, captured so a durable
@@ -26,6 +29,7 @@ export interface ExecutionEvidenceScope {
 interface ActiveExecutionEvidence extends ExecutionEvidence {
   token: string;
   pendingTools: string[];
+  judgeReceipts: KernelJudgeReceipt[];
   uncertain: boolean;
   onTerminal: (() => void) | null;
   sandbox?: SandboxAttestation;
@@ -38,6 +42,7 @@ interface ExecutionEvidenceLimits {
 }
 
 const DEFAULT_MAX_TOOL_RESULTS = 128;
+const MAX_JUDGE_RECEIPTS = 16;
 const DEFAULT_MAX_SUMMARY_CHARS = 12_000;
 const DEFAULT_MAX_COMPLETED = 1_024;
 
@@ -91,6 +96,7 @@ export class ExecutionEvidenceStore {
       cleanup: 'unspecified',
       phase: 'finished',
       toolResults: [],
+      judgeReceipts: [],
       pendingTools: [],
       uncertain: false,
       onTerminal,
@@ -156,6 +162,22 @@ export class ExecutionEvidenceStore {
     evidence.sandbox = { ...sandbox };
   }
 
+  /**
+   * Retains a typed host-side judge receipt as evidence. The receipt remains
+   * advisory: it does not alter tool admission, execution outcome, or cleanup.
+   */
+  recordJudgeReceipt(
+    executionId: string,
+    token: string,
+    receipt: KernelJudgeReceipt,
+  ): void {
+    const evidence = this.requireScope(executionId, token);
+    if (evidence.judgeReceipts.length >= MAX_JUDGE_RECEIPTS) {
+      throw new Error(`execution evidence judge receipt limit reached: ${executionId}`);
+    }
+    evidence.judgeReceipts.push(cloneJudgeReceipt(receipt));
+  }
+
   recordTerminal(executionId: string, token: string, summary: string): void {
     const evidence = this.requireScope(executionId, token);
     if (evidence.uncertain) throw new Error(`execution evidence reconciliation required: ${executionId}`);
@@ -205,6 +227,9 @@ export class ExecutionEvidenceStore {
       cleanup: finalFacts.cleanup,
       phase: evidence.uncertain ? 'finished' as const : finalFacts.phase,
       toolResults: evidence.toolResults.map(result => toolResult(result.tool, result.source, result.outcome, result.cleanup)),
+      ...(evidence.judgeReceipts.length > 0
+        ? { judgeReceipts: evidence.judgeReceipts.map(cloneJudgeReceipt) }
+        : {}),
       ...(!evidence.uncertain && finalFacts.outcome.status === 'succeeded' && finalFacts.phase === 'finished'
         && evidence.terminal ? { terminal: { ...evidence.terminal } } : {}),
       ...(evidence.sandbox ? { sandbox: { ...evidence.sandbox } } : {}),
@@ -255,6 +280,9 @@ export class ExecutionEvidenceStore {
       cleanup: evidence.cleanup,
       phase: evidence.phase,
       toolResults: evidence.toolResults.map(result => toolResult(result.tool, result.source, result.outcome, result.cleanup)),
+      ...(evidence.judgeReceipts && evidence.judgeReceipts.length > 0
+        ? { judgeReceipts: evidence.judgeReceipts.map(cloneJudgeReceipt) }
+        : {}),
       ...(evidence.terminal ? { terminal: { ...evidence.terminal } } : {}),
       ...(evidence.sandbox ? { sandbox: { ...evidence.sandbox } } : {}),
     };
@@ -267,4 +295,11 @@ export class ExecutionEvidenceStore {
     }
     return evidence;
   }
+}
+
+function cloneJudgeReceipt(receipt: KernelJudgeReceipt): KernelJudgeReceipt {
+  return {
+    ...receipt,
+    probabilities: { ...receipt.probabilities },
+  };
 }

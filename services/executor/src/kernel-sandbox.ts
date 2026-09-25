@@ -39,7 +39,7 @@ function fileIdentity(path: string, kind: 'workspace' | 'entry'): FileIdentity {
   };
 }
 
-export type SandboxProfileName = 'workspace' | 'read-only' | 'strict' | 'code-mode';
+export type SandboxProfileName = 'workspace' | 'read-only' | 'strict' | 'code-mode' | 'python';
 
 export interface KernelSandboxRequest {
   /** Absolute path to the node binary the worker runs under. */
@@ -57,6 +57,8 @@ export interface KernelSandboxRequest {
   linuxLauncher?: string;
   /** Host-owned pipe the Linux launcher confirms policy installation through. */
   attestationFd?: number;
+  /** Exact read-only runtime directories required by a non-Node interpreter. */
+  runtimeReadRoots?: string[];
 }
 
 /**
@@ -224,7 +226,7 @@ export function buildSeatbeltProfile(request: KernelSandboxRequest): string {
   // The ordinary executor worker calls its governed tool API over localhost.
   // Code mode does not: nested calls travel over stdio to Rust, so it gets no
   // network authority at all.
-  const networkRules = request.profile === 'code-mode'
+  const networkRules = request.profile === 'code-mode' || request.profile === 'python'
     ? ''
     : [
         '(allow network-outbound (remote ip "localhost:*"))',
@@ -241,6 +243,9 @@ export function buildSeatbeltProfile(request: KernelSandboxRequest): string {
   const traversalReads = [...traversalTargets]
     .map((path) => `(allow file-read* (literal "${escapeSeatbeltPath(path)}"))`)
     .join(' ');
+  const runtimeReads = (request.runtimeReadRoots ?? [])
+    .map((path) => `(allow file-read* (subpath "${escapeSeatbeltPath(realpathSync(path))}"))`)
+    .join(' ');
 
   return [
     '(version 1)',
@@ -250,6 +255,7 @@ export function buildSeatbeltProfile(request: KernelSandboxRequest): string {
     `(allow file-read* ${systemReads})`,
     traversalReads,
     `(allow file-read* (literal "${entry}"))`,
+    runtimeReads,
     effectiveWorkspaceRule,
     `(allow process-exec (literal "${nodeBin}"))`,
     // The worker reaches the executor's tool API over localhost HTTP, so
@@ -298,6 +304,10 @@ export function resolveKernelSandbox(
       ? []
       : ['--attestation-fd', String(request.attestationFd)];
     const runtimeArgs = linuxRuntimeFiles().flatMap((path) => ['--runtime-file', path]);
+    const runtimeRootArgs = (request.runtimeReadRoots ?? []).flatMap((path) => [
+      '--runtime-read-root',
+      realpathSync(path),
+    ]);
     // Bind the host's admitted pathnames to exact objects. The native
     // launcher verifies these identities both before confinement setup and
     // on the descriptors used to grant Landlock rights, closing the
@@ -323,6 +333,7 @@ export function resolveKernelSandbox(
         request.profile,
         ...attestationArgs,
         ...runtimeArgs,
+        ...runtimeRootArgs,
         '--',
         realpathSync(request.nodeBin),
         ...request.workerArgs,

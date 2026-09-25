@@ -12,19 +12,34 @@ curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/inst
 The same installer accepts `--upgrade`, `--rollback`, `--uninstall`, and
 `--purge`. Uninstall preserves Company OS data; purge explicitly removes it.
 
-For source development, use the friendly launcher:
+For a source checkout, the complete normal path is one command:
 
 ```bash
 cd /path/to/hyper-stigmergic-morphogenesisII
-bash scripts/company-os
+./company-os
 ```
 
-The command starts or reuses the local stack, waits for both the API and AgentChat runtime to become healthy, and opens the Workspace start page.
+It starts or reuses the local stack, waits for the API and AgentChat runtime,
+opens the Workspace start page, and prints exactly one clickable URL. Source
+startup that builds the Rust runtime allows up to 10 minutes for readiness;
+prebuilt startup allows 30 seconds. `HSM_AGENTCHAT_WAIT_SECS` overrides either
+window.
 
-`scripts/company-os-up.sh` remains the canonical low-level development stack
-launcher. `scripts/company-os` is the human-friendly checkout wrapper; its
-`install`, `upgrade`, `rollback`, `uninstall`, and `purge` verbs delegate to the
-same installer contract used by the published command.
+```text
+company-os: http://127.0.0.1:3050/workspace/start
+```
+
+`scripts/company-os-up.sh` is the internal low-level supervisor, not the
+documented user command. `./company-os` owns its `up`, `status`, and `down`
+lifecycle; its installer verbs delegate to the same contract used by the
+published installer.
+
+The checkout launcher is a development path: it still needs local Rust,
+Node/npm, and reachable Postgres (Docker can supply it), plus model access for
+executing provider-backed turns. It keeps those details inside the launcher;
+if one is unavailable, it emits the single `company-os failed` and `log` block
+instead of asking for a port, URL, or copied token. A bundled public CLI has
+not yet replaced this source-development dependency boundary.
 
 ## What Starts
 
@@ -39,38 +54,35 @@ When defaults apply:
 
 Ports can be changed with `HSM_COMPANY_CONSOLE_PORT` and `HSM_CONSOLE_PORT`.
 
-## Prerequisites
-
-| Requirement | Why |
-|-------------|-----|
-| Rust (`cargo`, stable) | Builds and runs `hsm_console` |
-| Node.js + npm | Runs the Next.js Company Console |
-| Postgres for Company OS | Docker Desktop by default, or `HSM_COMPANY_OS_DATABASE_URL` for an existing database |
-| Model access | Add `OPENROUTER_API_KEY` to `.env`, or configure Ollama with an installed local model |
-
-First launch can take several minutes because Rust and Node dependencies may need to build or install.
-
-## One Command
+## Desktop from a source checkout
 
 ```bash
-bash scripts/company-os
+./company-os desktop
 ```
 
-Equivalent short alias:
+This command starts or reuses the stack through the canonical Zeron desktop,
+waits up to 30 seconds for its API gate, focuses `Company OS.app`, and prints
+one URL. If the Company Console is not available but the native API is healthy,
+the URL is its health view instead. A source checkout silently builds and
+packages a local preview app when one is not installed; the signed public
+desktop release remains gated until its release manifest is published. The
+source-preview bundler currently supports macOS on Apple silicon only.
+
+## Lifecycle and advanced flags
 
 ```bash
-bash scripts/agentchat
+./company-os
 ```
 
 Useful flags:
 
 | Command | What it does |
 |---------|--------------|
-| `bash scripts/company-os --status` | Prints whether API health and AgentChat runtime are healthy |
-| `bash scripts/company-os --stop` | Stops repo-owned Company OS listeners |
-| `bash scripts/company-os --no-open` | Starts or reuses the stack without opening the browser |
-| `bash scripts/company-os --force-restart` | Stops repo-owned stale listeners before launching |
-| `bash scripts/company-os --smoke` | Starts or reuses the stack, then runs the live AgentChat smoke |
+| `./company-os status` | Prints the ready workspace URL when API and AgentChat are healthy |
+| `./company-os down` | Stops checkout-owned Company OS listeners |
+| `./company-os up --no-open` | Starts or reuses the stack without opening the browser |
+| `./company-os up --force-restart` | Stops checkout-owned stale listeners before launching |
+| `./company-os up --smoke` | Starts or reuses the stack, then runs the live AgentChat smoke |
 
 The launcher refuses to kill non-repo processes that happen to be using the same ports. If that happens, stop that process yourself or choose different ports.
 
@@ -85,7 +97,18 @@ After launch, use `/workspace/start`:
 
 Use Lab Mode only when you want advanced runtime, harness, and evaluation surfaces.
 
-## Optional Checks
+## Remote host recovery
+
+If a remote agent needs to recover a Mac-hosted Company OS while the Console
+proxy is returning 502, install the independently supervised host-recovery
+boundary described in
+[`services/company-os-host-recovery/README.md`](../../services/company-os-host-recovery/README.md).
+It exposes one fixed, bearer-protected `POST /recover` action on port 3070;
+it is not an arbitrary shell bridge. The action starts the canonical AgentChat
+launcher (which delegates to `scripts/company-os-up.sh`) and verifies the local
+Console and AgentChat health routes before reporting success.
+
+## Optional checks
 
 ```bash
 curl -sfS http://127.0.0.1:3847/api/company/health
@@ -126,18 +149,14 @@ Task: Start HSM-II Company OS so Workspace and AgentChat are usable.
 Repository: hyper-stigmergic-morphogenesisII. Clone path = REPO_ROOT.
 
 1. cd REPO_ROOT
-2. Ensure Docker Desktop is running, or set HSM_COMPANY_OS_DATABASE_URL to a reachable Company OS Postgres URL.
-3. Add OPENROUTER_API_KEY to .env, or configure Ollama with an installed local model.
-4. Run: bash scripts/company-os
-5. Wait for the script to report Company OS AgentChat is ready.
-6. Open the Workspace URL the script prints. Defaults:
-   - Workspace: http://127.0.0.1:3050/workspace/start
-   - API: http://127.0.0.1:3847
+2. Run: ./company-os
+3. Use the one Workspace URL it prints. Do not start another terminal or ask
+   for ports, tokens, or copied URLs. If it emits a failure/log block, diagnose
+   only the named missing dependency or service.
 
-Use bash scripts/company-os --status for health checks.
-Use bash scripts/company-os --stop to stop repo-owned local listeners.
-Do not invent alternate entrypoints; scripts/company-os is the supported human-facing one-liner.
-If cargo fails inside a sandbox, rerun the same command in a normal terminal with full permissions.
+Use ./company-os status for a ready URL and ./company-os down to stop
+checkout-owned services. Do not invent alternate entrypoints;
+scripts/company-os-up.sh is an internal implementation detail.
 ```
 
 ## Small Local Models
@@ -151,5 +170,5 @@ HSM_LLM_PROVIDER_ORDER=ollama \
 DEFAULT_LLM_MODEL=qwen2.5:1.5b \
 HSM_AGENT_CHAT_PROVIDER=ollama \
 OLLAMA_MODEL=qwen2.5:1.5b \
-bash scripts/company-os
+./company-os
 ```

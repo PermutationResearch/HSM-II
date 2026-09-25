@@ -329,6 +329,48 @@ test("runtime control adapter preserves typed operation, capability, and idempot
   assert.equal(body.authentication?.scheme, "verified_mutation_admission");
 });
 
+test("stream rule intervention is an explicitly confirmed typed runtime control", async () => {
+  const { fetchImpl, requests } = mockFetch({
+    schema: "hsm.company_os.runtime_control.v1",
+    accepted: true,
+    status: "applied",
+    payload: { rule_revision: 1 },
+  });
+  const client = new CompanyOsMcpClient({
+    apiBase: "http://company.test",
+    defaultCompanyId: "company-1",
+    actor: "operator-a",
+    principalToken: "principal-secret",
+    principalCompanyId: "company-1",
+    fetchImpl,
+  });
+  const tools = createCompanyOsToolHandlers(client);
+  const input = {
+    run_id: "00000000-0000-0000-0000-000000000001",
+    operation: "intervene_rules" as const,
+    idempotency_key: "rules-1",
+    payload: {
+      schema: "hsm.company_os.stream_rule_intervention.v1",
+      mode: "append",
+      expected_revision: 0,
+      rules: ["Do not call network tools."],
+      reason: "Network authority was revoked.",
+    },
+  };
+
+  await assert.rejects(
+    async () => tools.company_os_runtime_control(input),
+    ApprovalRequiredError,
+  );
+  assert.equal(requests.length, 0);
+
+  await tools.company_os_runtime_control({ ...input, confirm: true });
+  const body = requests[0].body as Record<string, any>;
+  assert.equal(body.operation, "intervene_rules");
+  assert.equal(body.principal.capability, "run:rule_intervention");
+  assert.deepEqual(body.payload, input.payload);
+});
+
 test("runtime control adapter requires confirmation for effectful operations", async () => {
   const { fetchImpl, requests } = mockFetch({ ok: true });
   const client = new CompanyOsMcpClient({

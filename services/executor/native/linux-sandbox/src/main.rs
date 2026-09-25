@@ -290,6 +290,7 @@ mod linux {
         ReadOnly,
         Strict,
         CodeMode,
+        Python,
     }
 
     struct Args {
@@ -301,6 +302,7 @@ mod linux {
         command: PathBuf,
         command_args: Vec<String>,
         runtime_files: Vec<PathBuf>,
+        runtime_read_roots: Vec<PathBuf>,
         attestation_fd: Option<c_int>,
     }
 
@@ -324,6 +326,7 @@ mod linux {
         let mut entry_inode = None;
         let mut profile = None;
         let mut runtime_files = Vec::new();
+        let mut runtime_read_roots = Vec::new();
         let mut attestation_fd = None;
         loop {
             let flag = args.next().ok_or("missing -- command boundary")?;
@@ -345,6 +348,7 @@ mod linux {
                 "--entry-device" => entry_device = Some(parse_identity(value, "--entry-device")?),
                 "--entry-inode" => entry_inode = Some(parse_identity(value, "--entry-inode")?),
                 "--runtime-file" => runtime_files.push(PathBuf::from(value)),
+                "--runtime-read-root" => runtime_read_roots.push(PathBuf::from(value)),
                 "--attestation-fd" => {
                     let fd = value
                         .parse::<c_int>()
@@ -362,6 +366,7 @@ mod linux {
                         "read-only" => Profile::ReadOnly,
                         "strict" => Profile::Strict,
                         "code-mode" => Profile::CodeMode,
+                        "python" => Profile::Python,
                         _ => return Err(format!("unsupported profile {value}")),
                     })
                 }
@@ -386,6 +391,7 @@ mod linux {
             command: std::fs::canonicalize(command).map_err(|e| format!("command: {e}"))?,
             command_args: args.collect(),
             runtime_files,
+            runtime_read_roots,
             attestation_fd,
         })
     }
@@ -580,6 +586,20 @@ mod linux {
         Ok(canonical)
     }
 
+    fn validate_runtime_read_root(path: &Path) -> Result<PathBuf, String> {
+        let canonical = std::fs::canonicalize(path)
+            .map_err(|e| format!("runtime read root {}: {e}", path.display()))?;
+        let metadata = std::fs::metadata(&canonical)
+            .map_err(|e| format!("runtime read root metadata {}: {e}", canonical.display()))?;
+        if !metadata.is_dir() {
+            return Err(format!(
+                "runtime read root is not a directory: {}",
+                canonical.display()
+            ));
+        }
+        Ok(canonical)
+    }
+
     fn install_landlock(args: &Args, interpreter: &Path) -> Result<(), String> {
         let abi = query_landlock_abi()?;
         let handled = handled_rights(abi);
@@ -608,7 +628,13 @@ mod linux {
         for runtime_file in &args.runtime_files {
             allow(&validate_runtime_file(runtime_file)?, LL_READ_FILE, None)?;
         }
-        if matches!(args.profile, Profile::Workspace | Profile::ReadOnly) {
+        for runtime_root in &args.runtime_read_roots {
+            allow(&validate_runtime_read_root(runtime_root)?, read, None)?;
+        }
+        if matches!(
+            args.profile,
+            Profile::Workspace | Profile::ReadOnly | Profile::Python
+        ) {
             let workspace_rights = if args.profile == Profile::Workspace {
                 handled & !LL_EXECUTE
             } else {
@@ -893,7 +919,7 @@ mod linux {
         ]);
 
         let mut denied = denied_syscalls().to_vec();
-        if profile == Profile::CodeMode {
+        if matches!(profile, Profile::CodeMode | Profile::Python) {
             denied.extend_from_slice(code_mode_network_syscalls());
         }
         denied.sort_unstable();

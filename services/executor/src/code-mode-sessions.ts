@@ -34,6 +34,12 @@ import {
   toolResult,
   unresolvedToolEvidence,
 } from './execution-outcome.js';
+import {
+  KernelJudgeClient,
+  classifyUnexpectedKernelStop,
+  type KernelJudge,
+  type KernelStopClassification,
+} from './kernel-judge.js';
 import { validateSandboxUserCode } from './sandbox.js';
 
 /** Idle sessions are reaped so a crashed driver cannot leak host processes. */
@@ -69,7 +75,12 @@ export interface FinishedCodeModeEvidence {
   sandbox?: CodeModeHost['sandboxAttestation'];
 }
 
-export class CodeModeSessionError extends Error {}
+export class CodeModeSessionError extends Error {
+  constructor(message: string, readonly stop?: KernelStopClassification) {
+    super(message);
+    this.name = 'CodeModeSessionError';
+  }
+}
 
 export class CodeModeSessionRegistry {
   private readonly sessions = new Map<string, Session>();
@@ -78,6 +89,7 @@ export class CodeModeSessionRegistry {
     private readonly evidence = new ExecutionEvidenceStore(),
     private readonly hostFactory: (workspaceRoot: string) => CodeModeHost =
       (workspaceRoot) => new CodeModeHost({ workspaceRoot }),
+    private readonly judge: KernelJudge = KernelJudgeClient.fromEnv(),
   ) {}
 
   /** Spawns a sandboxed host and returns its session id. */
@@ -252,6 +264,7 @@ export class CodeModeSessionRegistry {
     eof?: boolean;
     pending?: boolean;
     evidence?: FinishedCodeModeEvidence;
+    stop?: KernelStopClassification;
   }> {
     const session = this.require(id);
     if (session.execution?.reconciliationRequired) {
@@ -270,11 +283,12 @@ export class CodeModeSessionRegistry {
       if (outcome === 'pending') return { pending: true };
       if (session.pendingRead === read) session.pendingRead = undefined;
       if (outcome === null) {
+        const stop = await this.recordUnexpectedStop(session, 'host_eof');
         if (session.execution) {
           abortExecutionBoundary(session.execution.boundary, this.evidence);
           session.execution = undefined;
         }
-        return { eof: true };
+        return { eof: true, ...(stop ? { stop } : {}) };
       }
       const line = JSON.parse((outcome as Buffer).toString('utf8')) as {
         type?: unknown;
@@ -317,9 +331,11 @@ export class CodeModeSessionRegistry {
       }
       return { line };
     } catch (error) {
+      const stop = await this.recordUnexpectedStop(session, 'protocol_failure');
       await this.abortSession(id);
       throw new CodeModeSessionError(
         error instanceof Error ? error.message : String(error),
+        stop,
       );
     } finally {
       if (timer) clearTimeout(timer);
@@ -379,6 +395,35 @@ export class CodeModeSessionRegistry {
     }
     this.sessions.delete(id);
     return true;
+  }
+
+  /**
+   * A host stop is useful classifier input, but cannot prove execution
+   * completion. Record the receipt before sealing the active evidence and let
+   * the caller follow the fixed reconciliation route in the receipt.
+   */
+  private async recordUnexpectedStop(
+    session: Session,
+    reasonCode: 'host_eof' | 'protocol_failure',
+  ): Promise<KernelStopClassification | undefined> {
+    const execution = session.execution;
+    if (!execution) return undefined;
+    try {
+      const stop = await classifyUnexpectedKernelStop(this.judge, {
+        kernel: 'javascript',
+        reasonCode,
+      });
+      this.evidence.recordJudgeReceipt(
+        execution.boundary.executionId,
+        execution.boundary.token,
+        stop.judge,
+      );
+      return stop;
+    } catch {
+      // The active execution remains unknown and is still sealed by the
+      // caller. A classifier outage must never block that safety path.
+      return undefined;
+    }
   }
 }
 

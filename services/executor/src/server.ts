@@ -18,10 +18,14 @@
  *   POST   /code-mode/session/:id/send  Write one NDJSON protocol line
  *   GET    /code-mode/session/:id/next  Read the next protocol line (long-poll)
  *   DELETE /code-mode/session/:id       Terminate the host
+ *   POST   /python/session              Spawn a persistent sandboxed Python interpreter
+ *   POST   /python/session/:id/execute  Execute one serialized Python cell
+ *   GET    /python/session/:id          Inspect session state
+ *   DELETE /python/session/:id          Terminate the interpreter
  */
 
 import * as http from 'node:http';
-import { codeModeSessions } from './code-mode-sessions.js';
+import { CodeModeSessionError, codeModeSessions } from './code-mode-sessions.js';
 import {
   closeSmolVmShellSession,
   executeCode,
@@ -79,6 +83,7 @@ import type {
   ShellRunRequest,
   ToolSource,
 } from './types.js';
+import { PersistentPythonSessionRegistry, PythonSessionError } from './python-sessions.js';
 
 const PORT = parseInt(process.env['HSM_EXECUTOR_PORT'] ?? '3849', 10);
 const HOST = process.env['HSM_EXECUTOR_HOST'] ?? '127.0.0.1';
@@ -94,6 +99,12 @@ const ELICITATION_CALLBACK = process.env['HSM_ELICITATION_CALLBACK_URL'] ?? '';
 // Pending executions waiting for re-run (executionId → saved request)
 const pendingReruns = new Map<string, ExecuteRequest & { code: string }>();
 const executionEvidence = new ExecutionEvidenceStore();
+let persistentPythonSessions: PersistentPythonSessionRegistry | undefined;
+
+function pythonSessions(): PersistentPythonSessionRegistry {
+  persistentPythonSessions ??= new PersistentPythonSessionRegistry();
+  return persistentPythonSessions;
+}
 
 function authorizeExecutionMetadata(parsed: URL): string | undefined {
   const executionId = parsed.searchParams.get('executionId') ?? undefined;
@@ -125,6 +136,22 @@ function json(res: http.ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(payload);
+}
+
+/** Preserve typed kernel-stop evidence at the host HTTP seam. */
+function sessionFailureBody(error: unknown): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    error: error instanceof Error ? error.message : String(error),
+  };
+  if (error instanceof CodeModeSessionError && error.stop) {
+    body.stop = error.stop;
+  }
+  if (error instanceof PythonSessionError) {
+    if (error.stop) body.stop = error.stop;
+    if (error.executionId) body.executionId = error.executionId;
+    if (error.executionEvidence) body.executionEvidence = error.executionEvidence;
+  }
+  return body;
 }
 
 /** Notify the harness (or any callback URL) about a pending elicitation. */
@@ -359,6 +386,7 @@ export function startServer(): http.Server {
   // Reap idle code-mode sessions so a crashed driver cannot leak host
   // processes holding a sandboxed workspace open.
   setInterval(() => void codeModeSessions.sweepIdle(), 60_000).unref();
+  setInterval(() => void persistentPythonSessions?.sweepIdle(), 60_000).unref();
 
   const server = http.createServer(async (req, res) => {
     const url = req.url ?? '/';
@@ -443,7 +471,7 @@ export function startServer(): http.Server {
         } catch (error) {
           // A protocol failure already dropped the session; report it so the
           // driver fails the cell closed rather than hanging.
-          json(res, 409, { error: error instanceof Error ? error.message : String(error) });
+          json(res, 409, sessionFailureBody(error));
         }
 
       // DELETE /code-mode/session/:id
@@ -451,6 +479,45 @@ export function startServer(): http.Server {
         const id = decodeURIComponent(url.slice('/code-mode/session/'.length));
         const terminated = await codeModeSessions.terminate(id);
         json(res, terminated ? 200 : 409, { terminated });
+
+      // ---- Persistent governed Python sessions --------------------------
+      } else if (method === 'POST' && url === '/python/session') {
+        const body = JSON.parse(await readBody(req)) as { workspaceRoot?: string };
+        if (!body.workspaceRoot) {
+          json(res, 400, { error: 'workspaceRoot is required' });
+          return;
+        }
+        try {
+          json(res, 200, await pythonSessions().create(body.workspaceRoot));
+        } catch (error) {
+          json(res, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+
+      } else if (method === 'POST' && url.startsWith('/python/session/') && url.endsWith('/execute')) {
+        const id = decodeURIComponent(url.slice('/python/session/'.length, -'/execute'.length));
+        const body = JSON.parse(await readBody(req)) as { code?: string };
+        if (!body.code) {
+          json(res, 400, { error: 'code is required' });
+          return;
+        }
+        try {
+          json(res, 200, await pythonSessions().execute(id, body.code));
+        } catch (error) {
+          json(res, 409, sessionFailureBody(error));
+        }
+
+      } else if (method === 'GET' && url.startsWith('/python/session/')) {
+        const id = decodeURIComponent(url.slice('/python/session/'.length).split('?')[0]);
+        try {
+          json(res, 200, pythonSessions().inspect(id));
+        } catch (error) {
+          json(res, 404, { error: error instanceof Error ? error.message : String(error) });
+        }
+
+      } else if (method === 'DELETE' && url.startsWith('/python/session/')) {
+        const id = decodeURIComponent(url.slice('/python/session/'.length));
+        const closed = await pythonSessions().close(id);
+        json(res, closed ? 200 : 404, { closed });
 
       // POST /tools/call
       } else if (method === 'POST' && url === '/tools/call') {
@@ -573,6 +640,7 @@ export function startServer(): http.Server {
   server.listen(PORT, HOST, () => {
     console.log(`[executor] listening on http://${HOST}:${PORT}  (pid ${process.pid})`);
   });
+  server.on('close', () => void persistentPythonSessions?.closeAll());
 
   return server;
 }

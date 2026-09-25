@@ -385,6 +385,20 @@ test('code-mode profile grants no network or workspace access', () => {
   assert.doesNotMatch(profile, /allow file-write/);
 });
 
+test('Python profile has read-only workspace access and zero network authority', () => {
+  const runtimeRoot = realpathSync(mkdtempSync(join(tmpdir(), 'hsm-python-runtime-')));
+  const profile = buildSeatbeltProfile(request({
+    platform: 'darwin',
+    profile: 'python',
+    runtimeReadRoots: [runtimeRoot],
+  }));
+  assert.match(profile, /allow file-read\*/);
+  assert.match(profile, new RegExp(runtimeRoot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.doesNotMatch(profile, /allow file-write/);
+  assert.doesNotMatch(profile, /allow network-outbound/);
+  assert.doesNotMatch(profile, /allow mach-lookup/);
+});
+
 test('code-mode kernel profile denies localhost TCP egress', { skip: !darwin }, async () => {
   const { createServer } = await import('node:net');
   const server = createServer((socket) => socket.end());

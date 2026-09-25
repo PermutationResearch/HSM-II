@@ -1,0 +1,8 @@
+{
+  "name": "company-os-host-recovery",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test server.test.mjs"
+  }
+}
