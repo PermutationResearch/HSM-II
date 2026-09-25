@@ -620,8 +620,10 @@ async fn list_promotions(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     axum::extract::Query(q): axum::extract::Query<ListPromotionsQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let pool = st.company_db.as_ref().ok_or_else(no_db)?;
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
 
     let rows = sqlx::query_as::<
         _,

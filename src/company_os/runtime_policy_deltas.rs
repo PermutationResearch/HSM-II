@@ -480,8 +480,24 @@ async fn review_runtime_policy_delta(
         body.reviewed_by.as_deref(),
         "runtime_policy_delta_review",
     )?;
-    let current: Option<(String, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
-        "SELECT status, verified_at FROM runtime_policy_deltas WHERE id = $1 AND company_id = $2 FOR UPDATE",
+    let current: Option<(
+        String,
+        Option<chrono::DateTime<chrono::Utc>>,
+        String,
+        Option<Uuid>,
+    )> = sqlx::query_as(
+        r#"SELECT delta.status, delta.verified_at, delta.proposed_by,
+                  (SELECT (event.payload->>'proposed_by_principal_id')::uuid
+                   FROM governance_events event
+                   WHERE event.company_id=delta.company_id
+                     AND event.action='runtime_policy_delta_proposed'
+                     AND event.subject_type='runtime_policy_delta'
+                     AND event.subject_id=delta.id::text
+                     AND event.origin='system'
+                   ORDER BY event.created_at DESC, event.id DESC LIMIT 1)
+           FROM runtime_policy_deltas delta
+           WHERE delta.id = $1 AND delta.company_id = $2
+           FOR UPDATE OF delta"#,
     )
     .bind(delta_id)
     .bind(company_id)
@@ -489,7 +505,7 @@ async fn review_runtime_policy_delta(
     .await
     .map_err(|e| db_err("runtime_policy_deltas", e))?;
 
-    let Some((current_status, verified_at)) = current else {
+    let Some((current_status, verified_at, proposed_by, proposed_by_principal_id)) = current else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({"error": "runtime policy delta not found"})),
@@ -502,6 +518,23 @@ async fn review_runtime_policy_delta(
                 "error": format!("cannot review delta from status: {current_status}")
             })),
         ));
+    }
+
+    if let Some(proposer_principal_id) = proposed_by_principal_id {
+        separate_verifier::require_distinct_authenticated_principal(
+            &authenticated,
+            proposer_principal_id,
+            &proposed_by,
+            "runtime_policy_delta_review",
+        )?;
+    } else {
+        // Older proposals may lack immutable principal provenance. Preserve the
+        // separate-review rule by comparing the authenticated display identity.
+        separate_verifier::require_distinct_verifier(
+            reviewed_by,
+            &proposed_by,
+            "runtime_policy_delta_review",
+        )?;
     }
 
     if decision == "approve" && verified_at.is_none() {

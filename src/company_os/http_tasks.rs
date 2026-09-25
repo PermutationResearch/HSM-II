@@ -2454,6 +2454,14 @@ pub(crate) async fn create_task_tx(
         "owner_persona",
     )
     .await?;
+    enforce_assignment_within_subtree_tx(
+        tx,
+        company_id,
+        actor,
+        body.checked_out_by.as_deref(),
+        "checked_out_by",
+    )
+    .await?;
     if let Some(execution_task_id) = body.execution_task_id {
         let spawned_by_rule_id: Option<Option<Uuid>> = sqlx::query_scalar(
             "SELECT spawned_by_rule_id FROM tasks WHERE id=$1 AND company_id=$2 FOR SHARE",

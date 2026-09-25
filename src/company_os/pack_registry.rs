@@ -294,11 +294,13 @@ fn upload_content(
 async fn list_packs(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(pool) = st.company_db.as_ref() else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     let rows = sqlx::query_as::<
         _,
         (
@@ -930,11 +932,13 @@ async fn resolve_pack_context(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     Query(query): Query<ResolveQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(pool) = st.company_db.as_ref() else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     let task = query.task.trim();
     if task.is_empty() || task.len() > 256 || task.chars().any(char::is_control) {
         return Err(invalid_response(

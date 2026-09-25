@@ -887,11 +887,22 @@ struct PromoteToolBody {
 async fn list_registry(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+
+    let mut tx = pool.begin().await.map_err(|e| db_err("mcp registry", e))?;
+    super::tool_catalog::require_governed_principal_read_only_tx(
+        &mut tx,
+        company_id,
+        &headers,
+        "company_os:connectors",
+    )
+    .await?;
+    tx.commit().await.map_err(|e| db_err("mcp registry", e))?;
 
     let connectors = connector_catalog_rows(pool, company_id)
         .await

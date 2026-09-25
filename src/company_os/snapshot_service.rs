@@ -288,10 +288,12 @@ async fn list_snapshots(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
     Query(q): Query<ListSnapshotsQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     snapshot_list_inner(pool, company_id, q).await.map(Json)
 }
 
@@ -312,10 +314,12 @@ pub async fn snapshot_get_inner(
 async fn get_snapshot(
     State(st): State<ConsoleState>,
     Path((company_id, snapshot_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     snapshot_get_inner(pool, company_id, snapshot_id)
         .await
         .map(Json)
@@ -348,10 +352,12 @@ pub async fn snapshot_replay_inner(
 async fn replay_snapshot(
     State(st): State<ConsoleState>,
     Path((company_id, snapshot_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     snapshot_replay_inner(pool, company_id, snapshot_id)
         .await
         .map(Json)

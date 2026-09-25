@@ -512,11 +512,21 @@ fn action_safety_mode(action: &str, requested: &str) -> &'static str {
         "admin_required"
     } else {
         match requested.trim().to_ascii_lowercase().as_str() {
-            "auto" => "auto",
+            // Only action types with an explicit safety classification may
+            // receive automatic approval. New action types default to review.
+            "auto" if is_known_auto_action(&action) => "auto",
+            "auto" => "admin_required",
             "blocked" => "blocked",
             _ => "admin_required",
         }
     }
+}
+
+fn is_known_auto_action(action: &str) -> bool {
+    matches!(
+        action,
+        "read_data" | "search" | "draft" | "summarize" | "classify" | "analyze"
+    )
 }
 
 fn safety_rank(decision: &str) -> u8 {
