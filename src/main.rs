@@ -1637,7 +1637,7 @@ impl App {
             &RuntimeThresholds::default(),
         );
 
-        let policy_allows_execution = !matches!(policy.decision, PolicyDecision::Deny);
+        let policy_allows_execution = policy_decision_allows_execution(&policy.decision);
         let approved = if risk.council_required {
             bridge.should_approve(
                 council_confidence,
@@ -14433,10 +14433,23 @@ fn code_agent_tool_safe_for_sensitive_data(
     }
 }
 
+fn policy_decision_allows_execution(decision: &PolicyDecision) -> bool {
+    matches!(decision, PolicyDecision::Allow)
+}
+
 #[cfg(test)]
 mod code_agent_social_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn policy_decision_allows_execution_only_for_allow() {
+        assert!(policy_decision_allows_execution(&PolicyDecision::Allow));
+        assert!(!policy_decision_allows_execution(
+            &PolicyDecision::ReviewRequired
+        ));
+        assert!(!policy_decision_allows_execution(&PolicyDecision::Deny));
+    }
 
     #[test]
     fn task_key_normalization_is_stable() {
