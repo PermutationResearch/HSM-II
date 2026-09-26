@@ -672,8 +672,8 @@ async fn run_hsm(
                 // insufficient", masking the failure from the caller's
                 // retry/error detection (is_retryable_provider_error /
                 // is_retryable_empty).
-                let skip_verifier =
-                    is_retryable_provider_error(&cot_response) || is_retryable_empty(&cot_response);
+                let skip_verifier = cot_response.starts_with("[ERROR:")
+                    || is_retryable_empty(&cot_response);
                 let final_response = if with_verifier
                     && !temporal_facts.trim().is_empty()
                     && !skip_verifier
