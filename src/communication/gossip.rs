@@ -8,7 +8,7 @@
 use super::{GossipStats, MessageEnvelope, MessageId};
 use crate::agent::AgentId;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 type MessageHandler = Box<dyn Fn(&MessageEnvelope) + Send>;
 const MAX_OUTGOING_QUEUE: usize = 10_000;
@@ -18,6 +18,9 @@ pub struct GossipProtocol {
     config: GossipConfig,
     /// All known rumors with their state
     rumors: HashMap<MessageId, RumorState>,
+    /// Rumor ids already returned to a local recipient. Resolution can also
+    /// happen on duplicate receipt, so status alone cannot prevent redelivery.
+    delivered_ids: HashSet<MessageId>,
     /// Hot rumors (actively spreading)
     hot_rumors: Vec<MessageId>,
     /// Cold rumors (known but not spreading)
@@ -84,6 +87,7 @@ impl GossipProtocol {
         Self {
             config,
             rumors: HashMap::new(),
+            delivered_ids: HashSet::new(),
             hot_rumors: Vec::new(),
             cold_rumors: Vec::new(),
             outgoing: VecDeque::new(),
@@ -175,13 +179,13 @@ impl GossipProtocol {
         // Check all rumors for messages addressed to this agent
         let now = current_timestamp();
 
-        for state in self.rumors.values_mut() {
+        for (id, state) in &mut self.rumors {
             if messages.len() >= limit {
                 break;
             }
             if state.message.is_addressed_to(agent_id)
                 && state.status != RumorStatus::Expired
-                && state.status != RumorStatus::Resolved
+                && !self.delivered_ids.contains(id)
             {
                 // Check TTL
                 if now - state.created_at > state.message.ttl as u64 {
@@ -191,6 +195,7 @@ impl GossipProtocol {
 
                 messages.push(state.message.clone());
                 state.status = RumorStatus::Resolved;
+                self.delivered_ids.insert(id.clone());
             }
         }
 
@@ -230,8 +235,17 @@ impl GossipProtocol {
             let mut queued = false;
             let mut still_hot = false;
             if let Some(state) = self.rumors.get_mut(&id) {
+                // Expired/resolved rumors must leave the work queue without
+                // being forwarded again. Expire here as well as in tick(),
+                // since callers can request outgoing work between ticks.
+                if state.status != RumorStatus::Hot
+                    || now.saturating_sub(state.created_at) > state.message.ttl as u64
+                {
+                    if state.status == RumorStatus::Hot {
+                        state.status = RumorStatus::Expired;
+                    }
                 // Check if should demote to cold
-                if state.forward_count >= self.config.hot_process_interval {
+                } else if state.forward_count >= self.config.hot_process_interval {
                     state.status = RumorStatus::Cold;
                     self.cold_rumors.push(id.clone());
                 } else {
@@ -368,6 +382,8 @@ impl GossipProtocol {
         if self.rumors.len() > 10000 {
             self.rumors
                 .retain(|_, state| state.status != RumorStatus::Expired);
+            self.delivered_ids
+                .retain(|id| self.rumors.contains_key(id));
         }
     }
 }
