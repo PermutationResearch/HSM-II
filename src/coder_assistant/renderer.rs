@@ -405,8 +405,18 @@ impl EditorComponent {
     }
 
     pub fn move_cursor(&mut self, delta: isize) {
-        let new_pos = (self.cursor_pos as isize + delta).max(0) as usize;
-        self.cursor_pos = new_pos.min(self.content.len());
+        let new_pos = if delta >= 0 {
+            self.cursor_pos
+                .saturating_add(delta as usize)
+                .min(self.content.len())
+        } else {
+            self.cursor_pos.saturating_sub(delta.unsigned_abs())
+        };
+        self.cursor_pos = if delta >= 0 {
+            crate::text_boundary::ceil_char_boundary(&self.content, new_pos)
+        } else {
+            crate::text_boundary::floor_char_boundary(&self.content, new_pos)
+        };
         self.update_suggestions();
     }
 

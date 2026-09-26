@@ -243,11 +243,11 @@ impl SessionManager {
         if safe_session_id(session_id).is_none() {
             return false;
         }
-        if self.sessions.remove(session_id).is_some() {
+        if self.sessions.contains_key(session_id) {
             // Delete from disk too, including the dialogue sidecar. Missing
             // files are expected (nothing was ever saved); other failures
-            // are surfaced so a session that could not actually be removed
-            // does not silently reappear on the next load_all.
+            // keep the in-memory entry intact and return false so callers do
+            // not believe the durable session was removed.
             let path = self.session_file_path(session_id);
             if let Err(error) = std::fs::remove_file(&path) {
                 if error.kind() != std::io::ErrorKind::NotFound {
@@ -256,6 +256,7 @@ impl SessionManager {
                         path.display(),
                         error
                     );
+                    return false;
                 }
             }
             let store_dir = self.dialogue_store_dir(session_id);
@@ -266,8 +267,10 @@ impl SessionManager {
                         store_dir.display(),
                         error
                     );
+                    return false;
                 }
             }
+            self.sessions.remove(session_id);
             self.dialogue_state.remove(session_id);
 
             if self.current_session_id.as_deref() == Some(session_id) {
@@ -308,14 +311,34 @@ impl SessionManager {
         // rename so provider_config.api_key is never briefly world/group
         // readable at the final path (mirrors credential_vault.rs's salt
         // file hardening).
-        let tmp_path = path.with_extension("json.tmp");
-        std::fs::write(&tmp_path, &json).map_err(|e| SessionError::IoError(e.to_string()))?;
+        let tmp_path = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-        std::fs::rename(&tmp_path, &path).map_err(|e| SessionError::IoError(e.to_string()))?;
+        let write_result = (|| -> std::io::Result<()> {
+            let mut tmp_file = options.open(&tmp_path)?;
+            use std::io::Write;
+            tmp_file.write_all(json.as_bytes())?;
+            tmp_file.sync_all()?;
+            drop(tmp_file);
+            std::fs::rename(&tmp_path, &path)
+        })();
+        if let Err(error) = write_result {
+            if let Err(cleanup_error) = std::fs::remove_file(&tmp_path) {
+                if cleanup_error.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(
+                        "failed to remove temporary session file {}: {}",
+                        tmp_path.display(),
+                        cleanup_error
+                    );
+                }
+            }
+            return Err(SessionError::IoError(error.to_string()));
+        }
 
         let store_dir = self.dialogue_store_dir(session_id);
         let state = match dialogue_migration::refresh_store(session, self.company_id, &store_dir) {
