@@ -1988,28 +1988,27 @@ pub async fn heartbeat(
     now: DateTime<Utc>,
 ) -> Result<DateTime<Utc>, ChannelError> {
     let mut tx = pool.begin().await?;
-    let expires_at =
-        heartbeat_tx(&mut tx, company_id, channel_id, principal, ttl_secs, now).await?;
+    let heartbeat =
+        heartbeat_tx_with_receipt(&mut tx, company_id, channel_id, principal, ttl_secs, now)
+            .await?;
+    if heartbeat.receipt_needed {
+        insert_receipt_tx(
+            &mut tx,
+            company_id,
+            principal,
+            PRESENCE_RECEIPT_ACTION,
+            &format!("{channel_id}:{}", principal.trim()),
+            json!({
+                "schema": "company_os.agent_channel_presence.v1",
+                "channel_id": channel_id,
+                "principal": principal.trim(),
+                "expires_at": heartbeat.expires_at,
+            }),
+        )
+        .await?;
+    }
     tx.commit().await?;
-    Ok(expires_at)
-}
-
-/// Transaction-composable presence heartbeat for handler-owned admission
-/// routes. Access check and upsert previously ran as two independent pool
-/// operations; on one transaction they are judged against one snapshot.
-async fn heartbeat_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    company_id: Uuid,
-    channel_id: Uuid,
-    principal: &str,
-    ttl_secs: i64,
-    now: DateTime<Utc>,
-) -> Result<DateTime<Utc>, ChannelError> {
-    Ok(
-        heartbeat_tx_with_receipt(tx, company_id, channel_id, principal, ttl_secs, now)
-            .await?
-            .expires_at,
-    )
+    Ok(heartbeat.expires_at)
 }
 
 struct HeartbeatMutation {
