@@ -642,6 +642,17 @@ async fn confirm_policy(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    // Ranking uses the pool directly. Do it before opening the transaction so
+    // a one-connection pool cannot wait on a connection already held below by
+    // the authority-locked mutation transaction.
+    let recommendations = rank_ready_tasks(
+        pool,
+        company_id,
+        Some(body.agent_ref.trim()),
+        MAX_DECISIONS,
+    )
+        .await
+        .map_err(internal)?;
 
     let mut tx = pool.begin().await.map_err(internal)?;
     let claimed_actor = body.actor.as_deref().unwrap_or("");
@@ -676,9 +687,6 @@ async fn confirm_policy(
             "agent_ref must identify an active company agent",
         ));
     }
-    let recommendations = rank_ready_tasks(pool, company_id, Some(body.agent_ref.trim()), MAX_DECISIONS)
-        .await
-        .map_err(internal)?;
     let impact = policy_preview(&before, &body, &recommendations);
 
     sqlx::query(
