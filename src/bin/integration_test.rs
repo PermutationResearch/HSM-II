@@ -243,7 +243,7 @@ async fn main() -> anyhow::Result<()> {
     let resp = agent.handle_message(msg).await;
     match resp {
         Ok(r) => {
-            if r.contains("hello_from_tool") || r.contains("hello") {
+            if r.contains("hello_from_tool") {
                 println!(
                     "  ✓ /tool bash returned: {}...",
                     r.chars().take(80).collect::<String>()

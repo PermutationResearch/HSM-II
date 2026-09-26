@@ -52,7 +52,7 @@ via the client-registry admin workflow before use.
 
 | Client ID | Name | Industry | Revenue/hr | Tasks Failed | Status |
 |-----------|------|----------|------------|--------------|--------|
-| 001 | <replace: client name> | <industry> | <TBD> | 0 | Active |
+| <ID> | <replace: client name> | <industry> | <TBD> | <TBD> | <TBD> |
 
 Keep this file up to date via the client-registry admin workflow."#,
     );
@@ -110,10 +110,10 @@ Keep this file up to date via the client-registry admin workflow."#,
         "Compliance Matrix",
         r#"| Regulation | Scope | Owner | Review Frequency |
 |------------|-------|-------|------------------|
-| GDPR | EU data | Crypto Analyst | Quarterly |
-| CCPA | US data | Research Analyst | Annually |
-| SOC2 | Service Ops | Engineering Lead | Bi-annual |
-| AML/KYC | All clients | Compliance Lead | Ongoing |"#,
+| GDPR | EU data | <assign owner> | <set frequency> |
+| CCPA | US data | <assign owner> | <set frequency> |
+| SOC2 | Service Ops | <assign owner> | <set frequency> |
+| AML/KYC | All clients | <assign owner> | <set frequency> |"#,
     );
     write_file(&kb_root.join("compliance_matrix.md"), &compliance, force)?;
 

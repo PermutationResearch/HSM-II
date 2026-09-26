@@ -7,7 +7,6 @@
 //!   investigate repl
 
 use clap::{Parser, Subcommand};
-use hyper_stigmergy::harness::{ResumeSessionMap, RuntimeConfig};
 use hyper_stigmergy::investigation_engine::{InvestigationEngine, InvestigationSession, SessionId};
 // use hyper_stigmergy::investigation_tools::InvestigationToolRegistry;
 use std::path::{Path, PathBuf};
@@ -170,15 +169,6 @@ async fn cmd_new(
     } else {
         println!("{}", session_id.0);
     }
-    // Best-effort bookkeeping in the shared harness resume map: the session
-    // is already durably saved above, so a failure here (e.g. a concurrent
-    // writer on a shared resume-map file) must not fail `new`.
-    if let Err(e) =
-        persist_resume_alias(&session_id.0.to_string(), &session_id.0.to_string())
-    {
-        eprintln!("Warning: failed to record resume alias: {}", e);
-    }
-
     Ok(())
 }
 
@@ -236,11 +226,6 @@ async fn cmd_resume(workspace: &Path, session_id: &str) -> anyhow::Result<()> {
     println!("  Datasets: {}", session.datasets.len());
     println!("  Entities: {}", session.entities.len());
     println!("  Findings: {}", session.findings.len());
-    // Best-effort bookkeeping; see the identical note in cmd_new.
-    if let Err(e) = persist_resume_alias(&session.id.0.to_string(), &session.id.0.to_string()) {
-        eprintln!("Warning: failed to record resume alias: {}", e);
-    }
-
     // Start REPL with this session
     start_repl(workspace, Some(session)).await?;
 
@@ -417,12 +402,6 @@ async fn cmd_query(workspace: &Path, query: String, title: Option<String>) -> an
             engine.save().await?;
 
             let summary = engine.get_summary().await;
-            // Best-effort bookkeeping; see the identical note in cmd_new.
-            if let Err(e) =
-                persist_resume_alias(&summary.id.0.to_string(), &summary.id.0.to_string())
-            {
-                eprintln!("Warning: failed to record resume alias: {}", e);
-            }
             println!("\n✓ Investigation complete");
             println!("  Session ID: {}", summary.id.0);
             println!("  Findings: {}", summary.finding_count);
@@ -434,14 +413,6 @@ async fn cmd_query(workspace: &Path, query: String, title: Option<String>) -> an
     }
 
     Ok(())
-}
-
-fn persist_resume_alias(task_id: &str, resume_id: &str) -> anyhow::Result<()> {
-    let cfg = RuntimeConfig::from_env();
-    let mut map = ResumeSessionMap::load(&cfg.resume.session_map_path)?;
-    map.task_to_resume
-        .insert(task_id.to_string(), resume_id.to_string());
-    map.save(&cfg.resume.session_map_path)
 }
 
 async fn cmd_status(workspace: &PathBuf, session_id: Option<String>) -> anyhow::Result<()> {
