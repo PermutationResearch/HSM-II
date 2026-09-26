@@ -433,15 +433,29 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
             // Both return `None` when disabled by env (e.g. `HSM_AUTOMATION_WORKER=0`), so log
             // what actually happened rather than assuming "started". The handles are otherwise
             // discarded here (unlike hsm_console's `unattended_workers` tracker), so a worker
-            // panic after a successful start still goes unobserved by this process.
+            // panic after a successful start must be observed by a small supervisor task.
             match hyper_stigmergy::company_os::start_automation_worker(console_state.clone()) {
-                Some(_) => info!("Company OS automation worker started (embedded console)"),
+                Some(worker) => {
+                    info!("Company OS automation worker started (embedded console)");
+                    tokio::spawn(async move {
+                        if let Err(error) = worker.await {
+                            warn!("embedded Company OS automation worker exited unexpectedly: {error}");
+                        }
+                    });
+                }
                 None => info!(
                     "Company OS automation worker not started (disabled via env; embedded console)"
                 ),
             }
             match hyper_stigmergy::company_os::start_ttsr_worker(console_state.clone()) {
-                Some(_) => info!("Company OS governed TTSR worker started (embedded console)"),
+                Some(worker) => {
+                    info!("Company OS governed TTSR worker started (embedded console)");
+                    tokio::spawn(async move {
+                        if let Err(error) = worker.await {
+                            warn!("embedded Company OS TTSR worker exited unexpectedly: {error}");
+                        }
+                    });
+                }
                 None => info!(
                     "Company OS governed TTSR worker not started (disabled via env; embedded console)"
                 ),
@@ -1524,7 +1538,17 @@ async fn cmd_predict(
             println!("Example: hsmii predict --outcome \"pred_1710547200 revenue_grew correct\"");
             return Ok(());
         }
-        let was_correct = verdict.trim_end_matches('.').eq_ignore_ascii_case("correct");
+        let verdict = verdict.trim_end_matches('.');
+        let was_correct = if verdict.eq_ignore_ascii_case("correct") {
+            true
+        } else if verdict.eq_ignore_ascii_case("wrong") {
+            false
+        } else {
+            println!(
+                "Usage: hsmii predict --outcome \"<prediction_id> <actual_result> correct|wrong\""
+            );
+            return Ok(());
+        };
 
         let mut store = PredictionStore::load(home);
         // `record_outcome` silently no-ops when `pred_id` doesn't match any record, so check
@@ -2064,12 +2088,16 @@ async fn cmd_start_tui(home: &PathBuf) -> Result<()> {
                         // match — `state.model` drives both the status line and `/model`'s
                         // "current model" text, so it must always hold a real model id.
                         let current = state.model.clone();
-                        let next_idx = AVAILABLE_MODELS
+                        let switchable_models: Vec<&ModelInfo> = AVAILABLE_MODELS
                             .iter()
-                            .position(|m| m.name == current)
-                            .map(|i| (i + 1) % AVAILABLE_MODELS.len())
+                            .filter(|model| model.provider == "ollama")
+                            .collect();
+                        let next_idx = switchable_models
+                            .iter()
+                            .position(|model| model.name == current)
+                            .map(|i| (i + 1) % switchable_models.len())
                             .unwrap_or(0);
-                        let next = AVAILABLE_MODELS[next_idx].name;
+                        let next = switchable_models[next_idx].name;
                         state.model = next.to_string();
                         agent.lock().await.llm.set_model(next);
                         state.push_message("system", &format!("✓ Switched to **{}**", next));
@@ -2191,9 +2219,7 @@ fn get_model_info(name: &str) -> Option<&'static ModelInfo> {
     // short input against the first catalog entry and never matches a long Ollama path.
     let short_name = name.rsplit('/').next().unwrap_or(name);
     AVAILABLE_MODELS.iter().find(|m| {
-        m.name.eq_ignore_ascii_case(name)
-            || m.name.eq_ignore_ascii_case(short_name)
-            || name.to_lowercase().contains(&m.name.to_lowercase())
+        m.name.eq_ignore_ascii_case(name) || m.name.eq_ignore_ascii_case(short_name)
     })
 }
 
@@ -2308,19 +2334,13 @@ async fn handle_slash_command(
                     state.push_message("system", &format_model_list(&state.model));
                 }
                 "claude-3.5-sonnet" | "claude" => {
-                    state.model = "claude-3.5-sonnet".to_string();
-                    agent.lock().await.llm.set_model("claude-3.5-sonnet");
-                    state.push_message("system", "✓ Switched to **Claude 3.5 Sonnet**\n\nThis model excels at analysis, reasoning, and code review.");
+                    state.push_message("system", "Switching to Anthropic models is not supported by this TUI's Ollama/OpenRouter adapter. The active model was not changed.");
                 }
                 "kimi" | "kimi-k1.5" => {
-                    state.model = "kimi-k1.5".to_string();
-                    agent.lock().await.llm.set_model("kimi-k1.5");
-                    state.push_message("system", "✓ Switched to **Kimi K1.5**\n\nLarge context window (2M tokens) perfect for long documents.");
+                    state.push_message("system", "Switching to Moonshot models is not supported by this TUI's Ollama/OpenRouter adapter. The active model was not changed.");
                 }
                 "gpt-4" | "gpt" => {
-                    state.model = "gpt-4".to_string();
-                    agent.lock().await.llm.set_model("gpt-4");
-                    state.push_message("system", "✓ Switched to **GPT-4**\n\nGreat for creative tasks and general assistance.");
+                    state.push_message("system", "Switching to OpenAI models is not supported by this TUI's Ollama/OpenRouter adapter. The active model was not changed.");
                 }
                 "llama" | "llama3.2" | "local" => {
                     state.model = "llama3.2".to_string();
