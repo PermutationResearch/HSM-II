@@ -116,7 +116,7 @@ impl Playbook {
             .filter(|w| {
                 query_lower
                     .split(|c: char| !c.is_alphanumeric())
-                    .any(|qw| !qw.is_empty() && qw == *w)
+                    .any(|qw| !qw.is_empty() && qw == **w)
             })
             .count();
         matched as f64 / pattern_words.len() as f64
@@ -234,7 +234,7 @@ impl Hint {
             .filter(|w| {
                 query_lower
                     .split(|c: char| !c.is_alphanumeric())
-                    .any(|qw| !qw.is_empty() && qw == *w)
+                    .any(|qw| !qw.is_empty() && qw == **w)
             })
             .count();
         matched as f64 / trigger_words.len() as f64
