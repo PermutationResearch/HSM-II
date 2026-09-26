@@ -125,16 +125,9 @@ impl AgentLoop {
     }
 
     fn parse_tool_calls(&self, response: &str) -> Vec<ToolCall> {
-        let mut calls: Vec<ToolCall> = Vec::new();
+        let mut ordered_calls: Vec<(usize, usize, String, serde_json::Value)> = Vec::new();
+        let mut source_order = 0usize;
         let mut next_id: u64 = 1;
-        let mut push_call = |name: String, args: serde_json::Value| {
-            calls.push(ToolCall {
-                id: format!("call_{}", next_id),
-                name,
-                arguments: args,
-            });
-            next_id += 1;
-        };
 
         // XML / tag style calls
         let patterns = [
@@ -167,6 +160,7 @@ impl AgentLoop {
         // looking for the next one prevents that. It also makes call order
         // follow the order tags actually appear in the response instead of
         // grouping every match of one tag before the next tag type runs.
+        let mut consumed_tag_spans = Vec::new();
         let compiled: Vec<(&'static str, Regex)> = patterns
             .iter()
             .filter_map(|(name, pattern)| Regex::new(pattern).ok().map(|re| (*name, re)))
@@ -191,7 +185,7 @@ impl AgentLoop {
                 }
             }
 
-            let Some((_start, end, tool_name, cap)) = best else {
+            let Some((start, end, tool_name, cap)) = best else {
                 break;
             };
 
@@ -226,30 +220,71 @@ impl AgentLoop {
                 }
                 _ => serde_json::json!({}),
             };
-            push_call(tool_name.to_string(), args);
+            ordered_calls.push((start, source_order, tool_name.to_string(), args));
+            source_order += 1;
+            consumed_tag_spans.push((start, end));
 
             // Always advance past the consumed match so the scan makes
             // forward progress.
             pos = end.max(pos + 1);
         }
 
-        let mut json_calls: Vec<(String, serde_json::Value)> = Vec::new();
         if let Ok(root) = serde_json::from_str::<serde_json::Value>(response.trim()) {
+            let response_start = response.len() - response.trim_start().len();
+            let mut json_calls = Vec::new();
             self.parse_json_node(&root, &mut json_calls);
+            for (name, args) in json_calls {
+                let args = AgentLoop::adapt_args_for_schema(&name, args);
+                ordered_calls.push((
+                    response_start,
+                    source_order,
+                    name,
+                    args,
+                ));
+                source_order += 1;
+            }
         }
         if let Ok(re_json_block) = Regex::new(r"(?is)```json\s*(.*?)```") {
             for cap in re_json_block.captures_iter(response) {
                 if let Some(block) = cap.get(1).map(|m| m.as_str()) {
+                    let full_block = cap.get(0).expect("capture group 0 always matches");
+                    let block_start = full_block.start();
+                    let block_end = full_block.end();
+                    // A fenced JSON example inside a consumed tool-tag body is
+                    // content, not a second tool-call channel.
+                    if consumed_tag_spans
+                        .iter()
+                        .any(|(start, end)| block_start < *end && block_end > *start)
+                    {
+                        continue;
+                    }
                     if let Ok(root) = serde_json::from_str::<serde_json::Value>(block.trim()) {
+                        let mut json_calls = Vec::new();
                         self.parse_json_node(&root, &mut json_calls);
+                        for (name, args) in json_calls {
+                            let args = AgentLoop::adapt_args_for_schema(&name, args);
+                            ordered_calls.push((
+                                block_start,
+                                source_order,
+                                name,
+                                args,
+                            ));
+                            source_order += 1;
+                        }
                     }
                 }
             }
         }
 
-        for (name, args) in json_calls {
-            let args = AgentLoop::adapt_args_for_schema(&name, args);
-            push_call(name, args);
+        ordered_calls.sort_by_key(|(position, source_order, _, _)| (*position, *source_order));
+        let mut calls = Vec::with_capacity(ordered_calls.len());
+        for (_, _, name, arguments) in ordered_calls {
+            calls.push(ToolCall {
+                id: format!("call_{}", next_id),
+                name,
+                arguments,
+            });
+            next_id += 1;
         }
 
         calls
