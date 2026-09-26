@@ -16,7 +16,7 @@ fn asupersync_link_probe() -> Value {
         "budget_type": std::any::type_name::<asupersync::types::Budget>(),
         "outcome_type": std::any::type_name::<asupersync::types::Outcome<(), ()>>(),
         "region_id_type": std::any::type_name::<asupersync::types::RegionId>(),
-        "try_trait_v2_source": "asupersync 0.3.4 crate attribute",
+        "try_trait_v2_source": "asupersync 0.3.9 crate attribute",
     })
 }
 

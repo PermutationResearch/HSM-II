@@ -67,6 +67,7 @@ pub struct CompanyAgentRow {
     pub capabilities: Option<String>,
     pub reports_to: Option<Uuid>,
     pub adapter_type: Option<String>,
+    #[serde(skip_serializing)]
     pub adapter_config: SqlxJson<Value>,
     pub budget_monthly_cents: Option<i32>,
     pub briefing: Option<String>,
@@ -235,11 +236,13 @@ fn default_agent_limit() -> i64 {
 async fn list_agents(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
     Query(q): Query<ListAgentsQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     let limit = q.limit.clamp(1, 500);
     let offset = q.offset.max(0);
     let rows = sqlx::query_as::<_, CompanyAgentRow>(
@@ -377,11 +380,13 @@ fn adapter_config_with_skill_refs(
 /// Paperclip roster + `company_skills` + Markdown instruction files discoverable on disk.
 async fn get_agent_inventory(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Path((company_id, agent_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     let agent = sqlx::query_as::<_, CompanyAgentRow>(
         r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
                   adapter_config, budget_monthly_cents, briefing, status, sort_order,
@@ -508,7 +513,6 @@ async fn get_agent_inventory(
             "title": agent.title,
             "capabilities": agent.capabilities,
             "adapter_type": agent.adapter_type,
-            "adapter_config": agent.adapter_config.0.clone(),
             "briefing_preview": briefing_preview,
         },
         "roster_skill_refs": roster_refs,
@@ -541,7 +545,14 @@ fn temperature_restricted_context_mode() -> bool {
     let model = std::env::var("DEFAULT_LLM_MODEL")
         .unwrap_or_default()
         .to_ascii_lowercase();
-    model.contains("o1") || model.contains("o3")
+    let model_family = model
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .split(|ch| ch == '-' || ch == ':')
+        .next()
+        .unwrap_or_default();
+    matches!(model_family, "o1" | "o3" | "o4")
 }
 
 fn normalize_stig_notes_json(v: &Value) -> Vec<Value> {
@@ -626,11 +637,13 @@ fn build_operator_thread_digest(
 /// Stigmergic `context_notes` on tasks owned by or checked out to this roster agent (operator rail).
 async fn get_agent_operator_thread(
     State(st): State<ConsoleState>,
+    headers: HeaderMap,
     Path((company_id, agent_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     let agent = sqlx::query_as::<_, CompanyAgentRow>(
         r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
                   adapter_config, budget_monthly_cents, briefing, status, sort_order,
@@ -754,6 +767,11 @@ async fn create_agent(
             Json(json!({ "error": "role cannot be empty" })),
         ));
     }
+    let privileged_role = matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin");
+    // The database guard permits privileged roles only through its definer
+    // routine. Insert ordinary data first, then assign an owner/admin through
+    // that routine in this same transaction.
+    let insert_role = if privileged_role { "worker" } else { role.as_str() };
     let mut tx = pool
         .begin()
         .await
@@ -800,7 +818,7 @@ async fn create_agent(
     )
     .bind(company_id)
     .bind(&name)
-    .bind(&role)
+    .bind(insert_role)
     .bind(&body.title)
     .bind(&body.capabilities)
     .bind(body.reports_to)
@@ -813,7 +831,35 @@ async fn create_agent(
     .fetch_one(&mut *tx)
     .await;
     match row {
-        Ok(r) => {
+        Ok(mut r) => {
+            if privileged_role {
+                let actor_id: Uuid = sqlx::query_scalar(
+                    "SELECT id FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND adapter_type IS NULL AND lower(role) IN ('owner','admin')",
+                )
+                .bind(company_id)
+                .bind(&actor)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|error| db_err("create company agent authority", error))?;
+                r.role = sqlx::query_scalar(
+                    "SELECT company_agent_role_set($1,$2,$3,$4)",
+                )
+                .bind(company_id)
+                .bind(actor_id)
+                .bind(r.id)
+                .bind(&role)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|error| db_err("create company agent authority", error))?;
+                r.updated_at = sqlx::query_scalar(
+                    "SELECT updated_at::text FROM company_agents WHERE company_id=$1 AND id=$2",
+                )
+                .bind(company_id)
+                .bind(r.id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|error| db_err("read created company agent", error))?;
+            }
             super::tool_catalog::record_governed_receipt_tx(
                 &mut tx,
                 company_id,
@@ -1052,13 +1098,13 @@ pub struct PatchAgentBody {
     pub expected_updated_at: Option<String>,
     #[serde(default)]
     pub role: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_patch_value")]
     pub title: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_patch_value")]
     pub capabilities: Option<Value>,
     #[serde(default, deserialize_with = "present_patch_value")]
     pub reports_to: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_patch_value")]
     pub adapter_type: Option<Value>,
     #[serde(default)]
     pub adapter_config: Option<Value>,
@@ -1068,7 +1114,7 @@ pub struct PatchAgentBody {
     pub skill_refs: Option<Vec<String>>,
     #[serde(default, deserialize_with = "present_patch_value")]
     pub budget_monthly_cents: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_patch_value")]
     pub briefing: Option<Value>,
     #[serde(default)]
     pub status: Option<String>,
@@ -1293,10 +1339,10 @@ async fn patch_agent(
     let mut status = current.status.clone();
     if let Some(s) = &body.status {
         let t = s.trim();
-        if t.is_empty() {
+        if !matches!(t, "active" | "paused" | "terminated") {
             return Err((
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "status cannot be empty" })),
+                Json(json!({ "error": "status must be active, paused, or terminated" })),
             ));
         }
         status = t.to_string();
@@ -1667,7 +1713,17 @@ fn build_org_forest(agents: Vec<CompanyAgentRow>) -> Vec<OrgNode> {
             direct_reports: dr,
         })
     }
-    let roots = children.get(&None).cloned().unwrap_or_default();
+    // Agents whose manager is absent from this active forest (including a
+    // terminated manager filtered by org_chart) remain visible as roots.
+    let roots = agents
+        .iter()
+        .filter(|agent| {
+            agent
+                .reports_to
+                .map_or(true, |manager_id| !by_id.contains_key(&manager_id))
+        })
+        .map(|agent| agent.id)
+        .collect::<Vec<_>>();
     roots
         .into_iter()
         .filter_map(|rid| walk(rid, &by_id, &children))
@@ -1677,10 +1733,12 @@ fn build_org_forest(agents: Vec<CompanyAgentRow>) -> Vec<OrgNode> {
 async fn org_chart(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    super::http_ops::require_company_read_principal(pool, company_id, &headers).await?;
     let rows = sqlx::query_as::<_, CompanyAgentRow>(
         r#"SELECT id, company_id, name, role, title, capabilities, reports_to, adapter_type,
                   adapter_config, budget_monthly_cents, briefing, status, sort_order,
@@ -1745,7 +1803,7 @@ pub struct AgentRunProfile {
     pub matched_agent_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adapter_type: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub adapter_config: Value,
     /// Append to system (or developer) message for the worker LLM.
     pub system_context_addon: String,
@@ -1874,7 +1932,8 @@ pub async fn load_active_agent_by_name_ci(
     .await
 }
 
-/// Resolve persona: `checkout_ref` first (checked-out worker id), then task `owner_persona`.
+/// Resolve an active checked-out agent first, then fall back to the task's
+/// owner persona if the checkout reference is missing or no longer resolves.
 pub async fn resolve_run_profile_for_task(
     pool: &PgPool,
     company_id: Uuid,
@@ -1883,12 +1942,9 @@ pub async fn resolve_run_profile_for_task(
 ) -> Result<AgentRunProfile, sqlx::Error> {
     let cr = checkout_ref.trim();
     if !cr.is_empty() {
-        return Ok(
-            match load_active_agent_by_name_ci(pool, company_id, cr).await? {
-                Some(row) => run_profile_from_row(&row, "checkout_ref"),
-                None => empty_run_profile(),
-            },
-        );
+        if let Some(row) = load_active_agent_by_name_ci(pool, company_id, cr).await? {
+            return Ok(run_profile_from_row(&row, "checkout_ref"));
+        }
     }
     if let Some(p) = owner_persona.map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(row) = load_active_agent_by_name_ci(pool, company_id, p).await? {
@@ -1973,6 +2029,7 @@ pub(crate) struct LlmContextQuery {
 async fn get_task_llm_context(
     State(st): State<ConsoleState>,
     Path(task_id): Path<Uuid>,
+    headers: HeaderMap,
     Query(llm_query): Query<LlmContextQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::policy_config::ensure_loaded();
@@ -1998,6 +2055,7 @@ async fn get_task_llm_context(
             Json(json!({ "error": "task not found" })),
         ));
     };
+    super::http_ops::require_company_read_principal(pool, t.company_id, &headers).await?;
     let checkout_ref = t.checked_out_by.as_deref().unwrap_or("");
     let profile =
         resolve_run_profile_for_task(pool, t.company_id, checkout_ref, t.owner_persona.as_deref())
