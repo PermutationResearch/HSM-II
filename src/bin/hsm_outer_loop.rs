@@ -304,16 +304,14 @@ fn main() -> anyhow::Result<()> {
             } else {
                 query_recent(&conn, fetch_limit)?
             };
-            if fts.is_none() {
-                if let Some(ref sub) = run_dir_contains {
-                    rows.retain(|r| r.run_dir.as_deref().is_some_and(|d| d.contains(sub.as_str())));
-                }
-                if let Some(mo) = min_objective {
-                    rows.retain(|r| r.objective_score.is_some_and(|s| s >= mo));
-                }
-                if let Some(ref h) = harness {
-                    rows.retain(|r| r.harness.as_deref() == Some(h.as_str()));
-                }
+            if let Some(ref sub) = run_dir_contains {
+                rows.retain(|r| r.run_dir.as_deref().is_some_and(|d| d.contains(sub.as_str())));
+            }
+            if let Some(mo) = min_objective {
+                rows.retain(|r| r.objective_score.is_some_and(|s| s >= mo));
+            }
+            if let Some(ref h) = harness {
+                rows.retain(|r| r.harness.as_deref() == Some(h.as_str()));
             }
             rows.truncate(limit);
             println!("{}", serde_json::to_string_pretty(&rows)?);
