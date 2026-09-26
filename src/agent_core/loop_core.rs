@@ -52,12 +52,12 @@ impl AgentLoop {
         self
     }
 
-    /// Add a single tool
     /// Names of every registered tool, in registration order.
     pub fn tool_names(&self) -> Vec<String> {
         self.tools.iter().map(|tool| tool.name.clone()).collect()
     }
 
+    /// Add a single tool
     pub fn add_tool(&mut self, tool: Tool) {
         self.tools.push(tool);
     }
@@ -103,6 +103,13 @@ impl AgentLoop {
             let mut state = self.state.write().await;
             state.add_message(user_message);
             state.is_processing = true;
+            // Bound MAX_TURNS to this run's tool-call loop, not to the state's whole
+            // lifetime. Without this reset, a caller that invokes `run` repeatedly on
+            // the same `AgentState` without ever calling `clear()` (e.g. a long-lived
+            // loop that issues many independent queries) would accumulate turn_count
+            // across unrelated queries and eventually fail every later call once the
+            // cumulative total crossed MAX_TURNS.
+            state.turn_count = 0;
         }
         self.emit(AgentEvent::MessageStart);
         self.drive_loop(config).await
@@ -162,9 +169,13 @@ impl AgentLoop {
             };
 
             if turn > Self::MAX_TURNS {
-                let mut state = self.state.write().await;
-                state.is_processing = false;
-                return Err(AgentError::TurnLimitExceeded(Self::MAX_TURNS));
+                {
+                    let mut state = self.state.write().await;
+                    state.is_processing = false;
+                }
+                let err = AgentError::TurnLimitExceeded(Self::MAX_TURNS);
+                self.emit(AgentEvent::Error(err.to_string()));
+                return Err(err);
             }
 
             self.emit(AgentEvent::TurnStart { turn });
@@ -180,7 +191,21 @@ impl AgentLoop {
             };
 
             // Call LLM
-            let response = self.call_llm(&messages, config).await?;
+            let response = match self.call_llm(&messages, config).await {
+                Ok(response) => response,
+                Err(err) => {
+                    // Mirror the loop's normal-exit tail: a transport error must still
+                    // clear is_processing and emit a terminal event, or callers waiting
+                    // on Done (and any UI bound to is_processing) hang after every
+                    // transport failure.
+                    {
+                        let mut state = self.state.write().await;
+                        state.is_processing = false;
+                    }
+                    self.emit(AgentEvent::Error(err.to_string()));
+                    return Err(err);
+                }
+            };
 
             // Add assistant message to state
             let has_tool_calls = response.tool_calls.is_some();
@@ -299,7 +324,16 @@ impl AgentLoop {
         if let Some(store) = &self.checkpoint_store {
             let state = self.state.read().await;
             if let Some(run_id) = &state.run_id {
-                let _ = store.save(run_id, &state).await;
+                if let Err(err) = store.save(run_id, &state).await {
+                    tracing::warn!(
+                        run_id = %run_id,
+                        error = %err,
+                        "agent checkpoint save failed; a later resume may find a stale or missing checkpoint"
+                    );
+                    self.emit(AgentEvent::Error(format!(
+                        "checkpoint save failed for run_id={run_id}: {err}"
+                    )));
+                }
             }
         }
     }

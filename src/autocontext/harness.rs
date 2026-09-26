@@ -18,7 +18,10 @@ fn preview_chars(text: &str, max_chars: usize) -> String {
 
 /// Executes playbooks using the ToolRegistry.
 pub struct PlaybookHarness {
-    /// Max retries per step (overridden by step.max_retries)
+    /// Fallback retry count. Every `Step` sets its own `max_retries`
+    /// explicitly (including 0, which `execute()` honors verbatim so a
+    /// side-effecting step can opt out of retries), so this harness-level
+    /// default is not currently consulted.
     pub default_max_retries: u32,
     /// Timeout per step in seconds
     pub step_timeout_secs: u64,
@@ -62,11 +65,10 @@ impl PlaybookHarness {
         let mut steps_completed = 0;
 
         for step in &playbook.steps {
-            let max_retries = if step.max_retries > 0 {
-                step.max_retries
-            } else {
-                self.default_max_retries
-            };
+            // Honor the step's own choice verbatim, including 0: a step that
+            // explicitly sets max_retries = 0 (e.g. a side-effecting bash or
+            // write_file step) must be able to opt out of re-execution.
+            let max_retries = step.max_retries;
 
             let mut last_error = None;
             let mut succeeded = false;
@@ -212,7 +214,6 @@ impl PlaybookHarness {
 
         // Quick keyword check first
         let criteria_lower = step.success_criteria.to_lowercase();
-        let _content_lower = artifact.content.to_lowercase();
 
         // Simple heuristic: if criteria mentions "non-empty" or "results found"
         if criteria_lower.contains("non-empty") || criteria_lower.contains("not empty") {
@@ -235,7 +236,13 @@ impl PlaybookHarness {
 
         let result = llm.generate(&prompt).await;
         let answer = result.text.trim().to_uppercase();
-        answer.contains("YES")
+        // Match the leading word, not a substring: "NO, not YES" and
+        // "YESTERDAY..." must not be misread as an affirmative verdict.
+        let first_word = answer
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .find(|w| !w.is_empty())
+            .unwrap_or("");
+        first_word == "YES"
     }
 
     /// Resolve {{placeholders}} in a template string.
@@ -248,18 +255,50 @@ impl PlaybookHarness {
     }
 
     /// Resolve parameter placeholders in tool params.
+    ///
+    /// Substitutes `{{key}}` placeholders inside the string leaves of the
+    /// already-parsed JSON value, rather than substituting into a serialized
+    /// JSON string and re-parsing it. Raw substitution into serialized JSON
+    /// let a context value containing `"` inject additional keys (e.g.
+    /// `x","path":"/etc`) or, if it broke the JSON grammar, silently fall
+    /// back to the unresolved template. Walking the parsed tree confines
+    /// every substitution to the string leaf it targets, so neither failure
+    /// mode is reachable.
     fn resolve_params(
         &self,
         params: Option<&serde_json::Value>,
         context: &HashMap<String, String>,
     ) -> serde_json::Value {
         match params {
-            Some(v) => {
-                let json_str = serde_json::to_string(v).unwrap_or_default();
-                let resolved = self.resolve_template(&json_str, context);
-                serde_json::from_str(&resolved).unwrap_or_else(|_| v.clone())
-            }
+            Some(v) => Self::resolve_params_value(v, context),
             None => serde_json::json!({}),
+        }
+    }
+
+    fn resolve_params_value(
+        value: &serde_json::Value,
+        context: &HashMap<String, String>,
+    ) -> serde_json::Value {
+        match value {
+            serde_json::Value::String(s) => {
+                let mut resolved = s.clone();
+                for (key, val) in context {
+                    resolved = resolved.replace(&format!("{{{{{}}}}}", key), val);
+                }
+                serde_json::Value::String(resolved)
+            }
+            serde_json::Value::Array(items) => serde_json::Value::Array(
+                items
+                    .iter()
+                    .map(|item| Self::resolve_params_value(item, context))
+                    .collect(),
+            ),
+            serde_json::Value::Object(map) => serde_json::Value::Object(
+                map.iter()
+                    .map(|(k, v)| (k.clone(), Self::resolve_params_value(v, context)))
+                    .collect(),
+            ),
+            other => other.clone(),
         }
     }
 }

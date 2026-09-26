@@ -18,11 +18,14 @@
 //!    internal retry chain would nest retries and erase the boundary
 //!    classification the capability gate depends on.)
 //! 3. Honest classification: connect failures are `NotDispatched`; a
-//!    received provider error status is `ProviderRejected` (permanent for
-//!    4xx, transient for 408/429/5xx, honouring `Retry-After`); everything
-//!    after the request may have left — timeouts, broken streams, unreadable
-//!    200 bodies — is `Ambiguous`, which a `ReconcileOnly` capability
-//!    surfaces as `ReconciliationRequired` rather than retrying.
+//!    received provider error status is `ProviderRejected` — transient for
+//!    429, permanent for other 4xx — since only a 429 unambiguously proves
+//!    the provider itself rejected the request. 408 and 5xx may instead have
+//!    been emitted by a proxy after the provider already accepted the turn,
+//!    so — like timeouts, broken streams, and unreadable 200 bodies — they
+//!    classify as `Ambiguous` (honouring `Retry-After` in every case), which
+//!    a `ReconcileOnly` capability surfaces as `ReconciliationRequired`
+//!    rather than retrying.
 
 use std::{
     future::Future,
@@ -693,13 +696,21 @@ impl ChatTransportConfig {
             return Ok(config);
         }
         if let Ok(url) = std::env::var("OLLAMA_URL") {
-            return Ok(Self {
+            let config = Self {
                 base_url: format!("{}/v1", url.trim_end_matches('/')),
                 api_key: None,
                 provider: "ollama".to_owned(),
                 model,
                 request_timeout: Duration::from_secs(120),
-            });
+            };
+            credential_boundary
+                .validate_provider(
+                    &config.provider,
+                    &config.base_url,
+                    config.api_key.as_deref(),
+                )
+                .map_err(anyhow::Error::msg)?;
+            return Ok(config);
         }
         anyhow::bail!("no chat transport configured: set OPENROUTER_API_KEY or OLLAMA_URL")
     }
@@ -981,63 +992,25 @@ async fn dispatch(
         let bytes = match read_response_limited(response, MAX_PROVIDER_RESPONSE_BODY_BYTES).await {
             Ok(bytes) => bytes,
             Err(error) => {
-                if let Some(lease) = capacity.as_ref() {
-                    let _ = lease.release().await;
-                }
+                let detail = release_after_unusable_response(capacity.as_ref()).await;
                 return Err(TransportError::ambiguous(format!(
-                    "provider accepted the request but the response was unreadable: {error}"
+                    "provider accepted the request but the response was unreadable: {error}{detail}"
                 )));
             }
         };
         let parsed: serde_json::Value = match serde_json::from_slice(&bytes) {
             Ok(parsed) => parsed,
             Err(error) => {
-                if let Some(lease) = capacity.as_ref() {
-                    let _ = lease.release().await;
-                }
+                let detail = release_after_unusable_response(capacity.as_ref()).await;
                 return Err(TransportError::ambiguous(format!(
-                    "provider accepted the request but the response was unreadable: {error}"
+                    "provider accepted the request but the response was unreadable: {error}{detail}"
                 )));
             }
         };
-        let reported_model = parsed["model"].as_str().unwrap_or_default().trim();
-        let exact_model = reported_model == inner.config.model;
-        let openrouter_wrapper_equivalent = inner.config.provider == "openrouter"
-            && inner
-                .config
-                .model
-                .strip_prefix("openrouter/")
-                .is_some_and(|model| model == reported_model);
-        if reported_model.is_empty() || (!exact_model && !openrouter_wrapper_equivalent) {
-            if let Some(lease) = capacity.as_ref() {
-                let _ = lease.release().await;
-            }
-            return Err(TransportError::ambiguous(format!(
-                "provider response model identity contradicts the admitted binding (reported={reported_model:?}, effective={:?})",
-                inner.config.model
-            )));
-        }
-        let message = parsed["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        let tool_calls = match parse_provider_tool_calls(&parsed) {
-            Ok(tool_calls) => tool_calls,
-            Err(error) => {
-                if let Some(lease) = capacity.as_ref() {
-                    let _ = lease.release().await;
-                }
-                return Err(error);
-            }
-        };
-        if message.is_empty() && tool_calls.is_empty() {
-            if let Some(lease) = capacity.as_ref() {
-                let _ = lease.release().await;
-            }
-            return Err(TransportError::ambiguous(
-                "provider accepted the request but returned neither message content nor tool calls",
-            ));
-        }
+        // Extracted once, immediately after a successful parse, so every
+        // rejection branch below (including ones that reject the parsed
+        // content itself) can still charge what the provider already billed
+        // — see `charge_and_release_after_parsed_response`.
         let usage = parsed.get("usage").cloned().unwrap_or_else(|| json!({}));
         let prompt_tokens = usage
             .get("prompt_tokens")
@@ -1055,6 +1028,58 @@ async fn dispatch(
             .and_then(Value::as_f64)
             .or_else(|| usage.get("cost").and_then(Value::as_f64))
             .or_else(|| usage.get("total_cost").and_then(Value::as_f64));
+
+        let reported_model = parsed["model"].as_str().unwrap_or_default().trim();
+        let exact_model = reported_model == inner.config.model;
+        let openrouter_wrapper_equivalent = inner.config.provider == "openrouter"
+            && inner
+                .config
+                .model
+                .strip_prefix("openrouter/")
+                .is_some_and(|model| model == reported_model);
+        if reported_model.is_empty() || (!exact_model && !openrouter_wrapper_equivalent) {
+            let detail = charge_and_release_after_parsed_response(
+                capacity.as_ref(),
+                total_tokens,
+                started.elapsed().as_millis() as u64,
+                cost,
+            )
+            .await;
+            return Err(TransportError::ambiguous(format!(
+                "provider response model identity contradicts the admitted binding (reported={reported_model:?}, effective={:?}){detail}",
+                inner.config.model
+            )));
+        }
+        let message = parsed["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let tool_calls = match parse_provider_tool_calls(&parsed) {
+            Ok(tool_calls) => tool_calls,
+            Err(mut error) => {
+                let detail = charge_and_release_after_parsed_response(
+                    capacity.as_ref(),
+                    total_tokens,
+                    started.elapsed().as_millis() as u64,
+                    cost,
+                )
+                .await;
+                error.message.push_str(&detail);
+                return Err(error);
+            }
+        };
+        if message.is_empty() && tool_calls.is_empty() {
+            let detail = charge_and_release_after_parsed_response(
+                capacity.as_ref(),
+                total_tokens,
+                started.elapsed().as_millis() as u64,
+                cost,
+            )
+            .await;
+            return Err(TransportError::ambiguous(format!(
+                "provider accepted the request but returned neither message content nor tool calls{detail}"
+            )));
+        }
         if let Some(lease) = capacity.as_ref() {
             let budget = super::model_gateway::charge_active_provider_response_budget(
                 &lease.response_budget_key(),
@@ -1156,6 +1181,60 @@ async fn dispatch(
         error = error.with_server_delay(delay);
     }
     Err(error)
+}
+
+/// Best-effort release for a 200 response this transport never managed to
+/// read or parse: there is no `usage`/`cost` payload to charge. Mirrors the
+/// connect-error path above — the caller's own message stays primary, this
+/// only appends a release failure for visibility.
+async fn release_after_unusable_response(
+    capacity: Option<&super::model_gateway::ActiveProviderCapacityLease>,
+) -> String {
+    let Some(lease) = capacity else {
+        return String::new();
+    };
+    match lease.release().await {
+        Ok(()) => String::new(),
+        Err(error) => format!("; capacity release failed: {error}"),
+    }
+}
+
+/// Charges the provider's reported usage to the run budget and releases the
+/// capacity lease. Every call site below has already read a fully parsed 200
+/// response body — including its `usage`/`cost` fields — so even when this
+/// transport goes on to reject the parsed content (model-identity mismatch,
+/// a malformed tool call, empty content) the provider already billed for it;
+/// charge it before returning, per the gateway's "accounting never
+/// understates spend" contract
+/// (`model_gateway::charge_active_provider_response_budget`). The caller's
+/// own classification of *why* the response was rejected always wins — this
+/// only appends charge/release failures to that message for visibility.
+async fn charge_and_release_after_parsed_response(
+    capacity: Option<&super::model_gateway::ActiveProviderCapacityLease>,
+    total_tokens: u64,
+    elapsed_ms: u64,
+    cost: Option<f64>,
+) -> String {
+    let Some(lease) = capacity else {
+        return String::new();
+    };
+    let mut detail = String::new();
+    if let Err(error) = super::model_gateway::charge_active_provider_response_budget(
+        &lease.response_budget_key(),
+        usize::try_from(total_tokens).unwrap_or(usize::MAX),
+        elapsed_ms,
+        cost,
+    )
+    .await
+    {
+        detail.push_str(&format!(
+            "; provider response could not be charged to the admitted run budget: {error}"
+        ));
+    }
+    if let Err(error) = lease.release().await {
+        detail.push_str(&format!("; capacity release failed: {error}"));
+    }
+    detail
 }
 
 async fn read_response_limited(

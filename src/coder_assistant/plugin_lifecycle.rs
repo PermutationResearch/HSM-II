@@ -191,15 +191,34 @@ impl PluginManager {
     }
 
     fn env_truthy(name: &str, default: bool) -> bool {
-        std::env::var(name)
-            .map(|v| {
+        match std::env::var(name) {
+            Ok(v) => {
                 let s = v.trim();
-                s == "1"
+                if s.is_empty() {
+                    return default;
+                }
+                if s == "1"
                     || s.eq_ignore_ascii_case("true")
                     || s.eq_ignore_ascii_case("yes")
                     || s.eq_ignore_ascii_case("on")
-            })
-            .unwrap_or(default)
+                {
+                    return true;
+                }
+                if s == "0"
+                    || s.eq_ignore_ascii_case("false")
+                    || s.eq_ignore_ascii_case("no")
+                    || s.eq_ignore_ascii_case("off")
+                {
+                    return false;
+                }
+                // Unrecognized value (e.g. a typo like "enforce" or "2"): fail
+                // toward the caller's safe default instead of silently
+                // treating it as false, which previously turned security
+                // gates off on a typo.
+                default
+            }
+            Err(_) => default,
+        }
     }
 
     fn scan_mode() -> VulnScanMode {
@@ -228,13 +247,38 @@ impl PluginManager {
 
     fn write_report(&self, report: &McpVulnScanReport) {
         let dir = self.report_dir();
-        if fs::create_dir_all(&dir).is_err() {
+        if let Err(e) = fs::create_dir_all(&dir) {
+            warn!(
+                target: "hsm.mcp.scan",
+                plugin = %report.plugin_id,
+                dir = %dir.display(),
+                error = %e,
+                "failed to create MCP vuln scan report directory; audit report not written"
+            );
             return;
         }
         let filename = format!("{}.json", sanitize_filename(&report.plugin_id));
         let path = dir.join(filename);
-        if let Ok(payload) = serde_json::to_vec_pretty(report) {
-            let _ = fs::write(path, payload);
+        match serde_json::to_vec_pretty(report) {
+            Ok(payload) => {
+                if let Err(e) = fs::write(&path, payload) {
+                    warn!(
+                        target: "hsm.mcp.scan",
+                        plugin = %report.plugin_id,
+                        path = %path.display(),
+                        error = %e,
+                        "failed to write MCP vuln scan report"
+                    );
+                }
+            }
+            Err(e) => {
+                warn!(
+                    target: "hsm.mcp.scan",
+                    plugin = %report.plugin_id,
+                    error = %e,
+                    "failed to serialize MCP vuln scan report"
+                );
+            }
         }
     }
 
@@ -258,12 +302,20 @@ impl PluginManager {
     }
 
     fn blocked_host(host: &str) -> bool {
-        let h = host.trim().to_ascii_lowercase();
+        let mut h = host.trim().to_ascii_lowercase();
+        // `Url::host_str()` returns IPv6 literals wrapped in brackets, e.g.
+        // "[::1]". Strip them so the literal checks and `IpAddr::parse` below
+        // see the bare address instead of silently failing to match/parse,
+        // which previously let every IPv6 literal host bypass this filter.
+        if h.len() >= 2 && h.starts_with('[') && h.ends_with(']') {
+            h = h[1..h.len() - 1].to_string();
+        }
         if h.is_empty()
             || h == "localhost"
             || h == "::1"
             || h == "0.0.0.0"
             || h.ends_with(".local")
+            || h.ends_with(".localhost")
             || h.ends_with(".internal")
         {
             return true;
@@ -280,8 +332,16 @@ impl PluginManager {
                 IpAddr::V6(v6) => {
                     return v6.is_loopback()
                         || v6.is_unique_local()
+                        || v6.is_unicast_link_local()
                         || v6.is_unspecified()
-                        || v6.is_multicast();
+                        || v6.is_multicast()
+                        || v6.to_ipv4_mapped().is_some_and(|v4| {
+                            v4.is_private()
+                                || v4.is_loopback()
+                                || v4.is_link_local()
+                                || v4.is_unspecified()
+                                || v4.is_multicast()
+                        });
                 }
             }
         }

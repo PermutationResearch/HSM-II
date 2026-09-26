@@ -44,6 +44,24 @@ fn arguments() -> anyhow::Result<(PathBuf, u32, u32)> {
     Ok((socket, broker_uid, broker_gid))
 }
 
+/// Overwrites `bytes` with zeroes in a way the optimizer cannot elide.
+///
+/// A plain `bytes.fill(0)` right before the buffer is dropped can legally be
+/// removed by dead-store elimination, since nothing reads `bytes` again —
+/// which defeats the "never copies capability material" intent of the caller.
+/// Writing through a volatile pointer, followed by a compiler fence, cannot be
+/// reordered or optimized away.
+fn zeroize_in_place(bytes: &mut [u8]) {
+    for byte in bytes.iter_mut() {
+        // SAFETY: `byte` is a valid, aligned `&mut u8` for the duration of
+        // this write.
+        unsafe {
+            std::ptr::write_volatile(byte, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 fn connected_stdout() -> anyhow::Result<UnixStream> {
     let descriptor = unsafe { libc::dup(libc::STDOUT_FILENO as RawFd) };
     if descriptor < 0 {
@@ -68,7 +86,7 @@ fn main() -> anyhow::Result<()> {
     let value =
         serde_json::from_slice(&encoded).context("VCS supervisor request is invalid JSON")?;
     let request = VcsBrokerRequest::from_json(value).map_err(|error| anyhow!(error))?;
-    encoded.fill(0);
+    zeroize_in_place(&mut encoded);
 
     let response_stream = connected_stdout()?;
     let mut client = VcsBrokerClient::connect(&socket, broker_uid, broker_gid)

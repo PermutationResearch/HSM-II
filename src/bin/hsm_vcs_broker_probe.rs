@@ -71,6 +71,36 @@ fn checked_backend(value: String) -> anyhow::Result<String> {
     }
 }
 
+/// Whether `slug` is a governed workspace slug (`workspace-<32 lowercase hex>`,
+/// as produced by `WorkspaceIdentity::slug`). Mirrors the sibling check in
+/// `company_os::vcs_broker::workspace_clone::is_governed_workspace_slug`: a
+/// probe result read from disk is untrusted input, so its `workspace_slug`
+/// must be constrained to this exact shape before it is ever joined onto a
+/// root-owned path (`published_root.join(...)`) — otherwise a value such as
+/// `..` could escape the vault directory.
+fn is_governed_workspace_slug(slug: &str) -> bool {
+    slug.strip_prefix("workspace-").is_some_and(|hex| {
+        hex.len() == 32
+            && hex
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
+/// Whether `slot` is a governed repository slot (`repository-<64 lowercase
+/// hex>`, as produced in `prepare_fixture`). Same rationale as
+/// `is_governed_workspace_slug`: `repository_slot` from an untrusted probe
+/// result is joined onto a root-owned path and must be constrained to this
+/// exact shape first.
+fn is_governed_repository_slot(slot: &str) -> bool {
+    slot.strip_prefix("repository-").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
 fn parse_args() -> anyhow::Result<ProbeCommand> {
     if std::env::var("HSM_VCS_BROKER_PROBE_ACK").as_deref() != Ok("1") {
         return Err(anyhow!(
@@ -439,10 +469,19 @@ fn execute_via_supervisor(
         .set_read_timeout(Some(Duration::from_secs(180)))
         .context("installed supervisor response deadline failed")?;
     let mut frame = Vec::new();
-    BufReader::new(&mut response_reader)
+    let read_result = BufReader::new(&mut response_reader)
         .take(16 * 1024 + 1)
-        .read_until(b'\n', &mut frame)
-        .context("installed supervisor response read failed")?;
+        .read_until(b'\n', &mut frame);
+    if let Err(read_error) = read_result {
+        // The read failed or timed out: the supervisor may still be running
+        // (e.g. hung mid-handoff). Kill and reap it here so it is not left
+        // as an unmanaged/zombie process before we return the error.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(
+            anyhow::Error::new(read_error).context("installed supervisor response read failed")
+        );
+    }
     let status = child
         .wait()
         .context("installed supervisor process wait failed")?;
@@ -477,6 +516,18 @@ async fn verify_result(
     let result: ProbeResult = serde_json::from_slice(
         &std::fs::read(&result_path).context("probe result cannot be read")?,
     )?;
+    // Validate the shape of both identifiers before either is ever joined
+    // onto a root-owned path below: a probe result is untrusted input, and
+    // `repository_slot` in particular is never cross-checked against the
+    // completed ledger row (the ledger query does not return it), so this
+    // format check is the only thing standing between it and a path-traversal
+    // read as root.
+    if !is_governed_workspace_slug(&result.workspace_slug) {
+        return Err(anyhow!("probe result workspace slug is invalid"));
+    }
+    if !is_governed_repository_slot(&result.repository_slot) {
+        return Err(anyhow!("probe result repository slot is invalid"));
+    }
     if result.backend != expected_backend {
         return Err(anyhow!("probe result backend does not match"));
     }

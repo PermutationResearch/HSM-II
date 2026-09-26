@@ -33,7 +33,12 @@ type ApiError = (StatusCode, Json<Value>);
 const CONTRACT_SCHEMA: &str = "company_os.admission_control.v1";
 const POLICY_PREVIEW_SCHEMA: &str = "company_os.admission_policy_preview.v1";
 const POLICY_RECEIPT_SCHEMA: &str = "company_os.admission_policy_receipt.v1";
-const MAX_DECISIONS: i64 = 200;
+// Mirrors flywheel_selector's private MAX_RECOMMENDATIONS (50): that engine
+// never scores more than this many ready tasks regardless of what limit is
+// requested, so showing more admission decisions than it can score would
+// silently mislabel an eligible-but-unranked task as not_currently_recommended
+// instead of simply "not yet scored".
+const MAX_DECISIONS: i64 = 50;
 const ADMISSION_TASK_SQL: &str = r#"SELECT t.id,t.title,t.state,t.priority,t.requires_human,t.owner_persona,t.checked_out_by,
                   bead.bead_id,
                   EXISTS(
@@ -84,7 +89,7 @@ struct AdmissionQuery {
 }
 
 fn default_limit() -> i64 {
-    100
+    MAX_DECISIONS
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -278,9 +283,86 @@ async fn load_policy_snapshot(
             .map(|agent| agent.name.clone())
             .unwrap_or_else(|| agent_ref.to_string()),
         agent_exists: agent.is_some(),
+        // flywheel_selector's SQL filters `budget_monthly_cents > 0` and
+        // therefore treats 0 the same as unset; mirror that here so a 0
+        // budget reads as "not configured" instead of "exhausted at $0".
         agent_monthly_budget_cents: agent
             .as_ref()
-            .and_then(|agent| agent.budget_monthly_cents.map(i64::from)),
+            .and_then(|agent| agent.budget_monthly_cents)
+            .filter(|cents| *cents > 0)
+            .map(i64::from),
+        agent_monthly_spend_cents: agent_spend.spend_cents,
+        unresolved_agent_spend_events: agent_spend.unresolved_events,
+        unresolved_agent_spend_cents: agent_spend.unresolved_cents,
+        updated_by: policy.as_ref().and_then(|row| row.get("updated_by")),
+        updated_at: policy.as_ref().and_then(|row| row.get("updated_at")),
+    })
+}
+
+/// Transaction-local twin of [`load_policy_snapshot`]. Callers that mutate
+/// policy must read the pre-mutation snapshot through this one, after taking
+/// the authority lock, so a concurrent confirmation cannot record a "before"
+/// that predates another confirmation's already-committed change.
+async fn load_policy_snapshot_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    company_id: Uuid,
+    agent_ref: &str,
+) -> Result<PolicySnapshot, sqlx::Error> {
+    let policy = sqlx::query(
+        r#"SELECT autonomy_enabled,kill_switch,max_concurrent_runs,
+                  CASE WHEN daily_budget_usd > 0 THEN round(daily_budget_usd*100)::bigint END AS daily_budget_cents,
+                  updated_by,updated_at::text AS updated_at
+           FROM company_autonomy_policies WHERE company_id=$1"#,
+    )
+    .bind(company_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let active_company_runs: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM agent_runs WHERE company_id=$1 AND status='running'",
+    )
+    .bind(company_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let daily_spend_cents: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(round(sum(amount)*100),0)::bigint FROM spend_events WHERE company_id=$1 AND created_at >= date_trunc('day',now())",
+    )
+    .bind(company_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let agent =
+        super::spend_identity::resolve_active_spend_agent_tx(tx, company_id, agent_ref).await?;
+    let agent_spend = match agent.as_ref() {
+        Some(agent) => super::spend_identity::monthly_agent_spend_tx(tx, company_id, agent.id).await?,
+        None => super::spend_identity::MonthlyAgentSpend::default(),
+    };
+
+    Ok(PolicySnapshot {
+        configured: policy.is_some(),
+        autonomy_enabled: policy
+            .as_ref()
+            .map(|row| row.get("autonomy_enabled"))
+            .unwrap_or(false),
+        kill_switch: policy
+            .as_ref()
+            .map(|row| row.get("kill_switch"))
+            .unwrap_or(false),
+        max_concurrent_runs: policy.as_ref().map(|row| row.get("max_concurrent_runs")),
+        daily_budget_cents: policy
+            .as_ref()
+            .and_then(|row| row.get("daily_budget_cents")),
+        active_company_runs,
+        daily_spend_cents,
+        agent_id: agent.as_ref().map(|agent| agent.id),
+        agent_ref: agent
+            .as_ref()
+            .map(|agent| agent.name.clone())
+            .unwrap_or_else(|| agent_ref.to_string()),
+        agent_exists: agent.is_some(),
+        agent_monthly_budget_cents: agent
+            .as_ref()
+            .and_then(|agent| agent.budget_monthly_cents)
+            .filter(|cents| *cents > 0)
+            .map(i64::from),
         agent_monthly_spend_cents: agent_spend.spend_cents,
         unresolved_agent_spend_events: agent_spend.unresolved_events,
         unresolved_agent_spend_cents: agent_spend.unresolved_cents,
@@ -354,7 +436,7 @@ fn policy_preview(
 fn next_action(state: &str, reason: &str) -> Value {
     match state {
         "ready" => json!({"kind":"prepare_claim","label":"Prepare governed claim"}),
-        "needs_setup" if reason == "capacity_policy_missing" => {
+        "needs_setup" if reason == "capacity_policy_missing" || reason == "autonomy_disabled" => {
             json!({"kind":"configure_policy","label":"Configure capacity and budgets"})
         }
         "needs_setup" if reason == "bead_evidence_not_current" => {
@@ -377,16 +459,19 @@ async fn admission_control(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    // Omitted agent_ref means "no agent scope", not a specific identity.
+    // Forcing an unresolvable literal default here used to make
+    // rank_ready_tasks return zero recommendations for any company without
+    // that exact agent, reading every open task as blocked/not_currently_recommended.
     let agent_ref = query
         .agent_ref
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("codex");
-    let policy = load_policy_snapshot(pool, company_id, agent_ref)
+        .filter(|value| !value.is_empty());
+    let policy = load_policy_snapshot(pool, company_id, agent_ref.unwrap_or(""))
         .await
         .map_err(internal)?;
-    let recommendations = rank_ready_tasks(pool, company_id, Some(agent_ref), 50)
+    let recommendations = rank_ready_tasks(pool, company_id, agent_ref, MAX_DECISIONS)
         .await
         .map_err(internal)?;
     let recommendation_by_task: HashMap<Uuid, &FlywheelRecommendation> = recommendations
@@ -513,7 +598,9 @@ async fn admission_control(
         "policy": policy.as_json(),
         "summary": {
             "total": decisions.len(),
-            "executableNow": counts.get("ready").copied().unwrap_or(0),
+            // Bounded by remaining run slots, matching policy_preview's
+            // before/after executableNow instead of the raw "ready" count.
+            "executableNow": counts.get("ready").copied().unwrap_or(0).min(policy.executable_slots()),
             "counts": counts,
         },
         "decisions": decisions,
@@ -555,18 +642,6 @@ async fn confirm_policy(
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
-    let before = load_policy_snapshot(pool, company_id, body.agent_ref.trim())
-        .await
-        .map_err(internal)?;
-    if !before.agent_exists {
-        return Err(bad_request(
-            "agent_ref must identify an active company agent",
-        ));
-    }
-    let recommendations = rank_ready_tasks(pool, company_id, Some(body.agent_ref.trim()), 50)
-        .await
-        .map_err(internal)?;
-    let impact = policy_preview(&before, &body, &recommendations);
 
     let mut tx = pool.begin().await.map_err(internal)?;
     let claimed_actor = body.actor.as_deref().unwrap_or("");
@@ -590,6 +665,21 @@ async fn confirm_policy(
         "only an active company owner or admin may change admission policy",
     )
     .await?;
+    // Read the pre-mutation snapshot only after the authority lock, so a
+    // concurrent confirmation for this company cannot both read the same
+    // "before" and misstate what this write actually replaced in its receipt.
+    let before = load_policy_snapshot_tx(&mut tx, company_id, body.agent_ref.trim())
+        .await
+        .map_err(internal)?;
+    if !before.agent_exists {
+        return Err(bad_request(
+            "agent_ref must identify an active company agent",
+        ));
+    }
+    let recommendations = rank_ready_tasks(pool, company_id, Some(body.agent_ref.trim()), MAX_DECISIONS)
+        .await
+        .map_err(internal)?;
+    let impact = policy_preview(&before, &body, &recommendations);
 
     sqlx::query(
         r#"INSERT INTO company_autonomy_policies
@@ -654,7 +744,16 @@ async fn confirm_policy(
         }),
         &governance,
     );
-    let origin = if auth.is_some() { "system" } else { "external" };
+    // resolve_admin_principal_tx always returns Some(auth) — even for the
+    // unauthenticated, claimed-name root_transport_recovery fallback — so
+    // `auth.is_some()` can never distinguish them. Match the sibling pattern
+    // in company_memory.rs: only a genuinely authenticated principal token
+    // stamps origin='system'.
+    let origin = if governance["auth_mode"] == "principal_token" {
+        "system"
+    } else {
+        "external"
+    };
     let receipt_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO governance_events
              (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
@@ -1120,8 +1219,12 @@ fn validate_reason(reason: &str) -> Result<String, ApiError> {
 }
 
 /// Authenticate the caller as an active owner/admin of this company inside the
-/// mutating transaction. Every admission mutation demands the same authority: a
-/// *resolved* principal, never a claimed name.
+/// mutating transaction. When a principal token is presented (or the company
+/// already has a usable owner/admin credential), this demands a *resolved*
+/// principal. Only while the company has no usable owner/admin credential yet
+/// does `resolve_admin_principal_tx` fall back to the caller's claimed name
+/// (`root_transport_recovery`) — still gated by the owner/admin role check
+/// below, and distinguishable downstream via `auth_mode`.
 async fn require_company_admin(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -1174,8 +1277,10 @@ async fn effective_override_rows(
     Ok(rows.iter().map(override_row_json).collect())
 }
 
-/// Task ids currently withheld by an operator hold, for the admission read
-/// model. Derived from the same ledger expression as the projection.
+/// Test-only helper: task ids currently withheld by an operator hold, derived
+/// from the same ledger expression `effective_override_rows` uses. The
+/// production admission read model gets held state from
+/// `effective_override_rows`/`override_by_task`, not from this function.
 #[cfg(test)]
 async fn held_task_ids(pool: &PgPool, company_id: Uuid) -> Result<HashSet<Uuid>, sqlx::Error> {
     let sql =
@@ -1348,7 +1453,16 @@ async fn apply_override(
         }),
         &governance,
     );
-    let origin = if auth.is_some() { "system" } else { "external" };
+    // resolve_admin_principal_tx always returns Some(auth) — even for the
+    // unauthenticated, claimed-name root_transport_recovery fallback — so
+    // `auth.is_some()` can never distinguish them. Match the sibling pattern
+    // in company_memory.rs: only a genuinely authenticated principal token
+    // stamps origin='system'.
+    let origin = if governance["auth_mode"] == "principal_token" {
+        "system"
+    } else {
+        "external"
+    };
     let receipt_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO governance_events
              (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
@@ -1486,7 +1600,16 @@ async fn rollback_override(
         }),
         &governance,
     );
-    let origin = if auth.is_some() { "system" } else { "external" };
+    // resolve_admin_principal_tx always returns Some(auth) — even for the
+    // unauthenticated, claimed-name root_transport_recovery fallback — so
+    // `auth.is_some()` can never distinguish them. Match the sibling pattern
+    // in company_memory.rs: only a genuinely authenticated principal token
+    // stamps origin='system'.
+    let origin = if governance["auth_mode"] == "principal_token" {
+        "system"
+    } else {
+        "external"
+    };
     let receipt_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO governance_events
              (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
@@ -1743,17 +1866,63 @@ mod tests {
         );
     }
 
-    #[test]
-    fn linked_beads_scope_excludes_uncorrelated_company_tasks_before_limit() {
-        let query: AdmissionQuery = serde_json::from_value(json!({
-            "linked_beads_only": true,
-        }))
+    #[sqlx::test(migrations = "./migrations")]
+    async fn linked_beads_scope_excludes_uncorrelated_company_tasks_before_limit(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('admission-linked-beads','Admission Linked Beads') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
         .unwrap();
-        assert!(query.linked_beads_only);
-        assert!(ADMISSION_TASK_SQL.contains("(NOT $3::boolean OR bead.bead_id IS NOT NULL)"));
-        assert!(
-            ADMISSION_TASK_SQL.find("bead.bead_id IS NOT NULL").unwrap()
-                < ADMISSION_TASK_SQL.find("LIMIT $2").unwrap()
+        // Higher priority than the bead-linked task: if the linked-beads filter
+        // were applied after the LIMIT instead of in the WHERE clause, this row
+        // would consume the one requested slot and hide the bead-linked task.
+        sqlx::query("INSERT INTO tasks(company_id,title,priority) VALUES($1,'Uncorrelated task',100)")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let bead_task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tasks(company_id,title,priority) VALUES($1,'Bead-linked task',1) RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO bead_task_correlations(company_id,task_id,bead_id,phase,provenance,created_by)
+             VALUES($1,$2,'br-1','linked','test','test')",
+        )
+        .bind(company_id)
+        .bind(bead_task_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let response = admission_control(
+            State(ConsoleState::new(
+                std::path::PathBuf::from("/tmp/hsm-admission-linked-beads"),
+                Some(pool),
+            )),
+            Path(company_id),
+            Query(AdmissionQuery {
+                agent_ref: None,
+                limit: 1,
+                linked_beads_only: true,
+            }),
+        )
+        .await
+        .expect("admission control")
+        .0;
+        let decisions = response["decisions"].as_array().expect("decisions array");
+        assert_eq!(
+            decisions.len(),
+            1,
+            "the bead-linked task must survive the limit even though a higher-priority, uncorrelated task exists"
+        );
+        assert_eq!(
+            decisions[0]["taskId"].as_str().unwrap(),
+            bead_task_id.to_string()
         );
     }
 }
@@ -1761,6 +1930,8 @@ mod tests {
 #[cfg(test)]
 mod lease_conflict_tests {
     use super::super::agent_file_leases::{acquire, AcquireOutcome, AcquireRequest, LeaseMode};
+    use super::{admission_lease_conflicts, ConsoleState, Path, State};
+    use serde_json::json;
     use sqlx::PgPool;
     use uuid::Uuid;
 

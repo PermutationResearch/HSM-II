@@ -228,6 +228,13 @@ fn temporal_markers() -> &'static [&'static str] {
         "thursday",
         "friday",
         "saturday",
+        // Everything below is not a date word; these are activity/event nouns
+        // that tend to co-occur with an implicit date in LongMemEval sessions
+        // (e.g. "attended mass", "went to the workshop", "washed the car last
+        // week"). They widen fact extraction to notable event mentions, not
+        // just explicit date vocabulary. Tuned to this benchmark's session
+        // style; extend or trim based on extraction miss/false-positive rates
+        // observed across runs, not by reading the eval's gold answers.
         "mass",
         "workshop",
         "webinar",
@@ -283,8 +290,22 @@ fn extract_temporal_facts(sessions: &[(String, Vec<HistoryTurn>)]) -> Vec<Tempor
     for (session_idx, (date, session)) in sessions.iter().enumerate() {
         for (turn_idx, turn) in session.iter().enumerate() {
             let lower = turn.content.to_lowercase();
-            let temporal_hit = temporal_markers().iter().any(|m| lower.contains(m))
-                || digit_re.is_match(&turn.content);
+            // Word-boundary check: plain substring matching false-positived on
+            // "maybe"/"market"/"today"/"decide"/"doctor" etc. (which contain
+            // "may"/"mar"/"day"/"dec"/"oct"), making the filter close to a
+            // no-op. Match whole tokens instead; "mid-" stays a substring
+            // check since it is an intentional hyphenated-word prefix marker.
+            let words: std::collections::HashSet<&str> = lower
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect();
+            let temporal_hit = temporal_markers().iter().copied().any(|m| {
+                if m.ends_with('-') {
+                    lower.contains(m)
+                } else {
+                    words.contains(m)
+                }
+            }) || digit_re.is_match(&turn.content);
             if !temporal_hit {
                 continue;
             }
@@ -604,14 +625,23 @@ async fn run_hsm(
         );
     }
 
+    // "the temporal fact sheet above" is only true when it was actually
+    // inserted into session_history (use_temporal_facts && non-empty, above);
+    // keep this wording in sync with that condition instead of claiming a
+    // fact sheet that was never sent.
+    let history_reference = if use_temporal_facts && !temporal_facts.is_empty() {
+        "the raw session history and the temporal fact sheet above"
+    } else {
+        "the raw session history above"
+    };
     let question_prompt = format!(
         "Current Date: {}\nQuestion: {}\n\
-         Use the raw session history and the temporal fact sheet above. \
+         Use {}. \
          Prefer explicit dated facts from user messages over generic assistant explanations. \
          If the answer is not supported by the prior sessions, say that the information is insufficient.\n\n\
          IMPORTANT: End your response with exactly this line (no extra words):\n\
          ANSWER: <your concise answer — a short phrase or number, not a full sentence>",
-        entry.question_date, entry.question
+        entry.question_date, entry.question, history_reference
     );
     let model = eval_llm_model_from_env();
 
@@ -620,6 +650,12 @@ async fn run_hsm(
     if chain_of_thought && entry.question_type == "temporal-reasoning" {
         match extract_cot_timeline(client, &model, &sessions, &entry.question_date).await {
             Ok(timeline) => {
+                // Surface a failed answer call as a visible in-band error
+                // (matching the `[ERROR: ...]` convention used elsewhere in
+                // this file) instead of an empty string: an empty hypothesis
+                // reads to the verifier below as "no support" and gets
+                // relabeled "information is insufficient", which would hide
+                // a real provider failure as a deliberate abstention.
                 let cot_response = answer_from_cot_timeline(
                     client,
                     &model,
@@ -629,9 +665,19 @@ async fn run_hsm(
                     &temporal_facts,
                 )
                 .await
-                .unwrap_or_default();
+                .unwrap_or_else(|e| format!("[ERROR: {e}]"));
 
-                let final_response = if with_verifier && !temporal_facts.trim().is_empty() {
+                // Don't run a failed call through the verifier — it would
+                // just relabel the error text as "information is
+                // insufficient", masking the failure from the caller's
+                // retry/error detection (is_retryable_provider_error /
+                // is_retryable_empty).
+                let skip_verifier =
+                    is_retryable_provider_error(&cot_response) || is_retryable_empty(&cot_response);
+                let final_response = if with_verifier
+                    && !temporal_facts.trim().is_empty()
+                    && !skip_verifier
+                {
                     let supported = verify_answer(
                         client,
                         &model,
@@ -754,7 +800,15 @@ async fn main() -> anyhow::Result<()> {
 
         for attempt in 1..=cli.max_attempts.max(1) {
             let current = match cli.mode {
-                Mode::Baseline => run_baseline(&client, entry, cli.max_sessions).await?,
+                // Convert a hard Err into the same in-band "[ERROR: ...]"
+                // convention HSM mode already uses, instead of propagating it
+                // with `?`: that would abort the whole run on the first
+                // transient failure (e.g. HTTP 429) and bypass the
+                // max-attempts/retry-sleep loop below, which only recognizes
+                // retryable failures carried as text in the returned string.
+                Mode::Baseline => run_baseline(&client, entry, cli.max_sessions)
+                    .await
+                    .unwrap_or_else(|e| format!("[ERROR: {e}]")),
                 Mode::Hsm => {
                     let (response, trace) = run_hsm(
                         &client,

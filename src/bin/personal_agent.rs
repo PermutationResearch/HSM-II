@@ -190,7 +190,12 @@ fn load_repo_dotenv() {
 }
 
 /// When true (default), `personal_agent start` binds `HSM_CONSOLE_PORT` (default 3847) with the same
-/// `/api/company/*` + `/api/console/*` stack as `hsm_console`, sharing the in-process Paperclip layer.
+/// `/api/company/*` + `/api/console/*` router as `hsm_console`, sharing the in-process Paperclip
+/// layer. Route *registration* matches `hsm_console`, but this embedded console only starts the
+/// automation, TTSR and execution-controller workers (see `cmd_start` 3c) — routes that depend on
+/// `hsm_console`'s other background workers (agent_chat_completion, wait_poller, daemon scheduler,
+/// OAuth refresh, replanner, reputation outbox, …) will not be serviced here. Run `hsm_console`
+/// separately for full worker coverage.
 fn embed_company_console_api_enabled() -> bool {
     !matches!(
         std::env::var("HSM_EMBED_CONSOLE_API")
@@ -275,8 +280,10 @@ async fn main() -> Result<()> {
 ///  - the personal agent (kept in memory in an Arc<Mutex<>>)
 ///  - the Axum REST API server (in-process tokio task, `HSM_API_PORT` / default 3000)
 ///  - optional embedded **company console API** (`HSM_CONSOLE_PORT` / default 3847): same routes as
-///    `hsm_console` (`/api/company/*`, `/api/console/*`), sharing this process’s Paperclip layer.
-///    Disable with `HSM_EMBED_CONSOLE_API=0` if you run `hsm_console` separately.
+///    `hsm_console` (`/api/company/*`, `/api/console/*`), sharing this process’s Paperclip layer,
+///    but only the automation/TTSR/execution-controller workers run in-process here — routes that
+///    depend on `hsm_console`'s other workers will not be serviced.
+///    Disable with `HSM_EMBED_CONSOLE_API=0` and run `hsm_console` separately for full coverage.
 ///  - the Paperclip **Intelligence Layer** (goals, DRI registry, capability tracking) — **runtime state**, not a company pack
 ///  - the DKS evolution heartbeat (in-process tokio task)
 ///  - gateway message processing (Discord / Telegram)
@@ -290,8 +297,8 @@ async fn main() -> Result<()> {
 /// dashboard always reflects the live in-memory state rather than a stale snapshot.
 async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) -> Result<()> {
     // Check if initialized (LadybugDB format)
-    let initialized = hyper_stigmergy::embedded_graph_store::EmbeddedGraphStore::exists()
-        || home.join("config.json").exists();
+    let has_ladybug_store = hyper_stigmergy::embedded_graph_store::EmbeddedGraphStore::exists();
+    let initialized = has_ladybug_store || home.join("config.json").exists();
 
     if !initialized {
         println!("Enhanced agent not initialized. Run `hsmii bootstrap` first.");
@@ -327,7 +334,14 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
             "✗ disabled"
         }
     );
-    println!("   LadybugDB: ✓ active");
+    println!(
+        "   LadybugDB: {}",
+        if has_ladybug_store {
+            "✓ active"
+        } else {
+            "✗ not found (started from config.json only)"
+        }
+    );
     println!("   Memory journal: ✓ enabled");
     println!("   Honcho inference: ✓ enabled\n");
 
@@ -377,27 +391,32 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
         .layer(local_cors_layer())
         .layer(tower_http::trace::TraceLayer::new_for_http());
 
+    // Bind before printing anything — otherwise a bind failure only shows up as a background
+    // warn! while the "REST API: http://..." line has already claimed it's live.
     let addr: std::net::SocketAddr = format!("127.0.0.1:{api_port}").parse()?;
-    tokio::spawn(async move {
-        match tokio::net::TcpListener::bind(addr).await {
-            Ok(listener) => {
-                info!("HSM-II API server listening on {addr}");
+    match tokio::net::TcpListener::bind(addr).await {
+        Ok(listener) => {
+            info!("HSM-II API server listening on {addr}");
+            tokio::spawn(async move {
                 if let Err(e) = axum::serve(listener, app).await {
                     warn!("API server error: {e}");
                 }
-            }
-            Err(e) => warn!("API server bind failed ({addr}): {e}"),
+            });
+            println!("   REST API: http://127.0.0.1:{api_port}");
         }
-    });
-
-    println!("   REST API: http://127.0.0.1:{api_port}");
+        Err(e) => {
+            warn!("API server bind failed ({addr}): {e}");
+            println!("   REST API: ✗ failed to bind {addr} ({e}) — not running");
+        }
+    }
     println!("   Web UI:   http://127.0.0.1:3001 (run `cd web && npm run dev`)");
 
     // ── 3b. Company OS Postgres pool (shared by console + intelligence heartbeat)
     let company_pools = hyper_stigmergy::company_os::connect_optional_pools().await?;
     let company_db = company_pools.as_ref().map(|pools| pools.runtime.clone());
 
-    // ── 3c. Embedded company console API (parity with `hsm_console`) ───────
+    // ── 3c. Embedded company console API (same routes as `hsm_console`; only automation/TTSR/
+    // execution-controller workers run here — see the doc comment above for what's NOT covered) ──
     if embed_company_console_api_enabled() {
         let console_port: u16 = std::env::var("HSM_CONSOLE_PORT")
             .ok()
@@ -411,10 +430,22 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
             Arc::clone(&intelligence),
         );
         if company_db.is_some() {
-            hyper_stigmergy::company_os::start_automation_worker(console_state.clone());
-            info!("Company OS automation worker started (embedded console)");
-            hyper_stigmergy::company_os::start_ttsr_worker(console_state.clone());
-            info!("Company OS governed TTSR worker evaluated (embedded console)");
+            // Both return `None` when disabled by env (e.g. `HSM_AUTOMATION_WORKER=0`), so log
+            // what actually happened rather than assuming "started". The handles are otherwise
+            // discarded here (unlike hsm_console's `unattended_workers` tracker), so a worker
+            // panic after a successful start still goes unobserved by this process.
+            match hyper_stigmergy::company_os::start_automation_worker(console_state.clone()) {
+                Some(_) => info!("Company OS automation worker started (embedded console)"),
+                None => info!(
+                    "Company OS automation worker not started (disabled via env; embedded console)"
+                ),
+            }
+            match hyper_stigmergy::company_os::start_ttsr_worker(console_state.clone()) {
+                Some(_) => info!("Company OS governed TTSR worker started (embedded console)"),
+                None => info!(
+                    "Company OS governed TTSR worker not started (disabled via env; embedded console)"
+                ),
+            }
         }
         hyper_stigmergy::company_os::start_execution_controller_supervisor(console_state.clone());
         let console_app = console_router(console_state)
@@ -442,29 +473,53 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
     println!();
 
     // ── 4. Helper: sync agent world into the shared API state ───────────────
+    // Returns the write future directly rather than spawning a detached task for it: spawning
+    // gave callers no ordering guarantee, so two `sync(...)` calls from the same task (or a
+    // slow tick racing a fast one) could land out of order and let a stale world clobber a
+    // newer one in the shared API state. The write itself is just an in-memory RwLock update,
+    // so awaiting it inline costs nothing and makes each call complete before its caller moves
+    // on (e.g. to `ag.save()`).
     let sync_world = {
         let shared_inner = Arc::clone(&shared_inner);
         move |world: hyper_stigmergy::hyper_stigmergy::HyperStigmergicMorphogenesis| {
             let shared = Arc::clone(&shared_inner);
-            tokio::spawn(async move {
+            async move {
                 shared.write().await.world = Some(world);
-            });
+            }
         }
     };
 
     // ── 5. Setup gateway if requested ────────────────────────────────────────
     let mut msg_rx = None;
+    let mut discord_active = false;
+    let mut telegram_active = false;
     if discord || telegram {
         let mut gateway_config = gateway::Config::default();
         if discord {
             gateway_config.discord_token = std::env::var("DISCORD_TOKEN").ok();
+            discord_active = gateway_config.discord_token.is_some();
+            if !discord_active {
+                warn!(
+                    "--discord requested but DISCORD_TOKEN is not set; Discord gateway will NOT start"
+                );
+            }
         }
         if telegram {
             gateway_config.telegram_token = std::env::var("TELEGRAM_TOKEN").ok();
+            telegram_active = gateway_config.telegram_token.is_some();
+            if !telegram_active {
+                warn!(
+                    "--telegram requested but TELEGRAM_TOKEN is not set; Telegram gateway will NOT start"
+                );
+            }
         }
         let rx = agent.start_gateway(gateway_config).await?;
         msg_rx = Some(rx);
-        println!("Gateway(s) started. Telegram/Discord messages will be processed.\n");
+        if discord_active || telegram_active {
+            println!("Gateway(s) started. Telegram/Discord messages will be processed.\n");
+        } else {
+            println!("Gateway requested but no token was configured — nothing actually started (see warnings above).\n");
+        }
     }
 
     // Wrap agent in Arc<Mutex<>> for shared ownership across tasks
@@ -488,8 +543,10 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                             format!("Error: {e}")
                         }
                     };
-                    sync(ag.world.clone());
-                    let _ = ag.save().await;
+                    sync(ag.world.clone()).await;
+                    if let Err(e) = ag.save().await {
+                        warn!("world-state save failed after gateway message: {e}");
+                    }
                     let _ = response_tx.send(response);
                 }
             });
@@ -505,90 +562,134 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                 let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(60));
                 loop {
                     interval.tick().await;
-                    let mut ag = agent_clone.lock().await;
+
+                    // Resolve the target company first — a standalone Postgres round trip that
+                    // needs neither the agent nor the intelligence lock.
                     let heartbeat_company_id = if let Some(ref pool) = heartbeat_pool {
                         if let Ok(raw) = std::env::var("HSM_PRIMARY_COMPANY_ID") {
-                            uuid::Uuid::parse_str(raw.trim()).ok()
+                            match uuid::Uuid::parse_str(raw.trim()) {
+                                Ok(id) => Some(id),
+                                Err(e) => {
+                                    warn!(
+                                        "HSM_PRIMARY_COMPANY_ID={raw:?} is not a valid UUID ({e}); intelligence heartbeat will skip company-scoped work this tick"
+                                    );
+                                    None
+                                }
+                            }
                         } else {
-                            sqlx::query_scalar::<_, uuid::Uuid>(
-                                "SELECT id FROM companies ORDER BY created_at LIMIT 1",
+                            // No explicit primary company configured. Auto-select only when the
+                            // database is unambiguous (a single company row); on a multi-tenant
+                            // database, guessing "the oldest company" would silently write
+                            // signals/goals/DRIs into a tenant nobody chose, so require
+                            // HSM_PRIMARY_COMPANY_ID instead of picking one arbitrarily.
+                            match sqlx::query_scalar::<_, uuid::Uuid>(
+                                "SELECT id FROM companies ORDER BY created_at LIMIT 2",
                             )
-                            .fetch_optional(pool)
+                            .fetch_all(pool)
                             .await
-                            .ok()
-                            .flatten()
+                            {
+                                Ok(rows) => match rows.len() {
+                                    0 => None,
+                                    1 => Some(rows[0]),
+                                    _ => {
+                                        warn!(
+                                            "multiple companies exist and HSM_PRIMARY_COMPANY_ID is not set; intelligence heartbeat will skip company-scoped work this tick rather than guess a tenant"
+                                        );
+                                        None
+                                    }
+                                },
+                                Err(e) => {
+                                    warn!(
+                                        "failed to resolve a default company for the intelligence heartbeat: {e}"
+                                    );
+                                    None
+                                }
+                            }
                         }
                     } else {
                         None
                     };
 
-                    // DKS tick
-                    if ag.config.enable_dks {
-                        let _ = ag.services.dks.tick();
-                    }
+                    use hyper_stigmergy::paperclip::intelligence::CompanyOsSnapshot;
 
-                    // Intelligence Layer: build snapshot → scan world → tick → persist
+                    // 1. Build a Company OS snapshot (Postgres → Paperclip inbound). No lock held.
+                    let snapshot = if let (Some(pool), Some(cid)) =
+                        (heartbeat_pool.as_ref(), heartbeat_company_id)
                     {
-                        use hyper_stigmergy::paperclip::intelligence::CompanyOsSnapshot;
-
-                        // 1. Build a Company OS snapshot (Postgres → Paperclip inbound)
-                        let snapshot = if let (Some(pool), Some(cid)) =
-                            (heartbeat_pool.as_ref(), heartbeat_company_id)
+                        match hyper_stigmergy::company_os::intelligence_signals::build_snapshot(
+                            pool, cid,
+                        )
+                        .await
                         {
-                            match hyper_stigmergy::company_os::intelligence_signals::build_snapshot(
-                                pool, cid,
-                            )
-                            .await
-                            {
-                                Ok(s) => s,
-                                Err(e) => {
-                                    warn!("intelligence heartbeat: snapshot failed: {e}");
-                                    CompanyOsSnapshot::default()
-                                }
+                            Ok(s) => s,
+                            Err(e) => {
+                                warn!("intelligence heartbeat: snapshot failed: {e}");
+                                CompanyOsSnapshot::default()
                             }
-                        } else {
-                            CompanyOsSnapshot::default()
-                        };
+                        }
+                    } else {
+                        CompanyOsSnapshot::default()
+                    };
 
-                        // 2. Scan world with live snapshot + tick
+                    // 2. Hold the agent lock only long enough for the sync DKS tick and to read
+                    // the world state used below — never across the Postgres work that follows —
+                    // so the gateway message handler (same Mutex) isn't blocked for a whole tick.
+                    let (world_coherence, world_tick_count) = {
+                        let mut ag = agent_clone.lock().await;
+                        if ag.config.enable_dks {
+                            let _ = ag.services.dks.tick();
+                        }
+                        (ag.world.global_coherence(), ag.world.tick_count)
+                    };
+
+                    // 3. Scan world + tick under the intelligence lock only long enough to produce
+                    // `results`; the Postgres round trips below run unlocked, so console handlers
+                    // sharing this Mutex aren't blocked for a whole tick.
+                    let results = {
                         let mut il = intelligence_clone.lock().await;
-                        il.scan_world(ag.world.global_coherence(), ag.world.tick_count, &snapshot);
-                        let results = il.tick();
+                        il.scan_world(world_coherence, world_tick_count, &snapshot);
+                        il.tick()
+                    };
 
-                        // 3. Log failures + policy/direction post-checks
-                        for (ref sig, ref r) in &results {
-                            if !r.success {
-                                info!(
-                                    goal_id = ?r.goal_id,
-                                    escalated_to = ?r.escalated_to,
-                                    "intelligence: {}",
-                                    r.message
-                                );
-                            }
-                            // 3a. Policy check: if composition created a goal, evaluate policy rules
-                            if r.success {
-                                if let (Some(pool), Some(cid)) =
-                                    (heartbeat_pool.as_ref(), heartbeat_company_id)
-                                {
-                                    use hyper_stigmergy::company_os::intelligence_signals::{
-                                        check_direction_alignment, evaluate_policy,
-                                        query_dri_memory_context,
-                                    };
+                    // 4. Log failures + policy/direction post-checks. Each Postgres round trip
+                    // runs without holding the intelligence lock; it is only taken briefly to
+                    // read or write goal metadata around the await.
+                    for (ref sig, ref r) in &results {
+                        if !r.success {
+                            info!(
+                                goal_id = ?r.goal_id,
+                                escalated_to = ?r.escalated_to,
+                                "intelligence: {}",
+                                r.message
+                            );
+                        }
+                        // 4a. Policy check: if composition created a goal, evaluate policy rules
+                        if r.success {
+                            if let (Some(pool), Some(cid)) =
+                                (heartbeat_pool.as_ref(), heartbeat_company_id)
+                            {
+                                use hyper_stigmergy::company_os::intelligence_signals::{
+                                    check_direction_alignment, evaluate_policy,
+                                    query_dri_memory_context,
+                                };
 
-                                    let kind_str = format!("{:?}", sig.kind);
-                                    let policy =
-                                        evaluate_policy(pool, cid, &kind_str, sig.severity).await;
+                                let kind_str = format!("{:?}", sig.kind);
+                                let policy =
+                                    evaluate_policy(pool, cid, &kind_str, sig.severity).await;
 
-                                    if let Ok(ref pd) = policy {
+                                match policy {
+                                    Ok(ref pd) => {
                                         if !pd.allowed {
                                             // Blocked by policy — remove goal from Paperclip
                                             if let Some(ref gid) = r.goal_id {
+                                                let mut il = intelligence_clone.lock().await;
                                                 il.goals.remove(gid);
                                                 info!(goal_id = %gid, reason = %pd.reason, "intelligence: goal blocked by policy");
                                             }
                                         } else if pd.requires_human {
                                             // Mark goal metadata for requires_human escalation
                                             if let Some(ref gid) = r.goal_id {
+                                                let mut il = intelligence_clone.lock().await;
                                                 if let Some(goal) = il.goals.get_mut(gid) {
                                                     goal.metadata.insert(
                                                         "requires_human".into(),
@@ -603,14 +704,41 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                                             }
                                         }
                                     }
+                                    Err(ref e) => {
+                                        // The policy gate itself failed — fail closed. Escalate to
+                                        // human review instead of letting an unvetted goal sync to
+                                        // Postgres as though policy had approved it.
+                                        if let Some(ref gid) = r.goal_id {
+                                            let mut il = intelligence_clone.lock().await;
+                                            if let Some(goal) = il.goals.get_mut(gid) {
+                                                goal.metadata.insert(
+                                                    "requires_human".into(),
+                                                    serde_json::json!(true),
+                                                );
+                                                goal.metadata.insert(
+                                                    "policy_reason".into(),
+                                                    serde_json::json!(format!(
+                                                        "policy evaluation failed: {e}"
+                                                    )),
+                                                );
+                                            }
+                                            warn!(goal_id = %gid, error = %e, "intelligence: policy evaluation failed; goal marked requires_human (fail closed)");
+                                        }
+                                    }
+                                }
 
-                                    // 3b. Direction alignment check
-                                    if let Some(ref gid) = r.goal_id {
-                                        if let Some(goal) = il.goals.get_mut(gid) {
-                                            if let Ok((aligned, dir_excerpt)) =
-                                                check_direction_alignment(pool, cid, &goal.title)
-                                                    .await
-                                            {
+                                // 4b. Direction alignment check
+                                if let Some(ref gid) = r.goal_id {
+                                    let title: Option<String> = {
+                                        let il = intelligence_clone.lock().await;
+                                        il.goals.get(gid).map(|g| g.title.clone())
+                                    };
+                                    if let Some(title) = title {
+                                        if let Ok((aligned, dir_excerpt)) =
+                                            check_direction_alignment(pool, cid, &title).await
+                                        {
+                                            let mut il = intelligence_clone.lock().await;
+                                            if let Some(goal) = il.goals.get_mut(gid) {
                                                 goal.metadata.insert(
                                                     "direction_aligned".into(),
                                                     serde_json::json!(aligned),
@@ -627,20 +755,24 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                                             }
                                         }
                                     }
+                                }
 
-                                    // 3c. Memory-driven DRI routing refinement
-                                    if let Some(ref gid) = r.goal_id {
-                                        if let Some(goal) = il.goals.get_mut(gid) {
-                                            let domains: Vec<String> =
-                                                goal.required_capabilities.clone();
-                                            if let Ok(mem_ctx) =
-                                                query_dri_memory_context(pool, cid, &domains, 5)
-                                                    .await
-                                            {
-                                                if !mem_ctx.is_empty() {
-                                                    let hints: Vec<serde_json::Value> = mem_ctx.iter().map(|(t, b)| {
-                                                            serde_json::json!({"title": t, "body": b})
-                                                        }).collect();
+                                // 4c. Memory-driven DRI routing refinement
+                                if let Some(ref gid) = r.goal_id {
+                                    let domains: Option<Vec<String>> = {
+                                        let il = intelligence_clone.lock().await;
+                                        il.goals.get(gid).map(|g| g.required_capabilities.clone())
+                                    };
+                                    if let Some(domains) = domains {
+                                        if let Ok(mem_ctx) =
+                                            query_dri_memory_context(pool, cid, &domains, 5).await
+                                        {
+                                            if !mem_ctx.is_empty() {
+                                                let hints: Vec<serde_json::Value> = mem_ctx.iter().map(|(t, b)| {
+                                                        serde_json::json!({"title": t, "body": b})
+                                                    }).collect();
+                                                let mut il = intelligence_clone.lock().await;
+                                                if let Some(goal) = il.goals.get_mut(gid) {
                                                     goal.metadata.insert(
                                                         "dri_memory_context".into(),
                                                         serde_json::json!(hints),
@@ -652,63 +784,75 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                                 }
                             }
                         }
+                    }
 
-                        // 4. Persist signals + sync goals/DRIs to Postgres
-                        if let (Some(pool), Some(cid)) =
-                            (heartbeat_pool.as_ref(), heartbeat_company_id)
-                        {
-                            // 4a. Persist signals
-                            let processed: Vec<hyper_stigmergy::company_os::intelligence_signals::ProcessedSignal> =
-                                    results.iter().map(|(sig, cr)| {
-                                        hyper_stigmergy::company_os::intelligence_signals::ProcessedSignal {
-                                            signal: sig.clone(),
-                                            composition_success: Some(cr.success),
-                                            composed_goal_pg_id: None,
-                                            composed_task_pg_id: None,
-                                            escalated_to: cr.escalated_to.clone(),
-                                        }
-                                    }).collect();
-                            if !processed.is_empty() {
-                                match hyper_stigmergy::company_os::intelligence_signals::persist_signals(pool, cid, &processed).await {
-                                        Ok(n) => {
-                                            if n > 0 {
-                                                info!(count = n, "intelligence: persisted {n} signals to Postgres");
-                                            }
-                                        }
-                                        Err(e) => warn!("intelligence: persist_signals failed: {e}"),
+                    // 5. Persist signals + sync goals/DRIs to Postgres. Goals/DRIs are snapshotted
+                    // under a short intelligence lock; the Postgres round trips run unlocked.
+                    if let (Some(pool), Some(cid)) =
+                        (heartbeat_pool.as_ref(), heartbeat_company_id)
+                    {
+                        // 5a. Persist signals
+                        let processed: Vec<hyper_stigmergy::company_os::intelligence_signals::ProcessedSignal> =
+                                results.iter().map(|(sig, cr)| {
+                                    hyper_stigmergy::company_os::intelligence_signals::ProcessedSignal {
+                                        signal: sig.clone(),
+                                        composition_success: Some(cr.success),
+                                        composed_goal_pg_id: None,
+                                        composed_task_pg_id: None,
+                                        escalated_to: cr.escalated_to.clone(),
                                     }
-                            }
+                                }).collect();
+                        if !processed.is_empty() {
+                            match hyper_stigmergy::company_os::intelligence_signals::persist_signals(pool, cid, &processed).await {
+                                    Ok(n) => {
+                                        if n > 0 {
+                                            info!(count = n, "intelligence: persisted {n} signals to Postgres");
+                                        }
+                                    }
+                                    Err(e) => warn!("intelligence: persist_signals failed: {e}"),
+                                }
+                        }
 
-                            // 4b. Sync Paperclip goals → Postgres (round-trip via paperclip_goal_id)
-                            let goals: Vec<hyper_stigmergy::paperclip::goal::Goal> =
-                                il.list_goals().iter().map(|g| (*g).clone()).collect();
-                            if !goals.is_empty() {
-                                match hyper_stigmergy::company_os::paperclip_sync::sync_paperclip_goals(pool, cid, goals).await {
-                                        Ok(report) => {
-                                            let ins = report.get("inserted").and_then(|v| v.as_u64()).unwrap_or(0);
-                                            let upd = report.get("updated").and_then(|v| v.as_u64()).unwrap_or(0);
-                                            if ins + upd > 0 {
-                                                info!(inserted = ins, updated = upd, "intelligence: synced goals to Postgres");
-                                            }
+                        // 5b. Sync Paperclip goals → Postgres (round-trip via paperclip_goal_id)
+                        let goals: Vec<hyper_stigmergy::paperclip::goal::Goal> = {
+                            let il = intelligence_clone.lock().await;
+                            il.list_goals().iter().map(|g| (*g).clone()).collect()
+                        };
+                        if !goals.is_empty() {
+                            match hyper_stigmergy::company_os::paperclip_sync::sync_paperclip_goals(pool, cid, goals).await {
+                                    Ok(report) => {
+                                        let ins = report.get("inserted").and_then(|v| v.as_u64()).unwrap_or(0);
+                                        let upd = report.get("updated").and_then(|v| v.as_u64()).unwrap_or(0);
+                                        if ins + upd > 0 {
+                                            info!(inserted = ins, updated = upd, "intelligence: synced goals to Postgres");
                                         }
-                                        Err(e) => warn!("intelligence: goal sync failed: {e}"),
                                     }
-                            }
+                                    Err(e) => warn!("intelligence: goal sync failed: {e}"),
+                                }
+                        }
 
-                            // 4c. Sync Paperclip DRIs → Postgres
-                            let dris: Vec<hyper_stigmergy::paperclip::dri::DriEntry> =
-                                il.dri_registry.all().cloned().collect();
-                            if !dris.is_empty() {
-                                match hyper_stigmergy::company_os::paperclip_sync::sync_paperclip_dris(pool, cid, dris).await {
-                                        Ok(_) => {}
-                                        Err(e) => warn!("intelligence: DRI sync failed: {e}"),
-                                    }
-                            }
+                        // 5c. Sync Paperclip DRIs → Postgres
+                        let dris: Vec<hyper_stigmergy::paperclip::dri::DriEntry> = {
+                            let il = intelligence_clone.lock().await;
+                            il.dri_registry.all().cloned().collect()
+                        };
+                        if !dris.is_empty() {
+                            match hyper_stigmergy::company_os::paperclip_sync::sync_paperclip_dris(pool, cid, dris).await {
+                                    Ok(_) => {}
+                                    Err(e) => warn!("intelligence: DRI sync failed: {e}"),
+                                }
                         }
                     }
 
-                    sync(ag.world.clone());
-                    let _ = ag.save().await;
+                    // 6. Sync the world snapshot and save under a short-lived agent lock, taken
+                    // fresh rather than held across the intelligence/Postgres work above.
+                    {
+                        let mut ag = agent_clone.lock().await;
+                        sync(ag.world.clone()).await;
+                        if let Err(e) = ag.save().await {
+                            warn!("world-state save failed after intelligence heartbeat: {e}");
+                        }
+                    }
                 }
             });
         }
@@ -725,8 +869,10 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                     interval.tick().await;
                     let mut ag = agent_k.lock().await;
                     hyper_stigmergy::personal::kairos::run_idle_maintenance(&mut ag).await;
-                    sync_k(ag.world.clone());
-                    let _ = ag.save().await;
+                    sync_k(ag.world.clone()).await;
+                    if let Err(e) = ag.save().await {
+                        warn!("world-state save failed after KAIROS idle maintenance: {e}");
+                    }
                 }
             });
         }
@@ -742,11 +888,15 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
         }
 
         println!("✓ Agent is running in daemon mode");
-        if telegram {
+        if telegram_active {
             println!("  Telegram bot: active");
+        } else if telegram {
+            println!("  Telegram bot: requested but inactive (TELEGRAM_TOKEN not set)");
         }
-        if discord {
+        if discord_active {
             println!("  Discord bot: active");
+        } else if discord {
+            println!("  Discord bot: requested but inactive (DISCORD_TOKEN not set)");
         }
         println!("  DKS evolution: every 60s");
         println!("  Intelligence Layer: every 60s");
@@ -811,7 +961,7 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                                 }
                                 Err(e) => error!("Error: {e}"),
                             }
-                            sync_world(ag.world.clone());
+                            sync_world(ag.world.clone()).await;
                         }
                     }
                 }
@@ -823,7 +973,7 @@ async fn cmd_start(home: &PathBuf, daemon: bool, discord: bool, telegram: bool) 
                         Ok(resp) => resp,
                         Err(e) => format!("Error: {e}"),
                     };
-                    sync_world(ag.world.clone());
+                    sync_world(ag.world.clone()).await;
                     let _ = response_tx.send(response);
                 }
             }
@@ -858,8 +1008,12 @@ async fn cmd_chat(home: &PathBuf, message: Option<String>) -> Result<()> {
         let response = agent.handle_message(gateway_msg).await?;
         println!("{}", response);
     } else {
-        // Interactive mode (same as start without daemon)
-        // ...implementation similar to cmd_start
+        // Interactive mode is not implemented here — fail honestly instead of silently doing
+        // nothing and exiting 0. Use `--message` for one-shot chat or `start --tui` for an
+        // interactive session.
+        return Err(anyhow::anyhow!(
+            "`hsmii chat` without --message is not implemented. Use `hsmii chat --message <text>` or `hsmii start --tui` instead."
+        ));
     }
 
     agent.save().await?;
@@ -954,8 +1108,12 @@ async fn cmd_config(home: &PathBuf, action: ConfigAction) -> Result<()> {
             std::process::Command::new(editor).arg(&path).status()?;
         }
         ConfigAction::Set { key, value } => {
-            println!("Setting {} = {}", key, value);
-            // TODO: Implement config setting
+            // `config set` has no backing store yet — fail honestly instead of claiming the
+            // value was applied. Edit the config file directly until this is implemented.
+            return Err(anyhow::anyhow!(
+                "`hsmii config set` is not implemented — {key}={value} was NOT saved. Edit {} by hand instead.",
+                home.join("config.json").display()
+            ));
         }
     }
     Ok(())
@@ -991,7 +1149,9 @@ async fn cmd_memory(home: &PathBuf, action: MemoryAction) -> Result<()> {
             }
         }
         MemoryAction::Search { query } => {
-            println!("# Vector search for: {}\n", query);
+            // `get_relevant_beliefs` does exact lowercase word-membership matching, not an
+            // embedding/vector search — label it honestly.
+            println!("# Keyword search for: {}\n", query);
             let beliefs = agent.get_relevant_beliefs(&query).await?;
             for belief in beliefs {
                 println!("[{:.2}] {}", belief.confidence, belief.content);
@@ -1097,10 +1257,46 @@ async fn cmd_bootstrap(home: &PathBuf) -> Result<()> {
     agent.save().await?;
 
     println!("\n✓ LadybugDB initialized and saved");
-    println!("✓ CASS skill system ready");
-    println!("✓ Council deliberation enabled");
-    println!("✓ DKS evolution active");
-    println!("✓ JouleWork tracking on");
+    println!(
+        "{} CASS skill system {}",
+        if agent.config.enable_cass { "✓" } else { "✗" },
+        if agent.config.enable_cass {
+            "ready"
+        } else {
+            "disabled"
+        }
+    );
+    println!(
+        "{} Council deliberation {}",
+        if agent.config.enable_council { "✓" } else { "✗" },
+        if agent.config.enable_council {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    );
+    println!(
+        "{} DKS evolution {}",
+        if agent.config.enable_dks { "✓" } else { "✗" },
+        if agent.config.enable_dks {
+            "active"
+        } else {
+            "disabled"
+        }
+    );
+    println!(
+        "{} JouleWork tracking {}",
+        if agent.config.track_joulework {
+            "✓"
+        } else {
+            "✗"
+        },
+        if agent.config.track_joulework {
+            "on"
+        } else {
+            "off"
+        }
+    );
 
     println!("\nNext steps:");
     println!("  - Run `hsmii start` to chat with your multi-agent system");
@@ -1308,19 +1504,38 @@ async fn cmd_predict(
 
     // Outcome recording mode
     if let Some(outcome_str) = outcome_arg {
-        let parts: Vec<&str> = outcome_str.splitn(3, ' ').collect();
-        if parts.len() < 3 {
+        // The prediction id is the first token and the correct/wrong verdict is the last
+        // token; everything in between is the (possibly multi-word) "what happened" text, so
+        // a naive `splitn(3, ' ')` mis-parses e.g. "pred_1 revenue grew correct" by lumping
+        // "grew correct" into the verdict slot. Peel the id off the front and the verdict off
+        // the back instead.
+        let trimmed = outcome_str.trim();
+        let mut head_split = trimmed.splitn(2, ' ');
+        let pred_id = head_split.next().unwrap_or("").trim();
+        let rest = head_split.next().unwrap_or("").trim();
+        let (actual, verdict) = match rest.rsplit_once(' ') {
+            Some((a, v)) => (a.trim(), v.trim()),
+            None => ("", rest),
+        };
+        if pred_id.is_empty() || actual.is_empty() || verdict.is_empty() {
             println!(
                 "Usage: hsmii predict --outcome \"<prediction_id> <actual_result> correct|wrong\""
             );
             println!("Example: hsmii predict --outcome \"pred_1710547200 revenue_grew correct\"");
             return Ok(());
         }
-        let pred_id = parts[0];
-        let actual = parts[1];
-        let was_correct = parts[2].to_lowercase() == "correct";
+        let was_correct = verdict.trim_end_matches('.').eq_ignore_ascii_case("correct");
 
         let mut store = PredictionStore::load(home);
+        // `record_outcome` silently no-ops when `pred_id` doesn't match any record, so check
+        // for it here rather than always claiming success below.
+        if !store.records.iter().any(|r| r.id == pred_id) {
+            println!(
+                "❌ Unknown prediction id '{}'. Nothing was recorded — run `hsmii predict --history` to see valid ids.",
+                pred_id
+            );
+            return Ok(());
+        }
         store.record_outcome(pred_id, actual, was_correct);
         println!(
             "✅ Recorded outcome for '{}': {} ({})",
@@ -1657,12 +1872,23 @@ async fn cmd_start_tui(home: &PathBuf) -> Result<()> {
     };
     let mut state = CodexState::new(&agent_name);
 
-    // Setup terminal
+    // Setup terminal. Restore raw mode (and leave the alternate screen, if entered) on any
+    // setup failure instead of using `?` and leaving the terminal stuck in raw/alt-screen mode.
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    stdout.execute(EnterAlternateScreen)?;
+    if let Err(e) = stdout.execute(EnterAlternateScreen) {
+        let _ = disable_raw_mode();
+        return Err(e.into());
+    }
     let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
+    let mut terminal = match Terminal::new(backend) {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = io::stdout().execute(LeaveAlternateScreen);
+            let _ = disable_raw_mode();
+            return Err(e.into());
+        }
+    };
 
     // Update state with agent info - use model from LLM
     state.model = agent.lock().await.llm.model().to_string();
@@ -1767,7 +1993,9 @@ async fn cmd_start_tui(home: &PathBuf) -> Result<()> {
 
                             // Handle slash commands
                             if user_input.starts_with("/") {
-                                handle_slash_command(&user_input, &mut state).await;
+                                if handle_slash_command(&user_input, &mut state, &agent).await {
+                                    break Ok(());
+                                }
                             } else {
                                 // Set thinking state immediately
                                 state.set_thinking(true);
@@ -1825,17 +2053,26 @@ async fn cmd_start_tui(home: &PathBuf) -> Result<()> {
 
                             // Handle slash commands
                             if user_input.starts_with("/") {
-                                handle_slash_command(&user_input, &mut state).await;
+                                if handle_slash_command(&user_input, &mut state, &agent).await {
+                                    break Ok(());
+                                }
                             }
                         }
                     }
                     CodexEvent::ChangeModel => {
-                        // Toggle between simple display modes
-                        state.model = if state.model == "compact" {
-                            "full".to_string()
-                        } else {
-                            "compact".to_string()
-                        };
+                        // Cycle to the next model in the catalog and switch the live LLM to
+                        // match — `state.model` drives both the status line and `/model`'s
+                        // "current model" text, so it must always hold a real model id.
+                        let current = state.model.clone();
+                        let next_idx = AVAILABLE_MODELS
+                            .iter()
+                            .position(|m| m.name == current)
+                            .map(|i| (i + 1) % AVAILABLE_MODELS.len())
+                            .unwrap_or(0);
+                        let next = AVAILABLE_MODELS[next_idx].name;
+                        state.model = next.to_string();
+                        agent.lock().await.llm.set_model(next);
+                        state.push_message("system", &format!("✓ Switched to **{}**", next));
                     }
                     CodexEvent::NoOp => {
                         // Close autocomplete if it was showing (Esc pressed)
@@ -1878,11 +2115,14 @@ struct ModelInfo {
     reasoning: bool,
 }
 
+// Static reference catalog for the TUI's `/model` command. It is not read from any provider
+// API, so context windows and prices are a point-in-time snapshot and will drift — treat them
+// as indicative only and check the provider's own docs before relying on a figure here.
 const AVAILABLE_MODELS: &[ModelInfo] = &[
     ModelInfo {
         name: "qwen3-coder:480b-cloud",
         provider: "ollama",
-        description: "QwEncoder 480B Cloud - default model",
+        description: "Qwen3 Coder 480B Cloud - default model",
         context_window: "128k tokens",
         cost_in: "Cloud",
         cost_out: "Cloud",
@@ -1945,8 +2185,15 @@ const AVAILABLE_MODELS: &[ModelInfo] = &[
 ];
 
 fn get_model_info(name: &str) -> Option<&'static ModelInfo> {
+    // `name` may be a full Ollama path (e.g. `hf.co/mradermacher/Llama-3.3-8B...`), so also
+    // compare against its final path segment. The containment check must go this direction
+    // (does the input contain the catalog's short id?) — the reverse matches an empty or
+    // short input against the first catalog entry and never matches a long Ollama path.
+    let short_name = name.rsplit('/').next().unwrap_or(name);
     AVAILABLE_MODELS.iter().find(|m| {
-        m.name.eq_ignore_ascii_case(name) || m.name.to_lowercase().contains(&name.to_lowercase())
+        m.name.eq_ignore_ascii_case(name)
+            || m.name.eq_ignore_ascii_case(short_name)
+            || name.to_lowercase().contains(&m.name.to_lowercase())
     })
 }
 
@@ -2013,10 +2260,16 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
 ];
 
 /// Handle slash commands in TUI
-async fn handle_slash_command(cmd: &str, state: &mut CodexState) {
+/// Handle a slash command. Returns `true` when the caller should exit the TUI.
+async fn handle_slash_command(
+    cmd: &str,
+    state: &mut CodexState,
+    agent: &Arc<Mutex<EnhancedPersonalAgent>>,
+) -> bool {
     let parts: Vec<&str> = cmd.split_whitespace().collect();
     let command = parts.first().copied().unwrap_or("");
     let subcommand = parts.get(1).copied().unwrap_or("");
+    let mut should_exit = false;
 
     match command {
         "/help" => {
@@ -2056,29 +2309,35 @@ async fn handle_slash_command(cmd: &str, state: &mut CodexState) {
                 }
                 "claude-3.5-sonnet" | "claude" => {
                     state.model = "claude-3.5-sonnet".to_string();
+                    agent.lock().await.llm.set_model("claude-3.5-sonnet");
                     state.push_message("system", "✓ Switched to **Claude 3.5 Sonnet**\n\nThis model excels at analysis, reasoning, and code review.");
                 }
                 "kimi" | "kimi-k1.5" => {
                     state.model = "kimi-k1.5".to_string();
+                    agent.lock().await.llm.set_model("kimi-k1.5");
                     state.push_message("system", "✓ Switched to **Kimi K1.5**\n\nLarge context window (2M tokens) perfect for long documents.");
                 }
                 "gpt-4" | "gpt" => {
                     state.model = "gpt-4".to_string();
+                    agent.lock().await.llm.set_model("gpt-4");
                     state.push_message("system", "✓ Switched to **GPT-4**\n\nGreat for creative tasks and general assistance.");
                 }
                 "llama" | "llama3.2" | "local" => {
                     state.model = "llama3.2".to_string();
+                    agent.lock().await.llm.set_model("llama3.2");
                     state.push_message("system", "✓ Switched to **Llama 3.2**\n\nLocal model - your data stays on your machine. Fully private!");
                 }
                 "qwencoder" | "qwen3-coder" | "qwen3-coder:480b-cloud" | "480b-cloud" => {
                     state.model = "qwen3-coder:480b-cloud".to_string();
+                    agent.lock().await.llm.set_model("qwen3-coder:480b-cloud");
                     state.push_message(
                         "system",
-                        "✓ Switched to **QwEncoder 480B Cloud**\n\nLarge cloud model.",
+                        "✓ Switched to **Qwen3 Coder 480B Cloud**\n\nLarge cloud model.",
                     );
                 }
                 "qwen3.5" | "qwen3.5-35b" | "qwen3.5-35b-a3b" => {
-                    state.model = "qwen3.5-9b-q4km".to_string();
+                    state.model = "qwen3.5-35b-a3b".to_string();
+                    agent.lock().await.llm.set_model("qwen3.5-35b-a3b");
                     state.push_message(
                         "system",
                         "✓ Switched to **Qwen 3.5 35B A3B**\n\nDefault local model - efficient, capable.",
@@ -2086,6 +2345,7 @@ async fn handle_slash_command(cmd: &str, state: &mut CodexState) {
                 }
                 "qwen" | "qwen3-8b" => {
                     state.model = "qwen3-8b".to_string();
+                    agent.lock().await.llm.set_model("qwen3-8b");
                     state.push_message(
                         "system",
                         "✓ Switched to **Qwen 3 8B**\n\nEfficient coding model.",
@@ -2153,8 +2413,8 @@ async fn handle_slash_command(cmd: &str, state: &mut CodexState) {
         }
 
         "/exit" => {
-            // This will be handled by the main loop to exit
-            state.push_message("system", "Press **Esc** or **Ctrl+C** to exit.");
+            should_exit = true;
+            state.push_message("system", "Exiting…");
         }
 
         _ => {
@@ -2167,6 +2427,8 @@ async fn handle_slash_command(cmd: &str, state: &mut CodexState) {
             );
         }
     }
+
+    should_exit
 }
 
 /// Get autocomplete suggestions for partial input

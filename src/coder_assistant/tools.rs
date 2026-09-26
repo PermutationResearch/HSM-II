@@ -111,6 +111,9 @@ impl Default for SecretBoundary {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NetworkBoundary {
     pub allowed_hosts: Vec<String>,
+    /// Denies network egress for both the bash tool and MCP/HTTP tool
+    /// provider endpoints (see `enforce_network_boundary` and
+    /// `enforce_endpoint_allowed`), not just bash despite the field's name.
     pub block_network_for_bash: bool,
 }
 
@@ -118,7 +121,8 @@ impl Default for NetworkBoundary {
     fn default() -> Self {
         Self {
             allowed_hosts: Vec::new(),
-            // Safety baseline: deny network by default unless explicitly enabled.
+            // Safety baseline: deny all network egress (bash and tool
+            // providers alike) by default unless explicitly enabled.
             block_network_for_bash: true,
         }
     }
@@ -179,9 +183,12 @@ impl Default for ToolExecutionPolicy {
 
 impl ToolExecutionPolicy {
     /// Adjust sandbox mode based on trust score.
-    /// - High trust (>0.8): CapabilityWasm (default, full capabilities)
-    /// - Medium trust (0.4-0.8): WorkspaceWrite (file system only)
-    /// - Low trust (<0.4): Observe (read-only)
+    /// - High trust (>0.8): CapabilityWasm (default; bash is disabled, only
+    ///   wasm/MCP-registered tool providers run)
+    /// - Medium trust (0.4-0.8): WorkspaceWrite (file system and bash, bash
+    ///   sandboxed natively on macOS)
+    /// - Low trust (<0.4): Observe (read-only; write/edit/bash are refused by
+    ///   `enforce_tool_policy`)
     pub fn with_trust_based_sandbox(mut self, trust: f64) -> Self {
         self.sandbox_mode = if trust > 0.8 {
             SandboxMode::CapabilityWasm
@@ -271,7 +278,6 @@ impl ToolExecutor {
         tool_name: &str,
         args: &serde_json::Value,
     ) -> Result<String, ToolError> {
-        let start_time = std::time::Instant::now();
         let started_at = unix_now();
 
         if let Err(err) = self.enforce_tool_policy(tool_name, args) {
@@ -338,8 +344,6 @@ impl ToolExecutor {
             _ => self.execute_builtin_tool(tool_name, args).await,
         };
 
-        let _execution_time_ms = start_time.elapsed().as_millis() as u64;
-
         match result {
             Ok(output) => match self.sanitize_output(&output) {
                 Ok((sanitized, redaction_applied, leak_flags)) => {
@@ -378,14 +382,26 @@ impl ToolExecutor {
                 }
             },
             Err(err) => {
+                // Failing commands (CommandFailed) and non-2xx provider bodies
+                // still carry raw stdout/stderr; run them through the same
+                // exfiltration policy as a successful result so a command that
+                // fails after printing a secret (`cat secrets; exit 1`) can't
+                // bypass sanitize_output by simply exiting non-zero.
+                let err = self.sanitize_error(err);
+                let blocked = matches!(err, ToolError::SecurityViolation(_));
+                let summary = if blocked {
+                    format!("blocked(policy): {}", err)
+                } else {
+                    format!("tool `{tool_name}` failed: {}", err)
+                };
                 self.record_audit(
                     tool_name,
                     args,
                     AuditArgs {
                         started_at,
                         success: false,
-                        blocked: matches!(err, ToolError::SecurityViolation(_)),
-                        summary: format!("blocked(policy): {}", err),
+                        blocked,
+                        summary,
                         output_preview: None,
                         redaction_applied: false,
                         leak_flags: Vec::new(),
@@ -460,6 +476,15 @@ impl ToolExecutor {
         }
 
         self.enforce_secret_boundary(tool_name, args)?;
+
+        if matches!(policy.sandbox_mode, SandboxMode::Observe)
+            && matches!(tool_name, "write" | "edit" | "bash")
+        {
+            return Err(ToolError::SecurityViolation(format!(
+                "`{}` is disabled in observe (read-only) sandbox mode",
+                tool_name
+            )));
+        }
 
         match tool_name {
             "write" => {
@@ -665,7 +690,9 @@ impl ToolExecutor {
                 if cmd.contains("git commit")
                     || cmd.contains("git tag")
                     || cmd.contains("git push")
-                    || cmd.contains("release")
+                    || cmd.contains("gh release")
+                    || cmd.contains("cargo publish")
+                    || cmd.contains("npm publish")
                 {
                     OuroActionKind::SelfModification
                 } else {
@@ -872,6 +899,12 @@ impl ToolExecutor {
             .map_err(|e| ToolError::IoError(format!("Cannot set wasm fuel: {e}")))?;
         store.set_epoch_deadline(1);
         store.epoch_deadline_trap();
+        // No host imports are supplied: the guest gets no host-mediated
+        // filesystem or network access at all. `capabilities` below is
+        // therefore advisory metadata handed to the guest inside its own
+        // request payload, not something the host enforces — a
+        // `WasmCapability::WriteWorkspace` entry grants no actual write
+        // access unless/until real capability-gated imports are added here.
         let instance = wasmtime::Instance::new(&mut store, &module, &[])
             .map_err(|e| ToolError::IoError(format!("Cannot instantiate wasm module: {}", e)))?;
         let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| {
@@ -892,6 +925,7 @@ impl ToolExecutor {
         let request = json!({
             "tool": tool_name,
             "arguments": args,
+            // Labels only, not a grant — see the `Instance::new` comment above.
             "capabilities": capabilities.iter().map(wasm_capability_label).collect::<Vec<_>>(),
         })
         .to_string();
@@ -1029,7 +1063,7 @@ impl ToolExecutor {
         let mut flags = Vec::new();
         let mut redaction_applied = false;
         for marker in &policy.suspicious_markers {
-            if sanitized.contains(marker) {
+            if marker_present(&sanitized, marker) {
                 flags.push(format!("marker:{marker}"));
             }
         }
@@ -1060,6 +1094,26 @@ impl ToolExecutor {
         }
 
         Ok((sanitized, redaction_applied, flags))
+    }
+
+    /// Apply the exfiltration policy to an error's embedded command output.
+    /// `CommandFailed` carries raw stdout/stderr (from a failing bash command
+    /// or a non-2xx MCP/HTTP provider response) that never passes through
+    /// `sanitize_output`; route it through the same marker/redaction/deny
+    /// logic so a failing command can't echo a secret just by exiting
+    /// non-zero. Other error variants carry no untrusted command output and
+    /// are returned unchanged.
+    fn sanitize_error(&self, err: ToolError) -> ToolError {
+        match err {
+            ToolError::CommandFailed { exit_code, stderr } => match self.sanitize_output(&stderr) {
+                Ok((sanitized, _, _)) => ToolError::CommandFailed {
+                    exit_code,
+                    stderr: sanitized,
+                },
+                Err(security_err) => security_err,
+            },
+            other => other,
+        }
     }
 
     fn secret_env_keys(&self) -> Vec<String> {
@@ -1106,8 +1160,18 @@ impl ToolExecutor {
             .cloned()
             .unwrap_or_else(|| "coder-agent".to_string());
         let task_key = self.context.env_vars.get("HSM_TASK_KEY").cloned();
+        let mut log = self
+            .audit_log
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // `unix_now()` is second-resolution, so two calls to the same tool
+        // within one second would otherwise produce identical ids; the
+        // in-progress log length (taken under the same lock as the push) is a
+        // monotonically increasing per-executor sequence number that makes
+        // each id unique regardless of timestamp granularity.
+        let sequence = log.len();
         let audit = ToolExecutionAudit {
-            id: format!("tool-audit-{}-{}", tool_name, unix_now()),
+            id: format!("tool-audit-{}-{}-{}", tool_name, unix_now(), sequence),
             tool_name: tool_name.to_string(),
             success,
             blocked,
@@ -1123,10 +1187,7 @@ impl ToolExecutor {
             started_at,
             completed_at: unix_now(),
         };
-        self.audit_log
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(audit);
+        log.push(audit);
     }
 
     fn preview(value: &str) -> String {
@@ -1260,16 +1321,21 @@ impl ToolExecutor {
         let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(2000) as usize;
 
         let full_path = self.resolve_existing_workspace_path(path)?;
+        // `read_text_file_capped` already returns a correctly-typed `ToolError`
+        // (`SecurityViolation` for a symlink refusal, `ValidationError` for an
+        // oversized or non-UTF-8 file, `IoError` for a genuine I/O failure);
+        // propagate it as-is instead of flattening every case into `IoError`,
+        // which previously reported symlink refusals as `blocked: false` in
+        // the audit log even though they are security-relevant blocks.
         let content =
             read_text_file_capped(&full_path, self.context.execution_policy.max_read_bytes)
-                .await
-                .map_err(|e| ToolError::IoError(format!("Cannot read file: {}", e)))?;
+                .await?;
 
         let lines: Vec<&str> = content.lines().collect();
         let total_lines = lines.len();
 
         let start_idx = if offset > 0 { offset - 1 } else { 0 }.min(total_lines);
-        let end_idx = (start_idx + limit).min(total_lines);
+        let end_idx = start_idx.saturating_add(limit).min(total_lines);
 
         let selected: Vec<&str> = lines[start_idx..end_idx].to_vec();
         let result = selected.join("\n");
@@ -1342,10 +1408,23 @@ impl ToolExecutor {
                 .await
                 .map_err(|e| ToolError::IoError(format!("Cannot read file: {}", e)))?;
 
-        if !content.contains(old_text) {
+        if old_text.is_empty() {
+            return Err(ToolError::ValidationError(
+                "oldText must not be empty".to_string(),
+            ));
+        }
+
+        let occurrences = content.matches(old_text).count();
+        if occurrences == 0 {
             return Err(ToolError::ValidationError(format!(
                 "oldText not found in file (looking for {} chars)",
                 old_text.len()
+            )));
+        }
+        if occurrences > 1 {
+            return Err(ToolError::ValidationError(format!(
+                "oldText is ambiguous: matched {} times in file, expected exactly 1",
+                occurrences
             )));
         }
 
@@ -1377,29 +1456,27 @@ impl ToolExecutor {
             Err(err) => return (Err(err), None),
         };
 
+        // Round the operator's configured budget up (so a sub-1000ms
+        // `timeout_ms` still yields at least a 1-second timeout instead of
+        // truncating to 0) and treat it as a ceiling: a model-supplied
+        // `timeout` may ask for less time but never more, so the agent can't
+        // use it to run a command for an unbounded duration.
+        let operator_timeout_secs = self.context.timeout_ms.div_ceil(1000).max(1);
         let timeout_secs = args
             .get("timeout")
             .and_then(|v| v.as_u64())
-            .unwrap_or(self.context.timeout_ms / 1000);
+            .map(|requested| requested.clamp(1, operator_timeout_secs))
+            .unwrap_or(operator_timeout_secs);
 
         // Security: block dangerous commands
-        let blocked = [
-            "rm -rf /",
-            "rm -rf ~",
-            "> /dev/sda",
-            "mkfs",
-            "dd if=/dev/zero",
-        ];
-        for dangerous in &blocked {
-            if command.contains(dangerous) {
-                return (
-                    Err(ToolError::SecurityViolation(format!(
-                        "Blocked dangerous command: {}",
-                        dangerous
-                    ))),
-                    None,
-                );
-            }
+        if let Some(reason) = detect_dangerous_bash_command(command) {
+            return (
+                Err(ToolError::SecurityViolation(format!(
+                    "Blocked dangerous command: {}",
+                    reason
+                ))),
+                None,
+            );
         }
 
         let (output, native_enforcement) =
@@ -1419,11 +1496,19 @@ impl ToolExecutor {
             format!("stdout:\n{}\n\nstderr:\n{}", stdout, stderr)
         };
 
-        // Truncate if too long
-        let truncated = if result.chars().count() > 10000 {
+        // Truncate if too long. Use the configured exfiltration policy limit
+        // (matching what `sanitize_output` applies to every other tool) rather
+        // than a hardcoded value, so raising `max_output_chars` actually takes
+        // effect for bash output too.
+        let max_output_chars = self
+            .context
+            .execution_policy
+            .exfiltration_policy
+            .max_output_chars;
+        let truncated = if result.chars().count() > max_output_chars {
             format!(
                 "{}... [truncated, total: {} chars]",
-                truncate_chars(&result, 10000),
+                truncate_chars(&result, max_output_chars),
                 result.chars().count()
             )
         } else {
@@ -1448,30 +1533,26 @@ impl ToolExecutor {
         let pattern = args
             .get("pattern")
             .and_then(|v| v.as_str())
-            .ok_or(ToolError::MissingArgument("pattern".to_string()))?;
+            .ok_or(ToolError::MissingArgument("pattern".to_string()))?
+            .to_string();
 
         let path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
 
         let full_path = self.resolve_existing_workspace_path(path)?;
+        // Match the operator's configured budget rather than blocking a tokio
+        // worker thread indefinitely with no timeout at all.
+        let timeout_secs = self.context.timeout_ms.div_ceil(1000).max(1);
 
-        // Use ripgrep if available, otherwise grep
-        let output = Command::new("rg")
-            .args(["-n", "--max-count", "100", pattern])
-            .current_dir(&full_path)
-            .output();
-
-        let result = match output {
-            Ok(output) => String::from_utf8_lossy(&output.stdout).to_string(),
-            Err(_) => {
-                // Fallback to grep
-                let output = Command::new("grep")
-                    .args(["-rn", "--max-count=100", pattern, "."])
-                    .current_dir(&full_path)
-                    .output()
-                    .map_err(|e| ToolError::IoError(format!("grep failed: {}", e)))?;
-                String::from_utf8_lossy(&output.stdout).to_string()
-            }
-        };
+        let search_path = full_path.clone();
+        let search_pattern = pattern.clone();
+        let joined = timeout(
+            Duration::from_secs(timeout_secs),
+            tokio::task::spawn_blocking(move || run_grep(&search_path, &search_pattern)),
+        )
+        .await
+        .map_err(|_| ToolError::Timeout)?;
+        let result = joined
+            .map_err(|e| ToolError::IoError(format!("grep worker panicked: {}", e)))??;
 
         if result.is_empty() {
             Ok(format!("No matches found for '{}'", pattern))
@@ -1600,6 +1681,20 @@ impl ToolExecutor {
                 "Path outside project directory".to_string(),
             ));
         }
+        // The parent directory is confined to the workspace, but `candidate`
+        // itself is returned uncanonicalized so a new file can be created at
+        // it. If the final component already exists as a symlink (e.g. one
+        // committed in a cloned repo), the caller's `tokio::fs::write` would
+        // follow it and write outside the workspace. Refuse that case the
+        // same way `read_text_file_capped` refuses to read through a
+        // symlink; a target that does not exist yet is unaffected.
+        if let Ok(metadata) = std::fs::symlink_metadata(&candidate) {
+            if metadata.file_type().is_symlink() {
+                return Err(ToolError::SecurityViolation(
+                    "Refusing to write through an existing symlink".to_string(),
+                ));
+            }
+        }
         Ok(candidate)
     }
 }
@@ -1611,8 +1706,149 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
+/// Best-effort guard against obviously destructive commands. This is not a
+/// sandbox and can't catch every equivalent shell invocation; it is
+/// token-based (rather than a plain substring match on the five-way OR this
+/// replaced) so it neither blocks legitimate uses that merely contain the
+/// dangerous prefix (`rm -rf /tmp/build` contains `"rm -rf /"` but only
+/// touches a subdirectory) nor misses trivial reorderings (`rm -fr /`,
+/// `rm -r -f ~`, extra whitespace) that a plain substring check let through.
+fn detect_dangerous_bash_command(command: &str) -> Option<String> {
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    for (idx, token) in tokens.iter().copied().enumerate() {
+        let base = token.rsplit('/').next().unwrap_or(token);
+        if base != "rm" {
+            continue;
+        }
+        let mut recursive = false;
+        let mut force = false;
+        let mut targets: Vec<&str> = Vec::new();
+        for arg in tokens[idx + 1..].iter().copied() {
+            match arg {
+                "--recursive" => recursive = true,
+                "--force" => force = true,
+                _ if arg.starts_with("--") => {}
+                _ if arg.starts_with('-') && arg.len() > 1 => {
+                    let flags = &arg[1..];
+                    if flags.contains('r') || flags.contains('R') {
+                        recursive = true;
+                    }
+                    if flags.contains('f') {
+                        force = true;
+                    }
+                }
+                _ => targets.push(arg),
+            }
+        }
+        if recursive
+            && force
+            && targets
+                .iter()
+                .any(|target| matches!(*target, "/" | "~" | "$HOME" | "${HOME}"))
+        {
+            return Some(format!(
+                "`rm` with recursive+force flags targeting a root or home path (`{}`)",
+                command
+            ));
+        }
+    }
+
+    const OTHER_DANGEROUS: [&str; 3] = ["> /dev/sda", "mkfs", "dd if=/dev/zero"];
+    OTHER_DANGEROUS
+        .iter()
+        .copied()
+        .find(|pattern| command.contains(*pattern))
+        .map(|pattern| pattern.to_string())
+}
+
+/// Runs `rg` (falling back to `grep` if `rg` isn't installed) against
+/// `full_path`, which may be a file or a directory per the `grep` tool's
+/// schema. Meant to be called from `spawn_blocking`, since `Command::output`
+/// blocks the calling thread.
+fn run_grep(full_path: &Path, pattern: &str) -> Result<String, ToolError> {
+    let is_file = full_path.is_file();
+
+    let mut rg = Command::new("rg");
+    // `--` ends option parsing so a pattern starting with `-` (e.g.
+    // `-f/etc/passwd`) is taken as the search string, not an rg flag.
+    rg.args(["-n", "--max-count", "100", "--", pattern]);
+    if is_file {
+        rg.arg(full_path);
+    } else {
+        // Only directories are valid `current_dir` targets; a file path here
+        // would make the spawn fail with ENOTDIR, which previously looked
+        // identical to "rg not installed" and silently fell through to a
+        // `grep` fallback that failed the same way.
+        rg.current_dir(full_path);
+    }
+
+    match rg.output() {
+        Ok(output) => grep_style_output(output, "rg"),
+        Err(_) => {
+            let mut grep = Command::new("grep");
+            if is_file {
+                grep.args(["-n", "--max-count=100", "--", pattern]);
+                grep.arg(full_path);
+            } else {
+                grep.args(["-rn", "--max-count=100", "--", pattern, "."]);
+                grep.current_dir(full_path);
+            }
+            let output = grep
+                .output()
+                .map_err(|e| ToolError::IoError(format!("grep failed: {}", e)))?;
+            grep_style_output(output, "grep")
+        }
+    }
+}
+
+/// Interprets an `rg`/`grep` invocation's exit status. Exit code 1
+/// conventionally means "ran fine, found nothing" for both tools; any other
+/// nonzero code (bad regex, permission denied, ...) is a genuine error and
+/// must not be silently reported as "no matches".
+fn grep_style_output(output: std::process::Output, tool_name: &str) -> Result<String, ToolError> {
+    if !output.status.success() && output.status.code() != Some(1) {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(ToolError::CommandFailed {
+            exit_code: output.status.code().unwrap_or(-1),
+            stderr: if stderr.is_empty() {
+                format!("{tool_name} exited with no stderr output")
+            } else {
+                stderr
+            },
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
 fn truncate_chars(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
+}
+
+/// True if `marker` occurs in `haystack` as a standalone token rather than as a
+/// substring of a longer alphanumeric word. Plain `contains` on a short marker
+/// like `"sk-"` false-positives on ordinary words such as "task-", "risk-",
+/// "desk-" or "disk-"; requiring the character before the match (when the
+/// marker itself starts with an alphanumeric) not be alphanumeric avoids that
+/// while still matching real secrets, which are never glued onto a preceding
+/// word (e.g. "Bearer sk-...", "'sk-...'", or start-of-output).
+fn marker_present(haystack: &str, marker: &str) -> bool {
+    if marker.is_empty() {
+        return false;
+    }
+    let marker_starts_alnum = marker
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric());
+    if !marker_starts_alnum {
+        return haystack.contains(marker);
+    }
+    haystack.match_indices(marker).any(|(idx, _)| {
+        haystack[..idx]
+            .chars()
+            .next_back()
+            .map(|prev| !prev.is_ascii_alphanumeric())
+            .unwrap_or(true)
+    })
 }
 
 fn resolve_workspace_candidate(cwd: &Path, raw: &str) -> Result<PathBuf, ToolError> {
@@ -1798,18 +2034,36 @@ fn wasm_capability_label(capability: &WasmCapability) -> &'static str {
     }
 }
 
+// This is a best-effort heuristic over shell text, not a real command parser
+// or network sandbox: it cannot see through variable expansion, indirection,
+// or tools it doesn't recognize, so it can never be complete. On macOS in
+// WorkspaceWrite mode the native sandbox-exec profile (`(deny network*)`) is
+// the actual enforcement point; this heuristic is the only network boundary
+// on non-macOS targets, so widening what it recognizes still meaningfully
+// narrows the bypass surface there.
 fn extract_network_hosts(command: &str) -> Vec<String> {
     command
         .split_whitespace()
-        .filter_map(parse_host_from_token)
+        .flat_map(|token| parse_host_from_token(token).into_iter().chain(parse_ssh_style_host(token)))
         .collect()
 }
 
 fn parse_host_from_token(token: &str) -> Option<String> {
     let trimmed = token.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | ',' | ';'));
-    let without_scheme = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))?;
+    // Match the scheme case-insensitively (`HTTPS://` etc. are valid URLs and
+    // otherwise silently bypassed) while slicing the original, case-preserved
+    // string; the scheme prefixes are pure ASCII, so lower-casing them for the
+    // comparison never changes their byte length or moves the slice off a
+    // char boundary.
+    let lower = trimmed.to_ascii_lowercase();
+    let scheme_len = if lower.starts_with("https://") {
+        "https://".len()
+    } else if lower.starts_with("http://") {
+        "http://".len()
+    } else {
+        return None;
+    };
+    let without_scheme = &trimmed[scheme_len..];
     let host = without_scheme
         .split('/')
         .next()
@@ -1821,6 +2075,18 @@ fn parse_host_from_token(token: &str) -> Option<String> {
         .next()
         .unwrap_or_default();
     (!host.is_empty()).then(|| host.to_string())
+}
+
+/// Recognizes scheme-less `user@host[:path]` remote specs (`git@github.com:org/repo.git`,
+/// `ssh user@host`, `scp file user@host:/path`) that `parse_host_from_token`'s
+/// scheme-based parsing misses. Requires a literal `@` plus a dotted host, which
+/// ordinary shell arguments essentially never contain, to avoid flagging
+/// unrelated tokens (flag values, filenames) as network hosts.
+fn parse_ssh_style_host(token: &str) -> Option<String> {
+    let trimmed = token.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | ',' | ';'));
+    let (_, after_at) = trimmed.split_once('@')?;
+    let host = after_at.split(['/', ':']).next().unwrap_or_default();
+    (!host.is_empty() && host.contains('.')).then(|| host.to_string())
 }
 
 fn host_allowed(host: &str, allowlist: &[String]) -> bool {
@@ -1885,6 +2151,15 @@ fn curated_passthrough_env() -> Vec<(String, String)> {
         .collect()
 }
 
+/// `sandbox-exec` exits 71 (`EX_OSERR`, from BSD `sysexits.h`) with a
+/// "sandbox_apply: Operation not permitted" stderr line specifically when it
+/// cannot apply a *nested* sandbox profile — i.e. this process is already
+/// running inside another sandbox that forbids installing a further one.
+/// `sandbox-exec` has no documented, stable API for this condition; matching
+/// its exit code and message is the only way to distinguish "already
+/// sandboxed" from every other way the command itself could fail with a
+/// nonzero status, so this heuristic is deliberately narrow (both conditions
+/// must hold) rather than treating any nonzero exit as a nested rejection.
 fn is_nested_sandbox_rejection(output: &std::process::Output) -> bool {
     output.status.code() == Some(71)
         && String::from_utf8_lossy(&output.stderr)
@@ -2052,7 +2327,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "wasm-tools")]
     #[tokio::test]
     async fn blocks_secret_echo_and_records_audit() {
         let mut context = ToolContext::default();
@@ -2258,7 +2532,9 @@ mod tests {
             .execute("read", &json!({ "path": "large.txt" }))
             .await;
 
-        assert!(matches!(result, Err(ToolError::IoError(_))));
+        // `read_text_file_capped` reports an oversized file as `ValidationError`
+        // (not `IoError`); `execute_read` now propagates that type as-is.
+        assert!(matches!(result, Err(ToolError::ValidationError(_))));
     }
 
     #[tokio::test]

@@ -212,7 +212,10 @@ impl ValidationPipeline {
         }
 
         let score: f64 = score.max(0.0);
-        let passed = issues.is_empty() && score >= 0.5;
+        // Every deduction above also pushes an issue, so `issues.is_empty()`
+        // already implies `score == 1.0`; `score` is reported for visibility,
+        // not as an independent pass/fail gate.
+        let passed = issues.is_empty();
 
         StageResult {
             stage: ValidationStage::Unit,

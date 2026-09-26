@@ -13,7 +13,7 @@ use rand::RngCore;
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::Path as StdPath;
 use zip::ZipArchive;
 
@@ -278,7 +278,10 @@ async fn mcp_oauth_pkce_start(
         "company_id": persisted.company_id,
         "authorization_url": format!("{}{}{}", body.auth_url, join, encoded),
         "state": oauth_state,
-        "code_verifier": code_verifier,
+        // The server persists `code_verifier` and performs the token exchange
+        // itself (see `mcp_oauth_pkce_exchange`); it is never returned to the
+        // caller so the secret verifier isn't exposed to the initiating
+        // browser/client or its logs.
         "code_challenge": code_challenge,
         "code_challenge_method": "S256",
         "expires_at_ms": now + ttl_ms,
@@ -352,13 +355,23 @@ async fn mcp_oauth_pkce_exchange(
     if let Some(err) = persisted.callback_error.clone() {
         return Ok(Json(json!({ "ok": false, "error": err })));
     }
-    let code = body
-        .code
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .or_else(|| persisted.callback_code.clone())
+    // Once the callback has verified this state (checked above), the code it
+    // captured from the OAuth redirect is the one bound to that flow. Prefer
+    // it over any caller-supplied `body.code` so a holder of the state_id
+    // cannot drive the exchange with an arbitrary authorization code and
+    // defeat the state/callback binding; `body.code` remains only as a
+    // fallback for the (non-standard) case where the callback recorded no
+    // code at all.
+    let code = persisted
+        .callback_code
+        .clone()
+        .or_else(|| {
+            body.code
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        })
         .ok_or(StatusCode::BAD_REQUEST)?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -405,7 +418,10 @@ async fn mcp_oauth_pkce_exchange(
         "expires_in": parsed.get("expires_in").cloned(),
         "obtained_at_ms": chrono::Utc::now().timestamp_millis(),
     }));
-    let _ = save_pkce_state(&state.appliance_home, &persisted).await;
+    // Must not be swallowed: if this write fails, the on-disk state stays
+    // `consumed: false` and the single-use guard above (which reloads from
+    // disk on every call) could be bypassed to exchange the same code again.
+    save_pkce_state(&state.appliance_home, &persisted).await?;
     Ok(Json(json!({
         "ok": true,
         "state_id": persisted.state_id,
@@ -602,6 +618,30 @@ async fn list_artifacts(
     Ok(Json(rows))
 }
 
+/// Sanitize an uploaded filename for on-disk storage.
+///
+/// Unlike `sanitize_thread_id` (which maps every non-alnum/-/_ character,
+/// including `.`, to `_` and is meant for opaque ids), this keeps the
+/// extension so `report.pdf` stays discoverable by name/type, while still
+/// blocking path separators and traversal: only the final `/`- or
+/// `\`-delimited segment of the input is used, and a result that is only
+/// dots (e.g. `.`, `..`) — which would otherwise resolve to a directory
+/// component when joined onto the uploads dir — falls back to a default name.
+fn sanitize_upload_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let mut out = String::with_capacity(base.len().min(128));
+    for c in base.chars().take(128) {
+        match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' => out.push(c),
+            _ => out.push('_'),
+        }
+    }
+    if out.is_empty() || out.chars().all(|c| c == '.') {
+        out = "upload.bin".to_string();
+    }
+    out
+}
+
 async fn upload_file(
     State(state): State<ApiState>,
     Path(thread_id): Path<String>,
@@ -625,7 +665,7 @@ async fn upload_file(
             .map(|s| s.to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "upload.bin".to_string());
-        let safe_name = sanitize_thread_id(&filename);
+        let safe_name = sanitize_upload_filename(&filename);
         let dest = uploads.join(safe_name);
         let data = read_field_limited(field, MAX_UPLOAD_BYTES).await?;
         tokio::fs::write(&dest, &data)
@@ -662,25 +702,43 @@ fn install_zip_to_skills(bytes: &[u8], dest_root: &StdPath) -> Result<usize, Str
         if (*file.name()).ends_with('/') {
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
         } else {
+            // `file.size()` is the zip header's declared size, which the archive
+            // (attacker) controls and can understate while the deflate stream
+            // holds far more data. Keep this as a fast pre-check, but bound the
+            // actual copy below at limit+1 so a crafted entry can't write past
+            // MAX_SKILL_FILE_BYTES regardless of what the header claims.
             if file.size() > MAX_SKILL_FILE_BYTES {
                 return Err(format!(
                     "skill zip entry exceeds {MAX_SKILL_FILE_BYTES} bytes: {}",
                     file.name()
                 ));
             }
+            if let Some(p) = out.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            let mut outf = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+            let copied = {
+                let mut limited = (&mut file).take(MAX_SKILL_FILE_BYTES + 1);
+                std::io::copy(&mut limited, &mut outf).map_err(|e| e.to_string())?
+            };
+            if copied > MAX_SKILL_FILE_BYTES {
+                let _ = std::fs::remove_file(&out);
+                return Err(format!(
+                    "skill zip entry exceeds {MAX_SKILL_FILE_BYTES} bytes: {}",
+                    file.name()
+                ));
+            }
+            // Total-unpacked accounting also has to use the bytes actually
+            // written, not the untrustworthy declared size, or the same
+            // understated-header trick bypasses this cap too.
             total_unpacked = total_unpacked
-                .checked_add(file.size())
+                .checked_add(copied)
                 .ok_or_else(|| "skill zip unpacked size overflow".to_string())?;
             if total_unpacked > MAX_SKILL_UNPACKED_BYTES {
                 return Err(format!(
                     "skill zip unpacked size exceeds {MAX_SKILL_UNPACKED_BYTES} bytes"
                 ));
             }
-            if let Some(p) = out.parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-            }
-            let mut outf = std::fs::File::create(&out).map_err(|e| e.to_string())?;
-            std::io::copy(&mut file, &mut outf).map_err(|e| e.to_string())?;
             n += 1;
         }
     }

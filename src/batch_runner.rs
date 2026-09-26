@@ -425,7 +425,17 @@ impl BatchRunner {
 
         let mut join_set: JoinSet<Result<(), Box<dyn std::error::Error + Send + Sync>>> =
             JoinSet::new();
-        let feedback = Self::load_credit_feedback(output_path).ok().flatten();
+        let feedback = match Self::load_credit_feedback(output_path) {
+            Ok(feedback) => feedback,
+            Err(e) => {
+                eprintln!(
+                    "Warning: failed to load credit_feedback.json from {}: {} (proceeding without feedback)",
+                    output_path.display(),
+                    e
+                );
+                None
+            }
+        };
         let mut base_config = config.clone();
         base_config.credit_feedback = feedback;
 
@@ -465,7 +475,13 @@ impl BatchRunner {
 
         // Generate aggregate summary
         let stats = Self::generate_aggregate_summary(output_path, config.num_runs).await?;
-        let _ = Self::write_credit_feedback(output_path, &stats);
+        if let Err(e) = Self::write_credit_feedback(output_path, &stats) {
+            eprintln!(
+                "Warning: failed to write credit_feedback.json to {}: {} (next batch will run without these biases)",
+                output_path.display(),
+                e
+            );
+        }
 
         Ok(())
     }
@@ -581,7 +597,7 @@ impl BatchRunner {
             };
 
             // Agent bidding and actions
-            let _ = Self::run_agent_bidding(RunAgentBiddingParams {
+            Self::run_agent_bidding(RunAgentBiddingParams {
                 world: &mut world,
                 tick,
                 enable_credit: config.enable_credit_assignment,
@@ -644,7 +660,15 @@ impl BatchRunner {
                 // Low entropy (collapsed) → suppress ambitious proposals.
                 let kura_snap = kuramoto.as_ref().map(|km| km.snapshot());
                 let decision = if let Some(ref client) = ollama_client {
-                    Self::llm_council_decision(tick, client).await
+                    Self::llm_council_decision(
+                        tick,
+                        client,
+                        seed,
+                        run_idx,
+                        config.enable_llm_deliberation,
+                        config.credit_feedback.as_ref(),
+                    )
+                    .await
                 } else {
                     let mut rng = Self::base_rng(seed, run_idx, tick, 2);
                     Self::simulate_council_decision_with_rng(
@@ -873,10 +897,10 @@ impl BatchRunner {
             policy.last_lcc = Some(lcc_ratio);
             policy.next_eval_tick = tick + 50;
 
-            let epsilon_draw =
-                ((seed as f64 * 0.000_000_1) + (run_idx as f64 * 0.013) + (tick as f64 * 0.017))
-                    .sin()
-                    .abs();
+            // Use the same seeded RNG scheme as the rest of the batch (deterministic
+            // per seed/run_idx/tick) instead of a hand-rolled |sin(x)| draw, which is
+            // arcsine-distributed and does not actually give a 15% exploration rate.
+            let epsilon_draw: f64 = Self::base_rng(seed, run_idx, tick, 7).gen();
             if epsilon_draw < 0.15 {
                 policy.current_arm = (tick / 50) % 3;
             } else {
@@ -961,7 +985,11 @@ impl BatchRunner {
             if let Some(osc) = kuramoto.oscillators.get(&agent.id) {
                 let align = (osc.phase - psi).cos(); // [-1, 1]
                 let anti = ((osc.phase - psi).abs() - PI).abs();
-                let anti_factor = (anti / PI).clamp(0.0, 1.0);
+                // `anti` is the angular distance from the anti-phase point (0 when
+                // exactly anti-phase, PI when exactly in-phase), so anti_factor must
+                // be its complement to be 1 at anti-phase / 0 at in-phase and give
+                // the curiosity boost below to desynchronized agents, not aligned ones.
+                let anti_factor = (1.0 - anti / PI).clamp(0.0, 1.0);
                 if !quality_safe || decayed_gain <= 0.0 {
                     continue;
                 }
@@ -1195,7 +1223,7 @@ impl BatchRunner {
     }
 
     /// Simulate agent bidding and edge creation
-    fn run_agent_bidding(p: RunAgentBiddingParams<'_>) -> Vec<BiddingAction> {
+    fn run_agent_bidding(p: RunAgentBiddingParams<'_>) {
         let RunAgentBiddingParams {
             world,
             tick,
@@ -1214,7 +1242,12 @@ impl BatchRunner {
             if enable_credit {
                 if let Some(base) = base_context.as_ref() {
                     let ctx = Arc::new(TickContext {
-                        world: world.clone(),
+                        // Must be the tick-start snapshot (matching the other `base.*`
+                        // fields below), not the live `world`: replay_decision_score
+                        // replays this tick's full bidding_actions from index 0 onto
+                        // ctx.world, so a partially-mutated snapshot double-applies
+                        // actions 0..idx-1.
+                        world: base.world.clone(),
                         dks: base.dks.clone(),
                         skill_bank: base.skill_bank.clone(),
                         trust_graph: base.trust_graph.clone(),
@@ -1243,8 +1276,6 @@ impl BatchRunner {
                 }
             }
         }
-
-        actions
     }
 
     fn generate_bidding_actions_with_rng(
@@ -1330,8 +1361,8 @@ impl BatchRunner {
         actions
     }
 
-    // Learned mode selector with soft probabilistic routing
-    // Weights learned via validation on historical performance (grid search)
+    // Mode selector with soft probabilistic routing, using hand-set weights
+    // (see the weight vectors below; no training process produced them).
     fn learned_mode_selection_with_bias(
         complexity: f64,
         urgency: f64,
@@ -1342,7 +1373,9 @@ impl BatchRunner {
         // Feature vector: [complexity, urgency, complexity*urgency, 1.0 (bias)]
         let features = [complexity, urgency, complexity * urgency, 1.0];
 
-        // Learned weight vectors (grid search validated for ~35%/35%/30% distribution)
+        // Hand-set weight vectors (not learned from training data; tuned by hand
+        // to target a ~35%/35%/30% mode distribution). Mirrored in
+        // learned_mode_selection_deterministic below.
         // Simple: strong preference for low complexity AND low urgency
         let simple_weights = [-2.0, -1.5, 0.5, 1.2];
         // Orchestrate: prefers high urgency but penalizes very high complexity
@@ -1424,13 +1457,25 @@ impl BatchRunner {
     }
 
     /// Use real Ollama LLM for council decision with latency budget enforcement
-    async fn llm_council_decision(tick: usize, client: &OllamaClient) -> MetricsCouncilDecision {
-        // Generate all random values upfront (before any await)
+    #[allow(clippy::too_many_arguments)]
+    async fn llm_council_decision(
+        tick: usize,
+        client: &OllamaClient,
+        seed: u64,
+        run_idx: usize,
+        enable_llm_deliberation: bool,
+        credit_feedback: Option<&CreditFeedback>,
+    ) -> MetricsCouncilDecision {
+        // Generate all random values upfront (before any await), from the same
+        // seeded RNG scheme used elsewhere so --seed-base determinism holds on
+        // this path too.
         let (complexity, urgency, rand_mode_val, rand_outcome_val) = {
-            let mut rng = rand::thread_rng();
+            let mut rng = Self::base_rng(seed, run_idx, tick, 8);
             let (c, u) = match rng.gen_range(0..100) {
+                // Bucket sizes are 36/30/20/14 (0..=35 is 36 values, the 86..=99
+                // catch-all is 14), not the 35/30/20/15 split these comments describe.
                 0..=35 => {
-                    // 35% routine proposals
+                    // ~36% routine proposals
                     (rng.gen_range(0.1..0.5), rng.gen_range(0.1..0.5))
                 }
                 36..=65 => {
@@ -1442,7 +1487,7 @@ impl BatchRunner {
                     (rng.gen_range(0.6..0.95), rng.gen_range(0.1..0.5))
                 }
                 _ => {
-                    // 15% complex and urgent
+                    // ~14% complex and urgent
                     (rng.gen_range(0.5..0.9), rng.gen_range(0.5..0.9))
                 }
             };
@@ -1461,13 +1506,14 @@ impl BatchRunner {
 
         let mode_result = client.generate(&mode_prompt).await;
         let mode = if mode_result.timed_out {
-            // Fallback to learned mode selection on timeout
+            // Fallback to learned mode selection on timeout, honoring the same
+            // enable_llm_deliberation gate and credit feedback as the simulation path.
             Self::learned_mode_selection_deterministic(
                 complexity,
                 urgency,
-                true,
+                enable_llm_deliberation,
                 rand_mode_val,
-                None,
+                credit_feedback,
             )
             .0
             .to_string()
@@ -1523,7 +1569,8 @@ impl BatchRunner {
         // Feature vector: [complexity, urgency, complexity*urgency, 1.0]
         let features = [complexity, urgency, complexity * urgency, 1.0];
 
-        // Learned weights (trained via softmax regression on historical data)
+        // Hand-set weight vectors, identical to learned_mode_selection_with_bias
+        // above (not learned via softmax regression or any other training process).
         // Simple: strong preference for low complexity AND low urgency
         let simple_weights = [-2.0, -1.5, 0.5, 1.2];
         // Orchestrate: prefers high urgency but penalizes very high complexity
@@ -1611,8 +1658,10 @@ impl BatchRunner {
         kura_snap: Option<&crate::KuramotoSnapshot>,
     ) -> MetricsCouncilDecision {
         let (complexity, urgency) = match rng.gen_range(0..100) {
+            // Bucket sizes are 36/30/20/14 (0..=35 is 36 values, the 86..=99
+            // catch-all is 14), not the 35/30/20/15 split these comments describe.
             0..=35 => {
-                // 35% routine proposals -> Simple
+                // ~36% routine proposals -> Simple
                 (rng.gen_range(0.1..0.5), rng.gen_range(0.1..0.5))
             }
             36..=65 => {
@@ -1624,7 +1673,7 @@ impl BatchRunner {
                 (rng.gen_range(0.6..0.95), rng.gen_range(0.1..0.5))
             }
             _ => {
-                // 15% complex and urgent -> could be Orchestrate or LLM
+                // ~14% complex and urgent -> could be Orchestrate or LLM
                 (rng.gen_range(0.5..0.9), rng.gen_range(0.5..0.9))
             }
         };
@@ -1896,9 +1945,7 @@ impl BatchRunner {
     ) -> f64 {
         let mut world = event.context.world.clone();
         let mut dks = event.context.dks.clone();
-        let mut skill_bank = event.context.skill_bank.clone();
         let mut trust_graph = event.context.trust_graph.clone();
-        let mut _skills_harvested_total = event.context.skills_harvested_total;
         let mut skills_promoted_total = event.context.skills_promoted_total;
 
         for offset in 0..config.horizon_ticks {
@@ -2006,23 +2053,15 @@ impl BatchRunner {
                         promoted,
                     } = &event.metadata
                     {
-                        let use_harvested = *harvested;
                         let mut use_promoted = *promoted;
                         if counterfactual && *harvested {
                             use_promoted = !use_promoted;
-                        }
-                        if use_harvested {
-                            _skills_harvested_total += 1;
                         }
                         if use_promoted {
                             skills_promoted_total += 1;
                         }
                     }
-                } else if let Some((harvested, promoted)) = replay_records.skill_by_tick.get(&tick)
-                {
-                    if *harvested {
-                        _skills_harvested_total += 1;
-                    }
+                } else if let Some((_, promoted)) = replay_records.skill_by_tick.get(&tick) {
                     if *promoted {
                         skills_promoted_total += 1;
                     }
@@ -2038,9 +2077,6 @@ impl BatchRunner {
                         &mut rng,
                         promotion_bias,
                     );
-                    if outcome.harvested {
-                        _skills_harvested_total += 1;
-                    }
                     if outcome.promoted {
                         skills_promoted_total += 1;
                     }
@@ -2065,8 +2101,6 @@ impl BatchRunner {
                     );
                 }
             }
-
-            let _ = &mut skill_bank; // keep symmetry with context for future extensions
         }
 
         Self::compute_composite_score(&world, dks.as_ref(), skills_promoted_total, config)
@@ -2187,8 +2221,15 @@ impl BatchRunner {
         kura_snap: Option<&crate::KuramotoSnapshot>,
     ) -> Option<FederationEvent> {
         if let Some(tg) = trust_graph {
-            // Simulate adversarial peer in runs 0-4
-            let peer_id = if run_idx < 5 {
+            // Design note: peer type is a deterministic function of run_idx, not a
+            // per-run random draw, so any batch with num_runs <= ADVERSARIAL_PEER_RUN_COUNT
+            // is entirely adversarial, and every larger batch has the same fixed
+            // adversarial/honest split on every invocation. This confounds run_idx
+            // with treatment in cross-run aggregate statistics; randomizing the
+            // assignment (e.g. from the run's seed) would change reproducibility of
+            // already-generated results, so it is left as a known limitation here.
+            const ADVERSARIAL_PEER_RUN_COUNT: usize = 5;
+            let peer_id = if run_idx < ADVERSARIAL_PEER_RUN_COUNT {
                 "adversarial_peer"
             } else {
                 "honest_peer"
@@ -2205,7 +2246,9 @@ impl BatchRunner {
             // Low R = disordered collective = adversarial peer harder to detect,
             //   honest peer harder to distinguish from noise → both rates slow.
             //
-            // Empirical ranges from federation.csv: 0.665 → 0.100 over 100 ticks.
+            // With default_trust=0.7 and updates every 10 ticks at the base decay
+            // rate of 0.95, adversarial trust reaches only ~0.42 after 100 ticks
+            // (0.7 * 0.95^10); reaching the 0.1 floor takes ~38 updates (~380 ticks).
             // Kuramoto coupling modulates decay/growth rate by ±30%.
             let r = kura_snap
                 .map(|s| s.order_parameter)
@@ -2236,7 +2279,13 @@ impl BatchRunner {
     }
 
     // ========================================================================
-    // Real Metric Calculations (not simulated)
+    // Metric Calculations
+    //
+    // calculate_ontological_consistency is measured from ontology/edge state.
+    // calculate_belief_convergence, calculate_mean_reward and
+    // calculate_grpo_entropy are coherence-derived proxies, not independent
+    // measurements of beliefs, bid outcomes, or bid-bias distribution — see
+    // each function's doc comment.
     // ========================================================================
 
     /// Calculate ontological consistency from actual ontology structure
@@ -2263,7 +2312,8 @@ impl BatchRunner {
         (avg_confidence as f64 * 0.7) + (edge_consistency * 0.3)
     }
 
-    /// Calculate belief convergence across agents
+    /// Proxy for belief convergence: a linear transform of global coherence,
+    /// not an independent measurement of per-agent beliefs.
     fn calculate_belief_convergence(world: &HyperStigmergicMorphogenesis) -> f64 {
         // Access agent beliefs through the system's belief tracking
         // For now, use coherence as a proxy for belief convergence
@@ -2274,13 +2324,11 @@ impl BatchRunner {
         0.5 + (coherence * 0.4)
     }
 
-    /// Calculate mean agent reward from actual bid outcomes
+    /// Proxy for mean agent reward, derived from world coherence and edge
+    /// count — it does not read per-bid outcomes or GRPO update data.
     fn calculate_mean_reward(world: &HyperStigmergicMorphogenesis) -> f64 {
-        // The reward is derived from:
-        // 1. Coherence improvement
-        // 2. Successful actions
-        // 3. GRPO updates
-
+        // Implemented signal: coherence level and edge-count activity only.
+        // No per-bid outcome or GRPO update signal is read here.
         let coherence = world.global_coherence();
         let edge_count = world.edges.len() as f64;
 
@@ -2292,13 +2340,14 @@ impl BatchRunner {
         coherence_component + activity_component
     }
 
-    /// Calculate GRPO entropy from bid distribution
+    /// Proxy for GRPO entropy: a linear transform of global coherence, not a
+    /// measurement of the actual bid-bias distribution.
     fn calculate_grpo_entropy(world: &HyperStigmergicMorphogenesis) -> f64 {
         // Entropy measures the diversity of bid biases
         // High entropy = exploration, low entropy = exploitation
 
-        // Access agent bid biases through the agent list
-        // For now, derive from coherence (higher coherence = lower entropy as system converges)
+        // Derived from coherence (higher coherence = lower entropy as system converges);
+        // this is a proxy, not a read of per-agent bid biases.
         let coherence = world.global_coherence();
 
         // Entropy starts at ~2.0 and decreases as system converges

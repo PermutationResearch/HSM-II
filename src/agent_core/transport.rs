@@ -152,7 +152,14 @@ impl Transport for DirectTransport {
                 Ollama,
             };
 
-            let ollama = Ollama::new(config.api_url.clone(), 11434);
+            // `Ollama::new` takes the port as a separate argument even though
+            // `config.api_url` already embeds one (e.g. "http://localhost:11434").
+            // In ollama-rs 0.2.6, `Ollama::new` overwrites any port already present
+            // in the url (`url.set_port(port)`), so this must stay equal to the port
+            // baked into `api_url`'s default or the two will silently diverge for
+            // whichever one wins.
+            const OLLAMA_DEFAULT_PORT: u16 = 11434;
+            let ollama = Ollama::new(config.api_url.clone(), OLLAMA_DEFAULT_PORT);
 
             let chat_messages: Vec<ChatMessage> = messages
                 .iter()

@@ -151,7 +151,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             "--seed-base" => {
                 if i + 1 < args.len() {
-                    seed_base = args[i + 1].parse().ok();
+                    match args[i + 1].parse::<u64>() {
+                        Ok(v) => seed_base = Some(v),
+                        Err(_) => {
+                            eprintln!(
+                                "Warning: invalid --seed-base value '{}', falling back to a time-based seed (reproducibility lost)",
+                                args[i + 1]
+                            );
+                        }
+                    }
                     i += 2;
                 } else {
                     i += 1;
@@ -311,7 +319,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             arg => {
                 if arg.starts_with("--") {
-                    i += 1;
+                    eprintln!("Error: unrecognized option '{arg}'");
+                    eprintln!("Run with --help for usage.");
+                    std::process::exit(1);
                 } else {
                     positional_args.push(arg.to_string());
                     i += 1;
@@ -545,6 +555,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!();
 
     let start_time = std::time::Instant::now();
+    let output_dir_for_hint = config.output_dir.clone();
 
     BatchRunner::run_batch(config).await?;
 
@@ -556,9 +567,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!("\nNext steps:");
     println!(
         "  1. Generate plots: python3 scripts/plot_results.py {}",
-        std::env::args()
-            .nth(3)
-            .unwrap_or_else(|| "experiments".to_string())
+        output_dir_for_hint
     );
     println!("  2. Copy figures to paper: cp experiments/figures/*.pdf paper/figures/");
 

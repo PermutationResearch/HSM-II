@@ -610,6 +610,63 @@ pub fn api_router(state: ApiState) -> Router {
 
 // ── Health ─────────────────────────────────────────────────────────────────
 
+/// Cached across calls: `/api/health` is exempt from bearer auth (see
+/// `require_api_auth`), so an unauthenticated caller must not be able to
+/// force a brand-new Postgres pool (and its connection churn) on every hit.
+/// `get_or_try_init` retries on failure and only caches a successful pool, so
+/// a DB that later recovers is reflected without a process restart.
+static HEALTH_DB_POOL: tokio::sync::OnceCell<sqlx::PgPool> = tokio::sync::OnceCell::const_new();
+
+/// Probe Postgres for `/api/health`. Only ever reports a coarse status to the
+/// (unauthenticated) caller — never the raw driver error text, which could
+/// leak internal connection details.
+async fn health_db_status(db_url: &str) -> String {
+    let pool = HEALTH_DB_POOL
+        .get_or_try_init(|| async {
+            sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(Duration::from_secs(3))
+                .connect(db_url)
+                .await
+        })
+        .await;
+    match pool {
+        Ok(pool) => match sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(pool)
+            .await
+        {
+            Ok(_) => "ok".to_string(),
+            Err(_) => "query_failed".to_string(),
+        },
+        Err(_) => "connect_failed".to_string(),
+    }
+}
+
+/// Probe an optionally configured Ollama host for `/api/health`. Bounded by
+/// an explicit timeout (the bare `reqwest::get` this replaced built a client
+/// with no timeout at all, so a blackholed host hung the whole, unauthenticated
+/// `/api/health` route indefinitely) and, like `health_db_status`, never
+/// surfaces the raw error text to the caller.
+async fn ollama_status(ollama_host: &str) -> String {
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return "unreachable".to_string(),
+    };
+    match client.get(format!("{}/api/tags", ollama_host)).send().await {
+        Ok(resp) => {
+            if resp.status().is_success() {
+                "ok".to_string()
+            } else {
+                format!("http_{}", resp.status().as_u16())
+            }
+        }
+        Err(_) => "unreachable".to_string(),
+    }
+}
+
 async fn health() -> Json<HealthResponse> {
     let mut checks = Vec::new();
 
@@ -618,19 +675,7 @@ async fn health() -> Json<HealthResponse> {
         let status = if db_url.is_empty() {
             "not_configured".to_string()
         } else {
-            // Try a lightweight connection check
-            match sqlx::PgPool::connect(&db_url).await {
-                Ok(pool) => {
-                    match sqlx::query_scalar::<_, i32>("SELECT 1")
-                        .fetch_one(&pool)
-                        .await
-                    {
-                        Ok(_) => "ok".to_string(),
-                        Err(e) => format!("query_failed: {}", e),
-                    }
-                }
-                Err(e) => format!("connect_failed: {}", e),
-            }
+            health_db_status(&db_url).await
         };
         checks.push(DependencyCheck {
             name: "postgres".to_string(),
@@ -638,28 +683,20 @@ async fn health() -> Json<HealthResponse> {
         });
     }
 
-    // Check Ollama
-    let ollama_host =
-        std::env::var("OLLAMA_HOST").unwrap_or_else(|_| "http://localhost:11434".to_string());
-    let ollama_status = match reqwest::get(format!("{}/api/tags", ollama_host)).await {
-        Ok(resp) => {
-            if resp.status().is_success() {
-                "ok".to_string()
-            } else {
-                format!("http_{}", resp.status().as_u16())
-            }
-        }
-        Err(e) => format!("unreachable: {}", e),
-    };
-    checks.push(DependencyCheck {
-        name: "ollama".to_string(),
-        status: ollama_status,
-    });
+    // Check Ollama — optional dependency, so only probe (and let it affect the
+    // aggregate status below) when a deployment has actually configured it;
+    // otherwise an install that never runs Ollama would always read "degraded".
+    if let Ok(ollama_host) = std::env::var("OLLAMA_HOST") {
+        checks.push(DependencyCheck {
+            name: "ollama".to_string(),
+            status: ollama_status(&ollama_host).await,
+        });
+    }
 
     let all_ok = checks.iter().all(|c| c.status == "ok");
     Json(HealthResponse {
         status: if all_ok { "ok" } else { "degraded" }.to_string(),
-        version: "0.1.0".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
         checks,
     })
 }
@@ -733,6 +770,21 @@ async fn decide_approval(
     };
     let actor = req.actor.unwrap_or_else(|| "api".to_string());
     let svc = ApprovalService::from_env();
+    // `ApprovalService::decide` writes a permanent, global allow/deny rule for
+    // `key` unconditionally — it does not check whether `key` was ever
+    // actually pending. Gate that here so a caller can't pre-author a
+    // standing rule for a key that never asked for approval.
+    let is_pending = svc
+        .list_pending()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .iter()
+        .any(|p| p.key == req.key);
+    if !is_pending {
+        return Err(ApiError::NotFound(format!(
+            "approval key `{}` is not pending",
+            req.key
+        )));
+    }
     svc.decide(&req.key, outcome.clone(), &actor)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(ApprovalDecisionResponse {

@@ -149,17 +149,31 @@ fn split_frontmatter(raw: &str) -> Result<(&str, &str)> {
     else {
         return Err(anyhow!("agent definition requires YAML frontmatter"));
     };
-    let marker = if rest.contains("\n---\n") {
-        "\n---\n"
-    } else if rest.contains("\r\n---\r\n") {
-        "\r\n---\r\n"
-    } else {
-        return Err(anyhow!("agent definition frontmatter is not closed"));
-    };
-    let Some((yaml, body)) = rest.split_once(marker) else {
-        return Err(anyhow!("agent definition frontmatter is not closed"));
-    };
-    Ok((yaml, body))
+    // Scan line by line for a line that is exactly "---" (CRLF-tolerant).
+    // Line-based scanning (rather than searching for the fixed substring
+    // "\n---\n") correctly closes frontmatter at end-of-file with no
+    // trailing newline after the delimiter, and correctly recognizes
+    // immediately-closed empty frontmatter ("---\n---\n").
+    let mut offset = 0usize;
+    loop {
+        let remaining = &rest[offset..];
+        let line_end = remaining.find('\n');
+        let line = match line_end {
+            Some(idx) => &remaining[..idx],
+            None => remaining,
+        };
+        if line.strip_suffix('\r').unwrap_or(line) == "---" {
+            let body_start = match line_end {
+                Some(idx) => offset + idx + 1,
+                None => rest.len(),
+            };
+            return Ok((&rest[..offset], &rest[body_start..]));
+        }
+        match line_end {
+            Some(idx) => offset += idx + 1,
+            None => return Err(anyhow!("agent definition frontmatter is not closed")),
+        }
+    }
 }
 
 #[cfg(test)]

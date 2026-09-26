@@ -282,8 +282,22 @@ fn extract_temporal_facts(sessions: &[(String, Vec<HistoryTurn>)]) -> Vec<Tempor
     for (session_idx, (date, session)) in sessions.iter().enumerate() {
         for (turn_idx, turn) in session.iter().enumerate() {
             let lower = turn.content.to_lowercase();
-            let temporal_hit = temporal_markers().iter().any(|m| lower.contains(m))
-                || digit_re.is_match(&turn.content);
+            // Word-boundary check: plain substring matching false-positived on
+            // "summary" (contains "mar"), "maybe" (contains "may"), "today"
+            // (contains "day"), etc., making the filter close to a no-op.
+            // Match whole tokens instead; "mid-" stays a substring check
+            // since it is an intentional hyphenated-word prefix marker.
+            let words: std::collections::HashSet<&str> = lower
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect();
+            let temporal_hit = temporal_markers().iter().copied().any(|m| {
+                if m.ends_with('-') {
+                    lower.contains(m)
+                } else {
+                    words.contains(m)
+                }
+            }) || digit_re.is_match(&turn.content);
             if !temporal_hit {
                 continue;
             }
@@ -602,7 +616,7 @@ async fn run_eval_hsm(entry: &LongMemEvalEntry) -> anyhow::Result<String> {
         "Current Date: {}\nQuestion: {}\nAnswer briefly and directly. If unsupported by prior sessions, say information is insufficient.",
         entry.question_date, entry.question
     );
-    let (response, _ctx, _pt, _ct, _err) = runner
+    let (response, _ctx, _pt, _ct, err) = runner
         .answer_query(
             &entry.question_id,
             "longmemeval",
@@ -612,6 +626,15 @@ async fn run_eval_hsm(entry: &LongMemEvalEntry) -> anyhow::Result<String> {
             true,
         )
         .await;
+    // A runner-level failure surfaces as `response` already containing an
+    // in-band "[ERROR: ...]" string (see EvalRuntime's failed_with_events),
+    // which was previously returned as Ok(..) and scored as a wrong answer.
+    // Propagate it as an Err instead so the caller's
+    // `.unwrap_or_else(|e| format!("[ERROR: eval-runner failed: {e}]"))`
+    // labels it consistently with a real execution failure.
+    if let Some(err) = err {
+        return Err(anyhow!(err));
+    }
     Ok(response)
 }
 

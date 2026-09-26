@@ -134,6 +134,24 @@ fn stamp() -> u64 {
         .as_secs()
 }
 
+/// Reduce an untrusted benchmark spec `name` to a safe path component so it
+/// cannot escape `runs/` via `/` or `..` segments.
+fn sanitize_bench_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars().take(120) {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            out.push(c);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        "unknown".to_string()
+    } else {
+        out
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -146,15 +164,29 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Commands::CompileCheck { workspace } => {
+            // `--manifest-path` (the alias) follows cargo's own convention of
+            // naming a `Cargo.toml` file, not a directory; resolve that case
+            // to its parent so both spellings land in a valid `current_dir`.
+            let workspace_dir: PathBuf = if workspace.is_file() {
+                workspace
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("."))
+            } else {
+                workspace
+            };
             let st = std::process::Command::new("cargo")
                 .args(["check", "--workspace"])
-                .current_dir(&workspace)
+                .current_dir(&workspace_dir)
                 .status()
                 .context("spawn cargo check")?;
             if !st.success() {
                 anyhow::bail!("cargo check failed with {:?}", st.code());
             }
-            println!("cargo check --workspace OK (cwd {})", workspace.display());
+            println!(
+                "cargo check --workspace OK (cwd {})",
+                workspace_dir.display()
+            );
         }
         Commands::External { spec, out } => {
             let text = read_text_file_limited(&spec, MAX_EXTERNAL_SPEC_BYTES)
@@ -163,7 +195,11 @@ fn main() -> anyhow::Result<()> {
                 serde_json::from_str(&text).context("parse ExternalBenchmarkSpec JSON")?;
             let result = run_external_sync(&b)?;
             let path = out.unwrap_or_else(|| {
-                PathBuf::from(format!("runs/external_{}_{}.json", b.name, stamp()))
+                PathBuf::from(format!(
+                    "runs/external_{}_{}.json",
+                    sanitize_bench_name(&b.name),
+                    stamp()
+                ))
             });
             if let Some(p) = path.parent() {
                 std::fs::create_dir_all(p)?;
@@ -250,17 +286,36 @@ fn main() -> anyhow::Result<()> {
             run_dir_contains,
         } => {
             let conn = open_run_store(&db)?;
-            let rows = if let Some(ref q) = fts {
-                search_fts(&conn, q, limit)?
-            } else if let Some(sub) = run_dir_contains {
-                query_by_run_dir_contains(&conn, &sub, limit)?
+            // Fetch a wide candidate set on the most selective structured
+            // filter, then apply every other requested filter as an AND
+            // before truncating to `limit`. This used to be an exclusive
+            // if/else chain that silently dropped every filter but the
+            // first one supplied (e.g. --harness combined with
+            // --min-objective would silently drop --harness).
+            let fetch_limit = limit.saturating_mul(20).max(500);
+            let mut rows = if let Some(ref q) = fts {
+                search_fts(&conn, q, fetch_limit)?
+            } else if let Some(ref sub) = run_dir_contains {
+                query_by_run_dir_contains(&conn, sub, fetch_limit)?
             } else if let Some(mo) = min_objective {
-                query_best_objective(&conn, mo, limit)?
+                query_best_objective(&conn, mo, fetch_limit)?
             } else if let Some(ref h) = harness {
-                query_by_harness(&conn, h, limit)?
+                query_by_harness(&conn, h, fetch_limit)?
             } else {
-                query_recent(&conn, limit)?
+                query_recent(&conn, fetch_limit)?
             };
+            if fts.is_none() {
+                if let Some(ref sub) = run_dir_contains {
+                    rows.retain(|r| r.run_dir.as_deref().is_some_and(|d| d.contains(sub.as_str())));
+                }
+                if let Some(mo) = min_objective {
+                    rows.retain(|r| r.objective_score.is_some_and(|s| s >= mo));
+                }
+                if let Some(ref h) = harness {
+                    rows.retain(|r| r.harness.as_deref() == Some(h.as_str()));
+                }
+            }
+            rows.truncate(limit);
             println!("{}", serde_json::to_string_pretty(&rows)?);
         }
         Commands::Propose {

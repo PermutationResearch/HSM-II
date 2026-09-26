@@ -22,21 +22,47 @@ impl ColumnarGraphStore {
         let mut node_columns: HashMap<String, Vec<String>> = HashMap::new();
         let mut rel_columns: HashMap<String, Vec<String>> = HashMap::new();
 
+        // Property columns must stay dense (one entry per row) so that an
+        // index returned by `scan_equals` for ANY column lines up with the
+        // row's position in `id`/`labels`. Collect the full key set up front
+        // and push a placeholder for rows missing a given property, instead
+        // of only pushing when the property is present (which produced
+        // ragged columns whose indices did not correspond to row indices).
+        let node_property_keys: std::collections::BTreeSet<&str> = snapshot
+            .nodes
+            .iter()
+            .flat_map(|node| node.properties.keys().map(String::as_str))
+            .collect();
         for node in &snapshot.nodes {
             push_col(&mut node_columns, "id", node.id.clone());
             push_col(&mut node_columns, "labels", node.labels.join("|"));
-            for (key, value) in &node.properties {
-                push_col(&mut node_columns, key, property_to_string(value));
+            for key in node_property_keys.iter().copied() {
+                let value = node
+                    .properties
+                    .get(key)
+                    .map(property_to_string)
+                    .unwrap_or_default();
+                push_col(&mut node_columns, key, value);
             }
         }
 
+        let rel_property_keys: std::collections::BTreeSet<&str> = snapshot
+            .relationships
+            .iter()
+            .flat_map(|rel| rel.properties.keys().map(String::as_str))
+            .collect();
         for rel in &snapshot.relationships {
             push_col(&mut rel_columns, "id", rel.id.clone());
             push_col(&mut rel_columns, "start_node", rel.start_node.clone());
             push_col(&mut rel_columns, "end_node", rel.end_node.clone());
             push_col(&mut rel_columns, "rel_type", rel.rel_type.clone());
-            for (key, value) in &rel.properties {
-                push_col(&mut rel_columns, key, property_to_string(value));
+            for key in rel_property_keys.iter().copied() {
+                let value = rel
+                    .properties
+                    .get(key)
+                    .map(property_to_string)
+                    .unwrap_or_default();
+                push_col(&mut rel_columns, key, value);
             }
         }
 

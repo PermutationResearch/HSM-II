@@ -110,7 +110,7 @@ impl Playbook {
         }
         let matched = pattern_words
             .iter()
-            .filter(|w| query_lower.contains(*w))
+            .filter(|w| query_lower.split_whitespace().any(|qw| qw == *w))
             .count();
         matched as f64 / pattern_words.len() as f64
     }
@@ -221,7 +221,7 @@ impl Hint {
         }
         let matched = trigger_words
             .iter()
-            .filter(|w| query_lower.contains(*w))
+            .filter(|w| query_lower.split_whitespace().any(|qw| qw == *w))
             .count();
         matched as f64 / trigger_words.len() as f64
     }

@@ -174,8 +174,11 @@ struct Cli {
     #[arg(long)]
     gold: Option<PathBuf>,
 
-    #[arg(long, default_value_t = true)]
-    write_runs_index: bool,
+    /// Skip appending to `runs/runs_index.jsonl` (on by default). A plain bool
+    /// field with `default_value_t = true` cannot be disabled via clap's
+    /// `ArgAction::SetTrue`, so this is a negated opt-out flag instead.
+    #[arg(long, default_value_t = false)]
+    no_write_runs_index: bool,
 }
 
 fn resolve_suites(cli: &Cli) -> anyhow::Result<Vec<WeightedEvalSuite>> {
@@ -191,7 +194,11 @@ fn resolve_suites(cli: &Cli) -> anyhow::Result<Vec<WeightedEvalSuite>> {
         }]
     };
     for s in &mut out {
-        filter_tasks(&mut s.tasks, cli.tasks.as_deref(), cli.limit);
+        // Apply the --tasks id-prefix filter now, but defer --limit (passed
+        // as `None` here) until after --task-domain below. Truncating first
+        // could drop every task of the requested domain, then fail with
+        // "suite empty" even though the domain has plenty of matches.
+        filter_tasks(&mut s.tasks, cli.tasks.as_deref(), None);
         if s.tasks.is_empty() {
             anyhow::bail!("suite {:?} empty after filters", s.name);
         }
@@ -205,6 +212,14 @@ fn resolve_suites(cli: &Cli) -> anyhow::Result<Vec<WeightedEvalSuite>> {
             s.tasks.retain(|t| t.domain == dom);
             if s.tasks.is_empty() {
                 anyhow::bail!("suite {:?} empty after --task-domain {:?}", s.name, dom);
+            }
+        }
+    }
+    if let Some(n) = cli.limit {
+        for s in &mut out {
+            s.tasks.truncate(n);
+            if s.tasks.is_empty() {
+                anyhow::bail!("suite {:?} empty after --limit {}", s.name, n);
             }
         }
     }
@@ -474,6 +489,20 @@ async fn main() -> anyhow::Result<()> {
             None
         };
 
+        // Persist turns_baseline.jsonl as soon as the baseline metrics exist,
+        // independent of whether the HSM pass below runs directly, via the
+        // paired collector, or not at all (`--baseline-only`). It used to be
+        // nested inside the "HSM ran directly" branch only, so
+        // `--baseline-only --artifacts` never wrote it even though the
+        // manifest always claims the path exists.
+        if let Some(ref root) = art_dir {
+            if let Some(ref b) = baseline_metrics {
+                let sd = root.join(&ws.name);
+                std::fs::create_dir_all(&sd)?;
+                write_turn_metrics_jsonl(&sd.join("turns_baseline.jsonl"), &b.turns)?;
+            }
+        }
+
         // ── ACON paired collector (hsm-ogts) ──────────────────────────────
         // Runs before the ordinary HSM pass and returns its compacted metrics,
         // so enabling the collector costs one extra full-context run rather
@@ -481,7 +510,12 @@ async fn main() -> anyhow::Result<()> {
         // required: `run_compaction_pairs` asserts their configs differ only in
         // `session_compaction_enabled`, so a misconfigured pair cannot silently
         // yield empty evidence.
-        let paired = if let Some(out) = cli.hsm_compaction_pairs_out.as_ref() {
+        let paired = if cli.baseline_only {
+            // `--baseline-only` means "only run the baseline"; the paired
+            // collector runs the HSM configuration twice, so letting it fire
+            // here would silently override that flag.
+            None
+        } else if let Some(out) = cli.hsm_compaction_pairs_out.as_ref() {
             println!("  HSM-II paired compaction collector…");
             let mut full_cfg = hsm_cfg.clone();
             full_cfg.session_compaction_enabled = false;
@@ -595,12 +629,14 @@ async fn main() -> anyhow::Result<()> {
             );
 
             if let Some(ref root) = art_dir {
+                // turns_baseline.jsonl and turns_hsm.jsonl are written
+                // uniformly for every path that can produce baseline/hsm
+                // metrics (see just after `baseline_metrics` above and just
+                // after `hsm_metrics` below), so only the trace/calibration
+                // artifacts that are specific to a directly-run HSM pass
+                // belong here.
                 let sd = root.join(&ws.name);
                 std::fs::create_dir_all(&sd)?;
-                if let Some(ref b) = baseline_metrics {
-                    write_turn_metrics_jsonl(&sd.join("turns_baseline.jsonl"), &b.turns)?;
-                }
-                write_turn_metrics_jsonl(&sd.join("turns_hsm.jsonl"), &m.turns)?;
                 if cli.trace && !traces.is_empty() {
                     write_jsonl(&sd.join("hsm_trace.jsonl"), &traces)?;
                 }
@@ -625,6 +661,17 @@ async fn main() -> anyhow::Result<()> {
         } else {
             None
         };
+
+        // Persist turns_hsm.jsonl for whichever path produced hsm_metrics —
+        // a direct run or the paired compaction collector — so the paired
+        // path no longer silently skips it while the manifest still lists it.
+        if let Some(ref root) = art_dir {
+            if let Some(ref h) = hsm_metrics {
+                let sd = root.join(&ws.name);
+                std::fs::create_dir_all(&sd)?;
+                write_turn_metrics_jsonl(&sd.join("turns_hsm.jsonl"), &h.turns)?;
+            }
+        }
 
         if let (Some(ref b), Some(ref h)) = (&baseline_metrics, &hsm_metrics) {
             let report = compare(b, h, &ws.tasks);
@@ -714,8 +761,19 @@ async fn main() -> anyhow::Result<()> {
             parent_run_id: std::env::var("HSM_PARENT_RUN_ID").ok(),
             rel_paths: ArtifactPaths {
                 manifest: "manifest.json".into(),
-                turns_baseline_jsonl: Some("<suite>/turns_baseline.jsonl".into()),
-                turns_hsm_jsonl: Some("<suite>/turns_hsm.jsonl".into()),
+                // `--hsm-only` skips the baseline pass and `--baseline-only`
+                // skips the HSM pass (paired or direct), so only claim the
+                // path exists when that pass actually ran.
+                turns_baseline_jsonl: if cli.hsm_only {
+                    None
+                } else {
+                    Some("<suite>/turns_baseline.jsonl".into())
+                },
+                turns_hsm_jsonl: if cli.baseline_only {
+                    None
+                } else {
+                    Some("<suite>/turns_hsm.jsonl".into())
+                },
                 hsm_trace_jsonl: if cli.trace {
                     Some("<suite>/hsm_trace.jsonl".into())
                 } else {
@@ -726,7 +784,7 @@ async fn main() -> anyhow::Result<()> {
             },
         });
         write_manifest(root, &manifest)?;
-        if cli.write_runs_index {
+        if !cli.no_write_runs_index {
             if let Some((name, rep)) = per_suite_reports.first() {
                 let idx_path = default_runs_index(root);
                 let line = serde_json::json!({

@@ -75,8 +75,11 @@ impl CASS {
             .await
             .unwrap_or_default();
 
-        // Score all skills
-        let mut scored: Vec<(String, f64)> = Vec::new();
+        // Score all skills. Each entry is (skill_id, combined ranking score,
+        // raw semantic similarity) — kept separate so the final match can
+        // report the true semantic similarity rather than the blended score
+        // used only to rank candidates against each other.
+        let mut scored: Vec<(String, f64, f64)> = Vec::new();
 
         for (skill_id, skill_embedding) in &self.embedding_cache {
             // Semantic similarity
@@ -90,27 +93,30 @@ impl CASS {
                 0.5 // Neutral if no context
             };
 
-            // Graph proximity (skills related to previously successful ones)
+            // Graph proximity: PageRank-style centrality over the
+            // embedding-similarity graph. Note this is unrelated to prior
+            // success — `SemanticGraph::boost_skill` records success_rate
+            // and usage_count on the node, but centrality never reads them.
             let graph_score = self.semantic_graph.centrality_score(skill_id);
 
-            // Combined score
+            // Combined score used only for ranking
             let combined = semantic_score * 0.6 + context_score * 0.3 + graph_score * 0.1;
-            scored.push((skill_id.clone(), combined));
+            scored.push((skill_id.clone(), combined, semantic_score));
         }
 
-        // Sort by score and take top_k
-        scored.retain(|(_, score)| score.is_finite());
+        // Sort by combined score and take top_k
+        scored.retain(|(_, combined, _)| combined.is_finite());
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
 
         scored
             .into_iter()
             .take(top_k)
-            .filter_map(|(id, score)| {
+            .filter_map(|(id, _combined, semantic_score)| {
                 self.skill_bank
                     .get_skill(&id)
                     .map(|skill| SemanticSkillMatch {
                         skill: skill.clone(),
-                        semantic_score: score,
+                        semantic_score,
                         context_relevance: context
                             .as_ref()
                             .map(|ctx| self.context_manager.relevance_score(&id, ctx))
@@ -211,20 +217,22 @@ impl CASS {
     /// Persist CASS state to RooDB
     #[cfg(feature = "legacy-roodb")]
     pub async fn persist(&self, db: &crate::database::RooDb) -> anyhow::Result<()> {
-        // Persist embedding cache
+        use mysql_async::prelude::Queryable;
+
+        // Persist embedding cache via bound parameters, not string-formatted
+        // SQL: the previous `format!` + hand-rolled escaping doubled
+        // backslashes, which is wrong under NO_BACKSLASH_ESCAPES SQL mode.
+        let mut conn = db.get_conn().await?;
         for (skill_id, embedding) in &self.embedding_cache {
-            let skill_id_sql = sql_string_literal(skill_id);
-            let embedding_sql = sql_string_literal(&serde_json::to_string(&embedding.vector)?);
-            let sql = format!(
-                "INSERT INTO cass_embeddings (skill_id, embedding, updated_at) 
-                 VALUES ({}, {}, {})
-                 ON DUPLICATE KEY UPDATE 
+            let embedding_json = serde_json::to_string(&embedding.vector)?;
+            conn.exec_drop(
+                "INSERT INTO cass_embeddings (skill_id, embedding, updated_at) \
+                 VALUES (?, ?, ?) \
+                 ON DUPLICATE KEY UPDATE \
                  embedding = VALUES(embedding), updated_at = VALUES(updated_at)",
-                skill_id_sql,
-                embedding_sql,
-                current_timestamp()
-            );
-            db.execute(&sql).await?;
+                (skill_id, embedding_json, current_timestamp()),
+            )
+            .await?;
         }
 
         // Persist semantic graph edges

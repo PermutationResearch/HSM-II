@@ -65,14 +65,20 @@ struct SearchArgs {
     /// Record HSM retrieval/skill traces per suite under each candidate directory.
     #[arg(long, default_value_t = false)]
     trace: bool,
-    /// Append one line to `runs/runs_index.jsonl` (relative to run parent).
-    #[arg(long, default_value_t = true)]
-    write_runs_index: bool,
+    /// Skip appending to `runs/runs_index.jsonl` (on by default). A plain bool
+    /// field with `default_value_t = true` cannot be disabled via clap's
+    /// `ArgAction::SetTrue`, so this is a negated opt-out flag instead.
+    #[arg(long, default_value_t = false)]
+    no_write_runs_index: bool,
     /// JSON file: array of [`HsmRunnerConfig`] or `{\"candidates\":[...]}`. Also `HSM_META_HARNESS_CONFIG`.
     #[arg(long)]
     config: Option<PathBuf>,
-    #[arg(long, default_value_t = true)]
-    include_default: bool,
+    /// Skip seeding the search with the baked-in default config as a
+    /// candidate (included by default). A plain bool field with
+    /// `default_value_t = true` cannot be disabled via clap's
+    /// `ArgAction::SetTrue`, so this is a negated opt-out flag instead.
+    #[arg(long, default_value_t = false)]
+    no_include_default: bool,
     #[arg(long, default_value_t = 0.35)]
     objective_keyword_weight: f64,
     /// Prioritize rubric composite over recall in the meta objective (defaults tuned for quality-first search).
@@ -82,7 +88,9 @@ struct SearchArgs {
     objective_latency_penalty: f64,
     #[arg(long, default_value_t = 1.0)]
     objective_rubric_weight: f64,
-    /// Repeat each candidate this many times (different deterministic seeds) for confidence.
+    /// Re-run each candidate's identical config this many times to estimate
+    /// stddev/CI95 from LLM sampling noise. This does not vary the seed or
+    /// any other field per repetition, so it is not a bootstrap over inputs.
     #[arg(long, default_value_t = 3)]
     bootstrap_runs: usize,
     /// Minimum total tasks required unless `--allow-small-sample` is set.
@@ -91,9 +99,12 @@ struct SearchArgs {
     /// Allow tiny sample sizes (e.g., smoke runs) without hard failure.
     #[arg(long, default_value_t = false)]
     allow_small_sample: bool,
-    /// Require CI lower bound > 0 before promoting a winner.
-    #[arg(long, default_value_t = true)]
-    require_positive_ci: bool,
+    /// Skip requiring the CI lower bound to be > 0 before promoting a winner
+    /// (required by default). A plain bool field with `default_value_t = true`
+    /// cannot be disabled via clap's `ArgAction::SetTrue`, so this is a
+    /// negated opt-out flag instead.
+    #[arg(long, default_value_t = false)]
+    no_require_positive_ci: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -384,7 +395,7 @@ async fn run_search(cli: SearchArgs) -> anyhow::Result<()> {
     });
 
     let mut candidate_configs: Vec<(String, HsmRunnerConfig)> = Vec::new();
-    if cli.include_default {
+    if !cli.no_include_default {
         candidate_configs.push(("cand_000_default".to_string(), HsmRunnerConfig::default()));
     }
 
@@ -554,7 +565,7 @@ async fn run_search(cli: SearchArgs) -> anyhow::Result<()> {
         };
         let objective_ci95_lower =
             objective_mean - 1.96 * (objective_stddev / (reps as f64).sqrt());
-        let winner_eligible = if cli.require_positive_ci {
+        let winner_eligible = if !cli.no_require_positive_ci {
             objective_ci95_lower > 0.0
         } else {
             true
@@ -679,7 +690,7 @@ async fn run_search(cli: SearchArgs) -> anyhow::Result<()> {
         serde_json::to_string_pretty(&pareto_export)?,
     )?;
 
-    println!("\nTop candidates by objective score:");
+    println!("\nTop candidates by CI95 lower bound (tiebreak: objective score):");
     for c in results.iter().take(5) {
         println!(
             "{} | objective {:+.3} | ci95_lb {:+.3} | rubric Δ {:+.3} | keyword Δ {:+.3} | recall Δ {:+.3} | latency x{:.2}",
@@ -713,7 +724,7 @@ async fn run_search(cli: SearchArgs) -> anyhow::Result<()> {
             )?;
         } else {
             eprintln!(
-                "warning: no candidate cleared confidence gate; best_config.json not written (use --require-positive-ci=false to force)"
+                "warning: no candidate cleared confidence gate; best_config.json not written (use --no-require-positive-ci to force)"
             );
         }
     }
@@ -742,7 +753,7 @@ async fn run_search(cli: SearchArgs) -> anyhow::Result<()> {
     });
     write_manifest(&run_dir, &manifest)?;
 
-    if cli.write_runs_index {
+    if !cli.no_write_runs_index {
         if let Some(best) = best {
             let idx_path = default_runs_index(&run_dir);
             let line = serde_json::json!({

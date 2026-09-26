@@ -80,6 +80,11 @@ impl AgentState {
         self.conversation = system_msgs;
         self.pending_tool_calls.clear();
         self.turn_count = 0;
+        // Drop the replay guard too: transport.rs's tool-call parser restarts its id
+        // counter at "tool_1" for every response, so without this a tool call in the
+        // post-clear conversation can collide with a pre-clear id and be silently
+        // replayed from the stale cached result instead of executed.
+        self.executed_tool_calls.clear();
     }
 }
 

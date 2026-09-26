@@ -85,7 +85,9 @@ struct DecideRequest {
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
 
-    // Respect OLLAMA_MODEL env var: override CLI defaults when env is set
+    // Respect OLLAMA_MODEL env var: when set, it overrides the model name in
+    // effect for --llm-scorer-model/--optimize-model, including values the
+    // caller passed explicitly on the CLI, not just their unset defaults.
     let resolve = |cli_val: &str| -> String {
         match std::env::var("OLLAMA_MODEL") {
             Ok(m) if !m.is_empty() && m != "auto" => m,
@@ -100,7 +102,11 @@ async fn main() -> anyhow::Result<()> {
             .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
             .redirect(reqwest::redirect::Policy::none())
             .build()?,
-        softmax_temperature: finite_unit(args.softmax_temperature, 0.7).max(0.001),
+        softmax_temperature: if args.softmax_temperature.is_finite() {
+            args.softmax_temperature.max(0.001)
+        } else {
+            0.7
+        },
         llm_scorer: args.llm_scorer,
         llm_scorer_model: resolve(&args.llm_scorer_model),
         optimize_interval_ms: args.optimize_interval_ms,
@@ -133,7 +139,9 @@ async fn main() -> anyhow::Result<()> {
 
 fn spawn_auto_loop(state: AppState, interval_ms: u64) {
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms));
+        // tokio::time::interval panics on a zero-duration period; floor to 1ms
+        // so `--auto-interval-ms 0` can't silently kill this detached task.
+        let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms.max(1)));
         loop {
             ticker.tick().await;
             let _ = decide_internal(&state, true, true).await;
@@ -143,7 +151,9 @@ fn spawn_auto_loop(state: AppState, interval_ms: u64) {
 
 fn spawn_role_optimizer(state: AppState) {
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_millis(state.optimize_interval_ms));
+        // Same zero-duration panic guard as spawn_auto_loop.
+        let mut ticker =
+            tokio::time::interval(Duration::from_millis(state.optimize_interval_ms.max(1)));
         loop {
             ticker.tick().await;
             if let Err(err) = optimize_role_prompts(&state).await {
@@ -189,11 +199,17 @@ async fn decide_internal(
 
     if bids.is_empty() {
         if tick_if_empty {
-            let _ = tick_world(state).await;
+            let ticked = match tick_world(state).await {
+                Ok(_) => true,
+                Err(err) => {
+                    eprintln!("tick_world failed (tick_if_empty): {err}");
+                    false
+                }
+            };
             return DecisionResult {
                 chosen: None,
                 snapshot: None,
-                ticked: true,
+                ticked,
             };
         }
         return DecisionResult {
@@ -212,21 +228,39 @@ async fn decide_internal(
     .await;
     let best = chosen.unwrap_or_else(|| bids[0].clone());
 
-    let snapshot = match apply_action(state, &best).await {
-        Ok(resp) => Some(resp.snapshot),
-        Err(_) => None,
+    // Report `chosen` only when the action actually applied; otherwise the
+    // caller would be told a bid was applied when it was not.
+    let (chosen, snapshot) = match apply_action(state, &best).await {
+        Ok(resp) => (Some(best.clone()), Some(resp.snapshot)),
+        Err(err) => {
+            eprintln!(
+                "apply_action failed for agent {}: {err}",
+                best.agent_id
+            );
+            (None, None)
+        }
     };
 
-    if tick_after {
-        let _ = tick_world(state).await;
+    let ticked = if tick_after {
+        match tick_world(state).await {
+            Ok(_) => true,
+            Err(err) => {
+                eprintln!("tick_world failed (tick_after): {err}");
+                false
+            }
+        }
+    } else {
+        false
+    };
+
+    if let Err(err) = apply_grpo_update(state, &bids).await {
+        eprintln!("grpo update failed (rewards for this cycle are lost): {err}");
     }
 
-    let _ = apply_grpo_update(state, &bids).await;
-
     DecisionResult {
-        chosen: Some(best),
+        chosen,
         snapshot,
-        ticked: tick_after,
+        ticked,
     }
 }
 
@@ -406,11 +440,16 @@ async fn score_with_llm(candidates: &[BidSubmission], model: &str) -> Vec<f64> {
             bid.action,
             bid.rationale
         ));
-        let score = evaluator
-            .evaluate(&artifact)
-            .await
-            .map(|r| r.score)
-            .unwrap_or(0.5);
+        let score = match evaluator.evaluate(&artifact).await {
+            Ok(r) => r.score,
+            Err(err) => {
+                eprintln!(
+                    "llm judge evaluation failed for agent {} (falling back to neutral score 0.5): {err}",
+                    bid.agent_id
+                );
+                0.5
+            }
+        };
         scores.push(finite_unit(score, 0.5));
     }
     scores

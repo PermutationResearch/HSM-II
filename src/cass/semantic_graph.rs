@@ -234,7 +234,16 @@ impl SemanticGraph {
             }
         }
 
-        // Return empty chain (full implementation needs skill bank access)
+        // `path` only ever accumulates traversal bookkeeping (`visited`,
+        // `current`) — this layer has no skill-bank access to resolve
+        // traversed ids into real `Skill` values, and `_goal_description` is
+        // not used to steer the walk, so it never gets pushed to. Report "no
+        // composition found" instead of fabricating a confidence score for a
+        // chain that was never actually built.
+        if path.is_empty() {
+            return None;
+        }
+
         Some(SkillChain {
             skills: path,
             total_confidence: 0.5,
@@ -304,6 +313,22 @@ impl SemanticGraph {
             node.centrality = initial_rank;
         }
 
+        // Every edge `add_edge` creates today is an undirected similarity
+        // relationship, added once with its `source`/`target` fields set by
+        // iterating `self.nodes.keys()` (a HashMap, so iteration order — and
+        // therefore which endpoint lands in `source` vs `target` — is
+        // arbitrary per process). Treating the edge as directed here made
+        // centrality depend on that arbitrary order and differ between runs.
+        // Count each edge as connecting both endpoints instead, and
+        // precompute each node's degree once per call instead of rescanning
+        // all edges for every (node, edge) pair on every iteration (this was
+        // previously O(iterations * nodes * edges^2)).
+        let mut degree: HashMap<String, f64> = HashMap::new();
+        for edge in &self.edges {
+            *degree.entry(edge.source.clone()).or_insert(0.0) += 1.0;
+            *degree.entry(edge.target.clone()).or_insert(0.0) += 1.0;
+        }
+
         // Iterate
         for _ in 0..iterations {
             let mut new_ranks = HashMap::new();
@@ -311,17 +336,22 @@ impl SemanticGraph {
             for id in self.nodes.keys() {
                 let mut rank = (1.0 - damping) / n;
 
-                // Sum contributions from incoming edges
+                // Sum contributions from every edge touching this node,
+                // regardless of which side it was stored on.
                 for edge in &self.edges {
-                    if edge.target == *id {
-                        if let Some(source_node) = self.nodes.get(&edge.source) {
-                            let out_degree = self
-                                .edges
-                                .iter()
-                                .filter(|e| e.source == edge.source)
-                                .count() as f64;
-                            if out_degree > 0.0 {
-                                rank += damping * source_node.centrality / out_degree;
+                    let neighbor_id = if edge.target == *id {
+                        Some(&edge.source)
+                    } else if edge.source == *id {
+                        Some(&edge.target)
+                    } else {
+                        None
+                    };
+
+                    if let Some(neighbor_id) = neighbor_id {
+                        if let Some(neighbor_node) = self.nodes.get(neighbor_id) {
+                            let neighbor_degree = degree.get(neighbor_id).copied().unwrap_or(0.0);
+                            if neighbor_degree > 0.0 {
+                                rank += damping * neighbor_node.centrality / neighbor_degree;
                             }
                         }
                     }

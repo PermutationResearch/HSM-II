@@ -35,6 +35,14 @@ type ApiError = (StatusCode, Json<Value>);
 const ADMISSION_SCHEMA: &str = "hsm.company_os.agent_hook.admission.v1";
 const RECEIPT_SCHEMA: &str = "hsm.company_os.agent_hook.receipt.v1";
 const ADMISSION_TTL_SECONDS: i64 = 30;
+/// Extra lookback the receipt handler grants beyond the admission's
+/// advertised `expires_at` (`ADMISSION_TTL_SECONDS`), to absorb request
+/// latency and clock skew between the admission response reaching the
+/// harness and its receipt POST landing here. A tool whose run outlives the
+/// combined window still cannot record a receipt and is refused as
+/// `agent_tool_unadmitted_result_refused`; widening that window for
+/// long-running tools is a product decision, not fixed by this buffer.
+const RECEIPT_LOOKBACK_GRACE_SECONDS: i64 = 30;
 const MAX_CALL_ID: usize = 256;
 const MAX_TOOL_NAME: usize = 128;
 const MAX_OPAQUE_ID: usize = 256;
@@ -367,11 +375,18 @@ async fn post_admission(
             )
             .await;
         };
-        let cap = i64::from(agent.budget_monthly_cents.unwrap_or(0).max(0));
+        // `None` means no budget is configured (unlimited); `Some(limit)` is a
+        // configured cap, including `Some(0)` or a clamped negative PATCH
+        // value, both of which must freeze spend rather than mean "no cap" —
+        // matching admission_control.rs's PolicySnapshot::blocking_reason,
+        // which keys the same freeze off `agent_monthly_budget_cents.is_some()`.
+        let cap: Option<i64> = agent
+            .budget_monthly_cents
+            .map(|cents| i64::from(cents.max(0)));
         let spend = super::spend_identity::monthly_agent_spend_tx(&mut tx, company_id, agent.id)
             .await
             .map_err(|error| internal("load hook budget usage", error))?;
-        if cap > 0 && spend.unresolved_events > 0 {
+        if cap.is_some() && spend.unresolved_events > 0 {
             return refused(
                 tx,
                 company_id,
@@ -386,7 +401,7 @@ async fn post_admission(
             )
             .await;
         }
-        if cap > 0 && spend.spend_cents >= cap {
+        if cap.is_some_and(|limit| spend.spend_cents >= limit) {
             return refused(
                 tx,
                 company_id,
@@ -405,25 +420,38 @@ async fn post_admission(
             "allowed": true,
             "company_agent_id": agent.id,
             "spend_cents": spend.spend_cents,
-            "budget_cents": if cap > 0 { Some(cap) } else { None },
-            "remaining_cents": if cap > 0 { Some(cap - spend.spend_cents) } else { None },
+            "budget_cents": cap,
+            "remaining_cents": cap.map(|limit| limit - spend.spend_cents),
         });
     }
 
     let verifier = if body.effect.high_stakes {
+        // Match the approval to this exact call, not just its call_id: a
+        // call_id is client-chosen and reusable, so without pinning
+        // tool_name/input_digest/effect an approval granted for one benign
+        // input would admit any other high-stakes tool/input submitted under
+        // the same call_id.
+        let expected_effect = serde_json::to_value(&body.effect)
+            .map_err(|error| internal("serialize hook effect for verifier match", error))?;
         let row = sqlx::query(
             r#"SELECT id,decided_by FROM company_approval_requests
                WHERE company_id=$1 AND action_type='agent_tool_call'
                  AND subject_type='task' AND subject_id=$2
                  AND request_payload->>'call_id'=$3
+                 AND request_payload->>'tool_name'=$4
+                 AND request_payload->>'input_digest'=$5
+                 AND request_payload->'effect'=$6
                  AND status='approved' AND decided_at IS NOT NULL
                  AND (expires_at IS NULL OR expires_at>clock_timestamp())
-                 AND decided_by IS NOT NULL AND lower(btrim(decided_by))<>lower(btrim($4))
+                 AND decided_by IS NOT NULL AND lower(btrim(decided_by))<>lower(btrim($7))
                ORDER BY decided_at DESC,id DESC LIMIT 1"#,
         )
         .bind(company_id)
         .bind(body.task_id.to_string())
         .bind(&body.call_id)
+        .bind(&body.tool_name)
+        .bind(&body.input_digest)
+        .bind(expected_effect)
         .bind(&actor)
         .fetch_optional(&mut *tx)
         .await
@@ -465,6 +493,8 @@ async fn post_admission(
             "tool_name": body.tool_name,
             "effect": body.effect,
             "input_digest": body.input_digest,
+            "input_summary": body.input_summary,
+            "session_id": body.session_id,
             "expires_at": expires_at,
             "lease": {
                 "source": "tasks.checked_out_by+checked_out_until",
@@ -559,16 +589,21 @@ async fn post_receipt(
     let (actor, governance) =
         revalidate_mutation_admission_tx(&mut tx, &headers, &admission, SCOPE_TOOLS).await?;
 
+    // Scope by actor as well as call_id: call_id is client-chosen, so without
+    // pinning the actor, any SCOPE_TOOLS principal in the company could match
+    // (and therefore write a terminal receipt for, or be locked out by) a
+    // call_id another agent's admission happened to use.
     let existing = sqlx::query(
         r#"SELECT id,payload FROM governance_events
            WHERE company_id=$1 AND action='agent_tool_receipt'
              AND subject_type='task' AND subject_id=$2
-             AND payload->>'call_id'=$3
+             AND payload->>'call_id'=$3 AND actor=$4
            ORDER BY created_at DESC,id DESC LIMIT 1"#,
     )
     .bind(company_id)
     .bind(body.task_id.to_string())
     .bind(&body.call_id)
+    .bind(&actor)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| internal("load existing agent hook receipt", error))?;
@@ -607,14 +642,15 @@ async fn post_receipt(
         r#"SELECT id,payload FROM governance_events
            WHERE company_id=$1 AND action='agent_tool_admitted'
              AND subject_type='task' AND subject_id=$2
-             AND payload->>'call_id'=$3
-             AND created_at>clock_timestamp()-($4::bigint*interval '1 second')
+             AND payload->>'call_id'=$3 AND actor=$4
+             AND created_at>clock_timestamp()-($5::bigint*interval '1 second')
            ORDER BY created_at DESC,id DESC LIMIT 1"#,
     )
     .bind(company_id)
     .bind(body.task_id.to_string())
     .bind(&body.call_id)
-    .bind(ADMISSION_TTL_SECONDS + 30)
+    .bind(&actor)
+    .bind(ADMISSION_TTL_SECONDS + RECEIPT_LOOKBACK_GRACE_SECONDS)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| internal("load agent tool admission", error))?;
@@ -678,6 +714,7 @@ async fn post_receipt(
             "input_digest": body.input_digest,
             "result_digest": body.result_digest,
             "outcome": body.outcome,
+            "session_id": body.session_id,
             "repair": body.outcome == "failure",
             "governance": governance,
         }),
@@ -801,7 +838,23 @@ mod tests {
             high_stakes: true,
         };
         let value = serde_json::to_value(&effect).unwrap();
-        let decoded: ToolEffect = serde_json::from_value(value).unwrap();
+        let decoded: ToolEffect = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(decoded, effect);
+
+        // deny_unknown_fields must actually reject an extra field: the
+        // admission-vs-receipt comparison in post_receipt trusts ToolEffect's
+        // shape to be exactly these four flags, nothing more.
+        let mut with_extra = value.clone();
+        with_extra["unexpected"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<ToolEffect>(with_extra).is_err());
+
+        // A differently-shaped effect must not compare equal: post_receipt's
+        // exact_admission check relies on this to catch a receipt whose
+        // effect diverges from what was admitted.
+        let mismatched = ToolEffect {
+            cost_incurring: true,
+            ..effect
+        };
+        assert_ne!(serde_json::to_value(&mismatched).unwrap(), value);
     }
 }

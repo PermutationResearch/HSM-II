@@ -33,11 +33,14 @@ pub struct GossipProtocol {
 /// Configuration for gossip protocol
 #[derive(Clone, Debug)]
 pub struct GossipConfig {
-    /// Number of peers to gossip to per round
+    /// Max number of hot rumors processed per `process_hot_rumors` round
+    /// (despite the name, this is a batch-size cap, not a peer count).
     pub fanout: usize,
     /// TTL for messages
     pub default_ttl: u32,
-    /// How often to process hot rumors
+    /// Max times a hot rumor is forwarded before it is demoted to cold
+    /// (despite the name, this is a forward-count threshold, not an
+    /// interval).
     pub hot_process_interval: u32,
     /// Max hot rumors before demotion
     pub max_hot_rumors: usize,
@@ -129,6 +132,11 @@ impl GossipProtocol {
         if let Some(existing) = self.rumors.get_mut(&id) {
             // We already know it - mark as resolved
             existing.status = RumorStatus::Resolved;
+            // A resolved rumor must not keep sitting in hot/cold so it stops
+            // being forwarded (and so a hot-path demotion can't overwrite
+            // this Resolved status back to Cold).
+            self.hot_rumors.retain(|rid| rid != &id);
+            self.cold_rumors.retain(|rid| rid != &id);
             return;
         }
 
@@ -171,7 +179,10 @@ impl GossipProtocol {
             if messages.len() >= limit {
                 break;
             }
-            if state.message.is_addressed_to(agent_id) && state.status != RumorStatus::Expired {
+            if state.message.is_addressed_to(agent_id)
+                && state.status != RumorStatus::Expired
+                && state.status != RumorStatus::Resolved
+            {
                 // Check TTL
                 if now - state.created_at > state.message.ttl as u64 {
                     state.status = RumorStatus::Expired;
@@ -217,6 +228,7 @@ impl GossipProtocol {
 
         for id in to_process {
             let mut queued = false;
+            let mut still_hot = false;
             if let Some(state) = self.rumors.get_mut(&id) {
                 // Check if should demote to cold
                 if state.forward_count >= self.config.hot_process_interval {
@@ -229,14 +241,22 @@ impl GossipProtocol {
                     state.forward_count += 1;
                     state.last_forwarded = Some(now);
                     self.stats.messages_sent += 1;
+                    still_hot = true;
                 }
             }
             if queued {
                 self.trim_outgoing();
             }
 
-            // Remove from hot if now cold
-            self.hot_rumors.retain(|rid| rid != &id);
+            // Remove from hot only if it was actually demoted to cold (or is
+            // no longer tracked at all). A rumor that was merely forwarded
+            // stays in hot_rumors so its forward_count can keep accumulating
+            // toward the demotion threshold and it can be re-forwarded on a
+            // later round; unconditionally removing it here stranded it in
+            // neither list with status still Hot.
+            if !still_hot {
+                self.hot_rumors.retain(|rid| rid != &id);
+            }
         }
     }
 
@@ -245,7 +265,16 @@ impl GossipProtocol {
         let now = current_timestamp();
 
         let cold_ids: Vec<MessageId> = self.cold_rumors.clone();
+        // Rumors that are no longer actually Cold (resolved, expired, or
+        // dropped from `rumors` entirely) are pruned from `cold_rumors` here
+        // instead of being cloned and iterated forever.
+        let mut settled: Vec<MessageId> = Vec::new();
         for id in cold_ids {
+            let status = self.rumors.get(&id).map(|state| state.status.clone());
+            if status != Some(RumorStatus::Cold) {
+                settled.push(id);
+                continue;
+            }
             if rand::random::<f64>() < self.config.cold_forward_probability {
                 let mut queued = false;
                 if let Some(state) = self.rumors.get_mut(&id) {
@@ -258,6 +287,10 @@ impl GossipProtocol {
                     self.trim_outgoing();
                 }
             }
+        }
+
+        if !settled.is_empty() {
+            self.cold_rumors.retain(|id| !settled.contains(id));
         }
     }
 
@@ -320,10 +353,13 @@ impl GossipProtocol {
     pub fn tick(&mut self) {
         self.process_cold_rumors();
 
-        // Expire old rumors
+        // Expire old rumors. `ttl` is a count of seconds (see
+        // `retrieve_messages_limited`'s identical check above); this used to
+        // multiply by 60 as if `ttl` were minutes, which expired rumors 60x
+        // later here than on the retrieve path for the same field.
         let now = current_timestamp();
         for state in self.rumors.values_mut() {
-            if now - state.created_at > state.message.ttl as u64 * 60 {
+            if now - state.created_at > state.message.ttl as u64 {
                 state.status = RumorStatus::Expired;
             }
         }

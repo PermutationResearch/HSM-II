@@ -244,11 +244,30 @@ impl SessionManager {
             return false;
         }
         if self.sessions.remove(session_id).is_some() {
-            // Delete from disk too, including the dialogue sidecar.
+            // Delete from disk too, including the dialogue sidecar. Missing
+            // files are expected (nothing was ever saved); other failures
+            // are surfaced so a session that could not actually be removed
+            // does not silently reappear on the next load_all.
             let path = self.session_file_path(session_id);
-            std::fs::remove_file(path).ok();
+            if let Err(error) = std::fs::remove_file(&path) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(
+                        "failed to remove session file {}: {}",
+                        path.display(),
+                        error
+                    );
+                }
+            }
             let store_dir = self.dialogue_store_dir(session_id);
-            std::fs::remove_dir_all(&store_dir).ok();
+            if let Err(error) = std::fs::remove_dir_all(&store_dir) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(
+                        "failed to remove dialogue sidecar {}: {}",
+                        store_dir.display(),
+                        error
+                    );
+                }
+            }
             self.dialogue_state.remove(session_id);
 
             if self.current_session_id.as_deref() == Some(session_id) {
@@ -281,7 +300,22 @@ impl SessionManager {
             .to_json()
             .map_err(|e| SessionError::SerializationError(e.to_string()))?;
 
-        std::fs::write(&path, json).map_err(|e| SessionError::IoError(e.to_string()))?;
+        // Write to a temp file and rename over the real path so a crash
+        // mid-write leaves the previous session file intact instead of
+        // corrupting the file this method's own doc comment calls
+        // authoritative (mirrors the api_keys.json persist pattern in
+        // auth.rs). The temp file's permissions are hardened before the
+        // rename so provider_config.api_key is never briefly world/group
+        // readable at the final path (mirrors credential_vault.rs's salt
+        // file hardening).
+        let tmp_path = path.with_extension("json.tmp");
+        std::fs::write(&tmp_path, &json).map_err(|e| SessionError::IoError(e.to_string()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+        }
+        std::fs::rename(&tmp_path, &path).map_err(|e| SessionError::IoError(e.to_string()))?;
 
         let store_dir = self.dialogue_store_dir(session_id);
         let state = match dialogue_migration::refresh_store(session, self.company_id, &store_dir) {
@@ -366,7 +400,16 @@ impl SessionManager {
             .collect();
 
         for session_id in session_ids {
-            let _ = self.load(&session_id);
+            // Best-effort: a corrupted or oversized session file must not
+            // fail the whole listing, but skipping it silently hid real
+            // damage from operators, so log the reason it was skipped.
+            if let Err(error) = self.load(&session_id) {
+                tracing::warn!(
+                    "skipping session {} during load_all: {}",
+                    session_id,
+                    error
+                );
+            }
         }
 
         Ok(self.sessions.values().collect())

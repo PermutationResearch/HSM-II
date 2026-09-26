@@ -15,7 +15,12 @@ use tools::ToolExecutor;
 #[derive(Clone, Debug)]
 pub struct AgentConfig {
     pub max_iterations: u32,
+    /// Per-tool execution timeout in milliseconds. Forwarded to the
+    /// `ToolExecutor`'s `ToolContext::timeout_ms` by `AgentLoop::new`.
     pub tool_timeout_ms: u64,
+    /// NOTE: not currently wired up. `get_assistant_response` always
+    /// requests a streaming completion via `CompleteOptions::with_streaming()`;
+    /// setting this to `false` has no effect today.
     pub enable_streaming: bool,
     pub max_tool_calls_per_message: u32,
     pub model: String,
@@ -152,40 +157,80 @@ impl AgentLoop {
             ("ls", r"(?is)<ls>\s*(?:<path>(.*?)</path>)?\s*</ls>"),
         ];
 
-        for (tool_name, pattern) in &patterns {
-            if let Ok(re) = Regex::new(pattern) {
-                for cap in re.captures_iter(response) {
-                    let args = match *tool_name {
-                        "read" => {
-                            serde_json::json!({"path": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim()})
-                        }
-                        "write" => serde_json::json!({
-                            "path": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim(),
-                            "content": cap.get(2).map(|m| m.as_str()).unwrap_or("").trim()
-                        }),
-                        "edit" => serde_json::json!({
-                            "path": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim(),
-                            "oldText": cap.get(2).map(|m| m.as_str()).unwrap_or("").trim(),
-                            "newText": cap.get(3).map(|m| m.as_str()).unwrap_or("").trim()
-                        }),
-                        "bash" => {
-                            serde_json::json!({"command": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim()})
-                        }
-                        "grep" => serde_json::json!({
-                            "pattern": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim(),
-                            "path": cap.get(2).map(|m| m.as_str()).unwrap_or(".").trim()
-                        }),
-                        "find" => {
-                            serde_json::json!({"pattern": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim()})
-                        }
-                        "ls" => {
-                            serde_json::json!({"path": cap.get(1).map(|m| m.as_str()).unwrap_or(".").trim()})
-                        }
-                        _ => serde_json::json!({}),
+        // Scan the response once, always taking the earliest-starting match
+        // across all tag patterns and resuming the scan right after that
+        // match's end. Matching each pattern independently over the *whole*
+        // response (the previous approach) let a tag nested inside another
+        // tag's captured body -- e.g. a `<bash><command>` example quoted
+        // inside a `<write><content>` payload -- be parsed as a second,
+        // independent call; consuming the enclosing match's full span before
+        // looking for the next one prevents that. It also makes call order
+        // follow the order tags actually appear in the response instead of
+        // grouping every match of one tag before the next tag type runs.
+        let compiled: Vec<(&'static str, Regex)> = patterns
+            .iter()
+            .filter_map(|(name, pattern)| Regex::new(pattern).ok().map(|re| (*name, re)))
+            .collect();
+
+        let mut pos = 0usize;
+        while pos <= response.len() {
+            let mut best: Option<(usize, usize, &'static str, regex::Captures<'_>)> = None;
+            for (name, re) in compiled.iter() {
+                let name: &'static str = *name;
+                if let Some(cap) = re.captures(&response[pos..]) {
+                    let m = cap.get(0).expect("capture group 0 always matches");
+                    let start = pos + m.start();
+                    let end = pos + m.end();
+                    let is_earlier = match &best {
+                        Some((best_start, ..)) => start < *best_start,
+                        None => true,
                     };
-                    push_call(tool_name.to_string(), args);
+                    if is_earlier {
+                        best = Some((start, end, name, cap));
+                    }
                 }
             }
+
+            let Some((_start, end, tool_name, cap)) = best else {
+                break;
+            };
+
+            let args = match tool_name {
+                "read" => {
+                    serde_json::json!({"path": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim()})
+                }
+                // Note: file/edit body text is intentionally NOT trimmed --
+                // trimming here silently stripped meaningful leading
+                // whitespace and trailing newlines from real file content.
+                "write" => serde_json::json!({
+                    "path": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim(),
+                    "content": cap.get(2).map(|m| m.as_str()).unwrap_or("")
+                }),
+                "edit" => serde_json::json!({
+                    "path": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim(),
+                    "oldText": cap.get(2).map(|m| m.as_str()).unwrap_or(""),
+                    "newText": cap.get(3).map(|m| m.as_str()).unwrap_or("")
+                }),
+                "bash" => {
+                    serde_json::json!({"command": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim()})
+                }
+                "grep" => serde_json::json!({
+                    "pattern": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim(),
+                    "path": cap.get(2).map(|m| m.as_str()).unwrap_or(".").trim()
+                }),
+                "find" => {
+                    serde_json::json!({"pattern": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim()})
+                }
+                "ls" => {
+                    serde_json::json!({"path": cap.get(1).map(|m| m.as_str()).unwrap_or(".").trim()})
+                }
+                _ => serde_json::json!({}),
+            };
+            push_call(tool_name.to_string(), args);
+
+            // Always advance past the consumed match so the scan makes
+            // forward progress.
+            pos = end.max(pos + 1);
         }
 
         let mut json_calls: Vec<(String, serde_json::Value)> = Vec::new();
@@ -244,10 +289,14 @@ impl AgentLoop {
     }
 
     pub fn new(config: AgentConfig, session_id: String) -> Self {
+        let tool_context = ToolContext {
+            timeout_ms: config.tool_timeout_ms,
+            ..ToolContext::default()
+        };
         Self {
             config,
             tool_registry: ToolRegistry::with_enabled_plugins_from_env(),
-            tool_executor: ToolExecutor::new(),
+            tool_executor: ToolExecutor::with_context(tool_context),
             messages: Vec::new(),
             session_id,
         }
@@ -404,9 +453,18 @@ impl AgentLoop {
 
             // Add tool results as messages
             for result in &tool_results {
+                // Prefix with the tool name and call id so the model can tell
+                // which output belongs to which call when several tool calls
+                // ran in the same turn. `get_assistant_response` below only
+                // forwards `content` to the completion API (it does not read
+                // `tool_calls`/`tool_results`), so this text is the only
+                // correlation signal that actually reaches the model.
                 let tool_msg = Message {
                     role: MessageRole::Tool,
-                    content: result.output.clone(),
+                    content: format!(
+                        "[tool: {} | call_id: {}]\n{}",
+                        result.name, result.tool_call_id, result.output
+                    ),
                     tool_calls: None,
                     tool_results: None,
                     timestamp: now(),

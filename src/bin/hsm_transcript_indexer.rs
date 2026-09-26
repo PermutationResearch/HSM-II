@@ -6,8 +6,10 @@
 //! a temporal graph into the SQLite database at `--db`.
 //!
 //! # Incremental runs
-//! Pass `--since <unix_ts>` to skip delegation records whose `created_unix` is older.
-//! On first run, omit `--since` to index everything.
+//! Pass `--since <unix_ts>` to skip delegation records whose `created_unix` is
+//! older, unless the matching close record's `closed_unix` is at/after
+//! `since` — that case is still indexed so a fact opened by a prior run gets
+//! its `valid_to` corrected. On first run, omit `--since` to index everything.
 //!
 //! # Entity / fact schema
 //!
@@ -132,8 +134,6 @@ fn main() -> anyhow::Result<()> {
                         eprintln!("WARN: skipping malformed close record {}: {}", fname, e);
                     }
                 }
-            } else if fname.ends_with("_status.jsonl") {
-                // Skip status logs (append-only telemetry).
             } else {
                 // Main DelegationRecord
                 let text = read_text_file_limited(&path, MAX_TRANSCRIPT_INDEX_RECORD_BYTES)
@@ -149,8 +149,20 @@ fn main() -> anyhow::Result<()> {
     }
 
     // ── Apply --since filter ──────────────────────────────────────────────────
+    // Keep a delegation if it was created at/after `since`, OR if it closed
+    // at/after `since` even though it was created earlier. Without the
+    // second half, a delegation created before `since` and closed after a
+    // prior run would be dropped here, so its `task_delegated_to_agent`
+    // fact (written open-ended by that prior run) would never be revisited
+    // and would keep an open valid range forever across incremental runs.
     if let Some(since) = cli.since {
-        delegations.retain(|d| d.created_unix >= since);
+        delegations.retain(|d| {
+            d.created_unix >= since
+                || close_map
+                    .get(&d.delegation_id)
+                    .and_then(|c| c.closed_unix)
+                    .is_some_and(|closed| closed >= since)
+        });
     }
 
     // ── Load artifact records ─────────────────────────────────────────────────
@@ -368,10 +380,17 @@ fn main() -> anyhow::Result<()> {
     }
 
     // ── Summary ───────────────────────────────────────────────────────────────
+    // Count closures among the delegations actually indexed this run, not
+    // every close record on disk (which may include ones for delegations
+    // excluded by --since or missing entirely).
+    let indexed_closed_count = delegations
+        .iter()
+        .filter(|d| close_map.contains_key(&d.delegation_id))
+        .count();
     println!(
         "Indexed: {} delegations  ({} closed)  {} artifacts → {} entities, {} facts, {} incidence rows",
         delegations.len(),
-        close_map.len(),
+        indexed_closed_count,
         artifacts.len(),
         g.entities.len(),
         g.facts.len(),

@@ -32,7 +32,7 @@ use hyper_stigmergy::hyper_stigmergy::{
 };
 use hyper_stigmergy::vault;
 use hyper_stigmergy::{
-    Action, ApplyActionRequest, ApplyActionResponse, GrpoUpdateRequest,
+    write_atomic, Action, ApplyActionRequest, ApplyActionResponse, GrpoUpdateRequest,
     HyperStigmergicMorphogenesis, RooDb, RooDbConfig, TickResponse, WorldSnapshot,
 };
 use uuid::Uuid;
@@ -290,6 +290,17 @@ async fn main() -> anyhow::Result<()> {
         .with_state(state);
 
     let addr: SocketAddr = args.bind.parse()?;
+    // None of the state-mutating or diagnostic routes above require
+    // authentication; only a loopback bind keeps them off the network. This
+    // does not change `--bind` behavior (an operator choice, not something
+    // to silently override here) — it only makes the exposure visible.
+    if !addr.ip().is_loopback() {
+        eprintln!(
+            "[hypergraphd] WARNING: binding to non-loopback address {addr} with no \
+             authentication on any route (including /tick, /apply_action, /grpo_update); \
+             this is intended for loopback-only local use"
+        );
+    }
     println!("hypergraphd listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
@@ -403,18 +414,49 @@ fn append_event(persistence: &Persistence, line: &str) {
 }
 
 async fn persist_world_with_vault(state: &AppState) {
-    let world = state.world.read().await;
-    if let Ok(bytes) = bincode::serialize(&*world) {
-        let _ = fs::write(&state.persistence.world_path, bytes);
+    // Clone the world while the read guard is held only for the clone itself
+    // (fast, in-memory), then run the serialize + disk writes below on the
+    // owned copy inside a blocking task. Previously this held the async
+    // RwLock read guard across bincode::serialize, a blocking fs::write, and
+    // export_json, which stalled any concurrent `state.world.write().await`
+    // (tick/apply_action/grpo_update) for the whole span.
+    let world = state.world.read().await.clone();
+    let world_path = state.persistence.world_path.clone();
+    let export_path = state.persistence.export_path.clone();
+
+    let (write_result, export_result) = tokio::task::spawn_blocking(move || {
+        let write_result = match bincode::serialize(&world) {
+            Ok(bytes) => write_atomic(&world_path, &bytes).map_err(|err| err.to_string()),
+            Err(err) => Err(err.to_string()),
+        };
+        let export_result = world
+            .export_json(export_path.to_str().unwrap_or("hyper_graph.json"))
+            .map_err(|err| err.to_string());
+        (write_result, export_result)
+    })
+    .await
+    .unwrap_or_else(|join_err| {
+        let message = format!("world snapshot task panicked: {join_err}");
+        (Err(message.clone()), Err(message))
+    });
+
+    // Previously both results were discarded with `let _ =`, so a write or
+    // export failure (e.g. a crash-corrupted, non-atomic truncate-then-write)
+    // was invisible; the startup fallback would then silently replace it with
+    // an empty world. `write_atomic` (temp file + rename) also removes the
+    // torn-write case itself.
+    if let Err(err) = write_result {
+        eprintln!(
+            "[hypergraphd] world snapshot write failed ({}): {err}",
+            state.persistence.world_path.display()
+        );
     }
-    let _ = world.export_json(
-        state
-            .persistence
-            .export_path
-            .to_str()
-            .unwrap_or("hyper_graph.json"),
-    );
-    drop(world);
+    if let Err(err) = export_result {
+        eprintln!(
+            "[hypergraphd] world export_json failed ({}): {err}",
+            state.persistence.export_path.display()
+        );
+    }
 
     if let Some(vault_dir) = state.vault_dir.as_ref() {
         let export_path = state.persistence.export_path.clone();
@@ -511,7 +553,12 @@ async fn grpo_update(
             };
             let db = db.clone();
             tokio::spawn(async move {
-                let _ = db.insert_reward_log(&row).await;
+                if let Err(err) = db.insert_reward_log(&row).await {
+                    eprintln!(
+                        "[hypergraphd] reward log insert failed (tick={}, agent={}): {err}",
+                        row.tick, row.agent_id
+                    );
+                }
             });
         }
     }
@@ -534,8 +581,19 @@ async fn api_state(State(state): State<AppState>) -> impl IntoResponse {
     AxumJson(snapshot)
 }
 
-async fn api_context() -> impl IntoResponse {
-    AxumJson(json!({ "context": "" }))
+async fn api_context(State(state): State<AppState>) -> impl IntoResponse {
+    // Previously this ignored `state` entirely (it took no arguments) and
+    // always returned an empty context, even when a monolith was configured
+    // and reachable. Proxy first, matching every other stub in this file,
+    // and mark the local fallback as unavailable rather than presenting an
+    // empty string as if it were a real (empty) grounded-context result:
+    // this legacy binary does not track a "last grounded context" of its own.
+    if state.monolith_url.is_some() {
+        if let Ok(resp) = proxy_get_json(&state, "/api/context").await {
+            return AxumJson(resp);
+        }
+    }
+    AxumJson(json!({ "context": "", "available": false }))
 }
 
 async fn chat_context_stub(State(state): State<AppState>) -> impl IntoResponse {
@@ -650,14 +708,10 @@ async fn get_messages(State(state): State<AppState>) -> impl IntoResponse {
     AxumJson(log.iter().cloned().collect::<Vec<_>>())
 }
 
-async fn components_skills(State(state): State<AppState>) -> impl IntoResponse {
-    if state.monolith_url.is_some() {
-        if let Ok(resp) = proxy_get_json(&state, "/api/components/skills").await {
-            return AxumJson(resp);
-        }
-    }
-
-    let world = state.world.read().await;
+/// Builds the skills UI snapshot straight from `world.skill_bank`. Shared by
+/// `components_skills` and `UiWorldSnapshot::from_world` so `/api/state`
+/// reports the same real skill data instead of a hardcoded default.
+fn build_skill_snapshot(world: &HyperStigmergicMorphogenesis) -> UiSkillSnapshot {
     let mut all = world.skill_bank.all_skills();
     all.sort_by(|a, b| {
         finite_non_negative(b.credit_ema)
@@ -681,7 +735,7 @@ async fn components_skills(State(state): State<AppState>) -> impl IntoResponse {
         })
         .collect();
 
-    let payload = UiSkillSnapshot {
+    UiSkillSnapshot {
         total_skills: world.skill_bank.total_skills(),
         general_count: world.skill_bank.general_skills.len(),
         role_count: world.skill_bank.role_skills.values().map(|v| v.len()).sum(),
@@ -689,7 +743,18 @@ async fn components_skills(State(state): State<AppState>) -> impl IntoResponse {
         evolution_epoch: world.skill_bank.evolution_epoch,
         top_skills,
         recent_distillations: Vec::new(),
-    };
+    }
+}
+
+async fn components_skills(State(state): State<AppState>) -> impl IntoResponse {
+    if state.monolith_url.is_some() {
+        if let Ok(resp) = proxy_get_json(&state, "/api/components/skills").await {
+            return AxumJson(resp);
+        }
+    }
+
+    let world = state.world.read().await;
+    let payload = build_skill_snapshot(&world);
     AxumJson(json!({
         "skills": payload,
         "timestamp": now_ts(),
@@ -706,12 +771,22 @@ async fn skill_evidence(State(state): State<AppState>) -> impl IntoResponse {
     }
 
     if let Some(db) = state.roodb.clone() {
-        let rows: Vec<SkillEvidenceRow> = db.fetch_skill_evidence(100).await.unwrap_or_default();
-        return (
-            StatusCode::OK,
-            AxumJson(json!({ "ok": true, "rows": rows })),
-        )
-            .into_response();
+        let result: anyhow::Result<Vec<SkillEvidenceRow>> = db.fetch_skill_evidence(100).await;
+        return match result {
+            Ok(rows) => (
+                StatusCode::OK,
+                AxumJson(json!({ "ok": true, "rows": rows })),
+            )
+                .into_response(),
+            Err(err) => {
+                eprintln!("[hypergraphd] skill evidence query failed: {err}");
+                (
+                    StatusCode::OK,
+                    AxumJson(json!({ "ok": false, "rows": [], "error": err.to_string() })),
+                )
+                    .into_response()
+            }
+        };
     }
 
     (
@@ -735,12 +810,21 @@ async fn rewards(State(state): State<AppState>) -> impl IntoResponse {
     }
 
     if let Some(db) = state.roodb.clone() {
-        let rows: Vec<RewardLogRow> = db.fetch_reward_logs(200).await.unwrap_or_default();
-        return (
-            StatusCode::OK,
-            AxumJson(json!({ "ok": true, "rows": rows })),
-        )
-            .into_response();
+        return match db.fetch_reward_logs(200).await {
+            Ok(rows) => (
+                StatusCode::OK,
+                AxumJson(json!({ "ok": true, "rows": rows })),
+            )
+                .into_response(),
+            Err(err) => {
+                eprintln!("[hypergraphd] reward log query failed: {err}");
+                (
+                    StatusCode::OK,
+                    AxumJson(json!({ "ok": false, "rows": [], "error": err.to_string() })),
+                )
+                    .into_response()
+            }
+        };
     }
 
     (
@@ -820,53 +904,71 @@ async fn visual_stub(State(state): State<AppState>) -> impl IntoResponse {
 fn local_visual_list() -> anyhow::Result<serde_json::Value> {
     let output_dir = PathBuf::from("visual-explainer/output");
     let _ = fs::create_dir_all(&output_dir);
-    let files: Vec<serde_json::Value> = fs::read_dir(&output_dir)
-        .ok()
-        .map(|entries| {
-            entries
-                .filter_map(|e| e.ok())
-                .filter(|e| {
-                    e.path()
-                        .extension()
-                        .map(|ext| ext == "json")
-                        .unwrap_or(false)
-                })
-                .filter_map(|e| {
-                    let path = e.path();
-                    let metadata = e.metadata().ok()?;
-                    let name = path.file_name()?.to_string_lossy().to_string();
-                    let modified = metadata.modified().ok()?;
-                    let secs = modified.duration_since(UNIX_EPOCH).ok()?.as_secs();
-
-                    let mut title = name.clone();
-                    let mut viz_type = "unknown".to_string();
-                    let mut format = "unknown".to_string();
-                    if let Ok(content) = read_string_capped(&path, MAX_VISUAL_JSON_BYTES) {
-                        if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(&content) {
-                            if let Some(t) = json_val.get("title").and_then(|v| v.as_str()) {
-                                title = t.to_string();
-                            }
-                            if let Some(t) = json_val.get("type").and_then(|v| v.as_str()) {
-                                viz_type = t.to_string();
-                            }
-                            if let Some(f) = json_val.get("format").and_then(|v| v.as_str()) {
-                                format = f.to_string();
-                            }
-                        }
-                    }
-                    Some(json!({
-                        "name": name,
-                        "title": title,
-                        "type": viz_type,
-                        "format": format,
-                        "modified": secs,
-                    }))
-                })
-                .collect()
+    // Previously `fs::read_dir(...).ok()` swallowed the read_dir error itself
+    // (as opposed to a single bad entry, which the per-entry `.ok()` filters
+    // below still legitimately skip), so this function always returned
+    // `Ok(...)` and the caller's `.unwrap_or_else(|err| ...)` error fallback
+    // could never fire. Propagate the read_dir error so a genuine failure
+    // (e.g. permission denied) is visible instead of reported as zero files.
+    let files: Vec<serde_json::Value> = fs::read_dir(&output_dir)?
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.path()
+                .extension()
+                .map(|ext| ext == "json")
+                .unwrap_or(false)
         })
-        .unwrap_or_default();
+        .filter_map(|e| {
+            let path = e.path();
+            let metadata = e.metadata().ok()?;
+            let name = path.file_name()?.to_string_lossy().to_string();
+            let modified = metadata.modified().ok()?;
+            let secs = modified.duration_since(UNIX_EPOCH).ok()?.as_secs();
+
+            let mut title = name.clone();
+            let mut viz_type = "unknown".to_string();
+            let mut format = "unknown".to_string();
+            if let Ok(content) = read_string_capped(&path, MAX_VISUAL_JSON_BYTES) {
+                if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(&content) {
+                    if let Some(t) = json_val.get("title").and_then(|v| v.as_str()) {
+                        title = t.to_string();
+                    }
+                    if let Some(t) = json_val.get("type").and_then(|v| v.as_str()) {
+                        viz_type = t.to_string();
+                    }
+                    if let Some(f) = json_val.get("format").and_then(|v| v.as_str()) {
+                        format = f.to_string();
+                    }
+                }
+            }
+            Some(json!({
+                "name": name,
+                "title": title,
+                "type": viz_type,
+                "format": format,
+                "modified": secs,
+            }))
+        })
+        .collect();
 
     Ok(json!({ "files": files, "count": files.len() }))
+}
+
+/// Whether `name` is safe to interpolate, as a single path segment, into a
+/// proxied monolith URL (`format!("/api/visual/file/{}", name)`) or to join
+/// onto the local `visual-explainer/output` directory. Axum's `Path`
+/// extractor percent-decodes the segment first, so a request-supplied `name`
+/// can contain `/`, `?`, `#`, or `..` even though the routed URL looked like
+/// one clean segment; unlike `canonicalize`-based containment (used by
+/// `local_visual_file` for the on-disk read), the proxied request has no
+/// filesystem to canonicalize against, so this is instead a strict allowlist.
+fn is_safe_visual_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
 fn local_visual_file(name: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
@@ -885,6 +987,14 @@ async fn visual_file_stub(
     State(state): State<AppState>,
     AxumPath(name): AxumPath<String>,
 ) -> impl IntoResponse {
+    if !is_safe_visual_file_name(&name) {
+        return axum::response::Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .body(axum::body::Body::from(
+                "{\"ok\":false,\"error\":\"invalid visual file name\"}",
+            ))
+            .unwrap();
+    }
     let path = format!("/api/visual/file/{}", name);
     if state.monolith_url.is_some() {
         if let Ok((bytes, content_type)) = proxy_get_bytes(&state, &path).await {
@@ -920,6 +1030,12 @@ async fn visual_file_delete_stub(
     State(state): State<AppState>,
     AxumPath(name): AxumPath<String>,
 ) -> impl IntoResponse {
+    if !is_safe_visual_file_name(&name) {
+        return (
+            StatusCode::BAD_REQUEST,
+            AxumJson(json!({"ok": false, "error": "invalid visual file name"})),
+        );
+    }
     let path = format!("/api/visual/file/{}", name);
     if state.monolith_url.is_some() {
         if let Ok(resp) = proxy_delete_json(&state, &path).await {
@@ -961,9 +1077,11 @@ async fn chat_post_stub(
     AxumJson(payload): AxumJson<serde_json::Value>,
 ) -> impl IntoResponse {
     let text = extract_interaction_text(&payload);
-    if !text.is_empty() {
-        learn_from_interaction(&state, "chat", &text).await;
-    }
+    let captured = if !text.is_empty() {
+        learn_from_interaction(&state, "chat", &text).await
+    } else {
+        false
+    };
     match proxy_post_json(&state, "/api/chat", payload).await {
         Ok(resp) => (StatusCode::OK, AxumJson(resp)).into_response(),
         Err(err) => (
@@ -971,10 +1089,17 @@ async fn chat_post_stub(
             AxumJson(json!({
                 "ok": true,
                 "local": true,
-                "local_response": format!(
-                    "Local chat mode: captured your input, updated memory/graph, and advanced one learning tick. Upstream chat unavailable: {}",
-                    err
-                )
+                "local_response": if captured {
+                    format!(
+                        "Local chat mode: captured your input, updated memory/graph, and advanced one learning tick. Upstream chat unavailable: {}",
+                        err
+                    )
+                } else {
+                    format!(
+                        "Local chat mode: could not capture this interaction (no text, or fewer than 2 agents). Upstream chat unavailable: {}",
+                        err
+                    )
+                }
             })),
         )
             .into_response(),
@@ -986,9 +1111,11 @@ async fn council_post_stub(
     AxumJson(payload): AxumJson<serde_json::Value>,
 ) -> impl IntoResponse {
     let text = extract_interaction_text(&payload);
-    if !text.is_empty() {
-        learn_from_interaction(&state, "council", &text).await;
-    }
+    let captured = if !text.is_empty() {
+        learn_from_interaction(&state, "council", &text).await
+    } else {
+        false
+    };
     match proxy_post_json(&state, "/api/council", payload).await {
         Ok(resp) => (StatusCode::OK, AxumJson(resp)).into_response(),
         Err(err) => (
@@ -996,10 +1123,17 @@ async fn council_post_stub(
             AxumJson(json!({
                 "ok": true,
                 "local": true,
-                "local_response": format!(
-                    "Local council mode: saved your question as belief/experience, linked agents, and advanced one tick. Upstream council unavailable: {}",
-                    err
-                )
+                "local_response": if captured {
+                    format!(
+                        "Local council mode: saved your question as belief/experience, linked agents, and advanced one tick. Upstream council unavailable: {}",
+                        err
+                    )
+                } else {
+                    format!(
+                        "Local council mode: could not capture this interaction (no text, or fewer than 2 agents). Upstream council unavailable: {}",
+                        err
+                    )
+                }
             })),
         )
             .into_response(),
@@ -1038,14 +1172,21 @@ async fn local_code_ws(mut socket: WebSocket, state: AppState) {
                         json!({"type":"start","query":query,"model":model}).to_string(),
                     ))
                     .await;
-                if !query.is_empty() {
-                    learn_from_interaction(&state, "code", &query).await;
-                }
+                let captured = if !query.is_empty() {
+                    learn_from_interaction(&state, "code", &query).await
+                } else {
+                    false
+                };
+                let content = if captured {
+                    "Local code mode: interaction learned and world updated. Start upstream monolith on :9000 for full coder agent tool execution."
+                } else {
+                    "Local code mode: no interaction was captured (empty query, or fewer than 2 agents). Start upstream monolith on :9000 for full coder agent tool execution."
+                };
                 let _ = socket
                     .send(Message::Text(
                         json!({
                             "type":"token",
-                            "content":"Local code mode: interaction learned and world updated. Start upstream monolith on :9000 for full coder agent tool execution."
+                            "content":content
                         })
                         .to_string(),
                     ))
@@ -1072,10 +1213,14 @@ fn extract_interaction_text(payload: &serde_json::Value) -> String {
     String::new()
 }
 
-async fn learn_from_interaction(state: &AppState, channel: &str, text: &str) {
+/// Returns whether the interaction was actually captured (belief/experience
+/// added, agents linked, and a tick advanced). Callers must not claim those
+/// effects happened unless this returns `true`: with fewer than two agents
+/// there is no pair to link, so this returns early having done nothing.
+async fn learn_from_interaction(state: &AppState, channel: &str, text: &str) -> bool {
     let mut world = state.world.write().await;
     if world.agents.len() < 2 {
-        return;
+        return false;
     }
 
     let cleaned = text.trim();
@@ -1133,6 +1278,7 @@ async fn learn_from_interaction(state: &AppState, channel: &str, text: &str) {
     .await;
     persist_world_with_vault(state).await;
     let _ = state.reload_tx.send("reload".to_string());
+    true
 }
 
 async fn ws_visual_stub(State(state): State<AppState>, ws: WebSocketUpgrade) -> impl IntoResponse {
@@ -1417,6 +1563,13 @@ impl UiWorldSnapshot {
                 .collect(),
             ontology,
             event_log,
+            // council/dks/cass/navigation/communication/llm/email/federation
+            // have no backing state anywhere in `HyperStigmergicMorphogenesis`
+            // in this legacy binary (unlike skills, which is computable from
+            // `world.skill_bank` below) — reporting anything but their zero
+            // defaults for those would mean inventing data, so they stay
+            // defaulted pending an owner decision on whether/how to model
+            // them here (see fix note for this finding).
             council: UiCouncilSnapshot::default(),
             dks: UiDKSSnapshot::default(),
             cass: UiCASSSnapshot::default(),
@@ -1425,7 +1578,7 @@ impl UiWorldSnapshot {
             llm: UiLlmSnapshot::default(),
             email: UiEmailSnapshot::default(),
             federation: UiFederationSnapshot::default(),
-            skills: UiSkillSnapshot::default(),
+            skills: build_skill_snapshot(world),
             chat_context: UiChatContextSnapshot::default(),
         }
     }

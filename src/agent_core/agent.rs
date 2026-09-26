@@ -53,7 +53,13 @@ impl Agent {
         queue.push(msg);
     }
 
-    /// Send message with attachments
+    /// Send message with attachments.
+    ///
+    /// NOTE: attachments are stored on the queued `Message`, but neither bundled
+    /// `Transport` (`DirectTransport`/`ProxyTransport`) currently serializes anything
+    /// beyond role and content, so attachments do not reach the model yet. Wiring a
+    /// transport to forward them (or to inline them via `Attachment::to_context_string`)
+    /// is tracked as follow-up work.
     pub fn send_with_attachments(&self, content: impl Into<String>, attachments: Vec<Attachment>) {
         let msg = Message::user(content).with_attachments(attachments);
         let mut queue = self.message_queue.lock().unwrap();
@@ -62,11 +68,6 @@ impl Agent {
 
     /// Run the agent (processes queued messages)
     pub async fn run(&self) -> Result<(), AgentError> {
-        // Setup queue callback
-        let queue = self.message_queue.lock().unwrap();
-        let _queue_clone = MessageQueue::new(); // Clone for callback
-        drop(queue);
-
         // Process messages
         loop {
             let messages = {
@@ -93,7 +94,11 @@ impl Agent {
         self.run().await
     }
 
-    /// Subscribe to events
+    /// Subscribe to events.
+    ///
+    /// NOTE: `Agent` builds its inner `AgentLoop` without `with_event_sender`, and
+    /// nothing currently bridges `AgentLoop`'s events into this `event_bus`, so
+    /// handlers registered here are not invoked yet.
     pub fn on_event<H>(&self, handler: H)
     where
         H: EventHandler + 'static,
@@ -227,10 +232,18 @@ mod tests {
         let model = crate::model_config::resolve_model_from_env(
             "hf.co/DavidAU/OpenAi-GPT-oss-20b-HERETIC-uncensored-NEO-Imatrix-gguf:IQ4_NL",
         );
-        let _agent = Agent::builder()
+        let agent = Agent::builder()
             .system("You are a helpful assistant")
             .queue_mode(QueueMode::AllAtOnce)
             .model(&model)
             .build();
+
+        // Verify the builder actually wired the system message into conversation state.
+        let conversation = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(agent.conversation());
+        assert_eq!(conversation.len(), 1);
+        assert!(matches!(conversation[0].role, Role::System));
+        assert_eq!(conversation[0].content, "You are a helpful assistant");
     }
 }

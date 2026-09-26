@@ -180,8 +180,15 @@ async fn authorize_agent_lifecycle_tx(
     Ok((actor, governance))
 }
 
-fn is_active_authority(role: &str, status: &str) -> bool {
-    status == "active" && matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin")
+/// True only when the row could itself pass `authorize_agent_lifecycle_tx`'s
+/// authority check: active, owner/admin, AND not model-backed. A model-backed
+/// agent (`adapter_type` set) never carries lifecycle authority regardless of
+/// its role/status, so it must not count as a remaining human authority in
+/// last-owner guards (review finding AG-3 / agents.rs:1300,1467).
+fn is_active_authority(role: &str, status: &str, adapter_type: Option<&str>) -> bool {
+    status == "active"
+        && adapter_type.is_none()
+        && matches!(role.to_ascii_lowercase().as_str(), "owner" | "admin")
 }
 
 #[derive(Deserialize)]
@@ -1297,10 +1304,13 @@ async fn patch_agent(
 
     let sort_order = body.sort_order.unwrap_or(current.sort_order);
 
-    if is_active_authority(&current.role, &current.status) && !is_active_authority(&role, &status) {
+    if is_active_authority(&current.role, &current.status, current.adapter_type.as_deref())
+        && !is_active_authority(&role, &status, adapter_type.as_deref())
+    {
         let remaining_authorities: i64 = sqlx::query_scalar(
             r#"SELECT count(*) FROM company_agents
                WHERE company_id=$1 AND id<>$2 AND status='active'
+                 AND adapter_type IS NULL
                  AND lower(role) IN ('owner','admin')"#,
         )
         .bind(company_id)
@@ -1448,8 +1458,8 @@ async fn delete_agent(
         .map_err(|error| db_err("delete company agent", error))?;
     let (actor, governance) =
         authorize_agent_lifecycle_tx(&mut tx, &headers, &admission, company_id).await?;
-    let target: Option<(String, String, String)> = sqlx::query_as(
-        r#"SELECT name,role,status FROM company_agents
+    let target: Option<(String, String, String, Option<String>)> = sqlx::query_as(
+        r#"SELECT name,role,status,adapter_type FROM company_agents
            WHERE id=$1 AND company_id=$2 FOR UPDATE"#,
     )
     .bind(agent_id)
@@ -1457,16 +1467,17 @@ async fn delete_agent(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| db_err("delete company agent", error))?;
-    let Some((target_name, target_role, target_status)) = target else {
+    let Some((target_name, target_role, target_status, target_adapter_type)) = target else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "agent not found" })),
         ));
     };
-    if is_active_authority(&target_role, &target_status) {
+    if is_active_authority(&target_role, &target_status, target_adapter_type.as_deref()) {
         let remaining_authorities: i64 = sqlx::query_scalar(
             r#"SELECT count(*) FROM company_agents
                WHERE company_id=$1 AND id<>$2 AND status='active'
+                 AND adapter_type IS NULL
                  AND lower(role) IN ('owner','admin')"#,
         )
         .bind(company_id)

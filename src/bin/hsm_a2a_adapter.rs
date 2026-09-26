@@ -7,7 +7,6 @@
 //! claudedocs/A2A_ADAPTER_DECISION.md. `hsm_transcript_indexer` reads only
 //! this adapter's historical output files and is unaffected.
 
-use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
@@ -16,7 +15,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use axum::extract::State;
-use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
@@ -165,7 +163,6 @@ struct AppState {
     cli: Cli,
     capabilities: Arc<Vec<AgentCapability>>,
     sessions: Arc<Mutex<ResumeSessionMap>>,
-    artifacts: Arc<Mutex<HashMap<String, Value>>>,
     health: Arc<Mutex<SupervisorHealth>>,
 }
 
@@ -196,12 +193,27 @@ async fn main() -> anyhow::Result<()> {
     fs::create_dir_all(cli.state_dir.join("artifacts"))?;
 
     let capabilities = load_capabilities(&cli)?;
-    let sessions = ResumeSessionMap::load(&runtime_cfg.resume.session_map_path).unwrap_or_default();
+    let sessions = match ResumeSessionMap::load(&runtime_cfg.resume.session_map_path) {
+        Ok(map) => map,
+        Err(error) => {
+            // load() only errors on a read/parse failure (a missing file already
+            // returns Ok(default)), so this is a corrupt or unreadable map. Log it
+            // loudly: the next `sessions.save()` overwrites the file with this
+            // empty map, silently discarding every stored task-to-session mapping
+            // otherwise.
+            tracing::error!(
+                path = %runtime_cfg.resume.session_map_path.display(),
+                %error,
+                "failed to load resume session map; continuing with an empty map \
+                 (existing task-to-session mappings will be lost on next save)"
+            );
+            ResumeSessionMap::default()
+        }
+    };
     let state = AppState {
         cli: cli.clone(),
         capabilities: Arc::new(capabilities),
         sessions: Arc::new(Mutex::new(sessions)),
-        artifacts: Arc::new(Mutex::new(HashMap::new())),
         health: Arc::new(Mutex::new(SupervisorHealth::default())),
     };
     let scheduler = Scheduler::new();
@@ -221,10 +233,7 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn handle_rpc(
-    State(state): State<AppState>,
-    Json(req): Json<Value>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+async fn handle_rpc(State(state): State<AppState>, Json(req): Json<Value>) -> Json<Value> {
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req
         .get("method")
@@ -244,12 +253,12 @@ async fn handle_rpc(
     };
 
     match result {
-        Ok(v) => Ok(Json(json!({"jsonrpc":"2.0","id":id,"result":v}))),
-        Err(e) => Ok(Json(json!({
+        Ok(v) => Json(json!({"jsonrpc":"2.0","id":id,"result":v})),
+        Err(e) => Json(json!({
             "jsonrpc":"2.0",
             "id":id,
             "error":{"code":1003,"message":e.to_string()}
-        }))),
+        })),
     }
 }
 
@@ -310,6 +319,15 @@ async fn delegate_task(state: &AppState, params: &Value) -> anyhow::Result<Value
     let delegation_file_id = safe_id_segment(delegation_id, "delegation_id")?;
     let task_file_id = safe_id_segment(task_id, "task_id")?;
 
+    if params.get("constraints").is_some() || params.get("acceptance_criteria").is_some() {
+        tracing::warn!(
+            delegation_id,
+            task_id,
+            "delegate_task received acceptance_criteria/constraints (deadline, token budget, \
+             allowed_tools) but only forwards `objective` to Hermes; none of them are enforced"
+        );
+    }
+
     let resume_id = {
         let sessions = state.sessions.lock().await;
         sessions.task_to_resume.get(task_id).cloned()
@@ -355,7 +373,13 @@ async fn delegate_task(state: &AppState, params: &Value) -> anyhow::Result<Value
     fs::write(&stdout_path, &exec.stdout)?;
     fs::write(&stderr_path, &exec.stderr)?;
 
-    if let Some(next_resume) = exec.resume_id.or_else(|| Some(task_id.to_string())) {
+    // `exec.resume_id` only ever echoes back the `resume_id` we already looked up
+    // above (nothing here parses a real session id out of Hermes's output), so
+    // treat it as authoritative only when it was genuinely `Some`. The previous
+    // `.or_else(|| Some(task_id.to_string()))` fallback fabricated `task_id` as a
+    // fake resume id, which this call would then pass back to Hermes on the next
+    // delegation as `--resume <task_id>` — a session Hermes never issued.
+    if let Some(next_resume) = exec.resume_id {
         let mut sessions = state.sessions.lock().await;
         sessions
             .task_to_resume
@@ -387,7 +411,14 @@ async fn delegate_task(state: &AppState, params: &Value) -> anyhow::Result<Value
     Ok(json!({
         "accepted": exec.exit_code == Some(0),
         "delegation_id": delegation_id,
-        "eta_seconds": 30,
+        // Hermes already ran to completion (above) before this response is built,
+        // so there is no remaining wait: report 0 rather than a fabricated ETA.
+        "eta_seconds": 0,
+        // heartbeat_tick forwards acceptance_criteria/constraints (deadline, token
+        // budget, allowed_tools) into this call's params, but only `objective` is
+        // read above and passed to Hermes: none of them are enforced. Say so
+        // explicitly rather than implying the ticket's safety limits were honored.
+        "constraints_enforced": false,
         "artifact": {
             "type":"transcript_markdown",
             "uri": format!("file://{}", transcript_path.display())
@@ -505,10 +536,18 @@ async fn status_update(state: &AppState, params: &Value) -> anyhow::Result<Value
             anyhow::bail!("status log exceeds {MAX_STATUS_LOG_BYTES} bytes");
         }
     }
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
+    // The symlink_metadata check above and this open are two syscalls with a race
+    // window between them; close it the way sibling code does (e.g.
+    // src/company_os/vcs_broker.rs, src/tools/file_revision.rs) by making the open
+    // itself refuse to follow a symlink swapped in after the check.
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&path)?
+    };
     writeln!(file, "{line}")?;
     Ok(json!({
         "received": true,
@@ -534,10 +573,6 @@ async fn handoff_artifact(state: &AppState, params: &Value) -> anyhow::Result<Va
         anyhow::bail!("artifact exceeds {MAX_ARTIFACT_BYTES} bytes");
     }
 
-    {
-        let mut artifacts = state.artifacts.lock().await;
-        artifacts.insert(artifact_id.to_string(), artifact.clone());
-    }
     let p = state
         .cli
         .state_dir

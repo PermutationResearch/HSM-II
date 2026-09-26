@@ -103,8 +103,14 @@ impl ContextManager {
 
         // Boost skills that match current goals
         if let Some(last_goal) = context.current_goals.last() {
-            // Simple keyword matching (in production, use embeddings)
-            if skill_id.to_lowercase().contains(&last_goal.to_lowercase()) {
+            // Simple keyword matching (in production, use embeddings).
+            // Skill ids are short generated tokens (e.g. "gen_001") and goals
+            // are whole user messages, so this must check whether the goal
+            // text mentions the skill id, not the reverse — the reverse was
+            // always false for a real skill id, and trivially true for an
+            // empty goal.
+            if !skill_id.is_empty() && last_goal.to_lowercase().contains(&skill_id.to_lowercase())
+            {
                 score += 0.15;
             }
         }

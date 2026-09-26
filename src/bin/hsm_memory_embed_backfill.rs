@@ -81,9 +81,17 @@ async fn main() -> anyhow::Result<()> {
         .connect(&url)
         .await?;
 
+    // Read candidates from company_memory_entries (the retention-filtered
+    // view), not company_memory_entries_stored (the unfiltered base table):
+    // store_embedding_vec() below writes through the view, and an UPDATE
+    // through it cannot reach a row already past the retention boundary
+    // (migrations/20260801070000__memory_retention_view_substitution.sql).
+    // Selecting from the base table would count expired rows as "missing",
+    // send their text to the embedding backend, then silently no-op the
+    // UPDATE and still count them as `done`.
     let (total, missing): (i64, i64) = sqlx::query_as(
         r#"SELECT count(*)::bigint, count(*) FILTER (WHERE embedding_vec IS NULL)::bigint
-           FROM company_memory_entries_stored
+           FROM company_memory_entries
            WHERE ($1::uuid IS NULL OR company_id = $1)"#,
     )
     .bind(company)
@@ -96,7 +104,7 @@ async fn main() -> anyhow::Result<()> {
     if dry_run {
         let sample: Vec<Pending> = sqlx::query_as(
             r#"SELECT id, company_id, title, body, summary_l0, summary_l1
-               FROM company_memory_entries_stored
+               FROM company_memory_entries
                WHERE embedding_vec IS NULL AND ($1::uuid IS NULL OR company_id = $1)
                ORDER BY created_at DESC LIMIT 3"#,
         )
@@ -123,7 +131,7 @@ async fn main() -> anyhow::Result<()> {
     loop {
         let page: Vec<Pending> = sqlx::query_as(
             r#"SELECT id, company_id, title, body, summary_l0, summary_l1
-               FROM company_memory_entries_stored
+               FROM company_memory_entries
                WHERE embedding_vec IS NULL
                  AND ($1::uuid IS NULL OR company_id = $1)
                  AND ($2::uuid IS NULL OR id > $2)
@@ -178,9 +186,12 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     }
+    // skipped_empty rows are left with a NULL embedding_vec too (only `done`
+    // rows got one written), so they still count toward what is missing;
+    // subtracting them here previously undercounted the true remaining total.
     println!(
         "embedded={done} failed={failed} skipped_empty={skipped_empty} remaining={}",
-        missing - done - skipped_empty
+        missing - done
     );
     Ok(())
 }

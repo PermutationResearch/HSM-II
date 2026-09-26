@@ -26,7 +26,6 @@ pub struct DifferentialRenderer {
     content: Vec<String>,
     buffer: VecDeque<RenderUpdate>,
     max_buffer_size: usize,
-    last_render: String,
 }
 
 impl DifferentialRenderer {
@@ -35,7 +34,6 @@ impl DifferentialRenderer {
             content: Vec::new(),
             buffer: VecDeque::new(),
             max_buffer_size: 100,
-            last_render: String::new(),
         }
     }
 
@@ -123,7 +121,6 @@ impl DifferentialRenderer {
             output.push_str(line);
         }
 
-        self.last_render = output.clone();
         output
     }
 
@@ -268,11 +265,11 @@ impl MarkdownRenderer {
                     in_code_block = true;
                 }
             } else if let Some(rest) = line.strip_prefix("# ") {
-                output.push_str(&format!("\n{}}}", rest));
+                output.push_str(&format!("\n{}\n", rest));
             } else if let Some(rest) = line.strip_prefix("## ") {
-                output.push_str(&format!("\n{}", rest));
+                output.push_str(&format!("\n{}\n", rest));
             } else if let Some(rest) = line.strip_prefix("### ") {
-                output.push_str(&format!("\n{}", rest));
+                output.push_str(&format!("\n{}\n", rest));
             } else if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
                 output.push_str(&format!("  • {}\n", rest));
             } else if let Some(rest) = line.strip_prefix("> ") {
@@ -303,17 +300,27 @@ impl MarkdownRenderer {
                 continue;
             }
 
+            // Check bullet markers before stripping inline formatting, since
+            // "* " bullets start with the same character that "*"-emphasis
+            // stripping below would otherwise consume first.
+            if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+                let rest = rest.replace("**", "").replace('*', "").replace('`', "");
+                output.push_str(&format!("• {}\n", rest));
+                continue;
+            }
+
             // Remove inline formatting
             let line = line.replace("**", "").replace("*", "").replace("`", "");
 
             if let Some(rest) = line.strip_prefix("# ") {
                 output.push_str(rest);
+                output.push('\n');
             } else if let Some(rest) = line.strip_prefix("## ") {
                 output.push_str(rest);
+                output.push('\n');
             } else if let Some(rest) = line.strip_prefix("### ") {
                 output.push_str(rest);
-            } else if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
-                output.push_str(&format!("• {}\n", rest));
+                output.push('\n');
             } else {
                 output.push_str(&line);
                 output.push('\n');
@@ -387,8 +394,12 @@ impl EditorComponent {
 
     pub fn backspace(&mut self) {
         if self.cursor_pos > 0 {
-            self.cursor_pos -= 1;
-            self.content.remove(self.cursor_pos);
+            // cursor_pos is a byte offset; step back to the start of the
+            // previous char so removal never lands mid multibyte character.
+            let start =
+                crate::text_boundary::floor_char_boundary(&self.content, self.cursor_pos - 1);
+            self.content.remove(start);
+            self.cursor_pos = start;
             self.update_suggestions();
         }
     }
@@ -446,8 +457,8 @@ impl Default for EditorComponent {
 /// Get word completions
 fn get_completions(prefix: &str) -> Vec<String> {
     let completions = vec![
-        "pi_read", "pi_write", "pi_edit", "pi_bash", "pi_grep", "pi_find", "pi_ls", "function",
-        "struct", "impl", "mod", "async", "await", "tokio", "serde",
+        "read", "write", "edit", "bash", "grep", "find", "ls", "function", "struct", "impl",
+        "mod", "async", "await", "tokio", "serde",
     ];
 
     completions

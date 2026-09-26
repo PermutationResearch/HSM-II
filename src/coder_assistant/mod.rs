@@ -4,7 +4,6 @@
 //! - Streaming responses with thinking/reasoning support
 //! - TypeBox schema-based tool definitions
 //! - Agent loop for tool execution and validation
-//! - Cross-provider context handoffs
 //! - Session management
 //! - Differential rendering support
 
