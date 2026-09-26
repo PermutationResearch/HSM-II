@@ -2112,6 +2112,31 @@ async fn resume_agent_run(
             "claimed"
         }
         ResumePhase::Complete => {
+            let Some(existing) = existing else {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({ "error": "resume claim is missing" })),
+                ));
+            };
+            // A completed claim is an idempotent replay. Return its recorded
+            // replacement without revalidating caller-supplied input or
+            // requiring the successor row to remain present.
+            if existing.get("state").and_then(Value::as_str) == Some("completed") {
+                let response = json!({
+                    "ok": true,
+                    "run_id": run_id,
+                    "task_id": body.task_id,
+                    "state": "completed",
+                    "replacement_run_id": existing.get("replacement_run_id"),
+                });
+                tx.commit().await.map_err(|error| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": error.to_string() })),
+                    )
+                })?;
+                return Ok(Json(response));
+            }
             let Some(replacement_run_id) = body.replacement_run_id else {
                 return Err((
                     StatusCode::BAD_REQUEST,
@@ -2144,28 +2169,6 @@ async fn resume_agent_run(
                     StatusCode::BAD_REQUEST,
                     Json(json!({ "error": "replacement_run_id not found in company" })),
                 ));
-            }
-            let Some(existing) = existing else {
-                return Err((
-                    StatusCode::CONFLICT,
-                    Json(json!({ "error": "resume claim is missing" })),
-                ));
-            };
-            if existing.get("state").and_then(Value::as_str) == Some("completed") {
-                let response = json!({
-                    "ok": true,
-                    "run_id": run_id,
-                    "task_id": body.task_id,
-                    "state": "completed",
-                    "replacement_run_id": existing.get("replacement_run_id"),
-                });
-                tx.commit().await.map_err(|error| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({ "error": error.to_string() })),
-                    )
-                })?;
-                return Ok(Json(response));
             }
             let mut claim = existing.clone();
             claim.insert("state".into(), json!("completed"));
