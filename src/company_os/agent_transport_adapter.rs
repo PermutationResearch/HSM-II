@@ -651,7 +651,7 @@ impl ToolExecutionJournal for RunScopeToolExecutionJournal {
 }
 
 /// Run-execution event type for a detached tool call's landed result.
-pub const DETACHED_TOOL_LANDING_EVENT_TYPE: &str = "tool_result_landed";
+pub const DETACHED_TOOL_LANDING_EVENT_TYPE: &str = super::detached_work::LANDING_EVENT;
 
 /// Configuration for one chat transport target.
 #[derive(Clone, Debug)]
@@ -790,8 +790,8 @@ pub struct HttpChatService {
 }
 
 impl HttpChatService {
-    /// `journal: None` is for tests and non-governed development only;
-    /// production construction goes through [`Self::with_journal`].
+    /// Test-only constructor without durable journaling or gateway accounting.
+    /// Production construction uses [`Self::with_company_gateway`].
     #[cfg(test)]
     pub fn new(config: ChatTransportConfig) -> Self {
         Self {
@@ -1114,14 +1114,6 @@ async fn dispatch(
             &usage,
             cost,
         );
-        if let Some(metrics) = crate::control_loop_metrics::global() {
-            metrics.observe_llm_request(
-                true,
-                prompt_tokens,
-                completion_tokens,
-                started.elapsed().as_secs_f64(),
-            );
-        }
         if let Some(journal) = &inner.journal {
             let (session_id, turn) = cycle;
             let response_payload = String::from_utf8_lossy(&bytes);
@@ -1141,6 +1133,14 @@ async fn dispatch(
                         "provider response was accepted but durable finish evidence failed: {error:#}"
                     ))
                 })?;
+        }
+        if let Some(metrics) = crate::control_loop_metrics::global() {
+            metrics.observe_llm_request(
+                true,
+                prompt_tokens,
+                completion_tokens,
+                started.elapsed().as_secs_f64(),
+            );
         }
         return Ok(ChatResponse {
             message,
@@ -1897,11 +1897,25 @@ mod tests {
 
     #[test]
     fn from_env_fails_closed_without_provider_config() {
-        // Scope guard: this test must not race others via setenv, so it only
-        // asserts the error path with both variables absent from a scratch
-        // check of the error message construction.
-        if std::env::var("OPENROUTER_API_KEY").is_err() && std::env::var("OLLAMA_URL").is_err() {
-            assert!(ChatTransportConfig::from_env("m").is_err());
+        let has_provider_config = std::env::var("OPENROUTER_API_KEY").is_ok()
+            || std::env::var("OLLAMA_URL").is_ok();
+        let result = ChatTransportConfig::from_env("m");
+        if has_provider_config {
+            match result {
+                Ok(config) => {
+                    assert!(matches!(config.provider.as_str(), "openrouter" | "ollama"));
+                }
+                Err(error) => {
+                    // An enforced credential boundary may reject ambient config;
+                    // that is a meaningful fail-closed outcome, not a skipped test.
+                    assert!(!error.to_string().contains("no chat transport configured"));
+                }
+            }
+        } else {
+            assert!(result
+                .expect_err("missing providers must fail closed")
+                .to_string()
+                .contains("no chat transport configured"));
         }
     }
 }
