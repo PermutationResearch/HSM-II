@@ -25,6 +25,9 @@ use hyper_stigmergy::{
 
 const HTTP_TIMEOUT_SECS: u64 = 10;
 const MAX_DAEMON_JSON_BYTES: usize = 1024 * 1024;
+/// Avoid both tokio's zero-period panic and a tight background loop when an
+/// operator accidentally configures a zero/sub-second interval.
+const MIN_BACKGROUND_INTERVAL_MS: u64 = 1_000;
 
 #[derive(Parser, Debug)]
 #[command(name = "conductord", about = "HSM-II Conductor Service")]
@@ -139,9 +142,12 @@ async fn main() -> anyhow::Result<()> {
 
 fn spawn_auto_loop(state: AppState, interval_ms: u64) {
     tokio::spawn(async move {
-        // tokio::time::interval panics on a zero-duration period; floor to 1ms
-        // so `--auto-interval-ms 0` can't silently kill this detached task.
-        let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms.max(1)));
+        // tokio::time::interval panics on a zero-duration period; floor to a
+        // second so `--auto-interval-ms 0` can't silently kill this detached
+        // task or create a tight loop.
+        let mut ticker = tokio::time::interval(Duration::from_millis(
+            interval_ms.max(MIN_BACKGROUND_INTERVAL_MS),
+        ));
         loop {
             ticker.tick().await;
             let _ = decide_internal(&state, true, true).await;
@@ -151,9 +157,10 @@ fn spawn_auto_loop(state: AppState, interval_ms: u64) {
 
 fn spawn_role_optimizer(state: AppState) {
     tokio::spawn(async move {
-        // Same zero-duration panic guard as spawn_auto_loop.
-        let mut ticker =
-            tokio::time::interval(Duration::from_millis(state.optimize_interval_ms.max(1)));
+        // Same zero/sub-second floor as spawn_auto_loop.
+        let mut ticker = tokio::time::interval(Duration::from_millis(
+            state.optimize_interval_ms.max(MIN_BACKGROUND_INTERVAL_MS),
+        ));
         loop {
             ticker.tick().await;
             if let Err(err) = optimize_role_prompts(&state).await {
