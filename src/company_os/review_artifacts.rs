@@ -1369,6 +1369,7 @@ async fn get_review_artifact_http(
                   AND delegation.expires_at > clock_timestamp()
                   AND delegation.action_scope IN ('company_os:tasks','*')
                   AND grantor.status='active' AND lower(grantor.role) IN ('owner','admin')
+                  AND grantor.adapter_type IS NULL
              )"#,
     )
     .bind(company_id)
@@ -1524,6 +1525,109 @@ mod tests {
                 .unwrap_err()
                 .contains("cannot carry line anchors"));
         }
+    }
+
+    /// Review finding AG-3, delegation clause: a `company_os:tasks` delegation
+    /// whose grantor is (or became) model-backed confers nothing, because the
+    /// grantor never held owner/admin authority. The worker grantee has no
+    /// standing of its own, so the delegation is its only route through the
+    /// gate, which runs before any artifact lookup.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_delegation_from_a_model_backed_admin_cannot_read_review_artifacts(pool: PgPool) {
+        let company_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO companies(id,slug,display_name) VALUES($1,$2,$2)")
+            .bind(company_id)
+            .bind(format!("review-artifact-ag3-grantor-{company_id}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let grantor_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status,adapter_type) VALUES($1,'model-admin','admin','active','claude_code') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let grantee = "review-worker";
+        let grantee_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,$2,'worker','active') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(grantee)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let grantee_token = format!("hsmp_review_worker_{company_id}");
+        sqlx::query(
+            r#"INSERT INTO company_principal_tokens
+               (company_id,principal,token_hash,created_by,principal_kind,principal_id)
+               VALUES($1,$2,$3,'test','company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(grantee)
+        .bind(super::super::work_package_governance::hash_principal_token(
+            &grantee_token,
+        ))
+        .bind(grantee_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES($1,'model-admin',$2,'company_os:tasks',now()+interval '1 hour',
+                      'company_agent',$3,'company_agent',$4)"#,
+        )
+        .bind(company_id)
+        .bind(grantee)
+        .bind(grantor_id)
+        .bind(grantee_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let uri = format!(
+            "/api/company/companies/{company_id}/tasks/{}/runs/{}/review-artifacts/{}",
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4()
+        );
+        let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+        let read = |state: ConsoleState| {
+            router().with_state(state).oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(&uri)
+                    .header(
+                        super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+                        &grantee_token,
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+
+        let refused = read(state.clone()).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        let refused_body: Value =
+            serde_json::from_slice(&to_bytes(refused.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            refused_body["error"],
+            "active owner/admin or company_os:tasks delegation required"
+        );
+
+        // Positive control: the same delegation, once its grantor is human-backed,
+        // clears the gate and the request reaches the (empty) artifact lookup.
+        sqlx::query("UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND id=$2")
+            .bind(company_id)
+            .bind(grantor_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let cleared = read(state).await.unwrap();
+        assert_eq!(cleared.status(), StatusCode::NOT_FOUND);
     }
 
     #[sqlx::test(migrations = "./migrations")]
