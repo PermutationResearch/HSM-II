@@ -903,13 +903,14 @@ async fn visual_stub(State(state): State<AppState>) -> impl IntoResponse {
 
 fn local_visual_list() -> anyhow::Result<serde_json::Value> {
     let output_dir = PathBuf::from("visual-explainer/output");
-    let _ = fs::create_dir_all(&output_dir);
     // Previously `fs::read_dir(...).ok()` swallowed the read_dir error itself
     // (as opposed to a single bad entry, which the per-entry `.ok()` filters
     // below still legitimately skip), so this function always returned
     // `Ok(...)` and the caller's `.unwrap_or_else(|err| ...)` error fallback
-    // could never fire. Propagate the read_dir error so a genuine failure
-    // (e.g. permission denied) is visible instead of reported as zero files.
+    // could never fire. This GET path also must not create the directory.
+    // Propagate the read_dir error so a genuine failure (e.g. permission
+    // denied or a missing output directory) is visible instead of reported as
+    // zero files.
     let files: Vec<serde_json::Value> = fs::read_dir(&output_dir)?
         .filter_map(|e| e.ok())
         .filter(|e| {

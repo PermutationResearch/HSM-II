@@ -531,30 +531,6 @@ async fn verify_result(
     if result.backend != expected_backend {
         return Err(anyhow!("probe result backend does not match"));
     }
-    let publication = published_root.join(&result.workspace_slug);
-    let publication_metadata =
-        std::fs::symlink_metadata(&publication).context("probe publication is unavailable")?;
-    if !publication_metadata.is_dir() || publication_metadata.file_type().is_symlink() {
-        return Err(anyhow!("probe publication must be a non-symlink directory"));
-    }
-    let repository = published_root
-        .parent()
-        .ok_or_else(|| anyhow!("probe vault root is unavailable"))?
-        .join("repositories")
-        .join(&result.repository_slot);
-    let repository_metadata =
-        std::fs::symlink_metadata(&repository).context("probe repository slot is unavailable")?;
-    if !repository_metadata.is_dir() || repository_metadata.file_type().is_symlink() {
-        return Err(anyhow!(
-            "probe repository slot must be a non-symlink directory"
-        ));
-    }
-    let payload = std::fs::read_to_string(publication.join("payload.txt"))
-        .context("probe publication payload is unavailable")?;
-    if payload.trim_end() != expected_payload {
-        return Err(anyhow!("probe publication payload does not match"));
-    }
-
     let database_url = read_database_url()?;
     let pool = PgPoolOptions::new()
         .max_connections(1)
@@ -599,6 +575,33 @@ async fn verify_result(
         return Err(anyhow!(
             "probe result does not match the completed immutable ledger"
         ));
+    }
+    // Bind the workspace path to the completed ledger before reading any
+    // root-owned publication data. The shape check above prevents traversal;
+    // this equality check prevents a valid but unrelated workspace slug from
+    // being used for a pre-ledger payload read.
+    let publication = published_root.join(&result.workspace_slug);
+    let publication_metadata =
+        std::fs::symlink_metadata(&publication).context("probe publication is unavailable")?;
+    if !publication_metadata.is_dir() || publication_metadata.file_type().is_symlink() {
+        return Err(anyhow!("probe publication must be a non-symlink directory"));
+    }
+    let repository = published_root
+        .parent()
+        .ok_or_else(|| anyhow!("probe vault root is unavailable"))?
+        .join("repositories")
+        .join(&result.repository_slot);
+    let repository_metadata =
+        std::fs::symlink_metadata(&repository).context("probe repository slot is unavailable")?;
+    if !repository_metadata.is_dir() || repository_metadata.file_type().is_symlink() {
+        return Err(anyhow!(
+            "probe repository slot must be a non-symlink directory"
+        ));
+    }
+    let payload = std::fs::read_to_string(publication.join("payload.txt"))
+        .context("probe publication payload is unavailable")?;
+    if payload.trim_end() != expected_payload {
+        return Err(anyhow!("probe publication payload does not match"));
     }
     let successor_device =
         u64::try_from(ledger.6).context("probe ledger successor device is invalid")?;
