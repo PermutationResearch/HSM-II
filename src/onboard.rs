@@ -293,8 +293,8 @@ pub async fn extract_beliefs_from_chat(
 
     let extraction_input = format!(
         "User: {}\n\nAssistant: {}",
-        &user_message[..user_message.len().min(1500)],
-        &assistant_response[..assistant_response.len().min(1500)]
+        crate::text_boundary::prefix(user_message, 1500),
+        crate::text_boundary::prefix(assistant_response, 1500)
     );
 
     let result = llm

@@ -82,6 +82,9 @@ pub mod flags;
 /// Atomic filesystem writes for config and other small persisted state
 pub mod fs_atomic;
 
+/// UTF-8-safe byte-budget truncation (no panics inside multi-byte characters)
+pub mod text_boundary;
+
 /// In-memory embedding cache (DashMap-backed, SHA-256 key, random eviction).
 pub mod embed_cache;
 

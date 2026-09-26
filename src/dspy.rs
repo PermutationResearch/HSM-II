@@ -446,7 +446,7 @@ pub async fn run_signature_traced(
         Ok(msg) => {
             let mut content = strip_think_tags(&msg.message.content);
             if resolved.max_output_chars > 0 && content.len() > resolved.max_output_chars {
-                content.truncate(resolved.max_output_chars);
+                crate::text_boundary::truncate(&mut content, resolved.max_output_chars);
                 content.push_str("\n[truncated]");
             }
 
@@ -654,7 +654,10 @@ pub async fn bootstrap_demonstrations(
 
         // Truncate input for prompt injection (keep it compact)
         let input_summary = if trace.input_question.len() > 500 {
-            format!("{}...", &trace.input_question[..497])
+            format!(
+                "{}...",
+                crate::text_boundary::prefix(&trace.input_question, 497)
+            )
         } else {
             trace.input_question.clone()
         };

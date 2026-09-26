@@ -1206,11 +1206,13 @@ impl Tool for BrowserGetTextTool {
                     .and_then(|v| v.as_str().map(str::to_string))
                     .unwrap_or_default();
 
-                let total = text.len();
-                let body = if text.len() > max_chars {
+                // `max_chars` and the notice count characters, not bytes, so
+                // the cut can never land inside a multi-byte character.
+                let total = text.chars().count();
+                let body = if total > max_chars {
                     format!(
                         "{}\n\n[Truncated: showing {} of {} chars; increase max_chars or narrow selector]",
-                        &text[..max_chars],
+                        text.chars().take(max_chars).collect::<String>(),
                         max_chars,
                         total
                     )

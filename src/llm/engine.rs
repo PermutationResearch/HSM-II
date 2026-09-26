@@ -39,7 +39,7 @@ impl LlmEngine {
         // Simulate generation
         let response = format!(
             "Generated response for: {}",
-            &prompt[..prompt.len().min(50)]
+            crate::text_boundary::prefix(prompt, 50)
         );
         Ok(response)
     }

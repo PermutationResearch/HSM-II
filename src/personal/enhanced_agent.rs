@@ -1981,8 +1981,8 @@ impl EnhancedPersonalAgent {
                     .record_promise(RecordPromiseParams {
                         promiser: agent_id,
                         beneficiary: None,
-                        task_key: msg.content[..msg.content.len().min(80)].to_string(),
-                        summary: response.content[..response.content.len().min(120)].to_string(),
+                        task_key: crate::text_boundary::prefix(&msg.content, 80).to_string(),
+                        summary: crate::text_boundary::prefix(&response.content, 120).to_string(),
                         sensitivity: DataSensitivity::Public,
                         promised_at: now_ts,
                         due_by: None,
@@ -2034,7 +2034,7 @@ impl EnhancedPersonalAgent {
                     "AutoContext: {} playbooks, {} hints matched for '{}'",
                     ac_ctx.playbooks.len(),
                     ac_ctx.hints.len(),
-                    &msg.content[..msg.content.len().min(50)]
+                    crate::text_boundary::prefix(&msg.content, 50)
                 );
             }
 
@@ -2048,7 +2048,7 @@ impl EnhancedPersonalAgent {
                 && self.agent_metrics.total_messages_processed > 0
                 && self.agent_metrics.total_messages_processed % 20 == 0
             {
-                let scenario = msg.content[..msg.content.len().min(100)].to_string();
+                let scenario = crate::text_boundary::prefix(&msg.content, 100).to_string();
                 match self
                     .autocontext
                     .tick(&scenario, &mut self.tool_registry, &self.llm)
@@ -2082,7 +2082,7 @@ impl EnhancedPersonalAgent {
                     coherence_delta: response.confidence - 0.5,
                 }
             };
-            let desc = msg.content[..msg.content.len().min(200)].to_string();
+            let desc = crate::text_boundary::prefix(&msg.content, 200).to_string();
             let (exp_l0, exp_l1) = crate::memory::derive_hierarchy(&desc);
             let exp = Experience {
                 id: self.world.experiences.len(),
@@ -2475,7 +2475,7 @@ impl EnhancedPersonalAgent {
             .and_then(|s| s.parse().ok())
             .unwrap_or(10);
 
-        info!("Agent Loop: {}", &task[..task.len().min(80)]);
+        info!("Agent Loop: {}", crate::text_boundary::prefix(&task, 80));
         context.skills_accessed.push("hermes_agentic".to_string());
 
         // Build tool schema list for the system prompt

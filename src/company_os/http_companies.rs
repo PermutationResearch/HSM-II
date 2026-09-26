@@ -2102,7 +2102,7 @@ pub async fn build_llm_vision_alignment_addon(
     );
     const MAX: usize = 8 * 1024;
     if s.len() > MAX {
-        s.truncate(MAX);
+        crate::text_boundary::truncate(&mut s, MAX);
         s.push_str("\n… [truncated]\n");
     }
     let bytes = s.len();

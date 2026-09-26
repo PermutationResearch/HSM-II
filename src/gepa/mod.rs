@@ -99,7 +99,7 @@ pub fn redact_string(s: &str, patterns: &[String], max_len: usize) -> String {
         }
     }
     if out.len() > max_len {
-        out.truncate(max_len);
+        crate::text_boundary::truncate(&mut out, max_len);
         out.push('…');
     }
     out

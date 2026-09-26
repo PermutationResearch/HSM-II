@@ -397,7 +397,12 @@ impl CouncilThinkingParser {
                     continue;
                 }
                 let reserve = "</think>".len().saturating_sub(1);
-                let emit_len = self.buffer.len().saturating_sub(reserve);
+                // Back off to a char boundary: a multi-byte character straddling the
+                // reserve would otherwise panic the slice and the drain below.
+                let emit_len = hyper_stigmergy::text_boundary::floor_char_boundary(
+                    &self.buffer,
+                    self.buffer.len().saturating_sub(reserve),
+                );
                 if emit_len == 0 {
                     break;
                 }
@@ -418,7 +423,12 @@ impl CouncilThinkingParser {
                     continue;
                 }
                 let reserve = "<think>".len().saturating_sub(1);
-                let emit_len = self.buffer.len().saturating_sub(reserve);
+                // Back off to a char boundary: a multi-byte character straddling the
+                // reserve would otherwise panic the slice and the drain below.
+                let emit_len = hyper_stigmergy::text_boundary::floor_char_boundary(
+                    &self.buffer,
+                    self.buffer.len().saturating_sub(reserve),
+                );
                 if emit_len == 0 {
                     break;
                 }
@@ -3179,7 +3189,7 @@ impl App {
                     a.id, a.role,
                     a.drives.curiosity, a.drives.harmony, a.drives.growth, a.drives.transcendence,
                     a.learning_rate,
-                    if a.description.len() > 80 { &a.description[..80] } else { &a.description }
+                    hyper_stigmergy::text_boundary::prefix(&a.description, 80)
                 )
             }).collect();
             rows.sort();
@@ -3334,11 +3344,7 @@ impl App {
                 .iter()
                 .take(20)
                 .map(|(k, v)| {
-                    let desc = if v.concept.len() > 80 {
-                        &v.concept[..80]
-                    } else {
-                        &v.concept
-                    };
+                    let desc = hyper_stigmergy::text_boundary::prefix(&v.concept, 80);
                     format!("  {}: {} (instances: {})", k, desc, v.instances.len())
                 })
                 .collect();
@@ -6341,7 +6347,7 @@ impl App {
 
                                     // Extract relevant content
                                     let viz_content = if content.len() > 800 {
-                                        content[..800].to_string()
+                                        hyper_stigmergy::text_boundary::prefix(&content, 800).to_string()
                                     } else {
                                         content.clone()
                                     };
@@ -6960,7 +6966,7 @@ impl App {
                                     "Question: {}\n\nSynthesis: {}",
                                     truncate_str(&question_clone, 100),
                                     if synth_clone.len() > 600 {
-                                        &synth_clone[..600]
+                                        hyper_stigmergy::text_boundary::prefix(&synth_clone, 600)
                                     } else {
                                         &synth_clone
                                     }
@@ -8459,7 +8465,7 @@ async fn run_repl_mode(args: &[String]) -> anyhow::Result<()> {
             app.log(&format!(
                 "Federation enabled: {} (system {})",
                 addr,
-                &system_id[..8]
+                hyper_stigmergy::text_boundary::prefix(&system_id, 8)
             ));
             let peers_snapshot: Vec<String> = app.federation_peers.clone();
             for peer in peers_snapshot {
@@ -9094,7 +9100,7 @@ async fn maybe_generate_visual(
 
         // Extract relevant section for visualization (first 500 chars + any list items)
         let viz_content = if content.len() > 800 {
-            let mut truncated = content[..500].to_string();
+            let mut truncated = hyper_stigmergy::text_boundary::prefix(&content, 500).to_string();
             // Add key list items if present
             for line in content.lines().skip(10) {
                 if line.trim().starts_with('-') || line.trim().starts_with('*') {
@@ -10141,7 +10147,7 @@ async fn council_run_orchestrate(p: CouncilRunOrchestrateParams<'_>) {
                 &format!(
                     "Worker {} executing: {}",
                     i + 1,
-                    &task_desc[..task_desc.len().min(50)]
+                    hyper_stigmergy::text_boundary::prefix(&task_desc, 50)
                 ),
             ));
 
@@ -11877,7 +11883,7 @@ async fn web_api_server(state: WebApiState) {
                             "id": r.id,
                             "signature_name": r.signature_name,
                             "question": r.input_question,
-                            "output_preview": if r.output.len() > 200 { format!("{}…", &r.output[..200]) } else { r.output.clone() },
+                            "output_preview": if r.output.len() > 200 { format!("{}…", hyper_stigmergy::text_boundary::prefix(&r.output, 200)) } else { r.output.clone() },
                             "score": r.score,
                             "semantic_ok": r.semantic_ok,
                             "repair_count": r.repair_count,
@@ -11926,7 +11932,7 @@ async fn web_api_server(state: WebApiState) {
                         "id": r.id,
                         "signature_name": r.signature_name,
                         "input_summary": r.input_summary,
-                        "output_preview": if r.output.len() > 200 { format!("{}…", &r.output[..200]) } else { r.output.clone() },
+                        "output_preview": if r.output.len() > 200 { format!("{}…", hyper_stigmergy::text_boundary::prefix(&r.output, 200)) } else { r.output.clone() },
                         "score": r.score,
                         "source": r.source,
                         "active": r.active,
@@ -12915,7 +12921,7 @@ async fn main() -> anyhow::Result<()> {
             app.log(&format!(
                 "Federation enabled: {} (system {})",
                 addr,
-                &system_id[..8]
+                hyper_stigmergy::text_boundary::prefix(&system_id, 8)
             ));
             let peers_snapshot: Vec<String> = app.federation_peers.clone();
             for peer in peers_snapshot {
@@ -13933,7 +13939,7 @@ fn draw_improvement(f: &mut Frame, app: &App, area: Rect) {
                     hyper_stigmergy::BeliefSource::Prediction => 'P',
                 };
                 let content = if b.content.len() > 40 {
-                    format!("{}...", &b.content[..37])
+                    format!("{}...", hyper_stigmergy::text_boundary::prefix(&b.content, 37))
                 } else {
                     b.content.clone()
                 };
@@ -15000,7 +15006,12 @@ impl ThinkingStreamParser {
 
                 // Keep tag boundary in buffer in case the closing tag is split.
                 let reserve = "</think>".len().saturating_sub(1);
-                let emit_len = self.buffer.len().saturating_sub(reserve);
+                // Back off to a char boundary: a multi-byte character straddling the
+                // reserve would otherwise panic the slice and the drain below.
+                let emit_len = hyper_stigmergy::text_boundary::floor_char_boundary(
+                    &self.buffer,
+                    self.buffer.len().saturating_sub(reserve),
+                );
                 if emit_len == 0 {
                     break;
                 }
@@ -15023,7 +15034,12 @@ impl ThinkingStreamParser {
 
                 // Keep tag boundary in buffer in case the opening tag is split.
                 let reserve = "<think>".len().saturating_sub(1);
-                let emit_len = self.buffer.len().saturating_sub(reserve);
+                // Back off to a char boundary: a multi-byte character straddling the
+                // reserve would otherwise panic the slice and the drain below.
+                let emit_len = hyper_stigmergy::text_boundary::floor_char_boundary(
+                    &self.buffer,
+                    self.buffer.len().saturating_sub(reserve),
+                );
                 if emit_len == 0 {
                     break;
                 }

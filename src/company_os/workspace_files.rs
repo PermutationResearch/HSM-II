@@ -1246,7 +1246,7 @@ async fn post_trash_workspace_file(
         let flat = if flat.is_empty() {
             "unnamed".to_string()
         } else if flat.len() > 180 {
-            format!("{}…{}", &flat[..120], flat.len())
+            format!("{}…{}", crate::text_boundary::prefix(&flat, 120), flat.len())
         } else {
             flat
         };

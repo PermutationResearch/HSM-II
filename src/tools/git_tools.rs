@@ -11,7 +11,7 @@ const MAX_GIT_OUTPUT_BYTES: usize = 256 * 1024;
 
 fn cap_output(mut value: String) -> String {
     if value.len() > MAX_GIT_OUTPUT_BYTES {
-        value.truncate(MAX_GIT_OUTPUT_BYTES);
+        crate::text_boundary::truncate(&mut value, MAX_GIT_OUTPUT_BYTES);
         value.push_str("\n[truncated by HSM-II git tool]");
     }
     value
@@ -260,7 +260,7 @@ impl Tool for GitDiffTool {
                     let truncated = if stdout.len() > 10000 {
                         format!(
                             "{}...\n[Truncated, total: {} bytes]",
-                            &stdout[..10000],
+                            crate::text_boundary::prefix(&stdout, 10000),
                             stdout.len()
                         )
                     } else {

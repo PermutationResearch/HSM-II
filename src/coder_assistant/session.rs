@@ -559,11 +559,7 @@ impl ProjectContext {
             prompt.push_str(&format!(
                 "- {}: {}\n",
                 path,
-                if summary.len() > 100 {
-                    &summary[..100]
-                } else {
-                    summary
-                }
+                crate::text_boundary::prefix(summary, 100)
             ));
         }
 

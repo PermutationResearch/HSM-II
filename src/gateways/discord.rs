@@ -142,11 +142,19 @@ impl RealDiscordBot {
                 break;
             }
 
-            // Try to split at newline
-            let split_point = remaining[..max_len]
+            // Try to split at newline. The byte budget backs off to a char
+            // boundary; Discord's limit counts characters, so this stays within it.
+            let window = crate::text_boundary::prefix(remaining, max_len);
+            let split_point = window
                 .rfind('\n')
                 .map(|i| i + 1)
-                .unwrap_or(max_len);
+                .unwrap_or(window.len());
+            // A budget smaller than one character must still make progress.
+            let split_point = if split_point == 0 {
+                crate::text_boundary::ceil_char_boundary(remaining, 1)
+            } else {
+                split_point
+            };
 
             chunks.push(remaining[..split_point].to_string());
             remaining = &remaining[split_point..];

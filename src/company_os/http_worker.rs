@@ -7510,14 +7510,14 @@ async fn execute_worker_inner_for_surface_timed(
                                 target: "hsm_ralph",
                                 task_id = %task_id,
                                 iteration = ralph_iter + 1,
-                                feedback = %&feedback[..feedback.len().min(120)],
+                                feedback = %crate::text_boundary::prefix(&feedback, 120),
                                 "Ralph reviewer: REVISE"
                             );
                             log_append.push_str(&format!(
                                 "[ralph {}/{}] reviewer: REVISE — {}\n",
                                 ralph_iter + 1,
                                 iterations,
-                                &feedback[..feedback.len().min(200)]
+                                crate::text_boundary::prefix(&feedback, 200)
                             ));
 
                             // Persist feedback to context_notes so the next worker iteration
@@ -7563,7 +7563,7 @@ async fn execute_worker_inner_for_surface_timed(
                                 "[ralph {}/{}] reviewer: REVISE — revision budget exhausted: {}\n",
                                 ralph_iter + 1,
                                 iterations,
-                                &feedback[..feedback.len().min(200)]
+                                crate::text_boundary::prefix(&feedback, 200)
                             ));
                             break 'ralph;
                         }

@@ -502,7 +502,7 @@ impl LLMDebateCouncil {
         let target_hash = format!(
             "{:?}:{}",
             target.stance,
-            &target.content[..target.content.len().min(50)]
+            crate::text_boundary::prefix(&target.content, 50)
         );
         if let Some(cached) = self.argument_cache.get(
             member.role,

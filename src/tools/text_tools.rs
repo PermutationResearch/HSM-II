@@ -390,24 +390,27 @@ impl Tool for TextTruncateTool {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
-        if text.len() <= length {
+        // `length` counts characters: byte offsets would split multi-byte
+        // characters and panic.
+        let total = text.chars().count();
+        if total <= length {
             return ToolOutput::success(text.to_string());
         }
 
-        let result = if from_end {
-            if ellipsis && length > 3 {
-                format!("{}...", &text[..length - 3])
-            } else {
-                text[..length].to_string()
-            }
-        } else if ellipsis && length > 3 {
-            format!("...{}", &text[text.len() - length + 3..])
+        let keep = if ellipsis && length > 3 { length - 3 } else { length };
+        let kept: String = if from_end {
+            text.chars().take(keep).collect()
         } else {
-            text[text.len() - length..].to_string()
+            text.chars().skip(total - keep).collect()
+        };
+        let result = match (ellipsis && length > 3, from_end) {
+            (true, true) => format!("{kept}..."),
+            (true, false) => format!("...{kept}"),
+            (false, _) => kept,
         };
 
         ToolOutput::success(result).with_metadata(serde_json::json!({
-            "original_length": text.len(),
+            "original_length": total,
             "truncated": true,
         }))
     }

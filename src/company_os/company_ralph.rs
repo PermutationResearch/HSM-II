@@ -325,10 +325,13 @@ fn parse_verdict(response: &str) -> CompanyRalphVerdict {
 }
 
 fn extract_inline(line: &str, label: &str) -> Option<String> {
-    let upper = line.to_uppercase();
-    let label_upper = label.to_uppercase();
+    // ASCII case folding keeps every byte offset identical to `line`, so `pos`
+    // indexes the original text; full Unicode folding can change lengths
+    // (e.g. 'ß' -> "SS") and shift the slice into the middle of a character.
+    let upper = line.to_ascii_uppercase();
+    let label_upper = label.to_ascii_uppercase();
     let pos = upper.find(&label_upper)?;
-    let after = line[pos + label.len()..].trim();
+    let after = line.get(pos + label.len()..)?.trim();
     if after.is_empty() {
         None
     } else {

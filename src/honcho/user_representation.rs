@@ -169,7 +169,7 @@ impl UserRepresentation {
 
         // Trim to byte budget
         if buf.len() > max_bytes {
-            buf.truncate(max_bytes);
+            crate::text_boundary::truncate(&mut buf, max_bytes);
             buf.push_str("\n... [truncated]");
         }
 
@@ -312,10 +312,11 @@ fn now_secs() -> u64 {
 }
 
 /// Fuzzy similarity check: two descriptions are "similar" if one starts with
-/// the first 30 chars of the other (fast, allocation-free approximation).
+/// the first 30 chars of the other (fast approximation).
 fn goals_similar(a: &str, b: &str) -> bool {
-    let prefix_len = 30.min(a.len()).min(b.len());
-    a[..prefix_len].to_lowercase() == b[..prefix_len].to_lowercase()
+    let prefix_len = 30.min(a.chars().count()).min(b.chars().count());
+    let head = |s: &str| s.chars().take(prefix_len).collect::<String>().to_lowercase();
+    head(a) == head(b)
 }
 
 fn sanitize_id(id: &str) -> String {
