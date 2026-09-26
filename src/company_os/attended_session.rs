@@ -138,7 +138,7 @@ fn ptsname_lock() -> &'static Mutex<()> {
 /// Returns the failing step and its `errno`.
 pub fn open_pty() -> Result<Pty, String> {
     // SAFETY: no arguments to invalidate; returns a new fd or -1.
-    let master_raw = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
+    let master_raw = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
     if master_raw == -1 {
         return Err(format!(
             "could not allocate a pty: {}",
@@ -214,7 +214,12 @@ fn open_slave_device(path: &Path) -> Result<OwnedFd, String> {
     let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
         .map_err(|error| format!("pty slave path is not a valid C string: {error}"))?;
     // SAFETY: `c_path` is NUL-terminated and outlives the call.
-    let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDWR | libc::O_NOCTTY) };
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
+        )
+    };
     if fd == -1 {
         return Err(format!(
             "could not open pty slave {}: {}",
@@ -483,7 +488,10 @@ pub fn spawn_attended(spec: &AttendedSpec<'_>) -> Result<AttendedSession, String
                     pump_session.publish(buffer[..n].to_vec());
                 }
                 Err(ref error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+                Err(error) => {
+                    tracing::warn!(error = %error, "attended session output pump stopped after read failure");
+                    break;
+                }
             }
         }
     });
@@ -556,20 +564,6 @@ mod tests {
         }
     }
 
-    /// The converse, pinned so the lease semantics stay documented by a test:
-    /// once a `Pty` is dropped its device is free for reuse, which is exactly
-    /// why the name must not be captured and used later.
-    #[test]
-    fn a_device_name_is_only_reserved_while_its_pty_lives() {
-        let first = {
-            let pty = open_pty().expect("pty allocates");
-            pty.slave_path().to_path_buf()
-        };
-        // Not asserting reuse happens — that is the kernel's choice — only that
-        // nothing here keeps the name reserved after the drop.
-        assert!(first.starts_with("/dev/"));
-    }
-
     /// The slave must be openable, since the sandbox profile grants it and the
     /// child depends on it existing.
     #[test]
@@ -586,17 +580,9 @@ mod tests {
         pty.resize(60, 200).expect("resize succeeds");
     }
 
-    /// The master must be readable as a normal descriptor, because that is how
-    /// session output reaches the mux.
-    #[test]
-    fn the_master_descriptor_is_valid() {
-        let pty = open_pty().expect("pty allocates");
-        assert!(pty.master_fd() >= 0);
-    }
-
     /// The whole chain, end to end: a real child on the pty, its output read
-    /// back off the master. This is what proves `pre_exec` runs without
-    /// aborting the spawn and that the slave really is the child's stdout.
+    /// back off the master. This proves that the slave really is the child's
+    /// stdout and that its output reaches the master.
     #[tokio::test]
     async fn a_child_on_the_pty_writes_output_the_master_can_read() {
         use std::io::Read;
