@@ -234,6 +234,9 @@ impl CASS {
             )
             .await?;
         }
+        // Release the pooled connection before semantic_graph::persist
+        // acquires its own connection from the same pool.
+        drop(conn);
 
         // Persist semantic graph edges
         self.semantic_graph.persist(db).await?;
@@ -295,7 +298,7 @@ pub struct RelatedSkill {
     pub strength: f64,
 }
 
-#[cfg(any(feature = "legacy-roodb", test))]
+#[cfg(test)]
 pub(crate) fn sql_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
 }

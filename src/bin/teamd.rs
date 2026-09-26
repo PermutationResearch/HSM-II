@@ -259,16 +259,19 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    let shutdown_usage = usage.clone();
     axum::serve(listener, app.into_make_service())
         .with_graceful_shutdown(async move {
             let signal = shutdown_signal().await;
-            info!(signal, "teamd shutdown signal received, flushing usage data");
-            if let Err(e) = shutdown_usage.flush().await {
-                tracing::error!(error = %e, "Failed to flush usage data during shutdown");
-            }
+            info!(signal, "teamd shutdown signal received; draining active requests");
         })
         .await?;
+
+    // Flush after Axum has drained active requests; flushing in the shutdown
+    // callback would snapshot usage before in-flight handlers finish and let
+    // their final increments disappear when the process exits.
+    if let Err(e) = usage.flush().await {
+        tracing::error!(error = %e, "Failed to flush usage data during shutdown");
+    }
 
     Ok(())
 }

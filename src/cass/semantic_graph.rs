@@ -262,25 +262,27 @@ impl SemanticGraph {
     /// Persist graph edges to database
     #[cfg(feature = "legacy-roodb")]
     pub async fn persist(&self, db: &crate::database::RooDb) -> anyhow::Result<()> {
+        use mysql_async::prelude::Queryable;
+
+        let mut conn = db.get_conn().await?;
         for edge in &self.edges {
             if !edge.weight.is_finite() {
                 continue;
             }
-            let source_sql = super::sql_string_literal(&edge.source);
-            let target_sql = super::sql_string_literal(&edge.target);
-            let edge_type_sql = super::sql_string_literal(&format!("{:?}", edge.edge_type));
-            let sql = format!(
+            conn.exec_drop(
                 "INSERT INTO cass_graph_edges 
                  (source_skill, target_skill, edge_type, weight, created_at)
-                 VALUES ({}, {}, {}, {}, {})
+                 VALUES (?, ?, ?, ?, ?)
                  ON DUPLICATE KEY UPDATE weight = VALUES(weight)",
-                source_sql,
-                target_sql,
-                edge_type_sql,
-                edge.weight,
-                current_timestamp()
-            );
-            db.execute(&sql).await?;
+                (
+                    &edge.source,
+                    &edge.target,
+                    format!("{:?}", edge.edge_type),
+                    edge.weight,
+                    current_timestamp(),
+                ),
+            )
+            .await?;
         }
         Ok(())
     }
