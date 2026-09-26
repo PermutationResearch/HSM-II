@@ -104,13 +104,20 @@ impl Playbook {
     pub fn matches_scenario(&self, query: &str) -> f64 {
         let query_lower = query.to_lowercase();
         let pattern_lower = self.scenario_pattern.to_lowercase();
-        let pattern_words: Vec<&str> = pattern_lower.split_whitespace().collect();
+        let pattern_words: Vec<&str> = pattern_lower
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
         if pattern_words.is_empty() {
             return 0.0;
         }
         let matched = pattern_words
             .iter()
-            .filter(|w| query_lower.split_whitespace().any(|qw| qw == *w))
+            .filter(|w| {
+                query_lower
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|qw| !qw.is_empty() && qw == *w)
+            })
             .count();
         matched as f64 / pattern_words.len() as f64
     }
@@ -215,13 +222,20 @@ impl Hint {
     pub fn matches_trigger(&self, query: &str) -> f64 {
         let query_lower = query.to_lowercase();
         let trigger_lower = self.trigger_pattern.to_lowercase();
-        let trigger_words: Vec<&str> = trigger_lower.split_whitespace().collect();
+        let trigger_words: Vec<&str> = trigger_lower
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
         if trigger_words.is_empty() {
             return 0.0;
         }
         let matched = trigger_words
             .iter()
-            .filter(|w| query_lower.split_whitespace().any(|qw| qw == *w))
+            .filter(|w| {
+                query_lower
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|qw| !qw.is_empty() && qw == *w)
+            })
             .count();
         matched as f64 / trigger_words.len() as f64
     }
