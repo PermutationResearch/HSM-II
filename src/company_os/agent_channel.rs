@@ -2868,17 +2868,24 @@ async fn post_heartbeat(
     // above regardless. Do the same impersonation check against the one
     // actor this route actually uses, instead of opening (and stamping) a
     // second, unused principal resolution.
-    if let Some(claimed) = body
-        .actor
-        .as_deref()
+    let has_principal_token = headers
+        .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
         .map(str::trim)
-        .filter(|claimed| !claimed.is_empty())
-    {
-        if claimed != "agent" && claimed != actor {
-            return Err((
-                StatusCode::FORBIDDEN,
-                Json(json!({ "error": "actor does not match authenticated principal" })),
-            ));
+        .is_some_and(|token| !token.is_empty());
+    if has_principal_token {
+        if let Some(claimed) = body
+            .actor
+            .as_deref()
+            .map(str::trim)
+            .filter(|claimed| !claimed.is_empty())
+        {
+            if claimed != "agent" && claimed != actor {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": "actor does not match authenticated principal" })),
+                ));
+            }
         }
     }
     let heartbeat = heartbeat_tx_with_receipt(
