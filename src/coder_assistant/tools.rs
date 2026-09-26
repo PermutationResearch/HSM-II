@@ -19,12 +19,10 @@ use crate::ouroboros_compat::phase5_ops_memory::{
     evaluate_runtime_slos, RuntimeSnapshot, RuntimeThresholds,
 };
 use crate::ouroboros_compat::{ActionKind as OuroActionKind, ProposedAction};
-use crate::ToolCallRecord;
 use futures_util::StreamExt;
 use serde_json::json;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -573,22 +571,18 @@ impl ToolExecutor {
         let bridge = CouncilBridge::new(CouncilBridgeConfig::default());
         let plan = bridge.plan(&action, &risk, &members);
 
-        let now_str = unix_now().to_string();
         let evidence = EvidenceBundle {
-            investigation_session_id: Some(format!("tool-{}-{}", tool_name, unix_now())),
-            tool_calls: vec![ToolCallRecord {
-                id: format!("gate-{}-{}", tool_name, unix_now()),
-                tool_name: tool_name.to_string(),
-                arguments: args.clone(),
-                result_value: None,
-                error_message: None,
-                started_at: now_str.clone(),
-                completed_at: now_str,
-            }],
-            evidence_chain_count: 1,
-            claim_count: 1,
-            evidence_count: 1,
-            coverage: 1.0,
+            // This pre-execution gate has no completed tool result or
+            // investigation evidence yet. Report the actual absence of
+            // evidence and let the evidence contract fail closed for
+            // council-required actions instead of manufacturing a passing
+            // bundle from the proposed call itself.
+            investigation_session_id: None,
+            tool_calls: Vec::new(),
+            evidence_chain_count: 0,
+            claim_count: 0,
+            evidence_count: 0,
+            coverage: 0.0,
         };
         let evidence_validation =
             EvidenceContract::new(EvidenceRequirements::default()).validate(&evidence);
@@ -598,25 +592,25 @@ impl ToolExecutor {
             .env_vars
             .get("HSM_COHERENCE")
             .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or(0.72);
+            .unwrap_or(0.0);
         let stability = self
             .context
             .env_vars
             .get("HSM_STABILITY")
             .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or(0.30);
+            .unwrap_or(0.0);
         let mean_trust = self
             .context
             .env_vars
             .get("HSM_MEAN_TRUST")
             .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or(0.70);
+            .unwrap_or(0.0);
         let council_confidence = self
             .context
             .env_vars
             .get("HSM_COUNCIL_CONFIDENCE")
             .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or(0.70);
+            .unwrap_or(0.0);
 
         let slo = evaluate_runtime_slos(
             &RuntimeSnapshot {
@@ -867,22 +861,16 @@ impl ToolExecutor {
     ) -> Result<String, ToolError> {
         let module_path = self.resolve_existing_workspace_path(module_path)?;
 
-        // One process-wide engine. Per-call engines each spawn a macOS
-        // mach-ports trap-handler thread, and those threads abort the whole
-        // process when they race (observed as silent SIGABRT under parallel
-        // test runs); POSIX signal traps have no handler thread to race.
-        static WASM_ENGINE: std::sync::OnceLock<Result<wasmtime::Engine, String>> =
-            std::sync::OnceLock::new();
-        let engine = WASM_ENGINE.get_or_init(|| {
-            let mut config = wasmtime::Config::new();
-            config.macos_use_mach_ports(false);
-            config.consume_fuel(true);
-            config.epoch_interruption(true);
-            wasmtime::Engine::new(&config).map_err(|error| error.to_string())
-        });
-        let engine = engine.as_ref().map_err(|error| {
-            ToolError::IoError(format!("Cannot initialize bounded wasm engine: {error}"))
-        })?;
+        // Each store gets its own engine so incrementing this invocation's
+        // epoch deadline cannot trap other concurrently running wasm tools.
+        // Disable macOS mach-port traps: POSIX signal traps avoid the shared
+        // handler-thread abort that made per-call engines unsafe before.
+        let mut config = wasmtime::Config::new();
+        config.macos_use_mach_ports(false);
+        config.consume_fuel(true);
+        config.epoch_interruption(true);
+        let engine = wasmtime::Engine::new(&config)
+            .map_err(|error| ToolError::IoError(format!("Cannot initialize bounded wasm engine: {error}")))?;
         let module = wasmtime::Module::from_file(engine, &module_path)
             .map_err(|e| ToolError::IoError(format!("Cannot load wasm module: {}", e)))?;
         let limits = wasmtime::StoreLimitsBuilder::new()
@@ -1204,6 +1192,20 @@ impl ToolExecutor {
         command: &str,
         timeout_secs: u64,
     ) -> Result<(std::process::Output, Option<String>), ToolError> {
+        let boundary = &self.context.execution_policy.network_boundary;
+        let native_sandbox_available = self.should_use_native_macos_sandbox();
+        if boundary.block_network_for_bash && !native_sandbox_available {
+            return Err(ToolError::SecurityViolation(
+                "bash is disabled because this platform cannot enforce default-deny network egress"
+                    .to_string(),
+            ));
+        }
+        if !boundary.block_network_for_bash && !boundary.allowed_hosts.is_empty() {
+            return Err(ToolError::SecurityViolation(
+                "per-host bash network allowlists are not enforced by the available sandbox"
+                    .to_string(),
+            ));
+        }
         if self.should_use_native_macos_sandbox() {
             match self
                 .execute_bash_with_macos_sandbox(command, timeout_secs)
@@ -1211,10 +1213,9 @@ impl ToolExecutor {
             {
                 Ok(output) => {
                     if is_nested_sandbox_rejection(&output) {
-                        let fallback = self.execute_bash_unsandboxed(command, timeout_secs).await?;
-                        return Ok((
-                            fallback,
-                            Some("sandbox-exec:fallback-nested-sandbox".to_string()),
+                        return Err(ToolError::SecurityViolation(
+                            "native bash sandbox could not be applied; refusing unsandboxed fallback"
+                                .to_string(),
                         ));
                     }
                     return Ok((output, Some("sandbox-exec:file-sandbox".to_string())));
@@ -1222,10 +1223,9 @@ impl ToolExecutor {
                 Err(ToolError::IoError(message))
                     if message.contains("sandbox_apply: Operation not permitted") =>
                 {
-                    let output = self.execute_bash_unsandboxed(command, timeout_secs).await?;
-                    return Ok((
-                        output,
-                        Some("sandbox-exec:fallback-nested-sandbox".to_string()),
+                    return Err(ToolError::SecurityViolation(
+                        "native bash sandbox could not be applied; refusing unsandboxed fallback"
+                            .to_string(),
                     ));
                 }
                 Err(err) => return Err(err),
@@ -1374,7 +1374,22 @@ impl ToolExecutor {
                 .map_err(|e| ToolError::IoError(format!("Cannot create directories: {}", e)))?;
         }
 
-        tokio::fs::write(&full_path, content)
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = options.open(&full_path).await.map_err(|error| {
+            if is_symlink_open_error(&error) {
+                ToolError::SecurityViolation("Refusing to write through a symlink".to_string())
+            } else {
+                ToolError::IoError(format!("Cannot write file: {}", error))
+            }
+        })?;
+        use tokio::io::AsyncWriteExt;
+        file.write_all(content.as_bytes())
             .await
             .map_err(|e| ToolError::IoError(format!("Cannot write file: {}", e)))?;
 
@@ -1545,14 +1560,12 @@ impl ToolExecutor {
 
         let search_path = full_path.clone();
         let search_pattern = pattern.clone();
-        let joined = timeout(
+        let result = timeout(
             Duration::from_secs(timeout_secs),
-            tokio::task::spawn_blocking(move || run_grep(&search_path, &search_pattern)),
+            run_grep(&search_path, &search_pattern),
         )
         .await
-        .map_err(|_| ToolError::Timeout)?;
-        let result = joined
-            .map_err(|e| ToolError::IoError(format!("grep worker panicked: {}", e)))??;
+        .map_err(|_| ToolError::Timeout)??;
 
         if result.is_empty() {
             Ok(format!("No matches found for '{}'", pattern))
@@ -1568,11 +1581,20 @@ impl ToolExecutor {
             .and_then(|v| v.as_str())
             .ok_or(ToolError::MissingArgument("pattern".to_string()))?;
 
-        let output = Command::new("find")
-            .args([".", "-name", pattern, "-type", "f", "-maxdepth", "5"])
-            .current_dir(&self.context.cwd)
-            .output()
-            .map_err(|e| ToolError::IoError(format!("find failed: {}", e)))?;
+        let timeout_secs = self.context.timeout_ms.div_ceil(1000).max(1);
+        let output = timeout(Duration::from_secs(timeout_secs), async {
+            let mut command = tokio::process::Command::new("find");
+            command
+                .args([".", "-name", pattern, "-type", "f", "-maxdepth", "5"])
+                .current_dir(&self.context.cwd)
+                .kill_on_drop(true);
+            command
+                .output()
+                .await
+                .map_err(|e| ToolError::IoError(format!("find failed: {}", e)))
+        })
+        .await
+        .map_err(|_| ToolError::Timeout)??;
 
         let result = String::from_utf8_lossy(&output.stdout).to_string();
 
@@ -1744,7 +1766,7 @@ fn detect_dangerous_bash_command(command: &str) -> Option<String> {
             && force
             && targets
                 .iter()
-                .any(|target| matches!(*target, "/" | "~" | "$HOME" | "${HOME}"))
+                .any(|target| is_root_or_home_target(target))
         {
             return Some(format!(
                 "`rm` with recursive+force flags targeting a root or home path (`{}`)",
@@ -1761,14 +1783,65 @@ fn detect_dangerous_bash_command(command: &str) -> Option<String> {
         .map(|pattern| pattern.to_string())
 }
 
+fn is_root_or_home_target(target: &str) -> bool {
+    let target = target.trim_matches(|c| matches!(c, '\'' | '"'));
+    if matches!(target, "~" | "$HOME" | "${HOME}") {
+        return true;
+    }
+    let home_relative = target
+        .strip_prefix("~/")
+        .or_else(|| target.strip_prefix("$HOME/"))
+        .or_else(|| target.strip_prefix("${HOME}/"));
+    if let Some(home_relative) = home_relative {
+        if home_relative.split('/').any(|component| component == "..") {
+            return true;
+        }
+        return home_relative
+            .split('/')
+            .fold(0usize, |depth, component| match component {
+                "" | "." => depth,
+                ".." => depth.saturating_sub(1),
+                _ => depth + 1,
+            })
+            == 0;
+    }
+    if !target.starts_with('/') {
+        return false;
+    }
+
+    // Collapse lexical `.`/`..` components so `/tmp/..` and `/.` are treated
+    // as root while ordinary paths such as `/tmp/build` stay allowed.
+    let mut depth = 0usize;
+    for component in Path::new(target).components() {
+        match component {
+            std::path::Component::RootDir | std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => depth = depth.saturating_sub(1),
+            std::path::Component::Normal(_) => depth += 1,
+            std::path::Component::Prefix(_) => {}
+        }
+    }
+    depth == 0
+}
+
+#[cfg(unix)]
+fn is_symlink_open_error(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ELOOP)
+}
+
+#[cfg(not(unix))]
+fn is_symlink_open_error(_error: &std::io::Error) -> bool {
+    false
+}
+
 /// Runs `rg` (falling back to `grep` if `rg` isn't installed) against
 /// `full_path`, which may be a file or a directory per the `grep` tool's
-/// schema. Meant to be called from `spawn_blocking`, since `Command::output`
-/// blocks the calling thread.
-fn run_grep(full_path: &Path, pattern: &str) -> Result<String, ToolError> {
+/// schema. Uses Tokio's child process so the caller's timeout can kill the
+/// process rather than leaving blocking work behind.
+async fn run_grep(full_path: &Path, pattern: &str) -> Result<String, ToolError> {
     let is_file = full_path.is_file();
 
-    let mut rg = Command::new("rg");
+    let mut rg = tokio::process::Command::new("rg");
+    rg.kill_on_drop(true);
     // `--` ends option parsing so a pattern starting with `-` (e.g.
     // `-f/etc/passwd`) is taken as the search string, not an rg flag.
     rg.args(["-n", "--max-count", "100", "--", pattern]);
@@ -1782,10 +1855,11 @@ fn run_grep(full_path: &Path, pattern: &str) -> Result<String, ToolError> {
         rg.current_dir(full_path);
     }
 
-    match rg.output() {
+    match rg.output().await {
         Ok(output) => grep_style_output(output, "rg"),
         Err(_) => {
-            let mut grep = Command::new("grep");
+            let mut grep = tokio::process::Command::new("grep");
+            grep.kill_on_drop(true);
             if is_file {
                 grep.args(["-n", "--max-count=100", "--", pattern]);
                 grep.arg(full_path);
@@ -1795,6 +1869,7 @@ fn run_grep(full_path: &Path, pattern: &str) -> Result<String, ToolError> {
             }
             let output = grep
                 .output()
+                .await
                 .map_err(|e| ToolError::IoError(format!("grep failed: {}", e)))?;
             grep_style_output(output, "grep")
         }
@@ -2123,7 +2198,10 @@ fn build_macos_sandbox_profile(
     }
     rules.push("(allow file-write* (subpath \"/private/tmp\"))".to_string());
 
-    if network_boundary.block_network_for_bash || network_boundary.allowed_hosts.is_empty() {
+    if network_boundary.block_network_for_bash || !network_boundary.allowed_hosts.is_empty() {
+        // sandbox-exec's broad `network*` rule cannot enforce a per-host
+        // allowlist. Deny egress in that case and let the caller refuse
+        // allowlist-mode bash until a precise host-level sandbox is available.
         rules.push("(deny network*)".to_string());
     } else {
         rules.push("(allow network*)".to_string());
@@ -2156,10 +2234,10 @@ fn curated_passthrough_env() -> Vec<(String, String)> {
 /// cannot apply a *nested* sandbox profile — i.e. this process is already
 /// running inside another sandbox that forbids installing a further one.
 /// `sandbox-exec` has no documented, stable API for this condition; matching
-/// its exit code and message is the only way to distinguish "already
-/// sandboxed" from every other way the command itself could fail with a
-/// nonzero status, so this heuristic is deliberately narrow (both conditions
-/// must hold) rather than treating any nonzero exit as a nested rejection.
+/// its exit code and message is the only way to recognize "already
+/// sandboxed" instead of an ordinary command failure. Since sandbox failure
+/// now stops execution, this narrow heuristic only improves the refusal
+/// message; it never authorizes an unsandboxed retry.
 fn is_nested_sandbox_rejection(output: &std::process::Output) -> bool {
     output.status.code() == Some(71)
         && String::from_utf8_lossy(&output.stderr)
