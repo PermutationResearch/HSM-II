@@ -256,8 +256,7 @@ impl DistillationRouter {
                 .as_str()
                 .ok_or_else(|| {
                     anyhow::anyhow!(
-                        "Frontier API (anthropic) response had no text content: {}",
-                        serde_json::to_string_pretty(&body).unwrap_or_default()
+                        "Frontier API (anthropic) response had no text content"
                     )
                 })?
                 .to_string(),
@@ -265,8 +264,7 @@ impl DistillationRouter {
                 .as_str()
                 .ok_or_else(|| {
                     anyhow::anyhow!(
-                        "Frontier API (openai) response had no text content: {}",
-                        serde_json::to_string_pretty(&body).unwrap_or_default()
+                        "Frontier API (openai) response had no text content"
                     )
                 })?
                 .to_string(),
