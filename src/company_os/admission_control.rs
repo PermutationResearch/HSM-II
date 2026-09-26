@@ -1982,46 +1982,48 @@ mod lease_conflict_tests {
             AcquireOutcome::Conflict { .. }
         ));
 
-        let active: Vec<(String, String)> = sqlx::query_as(
-            "SELECT path, agent_id FROM company_os_agent_file_leases
-              WHERE company_id = $1 AND released_at IS NULL AND expires_at > now()
-                AND mode = 'exclusive'",
+        let response = admission_lease_conflicts(
+            State(ConsoleState::new(
+                std::path::PathBuf::from("/tmp/hsm-admission-lease-conflicts"),
+                Some(pool.clone()),
+            )),
+            Path(company_id),
         )
-        .bind(company_id)
-        .fetch_all(&pool)
         .await
-        .unwrap();
+        .expect("lease conflict projection")
+        .0;
+        let active = response["active_exclusive"].as_array().expect("active array");
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0]["path"], "src/hot.rs");
+        assert_eq!(active[0]["agent_id"], "coder-a");
+        assert_eq!(active[0]["mode"], "exclusive");
+        let conflicts = response["recent_conflicts"]
+            .as_array()
+            .expect("conflicts array");
         assert_eq!(
-            active,
-            vec![("src/hot.rs".to_owned(), "coder-a".to_owned())]
-        );
-
-        let conflicts: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM company_os_agent_file_lease_events
-              WHERE company_id = $1 AND event = 'conflict'
-                AND created_at > now() - interval '24 hours'",
-        )
-        .bind(company_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            conflicts, 1,
+            conflicts.len(), 1,
             "the refused acquisition is a receipted conflict"
         );
+        assert_eq!(conflicts[0]["path"], "src/hot.rs");
+        assert_eq!(conflicts[0]["agent_id"], "coder-b");
 
         // Tenant isolation: the other company sees nothing.
-        for query in [
-            "SELECT COUNT(*) FROM company_os_agent_file_leases WHERE company_id = $1",
-            "SELECT COUNT(*) FROM company_os_agent_file_lease_events WHERE company_id = $1",
-        ] {
-            let foreign: i64 = sqlx::query_scalar(query)
-                .bind(other_company)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-            assert_eq!(foreign, 0);
-        }
+        let foreign_response = admission_lease_conflicts(
+            State(ConsoleState::new(
+                std::path::PathBuf::from("/tmp/hsm-admission-lease-conflicts-foreign"),
+                Some(pool),
+            )),
+            Path(other_company),
+        )
+        .await
+        .expect("foreign lease projection")
+        .0;
+        assert!(foreign_response["active_exclusive"]
+            .as_array()
+            .is_some_and(Vec::is_empty));
+        assert!(foreign_response["recent_conflicts"]
+            .as_array()
+            .is_some_and(Vec::is_empty));
     }
 }
 
