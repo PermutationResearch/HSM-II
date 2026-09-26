@@ -67,6 +67,9 @@ pub async fn post_blob_store(
     Json(body): Json<BlobStoreRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     admission.require_company(body.company_id)?;
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
     if !crate::object_storage::s3_enabled() {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -114,6 +117,32 @@ pub async fn post_blob_store(
     } else {
         indexed_metadata = json!({ "content_digest": content_digest });
     }
+    // Do not write a tenant object before the mutation authority has been
+    // locked and revalidated. Commit this short preflight before the remote
+    // upload; the write transaction below revalidates again and cleans up the
+    // uploaded object if authority or indexing fails in the meantime.
+    let mut admission_tx =
+        company_os_core::database::begin_tenant_transaction(pool, body.company_id)
+            .await
+            .map_err(|error| db_err("blob artifact admission", error))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut admission_tx,
+        body.company_id,
+        super::work_package_governance::SCOPE_MEMORY,
+    )
+    .await?;
+    super::http_api::revalidate_mutation_admission_tx(
+        &mut admission_tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_MEMORY,
+    )
+    .await?;
+    admission_tx
+        .commit()
+        .await
+        .map_err(|error| db_err("commit blob artifact admission", error))?;
+
     let put = match body.task_id {
         Some(task_id) => {
             crate::object_storage::put_json_blob(body.company_id, task_id, label, &decoded_body)
@@ -132,14 +161,15 @@ pub async fn post_blob_store(
     };
     match put {
         Ok(res) => {
-            let artifact_id = if let Some(ref pool) = st.company_db {
-                let mut tx = pool
-                    .begin()
-                    .await
-                    .map_err(|error| db_err("blob artifact admission", error))?;
+            let mut commit_started = false;
+            let indexed = async {
+                let mut tx =
+                    company_os_core::database::begin_tenant_transaction(pool, body.company_id)
+                        .await
+                        .map_err(|error| db_err("blob artifact admission", error))?;
                 super::http_api::lock_mutation_authority_tx(
                     &mut tx,
-                    admission.company_id,
+                    body.company_id,
                     super::work_package_governance::SCOPE_MEMORY,
                 )
                 .await?;
@@ -150,7 +180,6 @@ pub async fn post_blob_store(
                     super::work_package_governance::SCOPE_MEMORY,
                 )
                 .await?;
-                admission.require_company(body.company_id)?;
                 let artifact_id = record_blob_index_tx(
                     &mut tx,
                     body.company_id,
@@ -188,12 +217,35 @@ pub async fn post_blob_store(
                     &governance,
                 )
                 .await?;
-                tx.commit()
-                    .await
-                    .map_err(|error| db_err("commit blob artifact", error))?;
-                Some(artifact_id)
-            } else {
-                None
+                commit_started = true;
+                tx.commit().await.map_err(|error| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({
+                            "error": format!("commit blob artifact is ambiguous; uploaded object retained for reconciliation: {error}")
+                        })),
+                    )
+                })?;
+                Ok::<Uuid, (StatusCode, Json<Value>)>(artifact_id)
+            }
+            .await;
+            let artifact_id = match indexed {
+                Ok(artifact_id) => artifact_id,
+                Err(error) => {
+                    if !commit_started {
+                        if let Err(cleanup_error) =
+                            crate::object_storage::delete_object(&res.bucket, &res.key).await
+                        {
+                            tracing::warn!(
+                                company_id = %body.company_id,
+                                artifact_key = %res.key,
+                                error = %cleanup_error,
+                                "failed to remove unindexed blob after admission failure"
+                            );
+                        }
+                    }
+                    return Err(error);
+                }
             };
             Ok(Json(json!({
                 "ok": true,
@@ -329,9 +381,10 @@ const MAX_ARTIFACT_READ_BYTES: usize = 16 * 1024 * 1024;
 /// Read one indexed artifact through the tenant-authorized, read-only lane.
 ///
 /// The object key is never accepted from the request. PostgreSQL resolves the
-/// `(company_id, artifact_id)` pointer under RLS and retention policy; only
-/// then is the object fetched. The indexed byte size and server-owned digest
-/// are checked before any bytes leave the endpoint.
+/// `(company_id, artifact_id)` pointer with an explicit tenant predicate and
+/// retention policy; the table itself has RLS disabled. Only then is the
+/// object fetched. The indexed byte size and server-owned digest are checked
+/// before any bytes leave the endpoint.
 async fn read_blob_artifact(
     State(st): State<ConsoleState>,
     Path((company_id, artifact_id)): Path<(Uuid, Uuid)>,
@@ -389,6 +442,11 @@ async fn read_blob_artifact(
                 })),
             )
         })?;
+    // The tenant-authorized index lookup is complete. Release the read-only
+    // connection before the potentially slow 16 MiB object-store fetch.
+    tx.commit()
+        .await
+        .map_err(|error| db_err("commit artifact read transaction", error))?;
     let bytes = crate::object_storage::get_object(&bucket, &key, indexed_size as usize)
         .await
         .map_err(|error| {
@@ -408,10 +466,6 @@ async fn read_blob_artifact(
             })),
         ));
     }
-    tx.commit()
-        .await
-        .map_err(|error| db_err("commit artifact read transaction", error))?;
-
     let content_type = content_type
         .as_deref()
         .and_then(|value| axum::http::HeaderValue::from_str(value).ok())

@@ -420,9 +420,9 @@ pub async fn begin_execution(
     let Some(attempt_id) = attempt_id else {
         tx.commit()
             .await
-            .map_err(|error| format!("authority refusal commit failed: {error}"))?;
+            .map_err(|error| format!("commit executor refusal transaction failed: {error}"))?;
         return Err(
-            "randomized canary claim execution was refused: exploration is disabled for this company or policy"
+            "randomized canary claim execution was refused because an exploration kill control is active"
                 .into(),
         );
     };
