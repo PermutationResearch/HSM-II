@@ -510,10 +510,10 @@ async fn main() -> anyhow::Result<()> {
         // required: `run_compaction_pairs` asserts their configs differ only in
         // `session_compaction_enabled`, so a misconfigured pair cannot silently
         // yield empty evidence.
-        let paired = if cli.baseline_only {
-            // `--baseline-only` means "only run the baseline"; the paired
-            // collector runs the HSM configuration twice, so letting it fire
-            // here would silently override that flag.
+        let paired = if cli.baseline_only || cli.hsm_only {
+            // `--baseline-only` / `--hsm-only` each mean run exactly one
+            // configuration. The paired collector runs both configurations,
+            // so letting it fire here would silently override either flag.
             None
         } else if let Some(out) = cli.hsm_compaction_pairs_out.as_ref() {
             println!("  HSM-II paired compaction collector…");
