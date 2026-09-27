@@ -291,15 +291,16 @@ impl Tool for CompanyPersonaSidecarStatusTool {
         let repo_root = resolve_repo_root();
         let script = repo_root.join("scripts/company-os-persona-sidecar-dependencies.mjs");
         if !script.exists() {
+            let reason = format!("sidecar dependency probe script not found: {}", script.display());
             let payload = json!({
                 "schema": "company_os.persona_sidecar_dependency_status.v1",
                 "cwd": repo_root.display().to_string(),
                 "generated_at": chrono::Utc::now().to_rfc3339(),
                 "dependencies": [],
                 "all_required_ready": false,
-                "unavailable_reason": format!("sidecar dependency probe script not found: {}", script.display()),
+                "unavailable_reason": reason,
             });
-            return ToolOutput::success(payload.to_string()).with_metadata(json!({
+            return ToolOutput::error(reason).with_data(payload).with_metadata(json!({
                 "schema": "company_os.persona_sidecar_status_tool.v1",
                 "probe_ok": false,
                 "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
@@ -317,15 +318,16 @@ impl Tool for CompanyPersonaSidecarStatusTool {
         let child = match cmd.spawn() {
             Ok(child) => child,
             Err(e) => {
+                let reason = format!("failed to spawn node sidecar probe: {e}");
                 let payload = json!({
                     "schema": "company_os.persona_sidecar_dependency_status.v1",
                     "cwd": repo_root.display().to_string(),
                     "generated_at": chrono::Utc::now().to_rfc3339(),
                     "dependencies": [],
                     "all_required_ready": false,
-                    "unavailable_reason": format!("failed to spawn node sidecar probe: {e}"),
+                    "unavailable_reason": reason,
                 });
-                return ToolOutput::success(payload.to_string()).with_metadata(json!({
+                return ToolOutput::error(reason).with_data(payload).with_metadata(json!({
                     "schema": "company_os.persona_sidecar_status_tool.v1",
                     "probe_ok": false,
                     "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
@@ -337,30 +339,32 @@ impl Tool for CompanyPersonaSidecarStatusTool {
             match tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await {
                 Ok(Ok(output)) => output,
                 Ok(Err(e)) => {
+                    let reason = format!("sidecar probe failed: {e}");
                     let payload = json!({
                         "schema": "company_os.persona_sidecar_dependency_status.v1",
                         "cwd": repo_root.display().to_string(),
                         "generated_at": chrono::Utc::now().to_rfc3339(),
                         "dependencies": [],
                         "all_required_ready": false,
-                        "unavailable_reason": format!("sidecar probe failed: {e}"),
+                        "unavailable_reason": reason,
                     });
-                    return ToolOutput::success(payload.to_string()).with_metadata(json!({
+                    return ToolOutput::error(reason).with_data(payload).with_metadata(json!({
                         "schema": "company_os.persona_sidecar_status_tool.v1",
                         "probe_ok": false,
                         "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
                     }));
                 }
                 Err(_) => {
+                    let reason = "sidecar probe timed out after 20s";
                     let payload = json!({
                         "schema": "company_os.persona_sidecar_dependency_status.v1",
                         "cwd": repo_root.display().to_string(),
                         "generated_at": chrono::Utc::now().to_rfc3339(),
                         "dependencies": [],
                         "all_required_ready": false,
-                        "unavailable_reason": "sidecar probe timed out after 20s",
+                        "unavailable_reason": reason,
                     });
-                    return ToolOutput::success(payload.to_string()).with_metadata(json!({
+                    return ToolOutput::error(reason).with_data(payload).with_metadata(json!({
                         "schema": "company_os.persona_sidecar_status_tool.v1",
                         "probe_ok": false,
                         "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
@@ -371,33 +375,43 @@ impl Tool for CompanyPersonaSidecarStatusTool {
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         if !output.status.success() {
+            let reason = format!("sidecar probe exited with status {}", output.status);
             let payload = json!({
                 "schema": "company_os.persona_sidecar_dependency_status.v1",
                 "cwd": repo_root.display().to_string(),
                 "generated_at": chrono::Utc::now().to_rfc3339(),
                 "dependencies": [],
                 "all_required_ready": false,
-                "unavailable_reason": format!("sidecar probe exited with status {}", output.status),
+                "unavailable_reason": reason,
                 "stderr": stderr,
             });
-            return ToolOutput::success(payload.to_string()).with_metadata(json!({
+            return ToolOutput::error(reason).with_data(payload).with_metadata(json!({
                 "schema": "company_os.persona_sidecar_status_tool.v1",
                 "probe_ok": false,
                 "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
             }));
         }
 
-        let parsed = serde_json::from_str::<Value>(&stdout).unwrap_or_else(|_| {
-            json!({
-                "schema": "company_os.persona_sidecar_dependency_status.v1",
-                "cwd": repo_root.display().to_string(),
-                "generated_at": chrono::Utc::now().to_rfc3339(),
-                "dependencies": [],
-                "all_required_ready": false,
-                "unavailable_reason": "sidecar probe returned non-JSON output",
-                "stdout_preview": stdout.chars().take(1000).collect::<String>(),
-            })
-        });
+        let parsed = match serde_json::from_str::<Value>(&stdout) {
+            Ok(v) => v,
+            Err(_) => {
+                let reason = "sidecar probe returned non-JSON output";
+                let payload = json!({
+                    "schema": "company_os.persona_sidecar_dependency_status.v1",
+                    "cwd": repo_root.display().to_string(),
+                    "generated_at": chrono::Utc::now().to_rfc3339(),
+                    "dependencies": [],
+                    "all_required_ready": false,
+                    "unavailable_reason": reason,
+                    "stdout_preview": stdout.chars().take(1000).collect::<String>(),
+                });
+                return ToolOutput::error(reason).with_data(payload).with_metadata(json!({
+                    "schema": "company_os.persona_sidecar_status_tool.v1",
+                    "probe_ok": false,
+                    "sidecars_checked": ["br", "bd", "bv", "cm", "cass", "asupersync"],
+                }));
+            }
+        };
 
         let dependency_count = parsed
             .get("dependencies")
@@ -563,6 +577,11 @@ impl Tool for CompanyBeadsInsightTool {
         let repo_root = resolve_repo_root();
         let beads_dir = repo_root.join(".beads");
         let br_bin = env_first(&["HSM_BR_BIN"]).unwrap_or_else(|| "br".to_string());
+        // "Not configured" is an expected state for repos without a beads
+        // workspace and stays a success with `available:false`. A `br`
+        // invocation that actually fails to spawn/run/parse is a real tool
+        // malfunction and must surface as an error, not look identical to
+        // "not configured".
         let unavailable = |reason: String| {
             let payload = json!({
                 "schema": "company_os.beads_insight.v1",
@@ -578,6 +597,21 @@ impl Tool for CompanyBeadsInsightTool {
                 "read_only": true,
             }))
         };
+        let probe_failed = |reason: String| {
+            let payload = json!({
+                "schema": "company_os.beads_insight.v1",
+                "generated_at": chrono::Utc::now().to_rfc3339(),
+                "available": false,
+                "unavailable_reason": reason,
+                "install_hint": "install beads_rust `br` (or set HSM_BR_BIN) and run `br init`; see bead hsm-2pe",
+                "source": { "bin": br_bin.clone(), "beads_dir": beads_dir.display().to_string() },
+            });
+            ToolOutput::error(reason).with_data(payload).with_metadata(json!({
+                "schema": "company_os.beads_insight_tool.v1",
+                "available": false,
+                "read_only": true,
+            }))
+        };
 
         if !beads_dir.exists() {
             return unavailable(format!(
@@ -588,7 +622,7 @@ impl Tool for CompanyBeadsInsightTool {
 
         let issues_json = match run_br_json(&br_bin, &["list", "--json"], &repo_root).await {
             Ok(value) => value,
-            Err(reason) => return unavailable(reason),
+            Err(reason) => return probe_failed(reason),
         };
 
         // Only issues that declare dependencies get a per-issue dep lookup,
@@ -2025,19 +2059,11 @@ impl Tool for CompanyWebRunTool {
         let mut params = params;
         inject_company_tool_defaults(&mut params);
         let base = company_api_base();
-        let task_id = resolve_task_id(&params);
-        let mut company_id = resolve_company_id_param(&params);
-        if company_id.is_none() {
-            if let Some(ref tid) = task_id {
-                if let Ok((cid, _aid)) = resolve_from_llm_context(&self.client, &base, tid).await {
-                    company_id = Some(cid);
-                }
+        let company_id = match resolve_company_id_for_tool(&self.client, &params).await {
+            Ok(cid) => cid,
+            Err(reason) => {
+                return ToolOutput::error(format!("company_web_run: {reason}"));
             }
-        }
-        let Some(company_id) = company_id else {
-            return ToolOutput::error(
-                "company_web_run: set company_id or HSM_COMPANY_ID, or task_id / HSM_COMPANY_TASK_ID",
-            );
         };
 
         // Build the governed run body: the command envelope plus optional
@@ -3481,7 +3507,7 @@ impl Tool for CompanyUpdateTaskTool {
                 },
                 "state": {
                     "type": "string",
-                    "description": "New task state: open | in_progress | done | cancelled | blocked."
+                    "description": "New task state: open | in_progress | done | cancelled | blocked | closed | waiting_admin."
                 },
                 "expected_version": {
                     "type": "integer",
@@ -5573,6 +5599,52 @@ fn workspace_session_path(session_id: &str) -> std::path::PathBuf {
     workspace_session_root().join(crate::harness::sanitize_thread_id(session_id))
 }
 
+/// The bound worker-turn scope (`scope_company_id`/`scope_task_id`, set by
+/// the harness around the whole turn via `with_company_tool_scope`) is the
+/// authoritative caller identity: unlike a tool-call param it cannot be
+/// chosen by the agent itself. Only when no worker scope is bound at all
+/// (e.g. an unscoped/test caller — the same situation `create` would have
+/// seen) do we fall back to the caller-supplied param, matching how the
+/// session's own `company_id`/`task_id` was resolved at creation time.
+fn caller_scope_field(field: &str, params: &Value) -> Option<String> {
+    let scoped = match field {
+        "company_id" => scope_company_id(),
+        "task_id" => scope_task_id(),
+        _ => None,
+    };
+    scoped.or_else(|| {
+        params
+            .get(field)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    })
+}
+
+/// A session is only readable/closeable by a caller whose own scope
+/// (`caller_scope_field`) matches the scope the session was created under.
+/// A field the session was never scoped to (stored as null/absent) is not
+/// enforced, so pre-existing unscoped local sessions keep working; any
+/// field that *was* scoped must match the caller's own value. Fail closed
+/// on any other mismatch.
+fn workspace_session_access_allowed(meta: &Value, caller_params: &Value) -> bool {
+    let field_match = |field: &str| -> bool {
+        let stored = meta
+            .get(field)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match stored {
+            None => true,
+            Some(stored_val) => {
+                caller_scope_field(field, caller_params).as_deref() == Some(stored_val)
+            }
+        }
+    };
+    field_match("company_id") && field_match("task_id")
+}
+
 #[async_trait::async_trait]
 impl Tool for CompanyWorkspaceSessionRunTool {
     fn name(&self) -> &str {
@@ -5661,8 +5733,16 @@ impl Tool for CompanyWorkspaceSessionRunTool {
             }
             "get" => match std::fs::read_to_string(&metadata_path) {
                 Ok(raw) => match serde_json::from_str::<Value>(&raw) {
-                    Ok(meta) => ToolOutput::success("ephemeral workspace session loaded")
-                        .with_metadata(json!({ "session": meta, "metadata_path": metadata_path })),
+                    Ok(meta) => {
+                        if !workspace_session_access_allowed(&meta, &p) {
+                            return ToolOutput::error(
+                                "company_workspace_session_run get refused: session belongs to a different company/task scope",
+                            );
+                        }
+                        ToolOutput::success("ephemeral workspace session loaded").with_metadata(
+                            json!({ "session": meta, "metadata_path": metadata_path }),
+                        )
+                    }
                     Err(e) => ToolOutput::error(format!("session metadata parse failed: {e}")),
                 },
                 Err(e) => {
@@ -5684,6 +5764,11 @@ impl Tool for CompanyWorkspaceSessionRunTool {
                         return ToolOutput::error(format!("session metadata parse failed: {e}"));
                     }
                 };
+                if !workspace_session_access_allowed(&meta, &p) {
+                    return ToolOutput::error(
+                        "company_workspace_session_run close refused: session belongs to a different company/task scope",
+                    );
+                }
                 if let Some(obj) = meta.as_object_mut() {
                     obj.insert("status".to_string(), json!("closed"));
                     obj.insert(
@@ -5945,10 +6030,6 @@ impl Tool for CompanyScenarioRunTool {
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned);
-            let issued_nonce = resolved
-                .pointer("/confirmation/nonce")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
             if !ready || supplied_nonce.is_none() {
                 return ToolOutput::success("workflow economics draft resolved").with_metadata(
                     json!({
@@ -5969,11 +6050,15 @@ impl Tool for CompanyScenarioRunTool {
                 );
             }
             let supplied_nonce = supplied_nonce.expect("checked above");
-            if issued_nonce.as_deref() == Some(supplied_nonce.as_str()) {
-                return ToolOutput::error(
-                    "company_scenario_run: confirmation_nonce must come from a previously resolved draft turn; it cannot be the nonce issued by this same call",
-                );
-            }
+            // Whether `supplied_nonce` genuinely came from a distinct earlier
+            // turn (rather than this same call's fresh, randomly-minted
+            // resolve above) cannot be determined client-side — every
+            // `/scenarios/economics/resolve` call issues a new nonce, so
+            // comparing it against the caller-supplied one is not a
+            // meaningful same-call check. That validation is enforced
+            // server-side by `consume_confirmation_nonce_tx`, which rejects
+            // an unknown, already-consumed, or specification-mismatched
+            // nonce when `/scenarios/run` is called below.
             let Some(specification) = resolved.get("workflow_economics").cloned() else {
                 return ToolOutput::error(
                     "company_scenario_run: ready economics draft omitted its typed specification",
@@ -7295,6 +7380,8 @@ macro_rules! agent_mail_tool {
         }
 
         impl $name {
+            const DESCRIPTION: &'static str = $description;
+
             fn company_id(params: &Value) -> Result<String, ToolOutput> {
                 resolve_company_id_param(params).ok_or_else(|| {
                     ToolOutput::error(concat!(
@@ -7339,7 +7426,7 @@ impl Tool for CompanyAgentMailInboxTool {
         "company_agent_mail_inbox"
     }
     fn description(&self) -> &str {
-        "List coordination channels visible to the authenticated Company OS principal. Direct and named channels are membership-filtered; task threads and broadcasts remain tenant advisory projections."
+        Self::DESCRIPTION
     }
     fn parameters_schema(&self) -> Value {
         json!({"type":"object","properties":{"company_id":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200}},"required":[]})
@@ -7374,7 +7461,7 @@ impl Tool for CompanyAgentMailReadTool {
         "company_agent_mail_read"
     }
     fn description(&self) -> &str {
-        "Read ordered messages from one coordination channel as the authenticated Company OS principal. Membership is enforced by the server."
+        Self::DESCRIPTION
     }
     fn parameters_schema(&self) -> Value {
         json!({"type":"object","properties":{"company_id":{"type":"string"},"channel_id":{"type":"string"},"after_seq":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":500}},"required":["channel_id"]})
@@ -7424,7 +7511,7 @@ impl Tool for CompanyAgentMailSendTool {
         "company_agent_mail_send"
     }
     fn description(&self) -> &str {
-        "Send an idempotent, receipt-backed coordination message as the authenticated Company OS principal. Sender identity is never accepted as a tool argument."
+        Self::DESCRIPTION
     }
     fn parameters_schema(&self) -> Value {
         json!({"type":"object","properties":{"company_id":{"type":"string"},"channel_id":{"type":"string"},"idempotency_key":{"type":"string"},"body":{"type":"string"},"attachment_refs":{"type":"array","items":{}},"scope":{"type":"object"}},"required":["channel_id","idempotency_key","body"]})
@@ -7477,7 +7564,7 @@ impl Tool for CompanyAgentMailAckTool {
         "company_agent_mail_ack"
     }
     fn description(&self) -> &str {
-        "Acknowledge one coordination message as the authenticated Company OS principal. The acknowledgement is idempotent and receipt-backed."
+        Self::DESCRIPTION
     }
     fn parameters_schema(&self) -> Value {
         json!({"type":"object","properties":{"company_id":{"type":"string"},"message_id":{"type":"string"}},"required":["message_id"]})
@@ -7513,7 +7600,7 @@ impl Tool for CompanyAgentMailOverdueTool {
         "company_agent_mail_overdue"
     }
     fn description(&self) -> &str {
-        "List messages awaiting acknowledgement by the authenticated Company OS principal. Principal identity is never accepted as a tool argument."
+        Self::DESCRIPTION
     }
     fn parameters_schema(&self) -> Value {
         json!({"type":"object","properties":{"company_id":{"type":"string"},"channel_id":{"type":"string"},"older_than_secs":{"type":"integer","minimum":0}},"required":["channel_id"]})
