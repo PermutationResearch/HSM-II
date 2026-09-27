@@ -1376,11 +1376,9 @@ impl ToolExecutor {
 
         let mut options = tokio::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
+        // tokio's OpenOptions has an inherent `custom_flags` on unix.
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW);
-        }
+        options.custom_flags(libc::O_NOFOLLOW);
         let mut file = options.open(&full_path).await.map_err(|error| {
             if is_symlink_open_error(&error) {
                 ToolError::SecurityViolation("Refusing to write through a symlink".to_string())
