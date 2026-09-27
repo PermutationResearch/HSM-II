@@ -209,6 +209,12 @@ fn validate_pending_row(
         )
     })?;
     if descriptor.get("base_url").is_none() {
+        if !descriptor.is_object() && !descriptor.is_null() {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({"error":"reconciliation descriptor is malformed"})),
+            ));
+        }
         descriptor["base_url"] = row.meta.0.get("base_url").cloned().unwrap_or(Value::Null);
     }
     let descriptor = validate_reconciliation_descriptor(&descriptor)
