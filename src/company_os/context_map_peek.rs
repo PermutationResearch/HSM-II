@@ -74,7 +74,14 @@ fn output_snippet(output: Option<&Value>) -> String {
 
 fn is_orientation_tool(name: &str) -> bool {
     let n = name.trim().to_ascii_lowercase();
-    ORIENTATION_TOOLS.iter().any(|t| n.contains(t))
+    // Whole-name match covers the multi-word literal tool names above
+    // (e.g. "company_memory_search"); the per-segment fallback keeps
+    // matching an underscore-delimited family like "workspace_colgrep"
+    // without the unanchored substring match this replaces, which let
+    // an unrelated tool merely containing "read" (e.g. "thread",
+    // "spreadsheet") get misclassified as an orientation tool.
+    ORIENTATION_TOOLS.contains(&n.as_str())
+        || n.split('_').any(|segment| ORIENTATION_TOOLS.contains(&segment))
 }
 
 /// Build distill summary + proposed map body from trace steps.
@@ -133,6 +140,7 @@ pub fn distill_context_map_from_steps(
             .join("\n");
         sections.push(format!("### Tools used (trace)\n{lines}"));
     }
+    let notes_count = notes.len();
     if !notes.is_empty() {
         let lines = notes.into_iter().take(12).collect::<Vec<_>>().join("\n");
         sections.push(format!("### Observations (trace)\n{lines}"));
@@ -146,7 +154,7 @@ pub fn distill_context_map_from_steps(
         "{} paths, {} tools, {} notes",
         paths.len(),
         tools.len(),
-        sections.len().saturating_sub(3)
+        notes_count
     );
     let edits = json!({
         "ops": sections.iter().map(|s| json!({ "op": "add", "section": s })).collect::<Vec<_>>()

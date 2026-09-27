@@ -75,12 +75,6 @@ async fn verify_context_map_proposal(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
-    let verifier = body
-        .verifier
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("operator");
     let decision = body.decision.trim();
     if !matches!(decision, "approve" | "reject") {
         return Err((
@@ -105,7 +99,11 @@ async fn verify_context_map_proposal(
         super::work_package_governance::SCOPE_CONTEXT,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    // Verifier attribution comes from the revalidated authenticated principal
+    // (matches `admission.actor`, enforced inside this call), never from the
+    // client-supplied body field, so an admitted caller cannot attribute this
+    // high-severity promotion to someone else.
+    let (verifier, _governance) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
@@ -144,7 +142,7 @@ async fn verify_context_map_proposal(
                    verified_at = now(), updated_at = now()
                WHERE id = $3 AND company_id = $4"#,
         )
-        .bind(verifier)
+        .bind(&verifier)
         .bind(body.notes.as_deref())
         .bind(proposal_id)
         .bind(company_id)
@@ -228,7 +226,7 @@ async fn verify_context_map_proposal(
             format!("ctx:trace:{}", row.trace_id),
             "peek:promoted".into(),
         ],
-        verifier,
+        verifier.as_str(),
     );
     let memory_id = match memory_arbitrator::write_memory_tx(&mut tx, &mut mem_req)
         .await
@@ -279,7 +277,7 @@ async fn verify_context_map_proposal(
                verified_at = now(), updated_at = now(), promoted_memory_id = $3
            WHERE id = $4 AND company_id = $5"#,
     )
-    .bind(verifier)
+    .bind(&verifier)
     .bind(body.notes.as_deref())
     .bind(memory_id)
     .bind(proposal_id)
@@ -294,7 +292,7 @@ async fn verify_context_map_proposal(
            VALUES ($1, $2, 'context_map_promoted', 'context_map_proposal', $3, $4, 'high')"#,
     )
     .bind(company_id)
-    .bind(verifier)
+    .bind(&verifier)
     .bind(proposal_id)
     .bind(SqlxJson(json!({
         "trace_id": row.trace_id,
