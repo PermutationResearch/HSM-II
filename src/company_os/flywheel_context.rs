@@ -312,10 +312,18 @@ async fn memory_feature(
         kind: "memory_provenance",
         source: "company_memory_entries+memory_edges",
         scope: json!({"company_id":company_id,"task_id":task_id,"agent_ref":agent_ref}),
-        freshness: if items.iter().any(|item| item["freshness"] == "stale") {
-            "mixed".into()
-        } else {
-            freshness(observed_at, as_of, Duration::days(MEMORY_FRESH_DAYS))
+        freshness: {
+            let stale_count = items.iter().filter(|item| item["freshness"] == "stale").count();
+            if stale_count > 0 && stale_count < items.len() {
+                // Only a subset of memory rows are stale: a genuine blend.
+                "mixed".into()
+            } else if stale_count > 0 {
+                // Every memory row is stale; "mixed" would wrongly imply
+                // some current content is present.
+                "stale".into()
+            } else {
+                freshness(observed_at, as_of, Duration::days(MEMORY_FRESH_DAYS))
+            }
         },
         observed_at,
         expires_at: observed_at.map(|value| value + Duration::days(MEMORY_FRESH_DAYS)),
@@ -850,7 +858,10 @@ mod tests {
             .await
             .unwrap();
         let memory = feature(&projection, "memory_provenance");
-        assert_eq!(memory.freshness, "mixed");
+        // The only memory row is stale, so the feature-level label must be
+        // "stale", not "mixed" (which would wrongly imply some current
+        // content is also present).
+        assert_eq!(memory.freshness, "stale");
         assert_eq!(memory.items[0]["freshness"], "stale");
         assert!(projection.advisory_only);
         assert!(!projection.authoritative_for_admission);

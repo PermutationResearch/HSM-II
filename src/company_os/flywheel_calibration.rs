@@ -624,13 +624,14 @@ fn report_json(
             "missingCountsAsSuccess":false,
             "missingCountsAsZero":false,
         },
-        "rankQualityPairs":[],
+        "rankQualityPairs":null,
         "points":points,
         "notes":[
             "Deterministic history is descriptive replay and cannot identify causal uplift.",
             "Canary intention-to-treat assignment contrast is primary; IPS, SNIPS, ESS, and policy-value deltas remain secondary held-out analyses.",
             "IPS, SNIPS, ESS, ITT, and policy-value deltas are emitted only for supported randomized evidence with complete definitive outcomes.",
             "Censored or unsupported holdout evidence suppresses causal estimates instead of imputing success or zero.",
+            "Rank-quality pairs are unavailable because this report does not compute paired rank observations.",
             "This endpoint is read-only and is not consumed by selector scoring, ordering, offers, claims, admission, or promotion."
         ]
     })
