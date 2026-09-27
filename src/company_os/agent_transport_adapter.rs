@@ -182,6 +182,12 @@ impl SpillStore for CompanyOsSpillStore {
             return Ok(());
         }
 
+        // The xact advisory lock is what currently protects the deterministic
+        // locator from concurrent uploads with different content. This keeps
+        // the network write inside an open transaction; moving it out safely
+        // requires a cross-file conditional/no-overwrite object-store contract
+        // plus a DB recheck, recorded as a follow-up rather than weakening
+        // locator idempotency here.
         let object =
             match crate::object_storage::put_spill_blob(self.company_id, locator, bytes).await {
                 Ok(object) => object,
