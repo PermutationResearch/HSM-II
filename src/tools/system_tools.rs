@@ -81,6 +81,51 @@ impl EnvironmentTool {
     }
 }
 
+fn is_sensitive_env_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        "secret", "token", "password", "passwd", "credential", "api_key", "apikey",
+        "access_key", "private_key", "auth", "bearer",
+    ]
+    .iter()
+    .any(|marker| name.contains(marker))
+}
+
+fn redact_env_value(name: &str, value: &str) -> String {
+    let line = format!("{name}={value}");
+    let opaque_token = value.len() >= 32
+        && !value.chars().any(char::is_whitespace)
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'_' | b'-'));
+    if is_sensitive_env_name(name)
+        || opaque_token
+        || !crate::tools::secret_scanner::scan_string(&line, None).is_empty()
+    {
+        "[REDACTED]".to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+fn is_protected_env_mutation(name: &str) -> bool {
+    const PROTECTED: &[&str] = &[
+        "HSM_ALLOW_PRIVATE_EGRESS",
+        "HSM_UNSAFE_HOST_BASH",
+        "HSM_BASH_ARGV_ONLY",
+        "HSM_DOCKER_BASH",
+        "HSM_DOCKER_BASH_NETWORK",
+        "HSM_SUBPROCESS_INHERIT_FULL_ENV",
+        "HSM_BASH_POLICY",
+        "HSM_BASH_STRICT",
+        "HSM_ALLOW_SENSITIVE_PATHS",
+        "HSM_THREAD_WORKSPACE_STRICT",
+    ];
+    PROTECTED
+        .iter()
+        .any(|protected| name.eq_ignore_ascii_case(protected))
+}
+
 #[async_trait::async_trait]
 impl Tool for EnvironmentTool {
     fn name(&self) -> &str {
@@ -106,12 +151,17 @@ impl Tool for EnvironmentTool {
     async fn execute(&self, params: Value) -> ToolOutput {
         if let Some(var_name) = params.get("get").and_then(|v| v.as_str()) {
             match std::env::var(var_name) {
-                Ok(value) => ToolOutput::success(value),
+                Ok(value) => ToolOutput::success(redact_env_value(var_name, &value)),
                 Err(_) => {
                     ToolOutput::error(format!("Environment variable '{}' not found", var_name))
                 }
             }
         } else if let Some(vars) = params.get("set").and_then(|v| v.as_object()) {
+            if let Some(key) = vars.keys().find(|key| is_protected_env_mutation(key)) {
+                return ToolOutput::error(format!(
+                    "Refusing to mutate security-critical environment variable '{key}' through env"
+                ));
+            }
             for (key, value) in vars {
                 if let Some(val_str) = value.as_str() {
                     std::env::set_var(key, val_str);
@@ -131,12 +181,7 @@ impl Tool for EnvironmentTool {
             let list: Vec<String> = vars
                 .iter()
                 .map(|(k, v)| {
-                    let line = format!("{}={}", k, v);
-                    if crate::tools::secret_scanner::scan_string(&line, None).is_empty() {
-                        line
-                    } else {
-                        format!("{}=[REDACTED]", k)
-                    }
+                    format!("{}={}", k, redact_env_value(k, v))
                 })
                 .collect();
             ToolOutput::success(list.join("\n"))
@@ -1117,17 +1162,17 @@ impl Tool for ArchiveCreateTool {
 
         let result = match format.as_str() {
             "zip" => {
-                let mut args = vec!["-r".to_string(), output.clone()];
+                let mut args = vec!["-r".to_string(), output.clone(), "--".to_string()];
                 args.extend(files.iter().cloned());
                 tokio_tool_cmd("zip").args(&args).output().await
             }
             "tar" => {
-                let mut args = vec!["-cf".to_string(), output.clone()];
+                let mut args = vec!["-cf".to_string(), output.clone(), "--".to_string()];
                 args.extend(files.iter().cloned());
                 tokio_tool_cmd("tar").args(&args).output().await
             }
             "tar.gz" => {
-                let mut args = vec!["-czf".to_string(), output.clone()];
+                let mut args = vec!["-czf".to_string(), output.clone(), "--".to_string()];
                 args.extend(files.iter().cloned());
                 tokio_tool_cmd("tar").args(&args).output().await
             }

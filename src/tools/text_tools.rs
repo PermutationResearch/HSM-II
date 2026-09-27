@@ -519,7 +519,7 @@ impl TextDiffTool {
         Self
     }
 
-    fn compute_diff(&self, old: &str, new: &str) -> Vec<String> {
+    fn compute_diff(&self, old: &str, new: &str, context: usize) -> Vec<String> {
         let old_lines: Vec<&str> = old.lines().collect();
         let new_lines: Vec<&str> = new.lines().collect();
 
@@ -547,7 +547,38 @@ impl TextDiffTool {
             }
         }
 
-        result
+        let changed: Vec<usize> = result
+            .iter()
+            .enumerate()
+            .filter_map(|(index, line)| {
+                (line.starts_with("+") || line.starts_with("-")).then_some(index)
+            })
+            .collect();
+        if changed.is_empty() {
+            return result;
+        }
+
+        let mut keep = vec![false; result.len()];
+        for index in changed {
+            let start = index.saturating_sub(context);
+            let end = index.saturating_add(context).min(result.len().saturating_sub(1));
+            keep[start..=end].fill(true);
+        }
+
+        let mut filtered = Vec::new();
+        let mut skipped = false;
+        for (line, keep_line) in result.into_iter().zip(keep) {
+            if keep_line {
+                if skipped {
+                    filtered.push("...".to_string());
+                    skipped = false;
+                }
+                filtered.push(line);
+            } else {
+                skipped = true;
+            }
+        }
+        filtered
     }
 }
 
@@ -573,7 +604,12 @@ impl Tool for TextDiffTool {
         let old_text = params.get("old").and_then(|v| v.as_str()).unwrap_or("");
         let new_text = params.get("new").and_then(|v| v.as_str()).unwrap_or("");
 
-        let diff = self.compute_diff(old_text, new_text);
+        let context = params
+            .get("context")
+            .and_then(Value::as_u64)
+            .unwrap_or(3)
+            .min(usize::MAX as u64) as usize;
+        let diff = self.compute_diff(old_text, new_text, context);
 
         let changed_lines = diff
             .iter()
