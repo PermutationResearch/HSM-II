@@ -248,11 +248,15 @@ fn textwrap(text: &str, width: usize, indent: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let mut current = indent.to_string();
     for word in text.split_whitespace() {
-        if current.len() + word.len() + 1 > width && current.trim_start() != word {
+        if current == indent {
+            // Fresh line: always place the word here, even if it alone
+            // overflows `width` — there is nothing to wrap it against, and
+            // pushing `current` (== indent, i.e. blank) would emit a
+            // spurious empty line.
+            current.push_str(word);
+        } else if current.len() + word.len() + 1 > width {
             lines.push(current.trim_end().to_string());
             current = format!("{indent}{word}");
-        } else if current == indent {
-            current.push_str(word);
         } else {
             current.push(' ');
             current.push_str(word);

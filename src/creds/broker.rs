@@ -93,7 +93,13 @@ impl<'v> Broker<'v> {
                 .with_context(|| format!("broker: credential '{name}' not found in vault"))?;
             // Env var name: uppercase the credential name, replacing non-alnum with `_`.
             let var_name = to_env_var_name(name);
-            env_vars.insert(var_name, value);
+            if let Some(_prev) = env_vars.insert(var_name.clone(), value) {
+                bail!(
+                    "broker: credential '{name}' maps to env var '{var_name}', which \
+                     collides with another requested credential name that already \
+                     claimed it — refusing to silently overwrite one secret with another"
+                );
+            }
         }
 
         let id = Uuid::new_v4().to_string();
@@ -252,12 +258,18 @@ fn rows_to_sessions(rows: Vec<SessionRow>) -> Result<Vec<BrokerSession>> {
     let mut out = Vec::new();
     for (id, agent_id, cred_names_json, expires_at, created_at, revoked) in rows {
         let cred_names: Vec<String> = serde_json::from_str(&cred_names_json).unwrap_or_default();
+        // expires_at/created_at drive session TTL/expiry decisions — a corrupt
+        // timestamp must surface as an error, not silently become "now".
         let expires_at = DateTime::parse_from_rfc3339(&expires_at)
             .map(|d| d.with_timezone(&Utc))
-            .unwrap_or_else(|_| Utc::now());
+            .with_context(|| {
+                format!("broker: corrupt expires_at '{expires_at}' for session '{id}'")
+            })?;
         let created_at = DateTime::parse_from_rfc3339(&created_at)
             .map(|d| d.with_timezone(&Utc))
-            .unwrap_or_else(|_| Utc::now());
+            .with_context(|| {
+                format!("broker: corrupt created_at '{created_at}' for session '{id}'")
+            })?;
         out.push(BrokerSession {
             id,
             agent_id,

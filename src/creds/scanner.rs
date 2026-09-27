@@ -2,7 +2,9 @@
 //!
 //! 1. **Plaintext secrets** — API keys, tokens, passwords matching known patterns.
 //! 2. **Duplicate secrets** — the same high-entropy value appearing in ≥2 files.
-//! 3. **Insecure file permissions** — world-readable files that contain secrets.
+//! 3. **Insecure file permissions** — any scanned file that is group- or
+//!    world-readable, flagged independent of whether a secret pattern
+//!    actually matched inside it.
 //!
 //! The scanner never modifies files itself; callers decide what to do with findings.
 //! Use [`Scanner::fix_permissions`] to automatically `chmod 600` insecure-perm findings.
@@ -336,14 +338,18 @@ impl Scanner {
         if path.components().any(|c| c.as_os_str() == ".git") {
             return false;
         }
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        // Suffixed dotenv files are common secret stores, but Path::extension()
+        // treats the suffix (for example "local") as the extension.
+        if name == ".env" || name.starts_with(".env.") {
+            return true;
+        }
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_lowercase();
-        // If no extension but the filename starts with `.` (dotfiles like `.env`), scan it.
         if ext.is_empty() {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             return name.starts_with('.');
         }
         self.text_exts.contains(&ext.as_str())

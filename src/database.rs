@@ -481,9 +481,8 @@ impl RooDb {
         )
         .await?;
 
-        // Skill hires — delegation tree records for recursive orchestration
+        // ─── DSPy Optimizer Tables ───
         conn.query_drop(
-            // ─── DSPy Optimizer Tables ───
             "CREATE TABLE IF NOT EXISTS dspy_traces (
                 id               BIGINT AUTO_INCREMENT PRIMARY KEY,
                 signature_name   VARCHAR(64) NOT NULL,
@@ -541,6 +540,7 @@ impl RooDb {
         )
         .await?;
 
+        // Skill hires — delegation tree records for recursive orchestration
         conn.query_drop(
             "CREATE TABLE IF NOT EXISTS skill_hires (
                 id               BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -1107,28 +1107,28 @@ impl RooDb {
     ) -> anyhow::Result<Vec<CodeAgentSessionRow>> {
         let mut conn = self.pool.get_conn().await?;
 
-        let sql = if let Some(status) = status_filter {
-            format!(
+        let rows: Vec<SessionRow> = if let Some(status) = status_filter {
+            conn.exec(
                 "SELECT session_id, query, model, started_at, completed_at, \
                  quality_score, turn_count, status, working_dir \
                  FROM code_agent_sessions \
-                 WHERE status = '{}' \
+                 WHERE status = ? \
                  ORDER BY started_at DESC \
-                 LIMIT {}",
-                status, limit
+                 LIMIT ?",
+                (status, limit as u64),
             )
+            .await?
         } else {
-            format!(
+            conn.exec(
                 "SELECT session_id, query, model, started_at, completed_at, \
                  quality_score, turn_count, status, working_dir \
                  FROM code_agent_sessions \
                  ORDER BY started_at DESC \
-                 LIMIT {}",
-                limit
+                 LIMIT ?",
+                (limit as u64,),
             )
+            .await?
         };
-
-        let rows: Vec<SessionRow> = conn.query(&sql).await?;
 
         Ok(rows
             .into_iter()

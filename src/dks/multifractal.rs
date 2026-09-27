@@ -58,13 +58,27 @@ impl MultifractalSpectrum {
 
             for &box_size in &box_sizes {
                 let partition = Self::calculate_partition(&values, box_size, *q);
-                if partition.is_finite() && partition > 0.0 {
+                if *q == 1.0 {
+                    // D(1) = tau(q)/(1-q) is a removable 0/0 singularity at
+                    // q=1 (Z(1,eps) = sum(p_i) = 1, so both numerator and
+                    // denominator vanish). By L'Hopital's rule the limit is
+                    // the Shannon-entropy dimension. `calculate_partition`
+                    // already special-cases q=1 to return sum(p_i * ln(p_i))
+                    // (the negative entropy) instead of the power sum, so use
+                    // it directly here rather than taking ln(partition).
+                    let box_ln = (box_size as f64).ln();
+                    if partition.is_finite() && box_ln != 0.0 {
+                        tau_q += -partition / box_ln;
+                    }
+                } else if partition.is_finite() && partition > 0.0 {
                     tau_q += partition.ln() / (box_size as f64).ln();
                 }
             }
 
             tau_q /= box_sizes.len() as f64;
-            let d_q = tau_q / (1.0 - q);
+            // At q=1 the division by (1-q) above has already been taken as a
+            // limit, so tau_q *is* D(1); dividing again would reintroduce 0/0.
+            let d_q = if *q == 1.0 { tau_q } else { tau_q / (1.0 - q) };
 
             spectrum.moments.push(*q);
             spectrum.generalized_dimensions.push(finite_score(d_q));
