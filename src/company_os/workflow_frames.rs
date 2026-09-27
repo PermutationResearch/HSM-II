@@ -1147,7 +1147,7 @@ fn frame_database_error(error: sqlx::Error) -> ApiError {
             Json(json!({"error": error.to_string()})),
         ),
         Some("P0002") => not_found("workflow frame not found"),
-        Some("23503" | "23514" | "40001") => conflict(json!({"error": error.to_string()})),
+        Some("23503" | "23505" | "23514" | "40001") => conflict(json!({"error": error.to_string()})),
         _ => internal(error),
     }
 }

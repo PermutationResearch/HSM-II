@@ -1,4 +1,5 @@
 use super::*;
+use company_os_core::step_policy::{derive_outcome, PredecessorOutcome};
 
 pub(super) async fn progress_frame_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -384,15 +385,27 @@ async fn reconcile_active_frame(
         let Some((node_run_id, run_status, task_state)) = settled else {
             return Ok(json!({"state": "waiting", "reason": "child_run_not_started"}));
         };
-        if run_status != "success" || !matches!(task_state.as_str(), "done" | "closed") {
-            return Ok(json!({
-                "state": "waiting",
-                "reason": "canonical_child_not_settled",
-                "node_run_status": run_status,
-                "node_task_state": task_state,
-            }));
-        }
-        if frame.status == "waiting" {
+        // Mirror composition.rs's reconcile_composition_children: classify the
+        // canonical child's outcome via the shared step_policy helper instead of
+        // only recognizing the success shape. Previously an errored child run
+        // (agent_runs.status='error') fell through to the same "waiting" result
+        // as a not-yet-settled child, so this node never transitioned to
+        // "failed" and relied on the (up to 7-day) wait-deadline path instead.
+        let outcome = derive_outcome(&task_state, Some(run_status.as_str()));
+        let (expected, terminal, state_label) = match outcome {
+            PredecessorOutcome::Succeeded => ("running", "succeeded", "succeeded"),
+            PredecessorOutcome::Failed => ("running", "failed", "failed"),
+            PredecessorOutcome::Cancelled => (frame.status.as_str(), "cancelled", "cancelled"),
+            PredecessorOutcome::Skipped | PredecessorOutcome::Pending => {
+                return Ok(json!({
+                    "state": "waiting",
+                    "reason": "canonical_child_not_settled",
+                    "node_run_status": run_status,
+                    "node_task_state": task_state,
+                }));
+            }
+        };
+        if frame.status == "waiting" && outcome != PredecessorOutcome::Cancelled {
             transition_tx(
                 tx,
                 company_id,
@@ -413,8 +426,8 @@ async fn reconcile_active_frame(
             tx,
             company_id,
             frame.id,
-            "running",
-            "succeeded",
+            expected,
+            terminal,
             json!({"reconciled_from": "canonical_child_settlement"}),
             TransitionEvidence {
                 node_task_id: Some(node_task_id),
@@ -431,7 +444,7 @@ async fn reconcile_active_frame(
         )
         .await?;
         return Ok(json!({
-            "state": "succeeded",
+            "state": state_label,
             "node_task_id": node_task_id,
             "node_run_id": node_run_id,
             "spend_by_unit": spend_by_unit,
