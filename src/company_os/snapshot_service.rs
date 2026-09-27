@@ -134,6 +134,20 @@ pub async fn snapshot_create_inner_tx(
         &metadata,
     );
 
+    // Serialize concurrent creates for the same (company, workflow, source_system):
+    // without this, two concurrent MAX(version)+1 reads can compute the same next
+    // version and the loser fails on the unique index with a raw 23505 instead of
+    // being serialized cleanly. The lock is transaction-scoped and released on
+    // commit/rollback, so the second caller simply waits, then sees the first
+    // caller's committed version and computes the next one correctly.
+    let version_lock_key = format!("{company_id}:{workflow}:{source_system}");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))")
+        .bind("snapshot_version")
+        .bind(&version_lock_key)
+        .execute(&mut **tx)
+        .await
+        .map_err(internal)?;
+
     let version: i32 = sqlx::query_scalar(
         r#"SELECT COALESCE(MAX(version), 0) + 1
            FROM company_snapshots
@@ -345,7 +359,12 @@ pub async fn snapshot_replay_inner(
         "dom_summary": snapshot.get("dom_summary").cloned().unwrap_or(Value::Null),
         "screenshot_ref": snapshot.get("screenshot_ref").cloned().unwrap_or(Value::Null),
         "golden_labels": snapshot.get("golden_labels").cloned().unwrap_or_else(|| json!({})),
-        "terminal_outcome": "success",
+        // `CreateSnapshotBody` never captures what actually happened when the
+        // snapshot was taken, so there is no real outcome to report here.
+        // Previously hardcoded to "success" for every replay, which told
+        // evals/GEPA/promotion-gate consumers a run succeeded when nothing
+        // in this pipeline recorded that; report unknown rather than invent it.
+        "terminal_outcome": Value::Null,
     }))
 }
 
