@@ -329,7 +329,6 @@ impl BusinessPack {
         // symlink substituted at the resolved file path between validation and open.
         #[cfg(unix)]
         {
-            use tokio::fs::OpenOptionsExt;
             open_options.custom_flags(libc::O_NOFOLLOW);
         }
         let file = open_options.open(&path).await?;
