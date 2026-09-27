@@ -129,7 +129,8 @@ pub async fn run_anti_sycophancy_loop(
         }
 
         if r + 1 >= max {
-            stopped_reason = "max_rounds_reached".into();
+            // Keep the initial default: reaching the loop's final round
+            // without accepting is precisely the max-rounds stop condition.
             break;
         }
 

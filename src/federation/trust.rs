@@ -141,7 +141,9 @@ impl TrustGraph {
     }
 
     /// Apply re-specialization noise to agents when groupthink is detected.
-    /// This is called by the CorrelationMonitor when bid correlation is too high.
+    /// Not currently called anywhere in this crate; the live re-specialization
+    /// path is `CorrelationMonitor::apply_respec` (src/consensus.rs), invoked
+    /// from src/conductor.rs.
     pub fn apply_respec_noise(agents: &mut [Agent]) {
         for agent in agents.iter_mut() {
             // Inject noise into bid_bias to break groupthink

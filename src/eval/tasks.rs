@@ -1,4 +1,4 @@
-//! Evaluation task suite — 20 multi-session tasks across domains.
+//! Evaluation task suite — 19 multi-session tasks across domains.
 //!
 //! Each task has multiple turns that simulate a real multi-session workflow.
 //! Tasks are designed so persistent memory, context ranking, and reputation
@@ -42,7 +42,7 @@ pub struct EvalTask {
     pub tests: Vec<String>,
 }
 
-/// Load the full evaluation suite (20 tasks)
+/// Load the full evaluation suite (19 tasks)
 pub fn load_eval_suite() -> Vec<EvalTask> {
     vec![
         // ═══════════════════════════════════════════════════════════════════

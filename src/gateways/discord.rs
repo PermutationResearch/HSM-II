@@ -115,12 +115,15 @@ impl RealDiscordBot {
         Ok(())
     }
 
-    /// Send a message to a Discord channel
+    /// Send a message to a Discord channel.
+    ///
+    /// Not implemented: `start()` does not retain an HTTP client handle on
+    /// `self`, so there is no way to reach the Discord API from here. Fails
+    /// honestly instead of reporting a fake success.
     pub async fn send_message(&self, _channel_id: &str, _content: &str) -> Result<()> {
-        // Implementation would store http client reference
-        // For now, this is a placeholder
-        info!("Discord send_message called (implementation needs http client storage)");
-        Ok(())
+        Err(anyhow::anyhow!(
+            "Discord send_message is not implemented (no stored HTTP client); message was not sent"
+        ))
     }
 
     /// Shutdown the bot
