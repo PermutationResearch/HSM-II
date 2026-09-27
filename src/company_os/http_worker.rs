@@ -4996,23 +4996,6 @@ async fn execute_worker_inner_for_surface_timed(
             })),
         ));
     }
-    let mut workflow_definition_refs = super::workflow_definitions::resolve_execution_refs(
-        pool,
-        task.company_id,
-        &task.capability_refs,
-    )
-    .await
-    .map_err(|error| {
-        tracing::warn!(target: "hsm.workflow_definition", %task_id, company_id=%task.company_id, %error, "refuse unresolved workflow definition execution ref");
-        (
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": "workflow_definition_ref_invalid",
-                "message": "task workflow definition identity does not match the immutable company catalog",
-            })),
-        )
-    })?;
-
     let resumed_envelope = if body.resume_if_stale {
         load_native_worker_execution_envelope(pool, task.company_id, task_id)
             .await
@@ -5039,17 +5022,29 @@ async fn execute_worker_inner_for_surface_timed(
     } else {
         None
     };
-    // A resume replays the frozen `runtime_policy_prompt_snapshot` (below) and
-    // the frozen `shared_package`, so the workflow-definition catalog decision
-    // that execution context was originally selected against must be frozen
-    // the same way. Re-deriving it from the task's current capability_refs
-    // here would let a resumed run silently flip into or out of state-first
-    // execution if the catalog changed after the original admission, even
-    // though the persisted snapshot it replays was built under the original
-    // decision.
-    if let Some(envelope) = resumed_envelope.as_ref() {
-        workflow_definition_refs = envelope.workflow_definition_refs.clone();
-    }
+    // A resumed run reuses the workflow-definition decision sealed into its
+    // execution envelope. Resolve against the live catalog only for a fresh
+    // admission, where the decision is being made for the first time.
+    let mut workflow_definition_refs = if let Some(envelope) = resumed_envelope.as_ref() {
+        envelope.workflow_definition_refs.clone()
+    } else {
+        super::workflow_definitions::resolve_execution_refs(
+            pool,
+            task.company_id,
+            &task.capability_refs,
+        )
+        .await
+        .map_err(|error| {
+            tracing::warn!(target: "hsm.workflow_definition", %task_id, company_id=%task.company_id, %error, "refuse unresolved workflow definition execution ref");
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "workflow_definition_ref_invalid",
+                    "message": "task workflow definition identity does not match the immutable company catalog",
+                })),
+            )
+        })?
+    };
     let effective_body = if let Some(envelope) = resumed_envelope.as_ref() {
         if body.prepared_knowledge.as_ref().is_some_and(|requested| {
             let stored = envelope
