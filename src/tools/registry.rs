@@ -548,6 +548,20 @@ fn build_runtime_memory_rules(
     engine.evaluate()
 }
 
+/// Runs a fixed, synthetic single-step `ToolProgram` through [`ProgramExecutor`]
+/// purely to compute ToolPro-shaped effect/rollback bookkeeping
+/// (`program_id`, `total_effect`, `rollback_available`) for the audit metadata
+/// attached to a live tool call. This does NOT perform independent per-tool or
+/// per-effect policy evaluation: the step executor below always reports
+/// success regardless of `tool_name`/`effect`, and the program has no
+/// conditions, no args needing resolution, and no output schema, so
+/// `ProgramResult.success` can never be `false` here. Real enforcement for a
+/// live call happens earlier in `runtime_research_preflight` via the
+/// TinyContainer capability/permission checks, the descriptor approval
+/// policy, the Deontic Policies engine, and Certified Purity. The caller's
+/// `if !program.success` check is kept for forward compatibility in case
+/// ToolPro later gains real per-step policy logic; today it is unreachable
+/// and must not be read as an active governance gate.
 async fn execute_tool_program_preflight(
     tool_name: &str,
     effect: RuntimeToolEffect,
@@ -2220,6 +2234,8 @@ impl ToolRegistry {
             .map_err(|e| format!("runtime policy denied by Certified Purity: {e}"))?;
 
         let program = execute_tool_program_preflight(&call.name, effect).await;
+        // See execute_tool_program_preflight's doc comment: this is currently
+        // unreachable bookkeeping, not an active policy gate.
         if !program.success {
             return Err(format!(
                 "runtime policy denied by ToolPro: {:?}",
@@ -4022,13 +4038,11 @@ impl ToolRegistry {
         if !output.success {
             if let Some(err_txt) = output.error.as_deref() {
                 if looks_like_auth_pause(err_txt) {
-                    let execution_id = uuid::Uuid::new_v4().to_string();
                     crate::runtime_control::mark_tool_activity(
                         &call.name,
                         &call.call_id,
                         "paused_auth",
                     );
-                    let _ = execution_id;
                 }
             }
         }
