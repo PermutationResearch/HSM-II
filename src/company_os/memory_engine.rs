@@ -683,14 +683,36 @@ fn bytes_checksum(bytes: &[u8]) -> String {
 
 fn strip_html_tags(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
-    let mut in_tag = false;
+    // While `Some`, holds everything seen since the last unmatched '<'
+    // (starting with that '<' itself), in case it turns out not to be a real
+    // tag.
+    let mut tag_buf: Option<String> = None;
     for ch in html.chars() {
         match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
+            '<' => {
+                // A pending buffer here means the previous '<' never found a
+                // closing '>', so it was not a tag opener after all (common
+                // in malformed/real-world HTML, e.g. an unescaped '<' in
+                // visible or inline-script text): keep it as literal text
+                // and start scanning fresh from this '<', instead of
+                // latching "in a tag" indefinitely and silently dropping
+                // everything up to the next stray '>' anywhere in the input.
+                if let Some(buf) = tag_buf.take() {
+                    out.push_str(&buf);
+                }
+                tag_buf = Some(String::from('<'));
+            }
+            '>' if tag_buf.is_some() => tag_buf = None,
+            _ => match tag_buf.as_mut() {
+                Some(buf) => buf.push(ch),
+                None => out.push(ch),
+            },
         }
+    }
+    // An unterminated tag at end-of-input is the same case: not a real tag,
+    // so its text is not lost.
+    if let Some(buf) = tag_buf {
+        out.push_str(&buf);
     }
     out.lines()
         .map(str::trim)

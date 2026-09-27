@@ -219,7 +219,15 @@ async fn stdio_read_line(reader: &mut BufReader<ChildStdout>) -> Result<Value, S
     if read == 0 {
         return Err("the MCP server closed its stdout".to_owned());
     }
-    if line.len() > MCP_MAX_RESULT_BYTES {
+    // `line` includes the `\n` delimiter `read_until` stopped on (when the
+    // server closed the stream mid-line instead, there is none to strip), so
+    // compare the content length, not the line length, against the bound —
+    // otherwise a line whose content is exactly MCP_MAX_RESULT_BYTES is
+    // rejected one byte short of the documented cap.
+    let content = line.strip_suffix(b"\n").unwrap_or(&line);
+    let content = content.strip_suffix(b"\r").unwrap_or(content);
+    let content_len = content.len();
+    if content_len > MCP_MAX_RESULT_BYTES {
         return Err(format!(
             "MCP server line exceeds the {MCP_MAX_RESULT_BYTES}-byte bound"
         ));

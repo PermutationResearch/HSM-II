@@ -252,12 +252,20 @@ async fn review_candidate(
     let result = review_candidate_tx(pool, company_id, candidate_id, &headers, body).await;
     // Refusal evidence is outside the rolled-back publication transaction.
     if let Err((status, Json(payload))) = &result {
-        let _ = sqlx::query(
+        let insert_result = sqlx::query(
             "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin)
              VALUES($1,'memory_review','memory_review_refused','memory_candidate',$2,$3,'warning','system')",
         ).bind(company_id).bind(candidate_id.to_string())
             .bind(json!({"status":status.as_u16(),"refusal":payload}))
             .execute(pool).await;
+        if let Err(error) = insert_result {
+            tracing::warn!(
+                %company_id,
+                %candidate_id,
+                %error,
+                "memory review refusal receipt append failed"
+            );
+        }
     }
     result
 }
