@@ -242,7 +242,9 @@ fn extract_tables_from_query(query: &str) -> Vec<String> {
     let mut search_start = 0;
     while let Some(join_pos) = upper[search_start..].find("JOIN") {
         let actual_pos = search_start + join_pos;
-        let after_join = query[actual_pos + 4..].trim_start();
+        let after_join_untrimmed = &query[actual_pos + 4..];
+        let after_join = after_join_untrimmed.trim_start();
+        let leading_ws = after_join_untrimmed.len() - after_join.len();
         let end = after_join
             .find(|c: char| c.is_whitespace() || c == '(' || c == '\n')
             .unwrap_or(after_join.len());
@@ -250,7 +252,9 @@ fn extract_tables_from_query(query: &str) -> Vec<String> {
         if !table.is_empty() && !table.to_uppercase().starts_with("ON") {
             tables.push(table);
         }
-        search_start = actual_pos + 4 + after_join.len() - end;
+        // Advance just past the table name we extracted (not to end-of-string),
+        // so later JOIN clauses in the same query are still found.
+        search_start = actual_pos + 4 + leading_ws + end;
     }
 
     tables

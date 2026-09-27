@@ -288,7 +288,7 @@ impl PermissionSet {
 
     /// Merge two permission sets (intersection of permissions).
     pub fn intersect(&self, other: &PermissionSet) -> PermissionSet {
-        let mut merged = Self {
+        Self {
             granted: self
                 .granted
                 .iter()
@@ -308,35 +308,15 @@ impl PermissionSet {
             },
             max_write_bytes: self.max_write_bytes.min(other.max_write_bytes),
             max_execution_secs: self.max_execution_secs.min(other.max_execution_secs),
-            allowed_hosts: self
-                .allowed_hosts
-                .iter()
-                .filter(|h| other.allowed_hosts.contains(h))
-                .cloned()
-                .collect(),
-            readable_env: self
-                .readable_env
-                .iter()
-                .filter(|v| other.readable_env.contains(v))
-                .cloned()
-                .collect(),
-            writable_env: self
-                .writable_env
-                .iter()
-                .filter(|v| other.writable_env.contains(v))
-                .cloned()
-                .collect(),
-        };
-        // If both have empty allowed_hosts, keep it empty (all allowed)
-        if self.allowed_hosts.is_empty() && other.allowed_hosts.is_empty() {
-            merged.allowed_hosts = vec![];
+            allowed_hosts: intersect_allow_list(&self.allowed_hosts, &other.allowed_hosts),
+            readable_env: intersect_allow_list(&self.readable_env, &other.readable_env),
+            writable_env: intersect_allow_list(&self.writable_env, &other.writable_env),
         }
-        merged
     }
 
     /// Merge two permission sets (union of permissions).
     pub fn union(&self, other: &PermissionSet) -> PermissionSet {
-        let merged = Self {
+        Self {
             granted: self
                 .granted
                 .iter()
@@ -356,26 +336,35 @@ impl PermissionSet {
             },
             max_write_bytes: self.max_write_bytes.max(other.max_write_bytes),
             max_execution_secs: self.max_execution_secs.max(other.max_execution_secs),
-            allowed_hosts: self
-                .allowed_hosts
-                .iter()
-                .chain(other.allowed_hosts.iter())
-                .cloned()
-                .collect(),
-            readable_env: self
-                .readable_env
-                .iter()
-                .chain(other.readable_env.iter())
-                .cloned()
-                .collect(),
-            writable_env: self
-                .writable_env
-                .iter()
-                .chain(other.writable_env.iter())
-                .cloned()
-                .collect(),
-        };
-        merged
+            allowed_hosts: union_allow_list(&self.allowed_hosts, &other.allowed_hosts),
+            readable_env: union_allow_list(&self.readable_env, &other.readable_env),
+            writable_env: union_allow_list(&self.writable_env, &other.writable_env),
+        }
+    }
+}
+
+/// Narrow two "allow lists" where an empty list means "all allowed"
+/// (unrestricted), matching `can_reach_host`/`can_read_env`. Intersecting an
+/// unrestricted side with a restricted side must narrow to the restricted
+/// list, not collapse back to "all allowed".
+fn intersect_allow_list(a: &[String], b: &[String]) -> Vec<String> {
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => Vec::new(),
+        (true, false) => b.to_vec(),
+        (false, true) => a.to_vec(),
+        (false, false) => a.iter().filter(|v| b.contains(v)).cloned().collect(),
+    }
+}
+
+/// Expand two "allow lists" where an empty list means "all allowed"
+/// (unrestricted), matching `can_reach_host`/`can_read_env`. Unioning an
+/// unrestricted side with anything must stay unrestricted, not narrow to the
+/// other side's specific list.
+fn union_allow_list(a: &[String], b: &[String]) -> Vec<String> {
+    if a.is_empty() || b.is_empty() {
+        Vec::new()
+    } else {
+        a.iter().chain(b.iter()).cloned().collect()
     }
 }
 
