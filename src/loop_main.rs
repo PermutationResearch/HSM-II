@@ -61,7 +61,7 @@ impl LoopRuntime {
         println!(
             "║  Tick interval: {:?}{} ║",
             self.config.tick_interval,
-            " ".repeat(24 - format!("{:?}", self.config.tick_interval).len())
+            " ".repeat(24usize.saturating_sub(format!("{:?}", self.config.tick_interval).len()))
         );
         println!("╚══════════════════════════════════════════╝\n");
 
