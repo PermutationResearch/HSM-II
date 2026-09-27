@@ -123,7 +123,13 @@ SELECT id,
    AND strpos(
          lower(concat_ws(
            ' ', event_type, actor,
-           coalesce((SELECT string_agg(value, ' ') FROM jsonb_each_text(payload)), '')
+           coalesce((
+             SELECT string_agg(value, ' ')
+               FROM jsonb_each_text(
+                 CASE WHEN jsonb_typeof(payload) = 'object'
+                      THEN payload ELSE '{}'::jsonb END
+               )
+           ), '')
          )),
          lower($2)
        ) > 0
