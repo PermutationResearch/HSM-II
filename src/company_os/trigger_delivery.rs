@@ -377,6 +377,36 @@ pub(crate) async fn deliver_subscription(
                     };
                 }
             }
+            // The interval gate (interval_due()) reads last_delivered_at back
+            // from the DB, so this watermark reset must land atomically with
+            // the task/receipt insert above: a lost update here would leave
+            // the subscription perpetually "due" and re-create a duplicate
+            // task on every subsequent tick with no error surfaced.
+            let watermark_res = sqlx::query(
+                r#"UPDATE company_trigger_subscriptions
+                   SET last_delivered_at = now(), last_error = NULL, updated_at = now()
+                   WHERE id = $1"#,
+            )
+            .bind(sub.id)
+            .execute(&mut *tx)
+            .await;
+            if let Err(e) = watermark_res {
+                let msg = e.to_string();
+                let _ = tx.rollback().await;
+                log_delivery(
+                    pool,
+                    sub.company_id,
+                    sub.id,
+                    "error",
+                    json!({ "error": msg, "code": "trigger_watermark_failed" }),
+                )
+                .await;
+                return TriggerDeliveryOutcome {
+                    outcome: "error".into(),
+                    detail: json!({ "error": msg, "code": "trigger_watermark_failed" }),
+                    task_id: None,
+                };
+            }
             if let Err(e) = tx.commit().await {
                 let msg = e.to_string();
                 log_delivery(
@@ -393,14 +423,6 @@ pub(crate) async fn deliver_subscription(
                     task_id: None,
                 };
             }
-            let _ = sqlx::query(
-                r#"UPDATE company_trigger_subscriptions
-                   SET last_delivered_at = now(), last_error = NULL, updated_at = now()
-                   WHERE id = $1"#,
-            )
-            .bind(sub.id)
-            .execute(pool)
-            .await;
             let detail = json!({
                 "task_id": task_id,
                 "title": title,
@@ -638,10 +660,10 @@ async fn post_webhook_trigger_deliver(
         ));
     }
 
-    let body_secret = body
-        .secret
-        .as_deref()
-        .or_else(|| body.event.get("secret").and_then(|v| v.as_str()));
+    // `secret` is a named sibling of the `#[serde(flatten)] event: Value`
+    // field, so serde routes any top-level "secret" key into this field
+    // before flattening the remainder: it can never also appear in `event`.
+    let body_secret = body.secret.as_deref();
     if !webhook_secret_matches(&sub.filter_spec.0, &headers, body_secret) {
         return Err((
             StatusCode::UNAUTHORIZED,

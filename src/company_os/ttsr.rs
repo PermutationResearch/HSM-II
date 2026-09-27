@@ -588,11 +588,11 @@ where
                     if let Some(cleanup) = cancellation_cleanup.as_mut() {
                         cleanup.disarm();
                     }
-                    return Err(evidence_validation.err().unwrap_or_else(|| {
-                        TtsrError::InvalidEvidence(
-                            "ephemeral adaptation produced no policy update".to_owned(),
-                        )
-                    }));
+                    // validate_round() always errs when evidence.update is
+                    // None (its own update-is-None check errs if no earlier
+                    // check already did), so evidence_validation is
+                    // guaranteed Err in this branch.
+                    return Err(evidence_validation.unwrap_err());
                 }
             };
             if active_update
