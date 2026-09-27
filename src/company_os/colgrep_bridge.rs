@@ -816,12 +816,7 @@ fn run_command(
         .spawn()
         .map_err(|e| format!("failed to run {label}: {e}"))?;
     #[cfg(unix)]
-    let mut process_group = Some(
-        child
-            .id()
-            .map(crate::harness::ProcessGroupGuard::new)
-            .ok_or_else(|| format!("{label} process has no operating-system id"))?,
-    );
+    let mut process_group = Some(crate::harness::ProcessGroupGuard::new(child.id()));
     #[cfg(not(unix))]
     let mut process_group: Option<crate::harness::ProcessGroupGuard> = None;
     let stdout = match child.stdout.take() {

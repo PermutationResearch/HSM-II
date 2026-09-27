@@ -735,8 +735,8 @@ fn capacity_vector(as_of: DateTime<Utc>, observation: &ResilienceObservation) ->
 }
 
 fn threshold_registry(observation: &ResilienceObservation) -> Value {
-    thresholds::registry(&observation.thresholds, |key, version| {
-        records::latest_threshold_crossing(&observation.records, key, version).cloned()
+    thresholds::registry(&observation.thresholds, |owner, key, version| {
+        records::latest_threshold_crossing(&observation.records, owner, key, version).cloned()
     })
 }
 

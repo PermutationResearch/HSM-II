@@ -709,7 +709,7 @@ async fn governed_write_locked(
         if created {
             publish_guarded(&guard, b"", true)?;
         }
-        if let Err(receipt_error) = edit_receipt(
+        edit_receipt(
             pool,
             company_id,
             Some(lease),
@@ -971,7 +971,7 @@ async fn governed_edit_locked(
     )?;
     if !current.contains(old_string) {
         let preview: String = old_string.chars().take(50).collect();
-        edit_receipt(
+        if let Err(receipt_error) = edit_receipt(
             pool,
             company_id,
             Some(lease),

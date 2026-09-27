@@ -574,7 +574,7 @@ pub(crate) async fn append_observation(
 
 pub(crate) fn registry(
     thresholds: &[ActiveThreshold],
-    latest_crossing: impl Fn(&str, &str) -> Option<Value>,
+    latest_crossing: impl Fn(&str, &str, &str) -> Option<Value>,
 ) -> Value {
     let entries: Vec<Value> = thresholds
         .iter()
@@ -598,7 +598,7 @@ pub(crate) fn registry(
                 "evidenceAsOf":threshold.evidence_as_of,
                 "scope":threshold.scope,
                 "crossingProducer":threshold.producer,
-                "lastCrossing":latest_crossing(&threshold.key,&threshold.version)
+                "lastCrossing":latest_crossing(&threshold.owner,&threshold.key,&threshold.version)
             })
         })
         .collect();

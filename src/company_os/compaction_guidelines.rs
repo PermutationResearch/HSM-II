@@ -281,7 +281,7 @@ fn bounded_needed_span(span: &str, pattern: &str) -> String {
         return redacted.chars().take(MAX_PERSISTED_SPAN_CHARS).collect();
     };
     let lower_line = line.to_lowercase();
-    let char_offset = lower_line
+    let char_offset: usize = lower_line
         .find(pattern)
         .map(|byte_offset| {
             let lower_chars_before = lower_line[..byte_offset].chars().count();

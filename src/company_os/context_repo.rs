@@ -1,7 +1,7 @@
 //! Context repository HTTP API: layout contract, publish into shared memory (hybrid / “supermemory”), rollback.
 
 use axum::{
-    extract::{Extension, Path, Query, State},
+    extract::{Extension, Path as AxumPath, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -250,7 +250,7 @@ struct SessionQuery {
 
 async fn get_contract(
     State(st): State<ConsoleState>,
-    Path(company_id): Path<Uuid>,
+    AxumPath(company_id): AxumPath<Uuid>,
     Query(q): Query<SessionQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
@@ -292,7 +292,7 @@ struct EnsureBody {
 
 async fn post_ensure(
     State(st): State<ConsoleState>,
-    Path(company_id): Path<Uuid>,
+    AxumPath(company_id): AxumPath<Uuid>,
     headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<EnsureBody>,
@@ -411,7 +411,7 @@ struct PublishBody {
 
 async fn post_publish(
     State(st): State<ConsoleState>,
-    Path(company_id): Path<Uuid>,
+    AxumPath(company_id): AxumPath<Uuid>,
     headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<PublishBody>,
@@ -651,7 +651,7 @@ struct RollbackBody {
 
 async fn post_rollback(
     State(st): State<ConsoleState>,
-    Path(company_id): Path<Uuid>,
+    AxumPath(company_id): AxumPath<Uuid>,
     headers: HeaderMap,
     Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
     Json(body): Json<RollbackBody>,
@@ -804,7 +804,7 @@ async fn post_rollback(
 
 async fn list_publishes(
     State(st): State<ConsoleState>,
-    Path(company_id): Path<Uuid>,
+    AxumPath(company_id): AxumPath<Uuid>,
     Query(q): Query<SessionQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {

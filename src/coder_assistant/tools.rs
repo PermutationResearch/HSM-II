@@ -1232,7 +1232,7 @@ impl ToolExecutor {
             }
         }
 
-        let output = self.execute_bash_unsandboxed(command, timeout).await?;
+        let output = self.execute_bash_unsandboxed(command, timeout_duration).await?;
         Ok((output, Some("direct-process".to_string())))
     }
 
