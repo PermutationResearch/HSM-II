@@ -355,11 +355,10 @@ pub(crate) fn validate_attractor_definition(value: &Value) -> Result<(), String>
     }
     let definition: AttractorDefinitionV1 = serde_json::from_value(value.clone())
         .map_err(|error| format!("invalid attractor_definition: {error}"))?;
-    if definition.schema != ATTRACTOR_SCHEMA_V1 {
-        return Err(format!(
-            "attractor_definition.schema must be {ATTRACTOR_SCHEMA_V1}"
-        ));
-    }
+    // `schema` is a plain String field on AttractorDefinitionV1 deserialized
+    // from the same JSON `schema` value already checked to equal
+    // ATTRACTOR_SCHEMA_V1 above (line 351 returns early otherwise), so it
+    // cannot differ here; a redundant re-check on it was removed.
     validate_attractor_identity(
         definition.definition_id,
         &definition.name,
