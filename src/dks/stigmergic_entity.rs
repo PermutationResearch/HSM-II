@@ -250,6 +250,9 @@ impl StigmergicEntity {
         // Connect current position to previous positions in trail
         let current = *self.positions.last()?;
         let previous = self.positions.get(self.positions.len() - 2)?;
+        if current == *previous {
+            return None;
+        }
 
         let edge = HyperEdge {
             participants: vec![current as u64, *previous as u64],
