@@ -76,7 +76,7 @@ pub struct ReviewContext<'a> {
     /// Home directory for `EnhancedPersonalAgent::initialize`.
     pub home: &'a std::path::Path,
     /// Workspace where the reviewed worker turn ran, when one was selected.
-    pub workspace_root: Option<&'a std::path::Path>,
+    pub workspace_root: Option<&'a str>,
     /// Semaphore that serialises cold agent inits (same one the worker uses).
     pub worker_init_sem: &'a tokio::sync::Semaphore,
 }
@@ -124,7 +124,7 @@ pub async fn review_worker_output(ctx: ReviewContext<'_>) -> CompanyRalphVerdict
         reply_to: None,
         thread_workspace_root: ctx
             .workspace_root
-            .map(|path| path.to_string_lossy().into_owned()),
+            .map(str::to_owned),
     };
 
     // Reviewer gets a shorter timeout — it should only be verifying, not executing.

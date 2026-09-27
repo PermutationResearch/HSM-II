@@ -7540,7 +7540,11 @@ async fn execute_worker_inner_for_surface_timed(
                     let reply_text = iter_reply.as_deref().unwrap_or("");
                     let review_workspace_root = isolated_workspace_root
                         .clone()
-                        .or_else(|| std::env::current_dir().ok());
+                        .or_else(|| {
+                            std::env::current_dir()
+                                .ok()
+                                .map(|path| path.to_string_lossy().into_owned())
+                        });
                     let verdict =
                         company_ralph::review_worker_output(company_ralph::ReviewContext {
                             task_id,
