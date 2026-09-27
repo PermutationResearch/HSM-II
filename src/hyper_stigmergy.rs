@@ -175,6 +175,9 @@ pub struct Experience {
     pub id: usize,
     pub description: String,
     pub context: String,
+    /// Skills used for this experience. Empty for legacy or unattributed records.
+    #[serde(default)]
+    pub skill_ids: Vec<String>,
     /// L0 abstract: single-sentence summary (~50 tokens) for rapid filtering
     #[serde(default)]
     pub abstract_l0: Option<String>,
@@ -984,6 +987,7 @@ impl HyperStigmergicMorphogenesis {
                     id: world.experiences.len(),
                     description: desc,
                     context: get_string(&node.properties, "context").unwrap_or_default(),
+                    skill_ids: vec![],
                     abstract_l0: Some(l0),
                     overview_l1: Some(l1),
                     outcome: ExperienceOutcome::Neutral,
@@ -3896,6 +3900,17 @@ impl HyperStigmergicMorphogenesis {
         context: &str,
         outcome: ExperienceOutcome,
     ) -> usize {
+        self.record_experience_with_skills(description, context, outcome, Vec::new())
+    }
+
+    /// Record an experience with the skills that directly contributed to it.
+    pub fn record_experience_with_skills(
+        &mut self,
+        description: &str,
+        context: &str,
+        outcome: ExperienceOutcome,
+        skill_ids: Vec<String>,
+    ) -> usize {
         let now = Self::current_timestamp();
         let id = self.experiences.len();
         let embedding = self.get_or_create_embedding(description);
@@ -3905,6 +3920,7 @@ impl HyperStigmergicMorphogenesis {
             id,
             description: description.to_string(),
             context: context.to_string(),
+            skill_ids,
             abstract_l0: Some(l0),
             overview_l1: Some(l1),
             outcome,

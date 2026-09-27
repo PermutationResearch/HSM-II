@@ -135,7 +135,8 @@ impl HsmSqliteStore {
                 timestamp       INTEGER NOT NULL,
                 tick            INTEGER NOT NULL,
                 abstract_l0     TEXT,
-                overview_l1     TEXT
+                overview_l1     TEXT,
+                skill_ids       TEXT NOT NULL DEFAULT '[]'
             );
 
             CREATE TABLE IF NOT EXISTS predictions (
@@ -184,6 +185,28 @@ impl HsmSqliteStore {
             COMMIT;",
             )
             .context("Migration transaction failed")?;
+
+        let has_skill_ids = {
+            let mut statement = self
+                .conn
+                .prepare("PRAGMA table_info(experiences)")
+                .context("Failed to inspect experiences schema")?;
+            let columns = statement
+                .query_map([], |row| row.get::<_, String>(1))
+                .context("Failed to read experiences schema")?;
+            columns
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .iter()
+                .any(|column| column == "skill_ids")
+        };
+        if !has_skill_ids {
+            self.conn
+                .execute(
+                    "ALTER TABLE experiences ADD COLUMN skill_ids TEXT NOT NULL DEFAULT '[]'",
+                    [],
+                )
+                .context("Failed to add experience skill attribution")?;
+        }
 
         Ok(())
     }
@@ -515,8 +538,8 @@ impl HsmSqliteStore {
         self.conn
             .execute(
                 "INSERT INTO experiences (id, description, context, outcome, timestamp, tick,
-                abstract_l0, overview_l1)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                abstract_l0, overview_l1, skill_ids)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     exp.id as i64,
                     exp.description,
@@ -526,6 +549,8 @@ impl HsmSqliteStore {
                     exp.tick as i64,
                     exp.abstract_l0,
                     exp.overview_l1,
+                    serde_json::to_string(&exp.skill_ids)
+                        .context("Failed to serialize experience skill attribution")?,
                 ],
             )
             .context("Failed to insert experience")?;
@@ -538,7 +563,7 @@ impl HsmSqliteStore {
             .conn
             .prepare(
                 "SELECT id, description, context, outcome, timestamp, tick,
-                    abstract_l0, overview_l1
+                    abstract_l0, overview_l1, skill_ids
              FROM experiences WHERE id = ?1",
             )
             .context("Failed to prepare get_experience query")?;
@@ -554,6 +579,7 @@ impl HsmSqliteStore {
                     tick: row.get::<_, i64>(5)?,
                     abstract_l0: row.get(6)?,
                     overview_l1: row.get(7)?,
+                    skill_ids: row.get(8)?,
                 })
             })
             .context("Failed to execute get_experience query")?;
@@ -572,7 +598,7 @@ impl HsmSqliteStore {
             .conn
             .prepare(
                 "SELECT id, description, context, outcome, timestamp, tick,
-                    abstract_l0, overview_l1
+                    abstract_l0, overview_l1, skill_ids
              FROM experiences ORDER BY id",
             )
             .context("Failed to prepare list_experiences query")?;
@@ -588,6 +614,7 @@ impl HsmSqliteStore {
                     tick: row.get::<_, i64>(5)?,
                     abstract_l0: row.get(6)?,
                     overview_l1: row.get(7)?,
+                    skill_ids: row.get(8)?,
                 })
             })
             .context("Failed to execute list_experiences query")?;
@@ -607,8 +634,8 @@ impl HsmSqliteStore {
         self.conn
             .execute(
                 "UPDATE experiences SET description = ?1, context = ?2, outcome = ?3,
-                timestamp = ?4, tick = ?5, abstract_l0 = ?6, overview_l1 = ?7
-             WHERE id = ?8",
+                timestamp = ?4, tick = ?5, abstract_l0 = ?6, overview_l1 = ?7,
+                skill_ids = ?8 WHERE id = ?9",
                 params![
                     exp.description,
                     exp.context,
@@ -617,6 +644,8 @@ impl HsmSqliteStore {
                     exp.tick as i64,
                     exp.abstract_l0,
                     exp.overview_l1,
+                    serde_json::to_string(&exp.skill_ids)
+                        .context("Failed to serialize experience skill attribution")?,
                     exp.id as i64,
                 ],
             )
@@ -1013,16 +1042,20 @@ struct ExperienceRow {
     tick: i64,
     abstract_l0: Option<String>,
     overview_l1: Option<String>,
+    skill_ids: String,
 }
 
 fn experience_from_row(r: ExperienceRow) -> Result<Experience> {
     let outcome: ExperienceOutcome =
         serde_json::from_str(&r.outcome).context("Failed to deserialize experience outcome")?;
+    let skill_ids = serde_json::from_str(&r.skill_ids)
+        .context("Failed to deserialize experience skill attribution")?;
 
     Ok(Experience {
         id: r.id as usize,
         description: r.description,
         context: r.context,
+        skill_ids,
         outcome,
         timestamp: r.timestamp as u64,
         tick: r.tick as u64,

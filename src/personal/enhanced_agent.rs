@@ -2092,6 +2092,7 @@ impl EnhancedPersonalAgent {
             let exp = Experience {
                 id: self.world.experiences.len(),
                 description: desc,
+                skill_ids: response.skills_used.clone(),
                 context: format!(
                     "council={} skills={:?} confidence={:.2}",
                     response.council_used, response.skills_used, response.confidence
