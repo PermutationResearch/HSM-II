@@ -227,6 +227,7 @@ async fn main() -> anyhow::Result<()> {
         )
         // Usage / billing
         .route("/api/v1/usage", get(team_api::get_usage))
+        .route("/api/v1/plan", put(team_api::update_tenant_plan))
         // Apply auth middleware to all protected routes
         .route_layer(middleware::from_fn_with_state(
             tenant_auth_state,
