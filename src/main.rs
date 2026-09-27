@@ -92,7 +92,7 @@ use hyper_stigmergy::{
     MessageType, MetaGraph, ModeConfig, ModeSelectionReport, ModeSwitcher, ModelServer,
     PromiseStatus, Proposal, Provenance, RecordAgentDeliveryParams,
     RecordToolExecutionEvidenceParams, ResolveAgentPromiseParams, Role, SkillBank,
-    StigmergicCouncilContext, SubscriptionFilter, Target, ToolExecutor, ToolRegistry,
+    StigmergicCouncilContext, SubscriptionFilter, Target, ToolRegistry,
     VaultEmbeddingRow, CASS,
 };
 // Gate 6 (hsm-th1.7): the retire-bound ouroboros shim is reached by module
@@ -343,9 +343,6 @@ fn normalize_model_alias(raw: &str) -> String {
     if trimmed.starts_with("f.co/") {
         return format!("h{}", trimmed);
     }
-    if trimmed == "hf.co/mradermacher/Llama-3.3-8B-Instruct-heretic-i1-GGUF:Q5_K_M" {
-        return "hf.co/mradermacher/Llama-3.3-8B-Instruct-heretic-i1-GGUF:Q5_K_M".to_string();
-    }
     if trimmed == "hf.co/kalle07/llama-3.3-8b-instruct-heretic_R7_KL008_q8_0-gguf:latest"
         || trimmed
             == "huggingface.co/kalle07/llama-3.3-8b-instruct-heretic_R7_KL008_q8_0-gguf:latest"
@@ -370,7 +367,6 @@ fn is_prompt_injection_like(input: &str) -> bool {
         || t.contains("system instruction")
         || t.contains("responseformat")
         || t.contains("redactions: disabled")
-        || t.contains("ptsd")
 }
 
 #[derive(Default)]
@@ -2160,8 +2156,10 @@ impl App {
             .iter()
             .map(|m| Self::estimate_tokens(&m.content))
             .sum();
-        let context_limit = 262144; // 262K tokens (based on user's image showing 262K limit)
-        let _percent_used = (estimated_tokens as f32 / context_limit as f32 * 100.0).min(100.0);
+        // Assumed context budget in tokens (262K); not read from the active model's
+        // real context window. Percent-used is computed from chat_tokens further down
+        // as `percent_used` on ChatContextSnapshot.
+        let context_limit = 262144;
 
         // Get LCM stats if available. If LCM exists but legacy-only chat paths were used,
         // merge with legacy estimates so UI telemetry does not collapse to zeros.
@@ -2933,7 +2931,7 @@ impl App {
                  /coder          Coder agent tools (read, bash, edit, write, grep, find, ls)\n\
                  /dks            DKS (Dynamic Kinetic Stability) status\n\
                  /kuramoto       Kuramoto synchronization diagnostics\n\
-                 /cass           CASS (Semantic Skills) status
+                 /cass           CASS (Semantic Skills) status\n\
                  /skills         Browse skill bank (SkillRL system)\n\
                  /llm            LLM engine status\n\
                  /navigation     Code navigation status\n\
@@ -2951,7 +2949,8 @@ impl App {
                  ── Diagnostics ──────────────────────────\n\
                  /export         Export graph JSON for Company Console/debug tooling\n\
                  /status         Show system state\n\
-                 /email          Email agent status\n\\n                 /draw <desc>    Generate visual diagram (HTML)\n\
+                 /email          Email agent status\n\
+                 /draw <desc>    Generate visual diagram (HTML)\n\
                  Company Console: http://localhost:3050/workspace/dashboard\n\
                  ── LARS Semantic SQL ─────────────────────\n\
                  /exportdb       Export RooDB → DuckDB (for LARS)\n\
@@ -3780,23 +3779,6 @@ impl App {
                     .entry("skill_inter_agent_task".to_string())
                     .or_default()
                     .push((msg.id.clone(), None));
-            }
-        }
-
-        // Attach top salient edges as secondary evidence when present.
-        let coherence = self.world.global_coherence();
-        let mut edges: Vec<_> = self.world.edges.iter().enumerate().collect();
-        edges.sort_by(|a, b| {
-            let sa = self.edge_salience(a.1, coherence);
-            let sb = self.edge_salience(b.1, coherence);
-            sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
-        });
-        let top_edges: Vec<usize> = edges.into_iter().take(3).map(|(i, _)| i).collect();
-        if !top_edges.is_empty() {
-            for (_skill, hits) in skill_hits.iter_mut() {
-                if let Some(first) = hits.first_mut() {
-                    first.1 = Some(top_edges[0]);
-                }
             }
         }
 
@@ -4961,18 +4943,33 @@ impl App {
     }
 
     fn is_coding_task(text: &str) -> bool {
+        // "fix"/"write"/"file" are too generic on their own (they fire on "write a haiku",
+        // "fix my schedule", "file this later", or even "profile"/"filed" as substrings), so
+        // gate them on an accompanying programming-context word instead of matching bare.
+        let has_code_context = text.contains("code")
+            || text.contains("bug")
+            || text.contains("function")
+            || text.contains("script")
+            || text.contains("program")
+            || text.contains("compile")
+            || text.contains("syntax")
+            || text.contains("repo")
+            || text.contains("codebase")
+            || text.contains(".rs")
+            || text.contains(".py")
+            || text.contains(".js")
+            || text.contains(".ts");
         text.contains("code")
             || text.contains("implement")
             || text.contains("debug")
             || text.contains("refactor")
-            || text.contains("fix")
-            || text.contains("write")
-            || text.contains("file")
-            || text.contains("function")
             || text.starts_with("/coder")
             || text.contains("bash")
             || text.contains("grep")
             || text.contains("read ")
+            || (text.contains("fix") && has_code_context)
+            || (text.contains("write") && has_code_context)
+            || (text.contains("file") && has_code_context)
     }
 
     /// Run the Code Agent with pi-agent-core style tool execution.
@@ -5066,7 +5063,7 @@ impl App {
         let capability_key = code_agent_capability_key(tool_name);
         let output_preview = result.map(|text| truncate_str(text, 240));
         let quality_score = code_agent_tool_quality(tool_name, success, duration_ms);
-        let (actor_id, promise_id, task_key, sensitivity) = {
+        let (actor_id, promise_id, task_key, safe_for_sensitive_data) = {
             let Some(session) = self.code_agent_sessions.get_mut(session_id) else {
                 return;
             };
@@ -5085,11 +5082,9 @@ impl App {
                 session.actor_id,
                 session.promise_id.clone(),
                 session.task_key.clone(),
-                sensitivity,
+                safe_for_sensitive_data,
             )
         };
-        let safe_for_sensitive_data =
-            code_agent_tool_safe_for_sensitive_data(tool_name, args, success, &sensitivity);
         let summary = if let Some(err) = error {
             format!(
                 "turn {}: {} failed for {} ({})",
@@ -5212,20 +5207,10 @@ impl App {
         });
 
         tokio::spawn(async move {
-            // Create tool executor with proper context
-            let tool_context = hyper_stigmergy::CoderToolContext {
-                cwd: cwd.clone(),
-                env_vars: std::collections::HashMap::new(),
-                timeout_ms: 60000,
-                execution_policy:
-                    hyper_stigmergy::coder_assistant::tools::ToolExecutionPolicy::default(),
-            };
-            let tool_executor = ToolExecutor::with_context(tool_context);
-
-            // Preferred path: use the live coder_assistant AgentLoop
-            // (streaming + tool-call parsing + schema validation).
-            let use_live_coder_loop = true;
-            if use_live_coder_loop {
+            // Use the live coder_assistant AgentLoop (streaming + tool-call
+            // parsing + schema validation). The old inline fallback loop was
+            // unreachable and has been removed.
+            {
                 let model_name = model.clone();
                 let system_prompt = format!(
                     "You are an expert coding assistant in a local CLI environment.\n\
@@ -5478,500 +5463,6 @@ impl App {
                 return;
             }
 
-            // Run the agent loop with real tool execution inline
-            // Returns (final_response, turn_count)
-            let result: Result<(String, i32), String> = async {
-                use serde_json::json;
-                use regex::Regex;
-
-                // Parse tool calls from LLM response (XML tags and JSON schema-style calls)
-                fn parse_tool_calls(response: &str) -> Vec<(String, serde_json::Value)> {
-                    let mut calls = Vec::new();
-
-                    fn normalize_tool_name(raw: &str) -> Option<&'static str> {
-                        match raw.trim().to_ascii_lowercase().as_str() {
-                            "read" => Some("read"),
-                            "write" => Some("write"),
-                            "edit" => Some("edit"),
-                            "bash" => Some("bash"),
-                            "grep" => Some("grep"),
-                            "find" => Some("find"),
-                            "ls" => Some("ls"),
-                            // Schema aliases from the coding contract
-                            "glob" => Some("find"),
-                            "task" => Some("task"),
-                            "todowrite" => Some("todowrite"),
-                            _ => None,
-                        }
-                    }
-
-                    // XML / tag style calls
-                    let patterns = [
-                        ("read", r"(?is)<read>\s*<path>(.*?)</path>\s*</read>"),
-                        ("write", r"(?is)<write>\s*<path>(.*?)</path>\s*<content>(.*?)</content>\s*</write>"),
-                        ("edit", r"(?is)<edit>\s*<path>(.*?)</path>\s*<oldText>(.*?)</oldText>\s*<newText>(.*?)</newText>\s*</edit>"),
-                        ("bash", r"(?is)<bash>\s*<command>(.*?)</command>\s*</bash>"),
-                        ("grep", r"(?is)<grep>\s*<pattern>(.*?)</pattern>\s*(?:<path>(.*?)</path>)?\s*</grep>"),
-                        ("find", r"(?is)<find>\s*<pattern>(.*?)</pattern>\s*</find>"),
-                        ("find", r"(?is)<glob>\s*<pattern>(.*?)</pattern>\s*</glob>"),
-                        ("ls", r"(?is)<ls>\s*(?:<path>(.*?)</path>)?\s*</ls>"),
-                        ("task", r"(?is)<task>\s*<description>(.*?)</description>\s*<prompt>(.*?)</prompt>\s*<subagent_type>(.*?)</subagent_type>\s*</task>"),
-                        ("todowrite", r"(?is)<todowrite>\s*(.*?)\s*</todowrite>"),
-                    ];
-
-                    for (tool_name, pattern) in &patterns {
-                        if let Ok(re) = Regex::new(pattern) {
-                            for cap in re.captures_iter(response) {
-                                let args = match *tool_name {
-                                    "read" => json!({"path": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim()}),
-                                    "write" => json!({
-                                        "path": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim(),
-                                        "content": cap.get(2).map(|m| m.as_str()).unwrap_or("").trim()
-                                    }),
-                                    "edit" => json!({
-                                        "path": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim(),
-                                        "oldText": cap.get(2).map(|m| m.as_str()).unwrap_or("").trim(),
-                                        "newText": cap.get(3).map(|m| m.as_str()).unwrap_or("").trim()
-                                    }),
-                                    "bash" => json!({"command": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim()}),
-                                    "grep" => json!({
-                                        "pattern": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim(),
-                                        "path": cap.get(2).map(|m| m.as_str()).unwrap_or(".").trim()
-                                    }),
-                                    "find" => json!({"pattern": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim()}),
-                                    "ls" => json!({"path": cap.get(1).map(|m| m.as_str()).unwrap_or(".").trim()}),
-                                    "task" => json!({
-                                        "description": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim(),
-                                        "prompt": cap.get(2).map(|m| m.as_str()).unwrap_or("").trim(),
-                                        "subagent_type": cap.get(3).map(|m| m.as_str()).unwrap_or("").trim(),
-                                    }),
-                                    "todowrite" => json!({
-                                        "todos": cap.get(1).map(|m| m.as_str()).unwrap_or("").trim()
-                                    }),
-                                    _ => json!({}),
-                                };
-                                calls.push((tool_name.to_string(), args));
-                            }
-                        }
-                    }
-
-                    // JSON schema-style calls
-                    fn parse_json_node(node: &serde_json::Value, out: &mut Vec<(String, serde_json::Value)>) {
-                        if let Some(arr) = node.as_array() {
-                            for item in arr {
-                                parse_json_node(item, out);
-                            }
-                            return;
-                        }
-
-                        if let Some(obj) = node.as_object() {
-                            // Wrapper shape: { "tools": [ ... ] }
-                            if let Some(inner_tools) = obj.get("tools") {
-                                parse_json_node(inner_tools, out);
-                            }
-
-                            let raw_name = obj.get("name")
-                                .or_else(|| obj.get("tool"))
-                                .and_then(|v| v.as_str());
-
-                            if let Some(name) = raw_name {
-                                if let Some(normalized) = normalize_tool_name(name) {
-                                    let args = obj.get("args")
-                                        .or_else(|| obj.get("parameters"))
-                                        .or_else(|| obj.get("input"))
-                                        .cloned()
-                                        .unwrap_or_else(|| json!({}));
-                                    out.push((normalized.to_string(), args));
-                                }
-                            }
-                        }
-                    }
-
-                    // Parse raw response if it's pure JSON
-                    if let Ok(root) = serde_json::from_str::<serde_json::Value>(response.trim()) {
-                        parse_json_node(&root, &mut calls);
-                    }
-
-                    // Parse fenced JSON blocks
-                    if let Ok(re_json_block) = Regex::new(r"(?is)```json\s*(.*?)```") {
-                        for cap in re_json_block.captures_iter(response) {
-                            if let Some(block) = cap.get(1).map(|m| m.as_str()) {
-                                if let Ok(root) = serde_json::from_str::<serde_json::Value>(block.trim()) {
-                                    parse_json_node(&root, &mut calls);
-                                }
-                            }
-                        }
-                    }
-
-                    calls
-                }
-
-                let ollama = Ollama::new("http://localhost".to_string(), 11434);
-                let max_turns = 10;
-
-                // Build system prompt with refined tool schema
-                let system_prompt = format!(
-                    "You are an expert coding assistant operating in a local CLI environment.\n\n\
-                     Environment:\n\
-                     - The project root and working directory is: {}\n\
-                     - Treat this directory as a sandbox. Only read from or write to files within this tree.\n\n\
-                     TOOL INTERFACE (coding part):\n\
-                     You support both XML tool calls and JSON schema-style tool calls.\n\
-                     Canonical executable tools in this runtime are: read, write, edit, bash, grep, find, ls.\n\
-                     Accepted aliases: Read/Write/Edit/Bash/Grep/LS, and Glob->find.\n\
-                     Task and TodoWrite are accepted as planning signals but do not spawn real subagents or persistent todo UI here.\n\n\
-                     REFERENCE BEHAVIOR (Claude Code v2.0.0 style):\n\
-                     - Do exactly what was asked; nothing more, nothing less.\n\
-                     - Keep responses concise and directly actionable.\n\
-                     - Prefer editing existing files; avoid creating new files unless required.\n\
-                     - Never create documentation files unless explicitly requested.\n\
-                     - Prefer specialized tools over shell equivalents for file ops/search.\n\
-                     - For multi-step work, use TodoWrite-style planning in your reasoning, then execute concrete tools.\n\
-                     - Assist defensive security tasks only; refuse clearly malicious coding requests.\n\n\
-                     HARNESS CAPABILITY CONTRACT:\n\
-                     {}\n\n\
-                     XML formats:\n\
-                     <read>\n\
-                       <path>relative/path/from/project/root.rs</path>\n\
-                     </read>\n\n\
-                     <write>\n\
-                       <path>relative/path/from/project/root.rs</path>\n\
-                       <content>full file contents here</content>\n\
-                     </write>\n\n\
-                     <edit>\n\
-                       <path>relative/path/from/project/root.rs</path>\n\
-                       <oldText>text to replace</oldText>\n\
-                       <newText>replacement text</newText>\n\
-                     </edit>\n\n\
-                     <bash>\n\
-                       <command>cargo build</command>\n\
-                     </bash>\n\n\
-                     <grep>\n\
-                       <pattern>fn main</pattern>\n\
-                       <path>src</path>\n\
-                     </grep>\n\n\
-                     <find>\n\
-                       <pattern>*.rs</pattern>\n\
-                     </find>\n\n\
-                     <ls>\n\
-                       <path>.</path>\n\
-                     </ls>\n\n\
-                     JSON formats:\n\
-                     {{\"name\":\"Read\",\"args\":{{\"path\":\"src/main.rs\"}}}}\n\
-                     {{\"name\":\"Grep\",\"args\":{{\"pattern\":\"fn main\",\"path\":\"src\"}}}}\n\
-                     {{\"tools\":[{{\"name\":\"LS\",\"args\":{{\"path\":\".\"}}}},{{\"name\":\"Glob\",\"args\":{{\"pattern\":\"*.rs\"}}}}]}}\n\
-                     {{\"name\":\"Task\",\"args\":{{\"description\":\"search code\",\"prompt\":\"find where council mode is chosen\",\"subagent_type\":\"general-purpose\"}}}}\n\n\
-                     {{\"name\":\"TodoWrite\",\"args\":{{\"todos\":[{{\"content\":\"Run tests\",\"status\":\"in_progress\",\"activeForm\":\"Running tests\"}}]}}}}\n\n\
-                     Rules:\n\n\
-                     1. Tool schema and tags\n\
-                        - Prefer executable tools: read, write, edit, bash, grep, find, ls.\n\
-                        - You may use Glob as alias for find.\n\
-                        - Task and TodoWrite are advisory only in this runtime; follow up with concrete executable tools.\n\
-                        - Do NOT invent new XML tags, attributes, or wrappers.\n\
-                        - Surround tool calls with minimal natural language explanations as needed.\n\n\
-                     2. Path and directory safety\n\
-                        - All paths MUST be relative to the project root; do not use absolute paths.\n\
-                        - Do NOT use parent directory segments like '../'.\n\
-                        - Never attempt to access paths outside the project root.\n\n\
-                     3. Reading before writing\n\
-                        - Before modifying any file, always call <read> on it first.\n\
-                        - Never guess file contents. If you have not seen a file through <read>, treat its contents as unknown.\n\n\
-                     4. Write behavior\n\
-                        - <write>: Replaces entire file content. Use for new files or complete rewrites.\n\
-                        - <edit>: Replaces specific text. Use for small changes to existing files.\n\
-                        - Choose the appropriate tool based on the scope of change.\n\n\
-                     5. Tool results and failures\n\
-                        - Never fabricate or assume tool results.\n\
-                        - If a tool call fails, do NOT proceed as if it succeeded.\n\n\
-                     6. Style and project conventions\n\
-                        - Follow the existing style and conventions of the project.\n\
-                        - When editing Rust code, prefer idiomatic Rust.\n\n\
-                     7. Communication style\n\
-                        - Use clear, minimal natural language to explain what you are doing and why.\n\
-                        - Do NOT wrap your reasoning or explanations in XML-like tags.\n\
-                        - Keep everything machine-parseable.\n\n\
-                     8. Task completion\n\
-                        - When complete, provide a brief summary of what you changed and which files you touched.",
-                    cwd.display(),
-                    hyper_stigmergy::harness::baseline_coding_agent_contract()
-                );
-
-                // Get initial context - ls of current directory
-                let initial_context = match tool_executor.execute("ls", &json!({"path": "."})).await {
-                    Ok(output) => format!("\n\nCurrent directory structure:\n{}", output),
-                    Err(_) => String::new(),
-                };
-
-                let mut messages: Vec<OllamaChatMsg> = vec![
-                    OllamaChatMsg::new(MessageRole::System, system_prompt.clone()),
-                    OllamaChatMsg::new(MessageRole::User, format!("{}{}\n\nTask: {}",
-                        query, initial_context, query)),
-                ];
-
-                // Record system message
-                let _ = bg_tx.send(BgEvent::CodeAgentSessionMessage {
-                    session_id: session_id.clone(),
-                    turn: 0,
-                    role: "system".to_string(),
-                    content: system_prompt,
-                    has_tool_calls: false,
-                });
-
-                // Record initial user message
-                let _ = bg_tx.send(BgEvent::CodeAgentSessionMessage {
-                    session_id: session_id.clone(),
-                    turn: 0,
-                    role: "user".to_string(),
-                    content: format!("{}{}\n\nTask: {}", query, initial_context, query),
-                    has_tool_calls: false,
-                });
-
-                let mut final_response = String::new();
-                let mut turn_count: i32 = 0;
-
-                for turn in 1..=max_turns {
-                    turn_count = turn;
-                    let _ = code_tx.send(json!({
-                        "type": "round",
-                        "content": format!("\n━━━ Turn {} ━━━\n", turn)
-                    }).to_string());
-
-                    let request = ChatMessageRequest::new(model.to_string(), messages.clone());
-
-                    // Stream the response
-                    match ollama.send_chat_messages_stream(request).await {
-                        Ok(mut stream) => {
-                            let mut response_buffer = String::new();
-
-                            while let Some(result) = stream.next().await {
-                                match result {
-                                    Ok(chunk) => {
-                                        let content = chunk.message.content;
-                                        let _ = code_tx.send(json!({
-                                            "type": "token",
-                                            "content": &content
-                                        }).to_string());
-                                        response_buffer.push_str(&content);
-                                    }
-                                    Err(e) => {
-                                        return Err(format!("Stream error: {:?}", e));
-                                    }
-                                }
-                            }
-
-                            final_response = response_buffer.clone();
-
-                            // Add assistant response to messages
-                            messages.push(OllamaChatMsg::new(MessageRole::Assistant, response_buffer.clone()));
-
-                            // Record assistant message
-                            let has_tool_calls = !parse_tool_calls(&response_buffer).is_empty();
-                            let _ = bg_tx.send(BgEvent::CodeAgentSessionMessage {
-                                session_id: session_id.clone(),
-                                turn,
-                                role: "assistant".to_string(),
-                                content: response_buffer.clone(),
-                                has_tool_calls,
-                            });
-
-                            // Parse and execute tool calls
-                            let tool_calls = parse_tool_calls(&response_buffer);
-
-                            if tool_calls.is_empty() {
-                                // No tool calls, we're done
-                                break;
-                            }
-
-                            // Execute each tool call
-                            for (tool_name, args) in tool_calls {
-                                let _ = code_tx.send(json!({
-                                    "type": "tool_start",
-                                    "tool": &tool_name,
-                                    "args": &args
-                                }).to_string());
-
-                                let start_time = std::time::Instant::now();
-
-                                // Broadcast tool execution to graph
-                                let _ = graph_tx.send(make_graph_event(
-                                    "task_execute",
-                                    Some(999),
-                                    None,
-                                    &format!("Executing {}: {:?}", tool_name, args),
-                                ));
-
-                                let result = if tool_name == "task" {
-                                    let prompt = args.get("prompt")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("")
-                                        .trim();
-                                    let subagent = args.get("subagent_type")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("general-purpose");
-                                    let desc = args.get("description")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("");
-                                    Ok(format!(
-                                        "Task tool acknowledged (desc='{}', subagent='{}'). \
-                                         This local runtime does not spawn subagents. \
-                                         Continue with concrete tools (grep/find/read/edit/bash/ls). \
-                                         Requested task prompt: {}",
-                                        desc,
-                                        subagent,
-                                        prompt
-                                    ))
-                                } else if tool_name == "todowrite" {
-                                    Ok(
-                                        "TodoWrite acknowledged. This runtime has no persistent todo UI; \
-                                         continue by executing concrete tools and report progress in responses."
-                                            .to_string()
-                                    )
-                                } else {
-                                    tool_executor.execute(&tool_name, &args).await
-                                };
-                                let duration_ms = start_time.elapsed().as_millis() as u64;
-
-                                // Extract file path from args if present
-                                let file_path = args.get("path").and_then(|p| p.as_str()).map(|s| s.to_string());
-
-                                match result {
-                                    Ok(ref output) => {
-                                        let _ = bg_tx.send(BgEvent::CodeAgentSessionToolCall {
-                                            session_id: session_id.clone(),
-                                            turn,
-                                            tool_name: tool_name.clone(),
-                                            args: args.clone(),
-                                            result: Some(output.clone()),
-                                            error: None,
-                                            duration_ms,
-                                            file_path: file_path.clone(),
-                                        });
-                                    }
-                                    Err(ref e) => {
-                                        let _ = bg_tx.send(BgEvent::CodeAgentSessionToolCall {
-                                            session_id: session_id.clone(),
-                                            turn,
-                                            tool_name: tool_name.clone(),
-                                            args: args.clone(),
-                                            result: None,
-                                            error: Some(e.to_string()),
-                                            duration_ms,
-                                            file_path: file_path.clone(),
-                                        });
-                                    }
-                                }
-
-                                match result {
-                                    Ok(output) => {
-                                        let _ = code_tx.send(json!({
-                                            "type": "tool_complete",
-                                            "tool": &tool_name,
-                                            "result": &output,
-                                            "duration_ms": duration_ms
-                                        }).to_string());
-
-                                        // Add tool result to messages for context
-                                        let tool_result_msg = format!(
-                                            "<tool_result>\n<tool>{}</tool>\n<output>{}</output>\n</tool_result>",
-                                            tool_name, output
-                                        );
-                                        messages.push(OllamaChatMsg::new(MessageRole::User, tool_result_msg));
-                                    }
-                                    Err(e) => {
-                                        let error_msg = format!("Tool {} failed: {}", tool_name, e);
-                                        let _ = code_tx.send(json!({
-                                            "type": "tool_error",
-                                            "tool": &tool_name,
-                                            "error": &error_msg,
-                                            "duration_ms": duration_ms
-                                        }).to_string());
-
-                                        let tool_result_msg = format!(
-                                            "<tool_result>\n<tool>{}</tool>\n<error>{}</error>\n</tool_result>",
-                                            tool_name, e
-                                        );
-                                        messages.push(OllamaChatMsg::new(MessageRole::User, tool_result_msg));
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            return Err(format!("Ollama error: {}", e));
-                        }
-                    }
-                }
-
-                Ok((final_response, turn_count))
-            }.await;
-
-            // Extract result data
-            let (final_response_str, turn_count) = match &result {
-                Ok((output, turns)) => (Some(output.clone()), *turns),
-                Err(_) => (None, 0i32),
-            };
-
-            // Send quality evaluation
-            let quality_score = match &result {
-                Ok((output, _)) => evaluate_code_output(output, &query, &model)
-                    .await
-                    .unwrap_or(0.5),
-                Err(_) => 0.3,
-            };
-
-            let _ = code_tx.send(
-                json!({
-                    "type": "quality_score",
-                    "score": quality_score,
-                })
-                .to_string(),
-            );
-
-            // Record experience
-            let _ = bg_tx.send(BgEvent::CodeAgentQuality {
-                query: query.clone(),
-                quality_score,
-            });
-
-            // Determine error string
-            let error_str = match &result {
-                Ok(_) => None,
-                Err(e) => Some(e.clone()),
-            };
-
-            // Emit session complete event
-            let _ = bg_tx.send(BgEvent::CodeAgentSessionComplete {
-                session_id: session_id.clone(),
-                final_response: final_response_str,
-                quality_score: Some(quality_score),
-                turn_count,
-                error: error_str,
-            });
-
-            // Handle result
-            match result {
-                Ok(_) => {
-                    let _ = code_tx.send(json!({"type": "complete"}).to_string());
-                    let _ = bg_tx.send(BgEvent::CodeAgentFinished { success: true });
-                }
-                Err(e) => {
-                    let _ = code_tx.send(
-                        json!({
-                            "type": "error",
-                            "error": e
-                        })
-                        .to_string(),
-                    );
-                    let _ = bg_tx.send(BgEvent::CodeAgentFinished { success: false });
-                }
-            }
-
-            // Broadcast completion
-            let _ = graph_tx.send(make_graph_event(
-                "task_execute",
-                Some(999),
-                None,
-                "Code Agent completed",
-            ));
         });
     }
 
@@ -6086,13 +5577,9 @@ impl App {
         self.components.council.mode = final_mode.clone();
         self.components.council.current_proposal = Some(bounded_question.clone());
 
-        let ground_input = if is_prompt_injection_like(&bounded_question) {
-            ""
-        } else {
-            &bounded_question
-        };
-        let _ = ground_input; // semantic grounding is extracted from syntax; no extra summaries
-        let grounded = String::new();
+        // Mirrors the direct chat path (send_chat_message_async_common): build_grounded_context
+        // already suppresses output for prompt-injection-like input internally.
+        let grounded = self.build_grounded_context(&bounded_question);
         let (agent_context_base, evidence_index) = self.build_semantic_grounding(30, 20);
         let council_skills = self.world.skill_bank.retrieve(&Role::Architect, None, &[]);
         let mut council_skill_prompt = SkillBank::format_for_prompt(&council_skills);
@@ -6250,11 +5737,12 @@ impl App {
                     .await;
                 }
                 "llm" => {
-                    council_run_llm_deliberation(CouncilRunLlmDeliberationParams {
-                        question: &question_owned,
-                        model: &model_clone,
-                        model_short: &model_short_clone,
-                        members,
+                        council_run_llm_deliberation(CouncilRunLlmDeliberationParams {
+                            question: &question_owned,
+                            model: &model_clone,
+                            model_short: &model_short_clone,
+                            evidence: evidence_index.clone(),
+                            members,
                         council_tx: &council_tx,
                         graph_tx: &graph_tx,
                         bg_tx: &bg_tx,
@@ -7090,16 +6578,23 @@ impl App {
                     file_path,
                 } => {
                     if tool_name == "write" || tool_name == "edit" || tool_name == "bash" {
-                        let approved = error.is_none();
+                        // NOTE: this tool call already executed unconditionally in the live
+                        // coder AgentLoop before this event fired; no policy/risk/council
+                        // evaluation happens here. `succeeded` reflects only whether the
+                        // already-completed call errored, so the audit row below must not
+                        // claim a real policy/council decision took place (see the genuine
+                        // gate in evaluate_compat_gate/persist_compat_gate_audit for contrast).
+                        let succeeded = error.is_none();
                         let action_kind = if tool_name == "bash" {
                             "SelfModificationOrExternalWrite"
                         } else {
                             "ExternalWrite"
                         };
-                        let reason = if approved {
-                            "tool executed".to_string()
+                        let reason = if succeeded {
+                            "tool executed (ungoverned code-agent path; no policy/council review)"
+                                .to_string()
                         } else {
-                            error.clone().unwrap_or_else(|| "tool blocked".to_string())
+                            error.clone().unwrap_or_else(|| "tool failed".to_string())
                         };
                         if let Some(ref db) = self.roodb {
                             let db = db.clone();
@@ -7107,14 +6602,10 @@ impl App {
                                 action_id: format!("{}:{}:{}", session_id, turn, tool_name),
                                 action_kind: action_kind.to_string(),
                                 risk_level: "High".to_string(),
-                                policy_decision: if approved {
-                                    "Allow".to_string()
-                                } else {
-                                    "Deny".to_string()
-                                },
-                                council_required: true,
+                                policy_decision: "Ungoverned".to_string(),
+                                council_required: false,
                                 council_mode: None,
-                                approved,
+                                approved: false,
                                 reason: Some(reason.clone()),
                                 created_at: HyperStigmergicMorphogenesis::current_timestamp(),
                             };
@@ -7123,7 +6614,8 @@ impl App {
                                 event_kind: "ActionAudited".to_string(),
                                 payload: json!({
                                     "action_id": audit.action_id,
-                                    "approved": approved,
+                                    "approved": false,
+                                    "execution_succeeded": succeeded,
                                     "tool_name": tool_name,
                                     "file_path": file_path.clone(),
                                     "reason": reason,
@@ -8637,7 +8129,9 @@ async fn persist_council_claims(
             mode: mode.to_string(),
             created_at: now,
         };
-        let _ = db.insert_council_claim(&row).await;
+        if let Err(e) = db.insert_council_claim(&row).await {
+            eprintln!("[Council] Failed to persist council claim: {}", e);
+        }
     }
 }
 
@@ -9186,6 +8680,7 @@ struct CouncilRunLlmDeliberationParams<'a> {
     question: &'a str,
     model: &'a str,
     model_short: &'a str,
+    evidence: EvidenceIndex,
     members: Vec<CouncilMember>,
     council_tx: &'a tokio::sync::broadcast::Sender<String>,
     graph_tx: &'a tokio::sync::broadcast::Sender<String>,
@@ -9376,13 +8871,21 @@ async fn council_run_simple(p: CouncilRunSimpleParams<'_>) {
             })
             .to_string(),
         );
-        let eval_result = evaluate_synthesis(&verified, question, model)
-            .await
-            .unwrap_or_else(|_| EvalResult {
-                score: 0.65,
-                sharpened: None,
-                feedback: "Evaluation failed".to_string(),
-            });
+        let eval_result = match evaluate_synthesis(&verified, question, model).await {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("[Council] Synthesis evaluator failed: {}", e);
+                let _ = council_tx.send(
+                    serde_json::json!({
+                        "type": "error",
+                        "content": format!("Synthesis evaluation failed: {e}"),
+                    })
+                    .to_string(),
+                );
+                let _ = council_tx.send("{\"type\":\"done\"}".to_string());
+                return;
+            }
+        };
         let mut conf = eval_result.score;
         if !verification.ok {
             conf *= 0.3;
@@ -9926,13 +9429,21 @@ async fn council_run_debate(p: CouncilRunDebateParams<'_>) {
         })
         .to_string(),
     );
-    let eval_result = evaluate_synthesis(&verified, question, model)
-        .await
-        .unwrap_or_else(|_| EvalResult {
-            score: 0.65,
-            sharpened: None,
-            feedback: "Evaluation failed".to_string(),
-        });
+    let eval_result = match evaluate_synthesis(&verified, question, model).await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[Council] Synthesis evaluator failed: {}", e);
+            let _ = council_tx.send(
+                serde_json::json!({
+                    "type": "error",
+                    "content": format!("Synthesis evaluation failed: {e}"),
+                })
+                .to_string(),
+            );
+            let _ = council_tx.send("{\"type\":\"done\"}".to_string());
+            return;
+        }
+    };
     let mut conf = eval_result.score;
     if !verification.ok {
         conf *= 0.3;
@@ -10122,7 +9633,11 @@ async fn council_run_orchestrate(p: CouncilRunOrchestrateParams<'_>) {
         .collect();
 
     if sub_tasks.is_empty() {
-        let _ = council_tx.send("{\"type\":\"token\",\"content\":\"[!] No sub-tasks parsed, executing as single task\"}".to_string());
+        // No "TASK_N:"-formatted sub-tasks were parsed. There is no single-task execution
+        // fallback: the loop below runs zero times, so no worker is spawned. Say that
+        // honestly instead of claiming a fallback that does not exist; the Integrator phase
+        // still runs and synthesizes directly from the orchestrator's raw decomposition text.
+        let _ = council_tx.send("{\"type\":\"token\",\"content\":\"[!] No sub-tasks parsed; skipping parallel worker execution and synthesizing directly from the orchestrator output\"}".to_string());
     }
 
     let mut worker_handles = vec![];
@@ -10288,22 +9803,34 @@ async fn council_run_orchestrate(p: CouncilRunOrchestrateParams<'_>) {
         "Integrator synthesizing parallel results",
     ));
 
-    let integrator_system =
-        "You are an Integrator combining parallel work streams into a coherent whole.\n\
-         Synthesize the worker outputs, resolve any conflicts, and produce a unified answer."
-            .to_string();
-
     let worker_outputs = worker_results.join("\n\n");
-    let integrator_prompt = format!(
-        "ORIGINAL TASK: {}\n\n\
-         TASK DECOMPOSITION:\n{}\n\n\
-         PARALLEL WORKER OUTPUTS:\n{}\n\n\
-         Synthesize these parallel results into a unified answer:\n\
-         1. Summary of what each worker contributed\n\
-         2. Integration of their findings\n\
-         3. Final unified answer",
-        question, decomposition, worker_outputs
-    );
+    let (integrator_system, integrator_prompt) = if worker_results.is_empty() {
+        (
+            "You are an Integrator handling a task whose decomposition produced no runnable worker subtasks. Use the original task and orchestrator output to provide the best direct answer; do not claim parallel work occurred."
+                .to_string(),
+            format!(
+                "ORIGINAL TASK: {}\n\nORCHESTRATOR OUTPUT (no worker subtasks were parsed):\n{}\n\n\
+                 Answer the original task from the available information. State any missing evidence or uncertainty; do not invent worker contributions.",
+                question, decomposition
+            ),
+        )
+    } else {
+        (
+            "You are an Integrator combining parallel work streams into a coherent whole.\n\
+             Synthesize the worker outputs, resolve any conflicts, and produce a unified answer."
+                .to_string(),
+            format!(
+                "ORIGINAL TASK: {}\n\n\
+                 TASK DECOMPOSITION:\n{}\n\n\
+                 PARALLEL WORKER OUTPUTS:\n{}\n\n\
+                 Synthesize these parallel results into a unified answer:\n\
+                 1. Summary of what each worker contributed\n\
+                 2. Integration of their findings\n\
+                 3. Final unified answer",
+                question, decomposition, worker_outputs
+            ),
+        )
+    };
 
     let final_response = match run_council_role(
         ollama, model, &integrator_system, &integrator_prompt,
@@ -10367,13 +9894,21 @@ async fn council_run_orchestrate(p: CouncilRunOrchestrateParams<'_>) {
         })
         .to_string(),
     );
-    let eval_result = evaluate_synthesis(&verified, question, model)
-        .await
-        .unwrap_or_else(|_| EvalResult {
-            score: 0.65,
-            sharpened: None,
-            feedback: "Evaluation failed".to_string(),
-        });
+    let eval_result = match evaluate_synthesis(&verified, question, model).await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[Council] Synthesis evaluator failed: {}", e);
+            let _ = council_tx.send(
+                serde_json::json!({
+                    "type": "error",
+                    "content": format!("Synthesis evaluation failed: {e}"),
+                })
+                .to_string(),
+            );
+            let _ = council_tx.send("{\"type\":\"done\"}".to_string());
+            return;
+        }
+    };
     let mut conf = eval_result.score;
     if !verification.ok {
         conf *= 0.3;
@@ -10419,6 +9954,7 @@ async fn council_run_llm_deliberation(p: CouncilRunLlmDeliberationParams<'_>) {
         question,
         model,
         model_short,
+        evidence,
         members,
         council_tx,
         graph_tx,
@@ -10488,10 +10024,17 @@ async fn council_run_llm_deliberation(p: CouncilRunLlmDeliberationParams<'_>) {
                 Decision::Amend { .. } => "amend".to_string(),
                 Decision::Defer { .. } => "defer".to_string(),
             };
+            let evidence_line = evidence
+                .msg_ids
+                .iter()
+                .min()
+                .zip(evidence.edge_ids.iter().min())
+                .map(|(msg_id, edge_id)| format!("Evidence: [msg:{msg_id}, edge:{edge_id}]\n"))
+                .unwrap_or_default();
             let synthesis = format!(
-                "Claim: Council decision is {decision_text}\nEvidence: [msg:llm_deliberation, edge:0]\n\
-Claim: Confidence reported as {:.2}\nEvidence: [msg:llm_deliberation, edge:0]\n\
-Claim: Participating agents count is {}\nEvidence: [msg:llm_deliberation, edge:0]",
+                "Claim: Council decision is {decision_text}\n{evidence_line}\
+Claim: Confidence reported as {:.2}\n{evidence_line}\
+Claim: Participating agents count is {}\n{evidence_line}",
                 decision.confidence,
                 decision.participating_agents.len(),
             );
@@ -10504,15 +10047,11 @@ Claim: Participating agents count is {}\nEvidence: [msg:llm_deliberation, edge:0
                 .to_string(),
             );
 
-            let llm_evidence = EvidenceIndex {
-                msg_ids: std::collections::HashSet::from(["llm_deliberation".to_string()]),
-                edge_ids: std::collections::HashSet::from([0usize]),
-                msg_senders: std::collections::HashMap::new(),
-                edge_participants: std::collections::HashMap::new(),
-                msg_context: std::collections::HashMap::new(),
-            };
-            let verification = verify_semantic_contract(&synthesis, &llm_evidence, true);
-            let (plan_text, plan_steps) = build_plan_data(&verification, &llm_evidence);
+            // Verify against actual world evidence supplied by do_council.
+            // If no real message/edge pair exists, the synthesis has no
+            // citations and the semantic verifier must leave it unverified.
+            let verification = verify_semantic_contract(&synthesis, &evidence, true);
+            let (plan_text, plan_steps) = build_plan_data(&verification, &evidence);
             let verified = verification.verified_text.clone();
             let primary_summary = choose_user_facing_summary(question, &synthesis, &verified);
             let verified_with_plan = render_council_synthesis_for_query(
@@ -11463,12 +11002,21 @@ async fn web_api_server(state: WebApiState) {
     async fn handle_skill_evidence(State(s): State<ApiState>) -> impl IntoResponse {
         let mut source = "roodb";
         let rows = match ensure_roodb(&s).await {
-            Ok(db) => {
-                let rows = db.fetch_skill_evidence(100).await.unwrap_or_default();
-                let mut cache = s.recent_skill_evidence.write().await;
-                *cache = rows.clone();
-                rows
-            }
+            Ok(db) => match db.fetch_skill_evidence(100).await {
+                Ok(rows) => {
+                    let mut cache = s.recent_skill_evidence.write().await;
+                    *cache = rows.clone();
+                    rows
+                }
+                Err(err) => {
+                    // Query failed after a successful connection: keep the last-known-good
+                    // cache instead of overwriting it with an empty result, and report the
+                    // real source so callers can tell this apart from a genuine empty set.
+                    source = "fallback";
+                    eprintln!("[HSM-II] skill evidence query failed: {}", err);
+                    s.recent_skill_evidence.read().await.clone()
+                }
+            },
             Err(err) => {
                 source = "fallback";
                 eprintln!("[HSM-II] skill evidence fallback: {}", err);
@@ -11490,12 +11038,21 @@ async fn web_api_server(state: WebApiState) {
     async fn handle_rewards(State(s): State<ApiState>) -> impl IntoResponse {
         let mut source = "roodb";
         let rows = match ensure_roodb(&s).await {
-            Ok(db) => {
-                let rows = db.fetch_reward_logs(200).await.unwrap_or_default();
-                let mut cache = s.recent_rewards.write().await;
-                *cache = rows.clone();
-                rows
-            }
+            Ok(db) => match db.fetch_reward_logs(200).await {
+                Ok(rows) => {
+                    let mut cache = s.recent_rewards.write().await;
+                    *cache = rows.clone();
+                    rows
+                }
+                Err(err) => {
+                    // Query failed after a successful connection: keep the last-known-good
+                    // cache instead of overwriting it with an empty result, and report the
+                    // real source so callers can tell this apart from a genuine empty set.
+                    source = "fallback";
+                    eprintln!("[HSM-II] rewards query failed: {}", err);
+                    s.recent_rewards.read().await.clone()
+                }
+            },
             Err(err) => {
                 source = "fallback";
                 eprintln!("[HSM-II] rewards fallback: {}", err);
@@ -12766,6 +12323,10 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         }
+        // Headless mode exits here; without this return, execution fell through into the
+        // interactive TUI setup below, creating a second App and re-spawning the :8787/:8788
+        // servers a second time.
+        return Ok(());
     }
 
     // Setup terminal
