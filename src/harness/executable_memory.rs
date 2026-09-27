@@ -161,8 +161,8 @@ impl MemoryRuleEngine {
     pub fn evaluate(&mut self) -> Vec<RuleFiring> {
         let mut firings = Vec::new();
 
-        // Collect rule IDs and conditions first (immutable borrow)
-        let active_rules: Vec<(String, Vec<Condition>, Vec<Action>, String)> = self
+        // Collect rule IDs, conditions, and priority first (immutable borrow)
+        let mut active_rules: Vec<(String, Vec<Condition>, Vec<Action>, String, i32)> = self
             .rules
             .iter()
             .filter(|r| r.active)
@@ -172,16 +172,16 @@ impl MemoryRuleEngine {
                     r.conditions.clone(),
                     r.actions.clone(),
                     r.name.clone(),
+                    r.priority,
                 )
             })
             .collect();
 
-        // Sort by priority (higher first) — sort the collected data, not the rules
-        let sorted = active_rules;
-        // We need to re-sort by looking up priority from original rules
-        // Simplified: just execute in order (priority is implicit from registration order)
+        // Sort by priority (higher first); `sort_by_key` is stable, so rules
+        // with equal priority keep their registration order.
+        active_rules.sort_by_key(|(_, _, _, _, priority)| std::cmp::Reverse(*priority));
 
-        for (rule_id, conditions, actions, rule_name) in sorted {
+        for (rule_id, conditions, actions, rule_name, _priority) in active_rules {
             if self.evaluate_conditions(&conditions) {
                 let mut actions_taken = Vec::new();
                 for action in &actions {
@@ -466,7 +466,14 @@ mod tests {
             fire_count: 0,
         });
 
-        engine.evaluate();
-        assert_eq!(engine.get_fact("first"), Some("high")); // High priority fires first, overwrites
+        let firings = engine.evaluate();
+        // Higher priority fires first, regardless of registration order. Both
+        // rules write the same fact key, so asserting on firing order (rather
+        // than the final fact value, which last-write-wins would leave equal
+        // to whichever rule fires *last*) is what actually distinguishes
+        // priority-based ordering from plain registration order.
+        assert_eq!(firings.len(), 2);
+        assert_eq!(firings[0].rule_id, "high");
+        assert_eq!(firings[1].rule_id, "low");
     }
 }

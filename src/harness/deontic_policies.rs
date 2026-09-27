@@ -125,6 +125,36 @@ impl DeonticEngine {
         )
     }
 
+    /// Score how specific a rule's subject/action match is against the given
+    /// subject/action: an exact (non-wildcard) match on each axis is more
+    /// specific than a wildcard ("all"/"*") match. Used by `MostSpecific`.
+    fn specificity(rule: &DeonticRule, subject: &str, action: &str) -> u8 {
+        let subject_specific = u8::from(rule.subject != "all" && rule.subject == subject);
+        let action_specific = u8::from(rule.action != "*" && rule.action == action);
+        subject_specific * 2 + action_specific
+    }
+
+    /// Pick the rule that governs a non-empty set of matching rules, per the
+    /// engine's configured conflict resolution strategy.
+    fn resolve_winner<'a>(
+        &self,
+        rules: &'a [DeonticRule],
+        subject: &str,
+        action: &str,
+    ) -> &'a DeonticRule {
+        match self.conflict_resolution {
+            ConflictResolution::Strictest => rules.iter().min_by_key(|r| r.priority).unwrap(),
+            ConflictResolution::MostSpecific => rules
+                .iter()
+                .max_by_key(|r| (Self::specificity(r, subject, action), r.priority))
+                .unwrap(),
+            ConflictResolution::HighestPriority => {
+                rules.iter().max_by_key(|r| r.priority).unwrap()
+            }
+            ConflictResolution::MostRecent => rules.last().unwrap(),
+        }
+    }
+
     fn resolve_conflicts(
         &self,
         subject: &str,
@@ -134,33 +164,40 @@ impl DeonticEngine {
         obligations: &[DeonticRule],
         waivers: &[DeonticRule],
     ) -> DeonticDecision {
-        // Check for waivers — they override prohibitions
+        // Determine which prohibition (if any) governs under the configured
+        // conflict resolution strategy, so a waiver can be weighed against it
+        // instead of unconditionally short-circuiting every prohibition.
+        let prohibition_winner = if prohibitions.is_empty() {
+            None
+        } else {
+            Some(self.resolve_winner(prohibitions, subject, action))
+        };
+
+        // A waiver overrides a competing prohibition only when the waiver's
+        // own priority is at least as high as the governing prohibition's
+        // priority; a lower-priority waiver no longer silently defeats a
+        // higher-priority prohibition. A waiver with no competing
+        // prohibition always grants.
         if !waivers.is_empty() {
-            return DeonticDecision {
-                permitted: true,
-                reason: format!(
-                    "Waiver/dispensation granted for '{}' by '{}'",
-                    action, subject
-                ),
-                active_rules: waivers.iter().map(|r| r.id.clone()).collect(),
-                obligations: vec![],
-            };
+            let waiver_winner = self.resolve_winner(waivers, subject, action);
+            let overrides = prohibition_winner
+                .map(|rule| waiver_winner.priority >= rule.priority)
+                .unwrap_or(true);
+            if overrides {
+                return DeonticDecision {
+                    permitted: true,
+                    reason: format!(
+                        "Waiver/dispensation granted for '{}' by '{}'",
+                        action, subject
+                    ),
+                    active_rules: waivers.iter().map(|r| r.id.clone()).collect(),
+                    obligations: vec![],
+                };
+            }
         }
 
-        // If there are prohibitions, the action is not permitted
-        if !prohibitions.is_empty() {
-            let rule = match self.conflict_resolution {
-                ConflictResolution::Strictest => {
-                    prohibitions.iter().min_by_key(|r| r.priority).unwrap()
-                }
-                ConflictResolution::MostSpecific => {
-                    prohibitions.iter().max_by_key(|r| r.priority).unwrap()
-                }
-                ConflictResolution::HighestPriority => {
-                    prohibitions.iter().max_by_key(|r| r.priority).unwrap()
-                }
-                ConflictResolution::MostRecent => prohibitions.last().unwrap(),
-            };
+        // If there are prohibitions and no overriding waiver, the action is not permitted
+        if let Some(rule) = prohibition_winner {
             return DeonticDecision {
                 permitted: false,
                 reason: format!("Prohibited by rule '{}': {}", rule.name, rule.action),
