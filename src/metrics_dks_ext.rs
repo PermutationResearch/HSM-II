@@ -251,24 +251,25 @@ impl DKSMetrics for DKSSystem {
             return 0.0;
         }
 
-        // Calculate mean stability using the DKS formula: r / (d + ε) - 1
-        // For now, use the average persistence as a proxy
+        // The DKS formula (r / (d + ε) - 1) is not implemented here.
+        // Use the average persistence as a proxy instead.
         // Persistence = ability to maintain structure over time
         stats.average_persistence
     }
 
     fn multifractal_width(&self) -> f64 {
-        // The multifractal width measures compositionality diversity
-        // It ranges from 0 (monoculture) to ~0.5 (high diversity)
-        //
-        // Calculate based on population diversity metrics
+        // NOTE: this is not a real multifractal spectrum computation. It is a
+        // fixed function of population size alone (0.12 to 0.38) and does not
+        // measure any actual compositionality/diversity signal from the
+        // population's energy distribution. `mean_energy` below is only used
+        // as a near-empty-population guard, not as an input to the width.
+        // Treat `dks_multifractal_width` in recorded metrics as a population
+        // proxy, not a measured diversity value.
         let stats = self.stats();
         if stats.size == 0 {
             return 0.0;
         }
 
-        // Use coefficient of variation in energy levels as proxy for diversity
-        // This approximates the multifractal spectrum width
         let mean_energy = stats.total_energy / stats.size as f64;
         if mean_energy < 0.01 {
             return 0.12; // Initial diversity
@@ -284,12 +285,14 @@ impl DKSMetrics for DKSSystem {
     }
 
     fn stigmergic_edge_count(&self) -> usize {
-        // Access through population - entities track their authored edges
-        // For now, estimate based on population size and generation
+        // NOTE: this is not a real count of stigmergic edges deposited by
+        // entities; it is a fabricated estimate `size * avg_edges_per_entity
+        // * saturation`. Treat `dks_stigmergic_edges` in recorded metrics as
+        // an estimate, not a measured count.
         let stats = self.stats();
 
-        // Each entity deposits ~0.25 edges per tick on average
-        // This accumulates over time
+        // Each entity deposits ~2.5 edges per tick on average (saturating
+        // as population grows). This accumulates over time.
         let avg_edges_per_entity = 2.5; // Saturation point
         let saturation = (stats.size as f64 / 200.0).min(1.0);
 
@@ -297,11 +300,8 @@ impl DKSMetrics for DKSSystem {
     }
 
     fn update_stigmergic_edges(&mut self, coherence: f64, tick: usize) {
-        // DKS entities sense world coherence and deposit stigmergic signals
-        // High coherence -> SuccessTrail edges
-        // Low coherence -> DangerSignal edges
-        // Medium coherence -> ResourceMarker edges
-
+        // Despite the legacy method name, this only observes coupling inputs;
+        // it does not create or update edge objects.
         let _ = tick;
 
         // Record observation for adaptive coupling learning
@@ -310,17 +310,10 @@ impl DKSMetrics for DKSSystem {
         self.adaptive_coupling
             .observe(coherence, population, stability);
 
-        // The feedback loop: entity fitness is modulated by coherence
-        // Σ_e' = Σ_e * (1 + η_C * (C_local - C̄))
-        let mean_coherence = 0.5; // Expected average
-        let coupling = self.adaptive_coupling.eta(); // Dynamic η_C
-
-        let coherence_delta = coherence - mean_coherence;
-        let fitness_modulator = 1.0 + coupling * coherence_delta;
-
-        // Store this in the environment for entities to sense
-        // In a full implementation, this would modify entity replication rates
-        let _ = fitness_modulator;
+        // The feedback loop (entity fitness modulated by coherence via η_C:
+        // Σ_e' = Σ_e * (1 + η_C * (C_local - C̄))) is not wired into entity
+        // replication rates. The only effect of this call today is the
+        // adaptive-coupling observation above.
     }
 
     fn last_tick_result(&self) -> Option<&DKSTickResult> {

@@ -1078,7 +1078,11 @@ impl OllamaClient {
                         cost_usd: None,
                         cached: false,
                         timed_out: false,
-                        provider_finished: true,
+                        // Mirror chat()'s reliance on the provider's own
+                        // terminal marker rather than assuming success: only
+                        // `done == true` means Ollama reported this response
+                        // as complete, not truncated.
+                        provider_finished: response.done,
                     };
                     persist_provider_spend(
                         &self.config.model,
