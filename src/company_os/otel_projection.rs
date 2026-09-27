@@ -131,6 +131,29 @@ pub struct ProjectedRun {
     pub quality_expires_at: Option<DateTime<Utc>>,
 }
 
+/// Stable keyset cursor for runs sharing the same projection timestamp.
+#[derive(Debug, Clone)]
+pub struct RunProjectionCursor {
+    pub updated_at: DateTime<Utc>,
+    pub after_run_id: Option<Uuid>,
+}
+
+impl RunProjectionCursor {
+    pub fn from_timestamp(updated_at: DateTime<Utc>) -> Self {
+        Self {
+            updated_at,
+            after_run_id: None,
+        }
+    }
+
+    pub fn after_run(run: &ProjectedRun) -> Self {
+        Self {
+            updated_at: run.projection_updated_at.clone(),
+            after_run_id: Some(run.id),
+        }
+    }
+}
+
 // ── Deterministic ids ──────────────────────────────────────────────────
 
 /// FNV-1a 64-bit. Not cryptographic; only needs to be stable and spread
@@ -869,7 +892,7 @@ pub fn plan_run_spans(run: &ProjectedRun, events: &[RunExecutionEventRow]) -> Ve
 /// new `eval.*` attributes instead of leaving the first export stale.
 pub async fn list_finished_runs_since(
     pool: &PgPool,
-    since: DateTime<Utc>,
+    cursor: &RunProjectionCursor,
     limit: i64,
 ) -> Result<Vec<ProjectedRun>, sqlx::Error> {
     sqlx::query_as::<_, ProjectedRun>(
@@ -901,11 +924,19 @@ pub async fn list_finished_runs_since(
                 LIMIT 1
            ) verdict ON TRUE
            WHERE r.finished_at IS NOT NULL
-             AND GREATEST(r.finished_at, COALESCE(verdict.recorded_at, r.finished_at)) > $1
+             AND (
+                 GREATEST(r.finished_at, COALESCE(verdict.recorded_at, r.finished_at)) > $1
+                 OR (
+                     $2::uuid IS NOT NULL
+                     AND GREATEST(r.finished_at, COALESCE(verdict.recorded_at, r.finished_at)) = $1
+                     AND r.id > $2
+                 )
+             )
            ORDER BY projection_updated_at ASC, r.id ASC
-           LIMIT $2"#,
+           LIMIT $3"#,
     )
-    .bind(since)
+    .bind(cursor.updated_at.clone())
+    .bind(cursor.after_run_id)
     .bind(limit.clamp(1, 1000))
     .fetch_all(pool)
     .await
@@ -1058,10 +1089,10 @@ pub mod export {
             }
         }
 
-        pub fn flush(&self) {
-            if let Err(error) = self.provider.force_flush() {
-                tracing::warn!(?error, "ledger span projection flush failed");
-            }
+        pub fn flush(&self) -> anyhow::Result<()> {
+            self.provider
+                .force_flush()
+                .map_err(|error| anyhow::anyhow!("ledger span projection flush failed: {error}"))
         }
     }
 
@@ -1093,19 +1124,20 @@ pub mod export {
         let interval =
             std::time::Duration::from_secs(env_u64(ENV_INTERVAL_SECS, DEFAULT_INTERVAL_SECS));
         let lookback = env_u64(ENV_LOOKBACK_SECS, DEFAULT_LOOKBACK_SECS as u64) as i64;
-        let mut watermark = Utc::now() - ChronoDuration::seconds(lookback);
+        let mut cursor =
+            RunProjectionCursor::from_timestamp(Utc::now() - ChronoDuration::seconds(lookback));
         tracing::info!(
             interval_secs = interval.as_secs(),
             lookback_secs = lookback,
             "ledger span projection loop started"
         );
         loop {
-            match project_once(&pool, &exporter, watermark).await {
+            match project_once(&pool, &exporter, cursor.clone()).await {
                 Ok((count, next)) => {
                     if count > 0 {
                         tracing::info!(runs = count, "ledger span projection exported runs");
                     }
-                    watermark = next;
+                    cursor = next;
                 }
                 Err(error) => {
                     tracing::warn!(%error, "ledger span projection poll failed; will retry");
@@ -1115,27 +1147,27 @@ pub mod export {
         }
     }
 
-    /// One poll. Returns (runs exported, new watermark).
+    /// One page. Returns the number exported and the last timestamp/id cursor.
     pub async fn project_once(
         pool: &PgPool,
         exporter: &LedgerSpanExporter,
-        since: DateTime<Utc>,
-    ) -> Result<(usize, DateTime<Utc>), sqlx::Error> {
-        let runs = list_finished_runs_since(pool, since, RUN_BATCH_LIMIT).await?;
-        let mut watermark = since;
+        cursor: RunProjectionCursor,
+    ) -> anyhow::Result<(usize, RunProjectionCursor)> {
+        let runs = list_finished_runs_since(pool, &cursor, RUN_BATCH_LIMIT).await?;
         let mut exported = 0usize;
         for run in &runs {
             let events = list_all_run_events(pool, run.id).await?;
             let plans = plan_run_spans(run, &events);
             exporter.export(&plans);
             exported += 1;
-            if run.projection_updated_at > watermark {
-                watermark = run.projection_updated_at;
-            }
         }
         if exported > 0 {
-            exporter.flush();
+            exporter.flush()?;
         }
-        Ok((exported, watermark))
+        let cursor = runs
+            .last()
+            .map(RunProjectionCursor::after_run)
+            .unwrap_or(cursor);
+        Ok((exported, cursor))
     }
 }
