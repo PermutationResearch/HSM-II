@@ -214,7 +214,7 @@ impl Tool for AppleContainerSandboxExecTool {
                 "env_allowlist": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Names allowed from env or host process env."
+                    "description": "Names allowed from env. Never pulls from the host process environment."
                 },
                 "timeout_ms": {
                     "type": "integer",
@@ -288,6 +288,13 @@ fn parse_request(params: Value) -> Result<SandboxExecRequest, String> {
         .map(str::to_string)
         .collect();
 
+    // `env_allowlist` only filters which caller-supplied `env` entries pass
+    // through; it must never read from the host process environment.
+    // `env_allowlist` is fully caller-controlled JSON input with no
+    // operator-side safe list, so honoring a name against `std::env::var`
+    // would let any caller request a host secret (e.g. AWS_SECRET_ACCESS_KEY)
+    // by name and have it injected into, and echoed back out of, the
+    // sandboxed container.
     let mut env = BTreeMap::new();
     if let Some(map) = params.get("env").and_then(Value::as_object) {
         for (key, value) in map {
@@ -296,13 +303,6 @@ fn parse_request(params: Value) -> Result<SandboxExecRequest, String> {
             }
             if let Some(value) = value.as_str() {
                 env.insert(key.clone(), value.to_string());
-            }
-        }
-    }
-    for key in &env_allowlist {
-        if !env.contains_key(key) {
-            if let Ok(value) = std::env::var(key) {
-                env.insert(key.clone(), value);
             }
         }
     }

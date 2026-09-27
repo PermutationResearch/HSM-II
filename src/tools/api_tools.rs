@@ -1,5 +1,6 @@
 //! API Tools - HTTP clients, webhooks, and API integrations
 
+use futures_util::StreamExt;
 use reqwest::{Client, Method};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -17,15 +18,23 @@ async fn read_response_capped(response: reqwest::Response) -> Result<String, Str
             MAX_HTTP_RESPONSE_BYTES
         ));
     }
-    let bytes = response.bytes().await.map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_HTTP_RESPONSE_BYTES {
-        return Err(format!(
-            "response too large: {} bytes (max {})",
-            bytes.len(),
-            MAX_HTTP_RESPONSE_BYTES
-        ));
+    // `content_length()` is `None`/0 for chunked-transfer-encoding responses, so
+    // the check above is not sufficient on its own. Stream the body and bail out
+    // as soon as the running total exceeds the cap, instead of buffering the
+    // whole (potentially unbounded) body into memory first.
+    let mut stream = response.bytes_stream();
+    let mut buffer = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        if buffer.len().saturating_add(chunk.len()) > MAX_HTTP_RESPONSE_BYTES {
+            return Err(format!(
+                "response too large (max {} bytes)",
+                MAX_HTTP_RESPONSE_BYTES
+            ));
+        }
+        buffer.extend_from_slice(&chunk);
     }
-    String::from_utf8(bytes.to_vec()).map_err(|_| "response is not valid UTF-8".to_string())
+    String::from_utf8(buffer).map_err(|_| "response is not valid UTF-8".to_string())
 }
 
 // ============================================================================
@@ -39,14 +48,17 @@ pub struct HttpRequestTool {
 impl HttpRequestTool {
     pub fn new() -> Self {
         Self {
+            // Fail closed on build failure rather than falling back to
+            // `Client::new()`: its default policy follows up to 10 redirects
+            // and has no timeout, which would silently drop the anti-SSRF
+            // `redirect::Policy::none()` control set below (validate_outbound_url
+            // only checks the initial URL, not redirect targets). Same
+            // fail-closed pattern as `company_client()` in company_tool_http.rs.
             client: Client::builder()
                 .timeout(std::time::Duration::from_secs(60))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
-                .unwrap_or_else(|e| {
-                    eprintln!("[HSM-II] HttpRequestTool fallback client init: {}", e);
-                    Client::new()
-                }),
+                .expect("reqwest client"),
         }
     }
 }
@@ -439,6 +451,12 @@ impl Tool for JsonValidateTool {
                         let valid = match expected_type {
                             "string" => value.is_string(),
                             "number" => value.is_number(),
+                            // JSON Schema's "integer" allows any number with a
+                            // zero fractional part (e.g. 30 or 30.0), not just
+                            // values serde_json happens to store as an int.
+                            "integer" => {
+                                value.as_f64().map(|n| n.fract() == 0.0).unwrap_or(false)
+                            }
                             "boolean" => value.is_boolean(),
                             "array" => value.is_array(),
                             "object" => value.is_object(),
@@ -654,6 +672,24 @@ impl Default for UrlTool {
 // Markdown to HTML Tool
 // ============================================================================
 
+/// Replace successive occurrences of `delim` with alternating `open`/`close`
+/// tags (1st -> open, 2nd -> close, 3rd -> open, ...), so paired markers like
+/// `**bold**` or `_em_` produce a matching opening and closing tag instead of
+/// two opening tags.
+fn replace_paired(input: &str, delim: &str, open: &str, close: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut rest = input;
+    let mut opening = true;
+    while let Some(idx) = rest.find(delim) {
+        result.push_str(&rest[..idx]);
+        result.push_str(if opening { open } else { close });
+        opening = !opening;
+        rest = &rest[idx + delim.len()..];
+    }
+    result.push_str(rest);
+    result
+}
+
 pub struct MarkdownTool;
 
 impl MarkdownTool {
@@ -688,18 +724,30 @@ impl Tool for MarkdownTool {
 
         match operation {
             "to_html" => {
-                // Simple markdown to HTML conversion
-                let mut html = text.to_string();
+                // Simple markdown to HTML conversion.
+                // Headers are matched per-line (on the leading "#" run) so that
+                // "## Two" is not corrupted by first matching the "# " inside
+                // it, and every heading/bold/italic span gets a closing tag.
+                let mut out_lines: Vec<String> = Vec::with_capacity(text.lines().count());
+                for line in text.lines() {
+                    let trimmed = line.trim_start();
+                    let hashes = trimmed.chars().take_while(|&c| c == '#').count();
+                    if (1..=4).contains(&hashes) && trimmed[hashes..].starts_with(' ') {
+                        let content = trimmed[hashes..].trim_start();
+                        out_lines.push(format!("<h{hashes}>{content}</h{hashes}>"));
+                    } else {
+                        out_lines.push(line.to_string());
+                    }
+                }
+                let mut html = out_lines.join("\n");
 
-                // Headers
-                html = html.replace("# ", "<h1>").replace("\n# ", "\n<h1>");
-                html = html.replace("## ", "<h2>").replace("\n## ", "\n<h2>");
-                html = html.replace("### ", "<h3>").replace("\n### ", "\n<h3>");
-                html = html.replace("#### ", "<h4>").replace("\n#### ", "\n<h4>");
-
-                // Bold and italic
-                html = html.replace("**", "<strong>").replace("__", "<strong>");
-                html = html.replace("*", "<em>").replace("_", "<em>");
+                // Bold and italic (order matters: consume "**"/"__" pairs
+                // before the single "*"/"_" pass so the doubled markers don't
+                // get mistaken for two italic markers).
+                html = replace_paired(&html, "**", "<strong>", "</strong>");
+                html = replace_paired(&html, "__", "<strong>", "</strong>");
+                html = replace_paired(&html, "*", "<em>", "</em>");
+                html = replace_paired(&html, "_", "<em>", "</em>");
 
                 // Links - simple regex-like replacement
                 // This is a simplified version; a real implementation would use a proper parser
@@ -719,7 +767,10 @@ impl Tool for MarkdownTool {
                     .replace("# ", "")
                     .replace("## ", "")
                     .replace("### ", "");
-                plain = plain.replace("`", "").replace("```", "");
+                // `.replace("`", "")` already removes every backtick, including
+                // each char of a ``` fence, so a chained `.replace("```", "")`
+                // can never match anything and was dead code.
+                plain = plain.replace('`', "");
                 ToolOutput::success(plain)
             }
             _ => ToolOutput::error("Operation must be 'to_html' or 'strip'"),
@@ -824,6 +875,18 @@ impl Default for CsvParseTool {
     }
 }
 
+/// Render a JSON field value as a CSV cell. `Value::as_str()` returns `None`
+/// for anything that isn't a JSON string, so using it alone silently drops
+/// numbers, booleans, arrays and objects as empty cells; render those with
+/// their JSON text instead so the column value isn't lost.
+fn json_field_to_csv_string(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
 pub struct CsvGenerateTool;
 
 impl CsvGenerateTool {
@@ -891,7 +954,7 @@ impl Tool for CsvGenerateTool {
                 .map(|h| {
                     record
                         .get(h)
-                        .and_then(|v| v.as_str().map(|s| s.to_string()))
+                        .map(json_field_to_csv_string)
                         .unwrap_or_default()
                 })
                 .collect();

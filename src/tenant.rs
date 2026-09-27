@@ -321,26 +321,46 @@ impl TenantRegistry {
     /// Delete a tenant entirely (from registry, cache, and disk).
     pub async fn delete_tenant(&self, tenant_id: &str) -> Result<()> {
         validate_tenant_id(tenant_id)?;
+
+        // Persist tenants.json without this tenant BEFORE mutating any
+        // in-memory state. If this write fails we return early with the
+        // registry and cache untouched, so the tenant is never forgotten in
+        // memory while tenants.json on disk still lists it (which would
+        // resurrect it on the next restart).
+        {
+            let tenants = self.tenants.read().await;
+            let auth_dir = self.auth_dir();
+            std::fs::create_dir_all(&auth_dir)?;
+            let tenants_vec: Vec<&Tenant> = tenants
+                .iter()
+                .filter(|(id, _)| id.as_str() != tenant_id)
+                .map(|(_, t)| t)
+                .collect();
+            let json = serde_json::to_string_pretty(&tenants_vec)?;
+            std::fs::write(self.tenants_file(), json)?;
+        }
+
         // Remove from cache
         {
             let mut cache = self.cache.write().await;
             cache.remove(tenant_id);
         }
 
-        // Remove from registry
+        // Remove from registry (tenants.json already reflects this)
         {
             let mut tenants = self.tenants.write().await;
             tenants.remove(tenant_id);
         }
 
-        // Remove from disk
+        // Remove from disk. Best-effort: the tenant is already gone from the
+        // registry and tenants.json at this point, so a failure here leaves
+        // an orphaned directory rather than a resurrectable tenant.
         let tenant_dir = self.tenant_dir(tenant_id);
         if tenant_dir.exists() {
-            std::fs::remove_dir_all(&tenant_dir)?;
+            if let Err(e) = std::fs::remove_dir_all(&tenant_dir) {
+                warn!(tenant_id = %tenant_id, error = %e, "Failed to remove tenant directory from disk");
+            }
         }
-
-        // Persist updated tenant list
-        self.persist_tenants().await?;
 
         info!(tenant_id = %tenant_id, "Tenant deleted");
 
