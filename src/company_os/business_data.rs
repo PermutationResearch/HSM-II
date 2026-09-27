@@ -1780,7 +1780,6 @@ struct QualityMetrics {
     customers_missing_email: i64,
     products: i64,
     products_inventory_missing_or_negative: i64,
-    orders: i64,
     open_high_priority_tickets: i64,
     unpaid_invoices: i64,
 }
@@ -1850,17 +1849,15 @@ async fn load_quality_metrics(
         customers_missing_email,
         products,
         products_inventory_missing_or_negative,
-        orders,
         open_high_priority_tickets,
         unpaid_invoices,
-    ) = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64, i64)>(
+    ) = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64)>(
         r#"
         SELECT
             (SELECT COUNT(*)::bigint FROM company_customers WHERE company_id = $1),
             (SELECT COUNT(*)::bigint FROM company_customers WHERE company_id = $1 AND (email IS NULL OR trim(email) = '')),
             (SELECT COUNT(*)::bigint FROM company_products WHERE company_id = $1),
             (SELECT COUNT(*)::bigint FROM company_products WHERE company_id = $1 AND (inventory_on_hand IS NULL OR inventory_on_hand < 0)),
-            (SELECT COUNT(*)::bigint FROM company_orders WHERE company_id = $1),
             (SELECT COUNT(*)::bigint FROM company_tickets WHERE company_id = $1 AND lower(COALESCE(status, 'open')) NOT IN ('closed','resolved','done') AND lower(COALESCE(priority, '')) IN ('high','urgent','critical')),
             (SELECT COUNT(*)::bigint FROM company_invoices WHERE company_id = $1 AND lower(COALESCE(status, 'unpaid')) IN ('unpaid','overdue','past_due'))
         "#,
@@ -1873,7 +1870,6 @@ async fn load_quality_metrics(
         customers_missing_email,
         products,
         products_inventory_missing_or_negative,
-        orders,
         open_high_priority_tickets,
         unpaid_invoices,
     })
