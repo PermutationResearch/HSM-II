@@ -668,7 +668,7 @@ pub async fn get_campaign(
 pub async fn get_dream_patterns(
     State(state): State<TeamAppState>,
     Extension(ctx): Extension<TenantContext>,
-    Path(_campaign_id): Path<String>,
+    Path(campaign_id): Path<String>,
 ) -> Result<impl IntoResponse, StatusCode> {
     state.usage.record_api_call(&ctx.tenant_id).await;
 
@@ -680,11 +680,35 @@ pub async fn get_dream_patterns(
 
     let orch = orch.read().await;
 
-    // Dream patterns are extracted from all campaign metrics
+    // Resolve the campaign named by the route so this endpoint actually
+    // scopes to it, matching its own /campaigns/:id/patterns shape.
+    let campaign = orch
+        .campaign_store
+        .campaigns
+        .iter()
+        .find(|c| c.id == campaign_id)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if orch
+        .campaign_store
+        .campaigns
+        .iter()
+        .filter(|c| c.name == campaign.name)
+        .count()
+        > 1
+    {
+        // The current extractor keys patterns by campaign name rather than id.
+        // Avoid returning another same-named campaign's patterns under this id.
+        return Err(StatusCode::CONFLICT);
+    }
+    let campaign_domain = format!("campaign:{}", campaign.name);
+
+    // extract_dream_patterns() aggregates across every campaign in the
+    // tenant; filter down to the one named by the route.
     let patterns = orch.campaign_store.extract_dream_patterns();
 
     let pattern_list: Vec<serde_json::Value> = patterns
         .into_iter()
+        .filter(|(domain, _, _)| *domain == campaign_domain)
         .map(|(domain, text, valence)| {
             json!({
                 "domain": domain,
@@ -696,6 +720,7 @@ pub async fn get_dream_patterns(
 
     Ok(Json(json!({
         "tenant_id": ctx.tenant_id,
+        "campaign_id": campaign.id,
         "pattern_count": pattern_list.len(),
         "patterns": pattern_list,
     })))
@@ -764,7 +789,7 @@ pub async fn record_task_outcome(
         orch.refresh_dream_advisor();
 
         // 3. Persist state
-        let _ = orch.save();
+        orch.save().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
         orch.dream_advisor.generation
     };
@@ -819,7 +844,7 @@ pub async fn health() -> impl IntoResponse {
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// Section 9: Parsing helpers
+// Section 10: Parsing helpers
 // ═══════════════════════════════════════════════════════════════════
 
 fn parse_role(s: &str) -> Option<BusinessRole> {
@@ -874,7 +899,7 @@ fn preview_chars(s: &str, max_chars: usize) -> String {
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// Section 10: Tests
+// Section 11: Tests
 // ═══════════════════════════════════════════════════════════════════
 
 #[cfg(test)]

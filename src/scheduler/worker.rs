@@ -132,17 +132,19 @@ impl HeartbeatHandler for DefaultHeartbeatHandler {
     async fn handle_heartbeat(&self, _payload: &str) -> JobResult {
         let start = std::time::Instant::now();
 
-        // Perform health checks
         info!("Running system heartbeat");
 
-        // Check various system components
+        // No health checks are implemented yet:
         // - Hypergraph connectivity
         // - LLM provider health
         // - Disk space
         // - Memory usage
+        // Do not report "System healthy" — that would be a fabricated result,
+        // since none of the above were actually checked.
 
         let duration = start.elapsed().as_millis() as u64;
 
-        JobResult::success("System healthy").with_duration(duration)
+        JobResult::success("Heartbeat executed (no health checks implemented)")
+            .with_duration(duration)
     }
 }
