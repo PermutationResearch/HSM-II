@@ -719,10 +719,12 @@ async fn activate_runtime_policy_delta(
             json!({}),
         )
     })?;
-    if reviewer_principal_id == proposer_principal_id {
+    if reviewer_principal_id == proposer_principal_id
+        || reviewer_principal_id == verifier_principal_id
+    {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"runtime policy reviewer cannot match the proposer"})),
+            Json(json!({"error":"runtime policy reviewer must be distinct from proposer and verifier"})),
         ));
     }
     let activator_principal_id: Option<Uuid> = sqlx::query_scalar(
@@ -740,10 +742,13 @@ async fn activate_runtime_policy_delta(
             json!({}),
         )
     })?;
-    if activator_principal_id == proposer_principal_id {
+    if activator_principal_id == proposer_principal_id
+        || activator_principal_id == verifier_principal_id
+        || activator_principal_id == reviewer_principal_id
+    {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"runtime policy activator cannot match the proposer"})),
+            Json(json!({"error":"runtime policy activator must be distinct from proposer, verifier, and reviewer"})),
         ));
     }
     let baseline = sqlx::query_as::<_, RuntimePolicyBaselineRow>(
