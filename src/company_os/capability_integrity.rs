@@ -64,7 +64,15 @@ pub(crate) fn required_capability_refs(value: &Value) -> Vec<RequiredCapabilityR
         if matches!(role.as_str(), "optional" | "advisory" | "related") {
             continue;
         }
-        if !matches!(kind.as_str(), "skill" | "tool" | "agent" | "sop" | "pack") {
+        // "ticket" | "mode" | "label" are the non-capability kinds in
+        // http_tasks::normalize_capability_refs's write-time whitelist
+        // (skill|sop|tool|pack|agent|ticket|mode|label); this module never
+        // gates them, so they are dropped here by design. Anything outside
+        // that whole eight-kind vocabulary is a malformed or typo'd kind
+        // (e.g. "skills") and must not be silently dropped the same way:
+        // it falls through so `capability_exists`'s fail-closed default
+        // refuses the claim instead of the requirement vanishing unnoticed.
+        if matches!(kind.as_str(), "ticket" | "mode" | "label") {
             continue;
         }
         refs.insert((kind, reference.to_ascii_lowercase()));
@@ -134,7 +142,12 @@ async fn capability_exists(
             .await
         }
         "pack" => Ok(is_builtin_pack_reference(&capability.reference)),
-        _ => Ok(true),
+        // Reached for a kind outside the eight-value vocabulary that
+        // `required_capability_refs` recognizes (the five handled above,
+        // plus "ticket"/"mode"/"label" filtered out before this point) —
+        // i.e. a malformed or typo'd kind. Fail closed: it is unresolved,
+        // not silently resolved, so the claim gate refuses it.
+        _ => Ok(false),
     }
 }
 
