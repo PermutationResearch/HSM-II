@@ -557,6 +557,16 @@ fn recovery_execution_error_is_terminal(error: &sqlx::Error) -> bool {
             .code()
             .as_deref()
             .is_some_and(|code| code.starts_with("22") || code.starts_with("23")),
+        // Configuration/type/column/codec mismatches indicate a code or schema
+        // bug in this query, not a transient condition: retrying can never
+        // succeed, so treat them as terminal instead of retrying forever.
+        sqlx::Error::Configuration(_)
+        | sqlx::Error::TypeNotFound { .. }
+        | sqlx::Error::ColumnIndexOutOfBounds { .. }
+        | sqlx::Error::ColumnNotFound(_)
+        | sqlx::Error::ColumnDecode { .. }
+        | sqlx::Error::Encode(_)
+        | sqlx::Error::Decode(_) => true,
         _ => false,
     }
 }

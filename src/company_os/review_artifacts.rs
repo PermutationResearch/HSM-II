@@ -908,7 +908,8 @@ async fn revise_review_artifact_annotation_http(
         artifact_annotation_error(
             if message.contains("does not own") {
                 StatusCode::FORBIDDEN
-            } else if message.contains("submitted")
+            } else if message.contains("reconciliation required")
+                || message.contains("submitted")
                 || message.contains("delivered")
                 || message.contains("state before")
             {
@@ -1943,8 +1944,7 @@ mod tests {
             "start_line": 1,
             "end_line": 1,
             "comment": "Rotate sk_live_1234567890abcdefghijklmnop before merging.",
-            "author_idempotency_key": "artifact-author-1",
-            "submission_idempotency_key": "artifact-submit-1"
+            "author_idempotency_key": "artifact-author-1"
         });
         // `create/deliver/acknowledge annotation` take
         // `Extension<VerifiedMutationAdmission>`, which production supplies
@@ -1997,7 +1997,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(stored.1, first);
-        assert_eq!(stored.2, "submitted");
+        assert_eq!(stored.2, "draft");
         let annotation_id = stored.0;
 
         let replay = router()
@@ -2372,8 +2372,7 @@ mod tests {
                             "start_line": 1,
                             "end_line": 1,
                             "comment": "must fail closed",
-                            "author_idempotency_key": "artifact-author-deletion",
-                            "submission_idempotency_key": "artifact-submit-deletion"
+                            "author_idempotency_key": "artifact-author-deletion"
                         })
                         .to_string(),
                     ))
@@ -2474,8 +2473,7 @@ mod tests {
                             "start_line": 1,
                             "end_line": 1,
                             "comment": "must reconcile",
-                            "author_idempotency_key": "artifact-author-revoked",
-                            "submission_idempotency_key": "artifact-submit-revoked"
+                            "author_idempotency_key": "artifact-author-revoked"
                         })
                         .to_string(),
                     ))
