@@ -431,13 +431,20 @@ impl Council {
                 .as_ref()
                 .map(|l| l.status())
                 .unwrap_or(CouncilStatus::NotStarted),
-            CouncilMode::Ralph => {
-                // Ralph council doesn't have a status method, infer from state
-                CouncilStatus::InProgress {
-                    step: "ralph_loop".to_string(),
-                    progress_pct: 0.5,
+            CouncilMode::Ralph => match &self.ralph_instance {
+                // Ralph doesn't expose a dedicated status(); infer progress from
+                // how many of its configured iterations have been recorded.
+                Some(ralph) => {
+                    let completed = ralph.history().len();
+                    let max_iterations = ralph.max_iterations().max(1);
+                    let progress_pct = (completed as f64 / max_iterations as f64).min(1.0);
+                    CouncilStatus::InProgress {
+                        step: format!("ralph_loop (iteration {completed}/{max_iterations})"),
+                        progress_pct,
+                    }
                 }
-            }
+                None => CouncilStatus::NotStarted,
+            },
         }
     }
 }
