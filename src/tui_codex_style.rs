@@ -326,7 +326,7 @@ fn draw_input_bar<'a>(
     // Only draw cursor if not thinking
     if !is_thinking {
         // Calculate cursor position
-        let cursor_x = inner.x + 2 + input_text.chars().count() as u16;
+        let cursor_x = inner.x + 2 + Line::from(input_text).width() as u16;
         let cursor_y = inner.y;
         if cursor_x < inner.x + inner.width {
             f.render_widget(Paragraph::new(cursor), Rect::new(cursor_x, cursor_y, 1, 1));
