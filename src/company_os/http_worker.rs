@@ -7538,6 +7538,9 @@ async fn execute_worker_inner_for_surface_timed(
                     }
 
                     let reply_text = iter_reply.as_deref().unwrap_or("");
+                    let review_workspace_root = isolated_workspace_root
+                        .clone()
+                        .or_else(|| std::env::current_dir().ok());
                     let verdict =
                         company_ralph::review_worker_output(company_ralph::ReviewContext {
                             task_id,
@@ -7546,6 +7549,7 @@ async fn execute_worker_inner_for_surface_timed(
                             task_spec: &task_spec_for_ralph,
                             worker_reply: reply_text,
                             home: &st_bg.home,
+                            workspace_root: review_workspace_root.as_deref(),
                             worker_init_sem: &st_bg.worker_init_sem,
                         })
                         .await;
