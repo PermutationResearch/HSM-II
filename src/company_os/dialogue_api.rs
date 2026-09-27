@@ -883,6 +883,7 @@ async fn post_fork(
         "operator",
     )
     .await?;
+    let fork_operation_id = format!("{new_session_id}:{}", event_id.0);
     let request_receipt_id = record_dialogue_intent_tx(
         &mut tx,
         company_id,
@@ -890,7 +891,7 @@ async fn post_fork(
         Some(&governance),
         FORK_RECEIPT_ACTION,
         session_id,
-        new_session_id,
+        &fork_operation_id,
         json!({
             "schema": "company_os.dialogue_fork_requested.v1",
             "source_session_id": session_id,

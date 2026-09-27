@@ -168,6 +168,7 @@ async fn activate_dashboard(
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
+    verify_company(pool, company_id).await?;
     let mut tx = pool.begin().await.map_err(|e| db_err("cxo_insights", e))?;
     admission.require_company(company_id)?;
     super::http_api::lock_mutation_authority_tx(
