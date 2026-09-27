@@ -1190,7 +1190,7 @@ impl ToolExecutor {
     async fn execute_bash_with_runtime(
         &self,
         command: &str,
-        timeout_secs: u64,
+        timeout_duration: Duration,
     ) -> Result<(std::process::Output, Option<String>), ToolError> {
         let boundary = &self.context.execution_policy.network_boundary;
         let native_sandbox_available = self.should_use_native_macos_sandbox();
@@ -1208,7 +1208,7 @@ impl ToolExecutor {
         }
         if self.should_use_native_macos_sandbox() {
             match self
-                .execute_bash_with_macos_sandbox(command, timeout_secs)
+                .execute_bash_with_macos_sandbox(command, timeout_duration)
                 .await
             {
                 Ok(output) => {
@@ -1232,14 +1232,14 @@ impl ToolExecutor {
             }
         }
 
-        let output = self.execute_bash_unsandboxed(command, timeout_secs).await?;
+        let output = self.execute_bash_unsandboxed(command, timeout).await?;
         Ok((output, Some("direct-process".to_string())))
     }
 
     async fn execute_bash_unsandboxed(
         &self,
         command: &str,
-        timeout_secs: u64,
+        timeout_duration: Duration,
     ) -> Result<std::process::Output, ToolError> {
         let mut process = tokio::process::Command::new("/bin/bash");
         process
@@ -1250,7 +1250,7 @@ impl ToolExecutor {
             .current_dir(&self.context.cwd);
         self.apply_curated_environment(&mut process);
         process.kill_on_drop(true);
-        timeout(Duration::from_secs(timeout_secs), process.output())
+        timeout(timeout_duration, process.output())
             .await
             .map_err(|_| ToolError::Timeout)?
             .map_err(|e| ToolError::IoError(format!("Failed to execute: {}", e)))
@@ -1259,7 +1259,7 @@ impl ToolExecutor {
     async fn execute_bash_with_macos_sandbox(
         &self,
         command: &str,
-        timeout_secs: u64,
+        timeout_duration: Duration,
     ) -> Result<std::process::Output, ToolError> {
         let profile = build_macos_sandbox_profile(
             &self.context.cwd,
@@ -1277,7 +1277,7 @@ impl ToolExecutor {
             .current_dir(&self.context.cwd);
         self.apply_curated_environment(&mut process);
         process.kill_on_drop(true);
-        timeout(Duration::from_secs(timeout_secs), process.output())
+        timeout(timeout_duration, process.output())
             .await
             .map_err(|_| ToolError::Timeout)?
             .map_err(|e| ToolError::IoError(format!("Failed to execute in native sandbox: {}", e)))
@@ -1418,8 +1418,7 @@ impl ToolExecutor {
         let full_path = self.resolve_existing_workspace_path(path)?;
         let content =
             read_text_file_capped(&full_path, self.context.execution_policy.max_read_bytes)
-                .await
-                .map_err(|e| ToolError::IoError(format!("Cannot read file: {}", e)))?;
+                .await?;
 
         if old_text.is_empty() {
             return Err(ToolError::ValidationError(
@@ -1469,17 +1468,15 @@ impl ToolExecutor {
             Err(err) => return (Err(err), None),
         };
 
-        // Round the operator's configured budget up (so a sub-1000ms
-        // `timeout_ms` still yields at least a 1-second timeout instead of
-        // truncating to 0) and treat it as a ceiling: a model-supplied
-        // `timeout` may ask for less time but never more, so the agent can't
-        // use it to run a command for an unbounded duration.
-        let operator_timeout_secs = self.context.timeout_ms.div_ceil(1000).max(1);
-        let timeout_secs = args
+        // Treat the operator's configured milliseconds as the hard ceiling.
+        // A model-supplied `timeout` is expressed in seconds and may shorten
+        // that budget, but is never rounded up beyond it.
+        let operator_timeout = Duration::from_millis(self.context.timeout_ms);
+        let timeout = args
             .get("timeout")
             .and_then(|v| v.as_u64())
-            .map(|requested| requested.clamp(1, operator_timeout_secs))
-            .unwrap_or(operator_timeout_secs);
+            .map(|requested| Duration::from_secs(requested).min(operator_timeout))
+            .unwrap_or(operator_timeout);
 
         // Security: block dangerous commands
         if let Some(reason) = detect_dangerous_bash_command(command) {
@@ -1493,7 +1490,7 @@ impl ToolExecutor {
         }
 
         let (output, native_enforcement) =
-            match self.execute_bash_with_runtime(command, timeout_secs).await {
+            match self.execute_bash_with_runtime(command, timeout).await {
                 Ok(value) => value,
                 Err(err) => return (Err(err), None),
             };
@@ -1554,12 +1551,12 @@ impl ToolExecutor {
         let full_path = self.resolve_existing_workspace_path(path)?;
         // Match the operator's configured budget rather than blocking a tokio
         // worker thread indefinitely with no timeout at all.
-        let timeout_secs = self.context.timeout_ms.div_ceil(1000).max(1);
+        let timeout_duration = Duration::from_millis(self.context.timeout_ms);
 
         let search_path = full_path.clone();
         let search_pattern = pattern.clone();
         let result = timeout(
-            Duration::from_secs(timeout_secs),
+            timeout_duration,
             run_grep(&search_path, &search_pattern),
         )
         .await
@@ -1579,8 +1576,8 @@ impl ToolExecutor {
             .and_then(|v| v.as_str())
             .ok_or(ToolError::MissingArgument("pattern".to_string()))?;
 
-        let timeout_secs = self.context.timeout_ms.div_ceil(1000).max(1);
-        let output = timeout(Duration::from_secs(timeout_secs), async {
+        let timeout_duration = Duration::from_millis(self.context.timeout_ms);
+        let output = timeout(timeout_duration, async {
             let mut command = tokio::process::Command::new("find");
             command
                 .args([".", "-name", pattern, "-type", "f", "-maxdepth", "5"])
