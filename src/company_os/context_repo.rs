@@ -49,11 +49,17 @@ struct PublishContent {
 }
 
 fn load_publish_content(root: PathBuf, session_key: String) -> Result<PublishContent, (StatusCode, Json<Value>)> {
-    if !root.is_dir() {
+    let root_meta = std::fs::symlink_metadata(&root).map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": format!("context repo root metadata failed: {error}")})),
+        )
+    })?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({
-                "error": "context repo root does not exist; call POST .../context-repo/ensure first",
+                "error": "context repo root must be a real directory; call POST .../context-repo/ensure first",
                 "repo_root": root.to_string_lossy(),
             })),
         ));
@@ -88,7 +94,16 @@ fn load_publish_content(root: PathBuf, session_key: String) -> Result<PublishCon
     let mut total_bytes = manifest_raw.len() + index_txt.len();
     let notes_root = root.join(NOTES_DIR);
     let mut note_sections = String::new();
-    if notes_root.is_dir() {
+    let notes_meta = std::fs::symlink_metadata(&notes_root);
+    if let Ok(meta) = &notes_meta {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "context repo notes path must be a real directory" })),
+            ));
+        }
+    }
+    if notes_meta.is_ok() {
         let mut paths: Vec<PathBuf> = WalkDir::new(&notes_root)
             .into_iter()
             .collect::<Result<Vec<_>, _>>()
@@ -129,6 +144,13 @@ fn load_publish_content(root: PathBuf, session_key: String) -> Result<PublishCon
                 ));
             }
             note_sections.push_str(&format!("\n### {}\n\n{}\n", rel.display(), piece));
+        }
+    } else if let Err(error) = notes_meta {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("context repo notes metadata failed: {error}")})),
+            ));
         }
     }
     let canonical = format!(
