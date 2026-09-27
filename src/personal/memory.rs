@@ -257,7 +257,7 @@ impl MemoryMd {
     /// loaded instead of silently discarding it.
     pub fn parse(content: &str) -> Result<Self> {
         let default = Self::default();
-        if content.trim() != default.to_markdown().trim() {
+        if !content.trim().is_empty() && content.trim() != default.to_markdown().trim() {
             anyhow::bail!(
                 "MEMORY.md parsing is not implemented; refusing to discard saved content"
             );
@@ -351,7 +351,7 @@ impl UserMd {
     /// of silently discarding it.
     pub fn parse(content: &str) -> Result<Self> {
         let default = Self::default();
-        if content.trim() != default.to_markdown().trim() {
+        if !content.trim().is_empty() && content.trim() != default.to_markdown().trim() {
             anyhow::bail!(
                 "USER.md parsing is not implemented; refusing to discard saved profile content"
             );
