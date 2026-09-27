@@ -110,8 +110,9 @@ impl IntegratedToolExecutor {
                 // already trusted for telemetry/log redaction elsewhere.
                 let output_text = &result.output.result;
                 let safe = crate::harness::redact_secrets(output_text) == *output_text
-                    && !output_text.contains("password")
-                    && !output_text.contains("secret");
+                    && crate::tools::secret_scanner::scan_string(output_text, None).is_empty()
+                    && !output_text.to_ascii_lowercase().contains("password")
+                    && !output_text.to_ascii_lowercase().contains("secret");
 
                 world.resolve_agent_promise(
                     &pid,

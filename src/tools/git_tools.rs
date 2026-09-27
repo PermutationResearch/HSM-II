@@ -334,7 +334,7 @@ impl Tool for GitAddTool {
         } else {
             file_args
         };
-        let mut args = vec!["add".to_string()];
+        let mut args = vec!["add".to_string(), "--".to_string()];
         args.extend(file_args);
 
         match run_git(args, working_dir).await {
