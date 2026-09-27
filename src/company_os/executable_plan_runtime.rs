@@ -464,7 +464,12 @@ pub async fn execute_executable_plan(
         ));
     }
     let result = execute_inner(pool, plan, request, executor, None, None, 0).await;
-    lock.rollback().await?;
+    if let Err(rollback_err) = lock.rollback().await {
+        tracing::warn!(
+            error = %rollback_err,
+            "plan-run advisory lock rollback failed after execution; connection is likely already gone"
+        );
+    }
     result
 }
 
@@ -504,7 +509,12 @@ pub async fn resume_executable_plan(
 ) -> Result<ExecutablePlanRunResult, PlanRuntimeError> {
     let lock = lock_plan_run(pool, plan, &request).await?;
     let result = resume_executable_plan_at_depth(pool, plan, request, executor, 0).await;
-    lock.rollback().await?;
+    if let Err(rollback_err) = lock.rollback().await {
+        tracing::warn!(
+            error = %rollback_err,
+            "plan-run advisory lock rollback failed after resume; connection is likely already gone"
+        );
+    }
     result
 }
 
