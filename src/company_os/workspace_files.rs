@@ -538,7 +538,16 @@ async fn get_workspace_colgrep_status(
         return Err(no_db());
     };
     let _home = resolve_company_home(pool, company_id).await?;
-    Ok(Json(super::colgrep_bridge::workspace_search_status()))
+    let status = tokio::task::spawn_blocking(super::colgrep_bridge::workspace_search_status)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "workspace search status probe task failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "workspace search status probe failed" })),
+            )
+        })?;
+    Ok(Json(status))
 }
 
 async fn post_workspace_colgrep(
@@ -564,14 +573,27 @@ async fn post_workspace_colgrep(
     })?;
     match out {
         Ok(v) => Ok(Json(v)),
-        Err(e) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": e,
-                "backend": super::colgrep_bridge::workspace_search_backend_name(),
-                "available": super::colgrep_bridge::workspace_search_available()
-            })),
-        )),
+        Err(e) => {
+            let available = match tokio::task::spawn_blocking(
+                super::colgrep_bridge::workspace_search_available,
+            )
+            .await
+            {
+                Ok(available) => available,
+                Err(error) => {
+                    tracing::warn!(%error, "workspace search availability probe task failed");
+                    false
+                }
+            };
+            Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": e,
+                    "backend": super::colgrep_bridge::workspace_search_backend_name(),
+                    "available": available
+                })),
+            ))
+        }
     }
 }
 
