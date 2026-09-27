@@ -46,6 +46,8 @@ type AgentRow = (
     i32,
 );
 
+// Export always writes the complete current shape; version must not depend on
+// which optional records happen to exist in one company's data.
 const CURRENT_BUNDLE_SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Serialize, Deserialize)]
