@@ -33,11 +33,10 @@ type ApiError = (StatusCode, Json<Value>);
 const CONTRACT_SCHEMA: &str = "company_os.admission_control.v1";
 const POLICY_PREVIEW_SCHEMA: &str = "company_os.admission_policy_preview.v1";
 const POLICY_RECEIPT_SCHEMA: &str = "company_os.admission_policy_receipt.v1";
-// Mirrors flywheel_selector's private MAX_RECOMMENDATIONS (50): that engine
-// never scores more than this many ready tasks regardless of what limit is
-// requested, so showing more admission decisions than it can score would
-// silently mislabel an eligible-but-unranked task as not_currently_recommended
-// instead of simply "not yet scored".
+// Keep the admission page within flywheel_selector's private 50-item output
+// cap. This bounds the visible window but does not guarantee every admission
+// row is among the score-ranked recommendations because the two paths order
+// candidates differently; see the b030 cross-file follow-up to rank page IDs.
 const MAX_DECISIONS: i64 = 50;
 const ADMISSION_TASK_SQL: &str = r#"SELECT t.id,t.title,t.state,t.priority,t.requires_human,t.owner_persona,t.checked_out_by,
                   bead.bead_id,
