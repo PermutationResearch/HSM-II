@@ -194,7 +194,8 @@ pub async fn register_tenant(
     }))
 }
 
-/// PUT /api/v1/plan — Change the authenticated tenant's plan.
+/// PUT /api/v1/plan — Downgrade the authenticated tenant to Free.
+/// Paid plan changes stay disabled until this service can verify a billing entitlement.
 pub async fn update_tenant_plan(
     State(state): State<TeamAppState>,
     Extension(ctx): Extension<TenantContext>,
@@ -206,9 +207,7 @@ pub async fn update_tenant_plan(
 
     let plan = match req.plan.as_str() {
         "free" => TenantPlan::Free,
-        "starter" => TenantPlan::Starter,
-        "pro" => TenantPlan::Pro,
-        "enterprise" => TenantPlan::Enterprise,
+        "starter" | "pro" | "enterprise" => return Err(StatusCode::PAYMENT_REQUIRED),
         _ => return Err(StatusCode::BAD_REQUEST),
     };
 
