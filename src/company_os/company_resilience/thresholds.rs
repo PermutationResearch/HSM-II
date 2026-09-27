@@ -548,7 +548,7 @@ pub(crate) async fn append_observation(
               metric,boundary_semantics,observed_value,boundary_value,crossing,
               affected_transition,failure_behavior,source,evidence_as_of,actor,
               idempotency_key,request_payload
-           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$13,$15,$16)"#,
+           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)"#,
     )
     .bind(company_id)
     .bind(snapshot_id)
@@ -562,8 +562,9 @@ pub(crate) async fn append_observation(
     .bind(crossing)
     .bind(&threshold.affected_transition)
     .bind(&threshold.failure_behavior)
-    .bind(threshold.producer)
+    .bind(&threshold.source)
     .bind(threshold.evidence_as_of)
+    .bind(threshold.producer)
     .bind(idempotency_key)
     .bind(SqlxJson(request_payload))
     .execute(&mut **tx)
