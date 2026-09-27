@@ -96,7 +96,6 @@ pub struct OverrideEventRow {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 pub struct ShouldPauseBody {
     pub company_id: Uuid,
     pub user_ref: String,
@@ -104,11 +103,14 @@ pub struct ShouldPauseBody {
     /// Risk score 0.0–1.0 assigned by the calling agent.
     #[serde(default)]
     pub risk_score: f64,
-    /// Optional context for logging / transparency (passed through to override events).
+    /// Context for the decision. Load-bearing: `should_pause` and
+    /// `record_override` both pass this into `decision_shape`, which derives
+    /// resource/scope/value_band/policy_version and `shape_bound` — the first
+    /// gate `decide` checks. It is also passed through to override events for
+    /// logging / transparency.
     #[serde(default)]
     pub context: Value,
 }
-// context field intentionally kept for forward-compatibility with override recording
 
 #[derive(Debug, Serialize)]
 pub struct ShouldPauseResponse {
@@ -832,7 +834,7 @@ async fn update_preference(
     )
     .bind(id)
     .bind(body.mode)
-    .bind(body.risk_threshold)
+    .bind(body.risk_threshold.map(|v| v.clamp(0.0, 1.0)))
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?

@@ -1095,7 +1095,7 @@ async fn sync_paperclip_dris_post(
                 Json(json!({ "error": e.to_string() })),
             )
         })?;
-    let _ = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, 'sync', 'paperclip_dris_synced', 'company', $2, $3, 'info')"#,
     )
@@ -1103,7 +1103,13 @@ async fn sync_paperclip_dris_post(
     .bind(company_id.to_string())
     .bind(SqlxJson(report.clone()))
     .execute(&mut *tx)
-    .await;
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+    })?;
 
     tx.commit().await.map_err(|error| {
         (
@@ -2604,15 +2610,19 @@ async fn create_company(
                     Json(json!({ "error": e.to_string() })),
                 )
             })?;
-            let bootstrap_imported =
-                bootstrap_company_skills(pool, c.id, &c.slug, &c.display_name, None)
-                    .await
-                    .unwrap_or(0);
+            let bootstrap =
+                match bootstrap_company_skills(pool, c.id, &c.slug, &c.display_name, None).await {
+                    Ok(imported) => json!({ "imported": imported, "governance": governance }),
+                    Err(e) => json!({
+                        "governance": governance,
+                        "error": format!("skills bootstrap failed and may be partial: {e}")
+                    }),
+                };
             Ok((
                 StatusCode::CREATED,
                 Json(json!({
                     "company": c,
-                    "bootstrap": { "imported": bootstrap_imported, "governance": governance }
+                    "bootstrap": bootstrap
                 })),
             ))
         }
@@ -2921,7 +2931,7 @@ pub(crate) async fn bootstrap_company_skills(
         imported += 1;
     }
 
-    let _ = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, 'skills_bootstrap', 'bootstrap_company_skills', 'company', $2, $3, 'info')"#,
     )
@@ -2932,7 +2942,7 @@ pub(crate) async fn bootstrap_company_skills(
         "imported_count": imported
     })))
     .execute(pool)
-    .await;
+    .await?;
     Ok(imported)
 }
 
@@ -3477,7 +3487,7 @@ async fn seed_default_issue_labels(
     )
     .await?;
     for (slug, display_name, ord) in DEFAULTS {
-        let _ = sqlx::query(
+        sqlx::query(
             r#"INSERT INTO company_issue_labels (company_id, slug, display_name, sort_order)
                VALUES ($1, $2, $3, $4)
                ON CONFLICT (company_id, slug) DO NOTHING"#,
@@ -3487,7 +3497,13 @@ async fn seed_default_issue_labels(
         .bind(*display_name)
         .bind(*ord)
         .execute(&mut *tx)
-        .await;
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("failed to seed label '{slug}': {e}") })),
+            )
+        })?;
     }
     let rows = sqlx::query_as::<_, IssueLabelRow>(
         r#"SELECT id, company_id, slug, display_name, description, sort_order, created_at::text, updated_at::text
@@ -3754,15 +3770,28 @@ async fn spend_summary(
     .bind(company_id)
     .fetch_one(&mut *tx)
     .await
-    .unwrap_or(0);
+    .map_err(db_err_json)?;
+
+    let last_30d: f64 = sqlx::query_scalar(
+        r#"SELECT COALESCE(SUM(amount), 0)::float8 FROM spend_events
+           WHERE company_id = $1 AND created_at > now() - interval '30 days'"#,
+    )
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err_json)?;
 
     tx.commit().await.map_err(db_err_json)?;
 
     let total: f64 = rows.iter().map(|(_, a)| a).sum();
+    // When there is no spend in the trailing week, extrapolating from a
+    // 7-day window is meaningless; fall back to the actual trailing-30-day
+    // spend instead of `total` (all-time), which would otherwise blow this
+    // figure up to the company's entire lifetime spend during an idle week.
     let projected_monthly = if last_7d > 0.0 {
         last_7d * (30.0 / 7.0)
     } else {
-        total
+        last_30d
     };
     let cost_per_task = if task_runs > 0 {
         total / task_runs as f64
@@ -3968,6 +3997,17 @@ pub(crate) async fn company_ops_overview(
     .fetch_one(pool)
     .await
     .map_err(db_err_json)?;
+    // Same 14-day window as tasks_closed_14d, so cost_per_resolved_operation
+    // below divides two comparable ranges instead of a rolling 14-day count
+    // against spend_total_usd's month-to-date sum.
+    let spend_last_14d_usd: f64 = sqlx::query_scalar(
+        r#"SELECT COALESCE(SUM(amount), 0)::float8 FROM spend_events
+           WHERE company_id = $1 AND created_at >= NOW() - INTERVAL '14 days'"#,
+    )
+    .bind(company_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err_json)?;
     let profile_size_tier = profile
         .as_ref()
         .and_then(|v| v.get("size_tier"))
@@ -4004,16 +4044,19 @@ pub(crate) async fn company_ops_overview(
     .fetch_one(pool)
     .await
     .map_err(db_err_json)?;
+    // Baseline "fully connected" denominator for this setup-completion metric.
+    // Not derived from the live connector catalog (which lists more entries
+    // than this today); it is a fixed historical target so the percentage
+    // does not silently drift as the catalog grows. Revisit with product
+    // if the intended target connector count changes.
+    const EXPECTED_CONNECTOR_COUNT: f64 = 6.0;
     let setup_completion_rate = if connected_connectors <= 0 {
         0.0
     } else {
-        (connected_connectors as f64 / 6.0).min(1.0)
+        (connected_connectors as f64 / EXPECTED_CONNECTOR_COUNT).min(1.0)
     };
-    let cost_per_resolved_operation = if tasks_closed_14d <= 0 {
-        spend_total_usd
-    } else {
-        spend_total_usd / tasks_closed_14d as f64
-    };
+    let cost_per_resolved_operation = (tasks_closed_14d > 0)
+        .then(|| spend_last_14d_usd / tasks_closed_14d as f64);
     let audit = load_company_audit_summary(company.hsmii_home.as_deref()).await;
     let heartbeat_runtime = if let Some(home_str) = company
         .hsmii_home
@@ -5057,7 +5100,20 @@ async fn run_admitted_agent_chat_inner(
     .bind(thread_id)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    .unwrap_or_else(|error| {
+        // Best-effort context enrichment: aborting the whole turn just
+        // because prior-turn history failed to load would be worse than
+        // degrading gracefully, so log the failure and continue with an
+        // empty history instead of silently discarding it.
+        tracing::warn!(
+            target: "hsm_agent_chat",
+            company_id = %company_id,
+            thread_id = %thread_id,
+            error = %error,
+            "failed to load prior thread messages for chat context"
+        );
+        Vec::new()
+    });
     let agent_history: Vec<(String, String)> = prior
         .iter()
         .filter(|message| message.role == "user" || message.role == "assistant")
@@ -5185,7 +5241,7 @@ async fn run_admitted_agent_chat_inner(
         kept_chunks = controller_stats.kept_chunks,
         "{}", controller_stats.summary()
     );
-    let _ = sqlx::query(
+    if let Err(error) = sqlx::query(
         r#"INSERT INTO chat_thread_messages (thread_id, role, content)
            VALUES ($1, 'system', $2)"#,
     )
@@ -5195,7 +5251,18 @@ async fn run_admitted_agent_chat_inner(
         controller_stats.summary()
     ))
     .execute(pool)
-    .await;
+    .await
+    {
+        // Best-effort diagnostic transcript entry; log so a dropped write is
+        // visible instead of silently missing from the thread.
+        tracing::warn!(
+            target: "hsm_typed_controller",
+            company_id = %company_id,
+            thread_id = %thread_id,
+            error = %error,
+            "failed to record typed-controller diagnostic message"
+        );
+    }
 
     if let Err(error) = super::prompt_receipts::start_agent_chat_run(
         pool,
