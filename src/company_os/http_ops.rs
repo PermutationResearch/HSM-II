@@ -1,13 +1,9 @@
-use super::http_worker::{
-    build_worker_context_prefix, company_worker_exec_identity_markdown, truncate_worker_log,
-};
 use super::*;
 use axum::{extract::Extension, http::Method};
 use sqlx::{Postgres, Row, Transaction};
 
 #[path = "http_api/auto_dispatch.rs"]
 mod auto_dispatch;
-use auto_dispatch::claim_auto_dispatch;
 
 pub(super) fn router() -> Router<ConsoleState> {
     Router::new()
@@ -1042,13 +1038,6 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     MutationRoutePattern::template("/api/company/companies/*/thread-sessions/*/join"),
     MutationRoutePattern::template("/api/company/email/operator-queue/*/decision"),
     MutationRoutePattern::template("/api/company/email/operator-queue/*/propose-reply"),
-    // These route families reach reviewed shared helpers that take the
-    // canonical lock in their own transaction. Keeping the middleware guard
-    // across the handler would self-deadlock on the bounded pool.
-    MutationRoutePattern::template("/api/company/companies/*/agent-channel-messages/*/ack"),
-    MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/members"),
-    MutationRoutePattern::template("/api/company/companies/*/agent-channels/*/messages"),
-    MutationRoutePattern::template("/api/company/companies/*/external-adapter/wake"),
     // Workflow frames own one transaction from the canonical SCOPE_TASKS lock
     // through exact admission revalidation, frame/approval DML, wake intent,
     // and commit. Registering them releases the central connection before the
@@ -3240,37 +3229,6 @@ async fn finalize_auto_dispatch(
     tx.commit().await
 }
 
-async fn stage_auto_dispatch_outcome(
-    pool: &PgPool,
-    run_id: Uuid,
-    task_id: Uuid,
-    company_id: Uuid,
-    succeeded: bool,
-    note: Option<&Value>,
-) -> Result<(), sqlx::Error> {
-    let rows = sqlx::query(
-        r#"UPDATE agent_runs
-           SET meta = jsonb_set(meta, '{auto_dispatch_terminal}', $1::jsonb, true)
-           WHERE id=$2 AND task_id=$3 AND company_id=$4
-             AND external_system='hsm_auto' AND status='running'"#,
-    )
-    .bind(SqlxJson(json!({
-        "succeeded": succeeded,
-        "note": note,
-        "recorded_at": Utc::now().to_rfc3339(),
-    })))
-    .bind(run_id)
-    .bind(task_id)
-    .bind(company_id)
-    .execute(pool)
-    .await?
-    .rows_affected();
-    if rows != 1 {
-        return Err(sqlx::Error::RowNotFound);
-    }
-    Ok(())
-}
-
 /// Complete stale `hsm_auto` runs after a crash or transient terminal-ledger
 /// failure. A staged outcome is replayed exactly; a run that crashed before
 /// staging an outcome is failed and reopened for a deliberate retry.
@@ -3901,437 +3859,6 @@ async fn canonical_auto_dispatch_eligible_tasks(pool: &PgPool, state: &ConsoleSt
     }
 }
 
-// Historical implementation retained temporarily for source-level comparison
-// and old-row reconciliation tests. It is not called by the live scheduler.
-#[allow(dead_code)]
-async fn auto_dispatch_eligible_tasks_legacy(pool: &PgPool, home: &std::path::Path) {
-    #[derive(sqlx::FromRow)]
-    struct EligibleTask {
-        id: Uuid,
-        company_id: Uuid,
-    }
-    // Frontier cap: how many ready tasks one tick may dispatch (ATG execution
-    // engine throttle). Guardrails-tunable via env; default preserves the
-    // historical behavior of 3 per 15s tick.
-    let dispatch_cap: i64 = std::env::var("HSM_FRONTIER_MAX_DISPATCH")
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
-        .map(|v: i64| v.clamp(0, 32))
-        .unwrap_or(3);
-    if dispatch_cap == 0 {
-        return; // frontier dispatch disabled
-    }
-    // Failure cap: a task that has already errored this many times stops being
-    // re-dispatched. Without this the revert-to-open path below re-runs a
-    // permanently-failing task every tick forever (runaway provider spend) and
-    // its churning updated_at starves the replanner's quiet-window so no
-    // recovery proposal is ever filed. Capping hands the task to the replanner
-    // (it stays 'open', stops churning) instead of looping. Env-tunable.
-    let max_attempts: i64 = std::env::var("HSM_TASK_MAX_ATTEMPTS")
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
-        .map(|v: i64| v.clamp(1, 20))
-        .unwrap_or(3);
-    let eligible_sql = format!(
-        r#"SELECT t.id, t.company_id
-           FROM tasks t
-           WHERE t.state = 'open'
-             -- eligible if assigned via checked_out_by or owner_persona
-             AND (t.checked_out_by IS NOT NULL OR t.owner_persona IS NOT NULL)
-             AND COALESCE(t.checked_out_by, t.owner_persona) <> ''
-             -- must be at least 10 seconds old to avoid racing manual dispatch
-             AND t.updated_at < now() - interval '10 seconds'
-             -- no running agent_run already in-flight for this task
-             AND NOT EXISTS (
-                 SELECT 1 FROM agent_runs ar
-                 WHERE ar.task_id = t.id AND ar.status = 'running'
-             )
-             -- skip tasks flagged for human approval
-             AND t.requires_human = false
-             -- failure cap: stop re-dispatching a task that keeps erroring;
-             -- it is left for the replanner to escalate instead of looping.
-             AND (SELECT count(*) FROM agent_runs ar3
-                  WHERE ar3.task_id = t.id AND ar3.status = 'error') < $2
-             -- ATG frontier gate: legacy blocked_by and task_dependencies
-             -- edges must all be finished before a task may dispatch, so a
-             -- materialized plan drains in dependency order automatically.
-             AND {}
-           ORDER BY t.priority DESC, t.updated_at ASC
-           LIMIT $1"#,
-        super::task_admission::FRONTIER_DEPENDENCY_GATE_SQL
-    );
-    let eligible = sqlx::query_as::<_, EligibleTask>(&eligible_sql)
-        .bind(dispatch_cap)
-        .bind(max_attempts)
-        .fetch_all(pool)
-        .await
-    .unwrap_or_else(|e| {
-        tracing::warn!(target: "hsm_company_automation", error = %e, "failed to query eligible tasks");
-        vec![]
-    });
-
-    for task_meta in eligible {
-        let task_id = task_meta.id;
-        let claim = match claim_auto_dispatch(pool, task_id, task_meta.company_id).await {
-            Ok(Some(claim)) => claim,
-            Ok(None) => continue,
-            Err(error) => {
-                tracing::error!(target: "hsm_company_automation", %task_id, %error, "auto-dispatch claim ledger transaction failed");
-                continue;
-            }
-        };
-        let run_id = claim.run_id;
-        let actor = claim.actor;
-        let task_row = claim.task;
-
-        tracing::info!(
-            target: "hsm_company_automation",
-            task_id = %task_id,
-            actor = %actor,
-            title = %task_row.title,
-            "auto-dispatching eligible task"
-        );
-
-        // Skill-based routing: if the task declares required skills, warn when the
-        // assigned agent has no matching entries in company_skills. We don't block
-        // dispatch (to avoid starving tasks) but the log makes mismatches visible.
-        if task_row
-            .capability_refs
-            .as_array()
-            .is_some_and(|refs| !refs.is_empty())
-        {
-            let match_count: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*)::bigint
-                   FROM company_skills cs
-                   WHERE cs.company_id = $1
-                     AND cs.slug IS NOT NULL
-                     AND EXISTS (
-                         SELECT 1 FROM tasks t
-                         WHERE t.id = $2
-                           AND t.capability_refs @> jsonb_build_array(
-                                 jsonb_build_object('kind','skill','ref',cs.slug)
-                               )
-                     )"#,
-            )
-            .bind(task_meta.company_id)
-            .bind(task_id)
-            .fetch_one(pool)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(target: "hsm_company_dispatch", task_id = %task_id, error = %e, "skill match query failed");
-                0
-            });
-
-            if match_count == 0 {
-                tracing::warn!(
-                    target: "hsm_company_dispatch",
-                    task_id = %task_id,
-                    actor = %actor,
-                    "task has capability_refs but assigned agent has no matching skills"
-                );
-            } else {
-                tracing::debug!(
-                    target: "hsm_company_dispatch",
-                    task_id = %task_id,
-                    actor = %actor,
-                    matching_skills = match_count,
-                    "skill match verified for task dispatch"
-                );
-            }
-        }
-
-        let context_prefix = build_worker_context_prefix(pool, &task_row, &actor).await;
-        let context_digest = format!("sha256:{:x}", Sha256::digest(context_prefix.as_bytes()));
-        let base_task = format!(
-            "Execute this task with real tools and return what was done.\n\nTitle: {}\n\nSpecification:\n{}",
-            task_row.title,
-            task_row
-                .specification
-                .as_deref()
-                .unwrap_or("(no specification)")
-        );
-        let exec_identity = company_worker_exec_identity_markdown(
-            &actor,
-            task_meta.company_id,
-            task_id,
-            run_id,
-            &context_digest,
-        );
-        let prompt_raw = if context_prefix.is_empty() {
-            format!("/agent {exec_identity}\n---\n\n## Your task\n\n{base_task}")
-        } else {
-            format!("/agent {context_prefix}{exec_identity}\n---\n\n## Your task\n\n{base_task}")
-        };
-        let (prompt, controller_stats) = apply_typed_combinator_controller(&prompt_raw);
-        tracing::info!(
-            target: "hsm_typed_controller",
-            company_id = %task_meta.company_id,
-            task_id = %task_id,
-            run_id = %run_id,
-            actor = %actor,
-            applied = controller_stats.applied,
-            original_chars = controller_stats.original_chars,
-            reduced_chars = controller_stats.reduced_chars,
-            chunk_count = controller_stats.chunk_count,
-            kept_chunks = controller_stats.kept_chunks,
-            "{}", controller_stats.summary()
-        );
-        let controller_summary = controller_stats.summary();
-
-        let pool_bg = pool.clone();
-        let home_bg = home.to_path_buf();
-        let actor_bg = actor.clone();
-        let company_id_bg = task_meta.company_id;
-        let context_digest_bg = context_digest.clone();
-
-        tokio::spawn(async move {
-            // ── SFT capture setup ─────────────────────────────────────────────
-            let sft_capture = if crate::sft::capture_enabled() {
-                let cap = crate::sft::SftCapture::new(&actor_bg);
-                cap.0.lock().await.task_id = Some(task_id.to_string());
-                cap.0.lock().await.run_id = Some(run_id.to_string());
-                cap.0.lock().await.company_id = Some(company_id_bg.to_string());
-                Some(cap)
-            } else {
-                None
-            };
-
-            let (mut run_status, agent_reply) = match EnhancedPersonalAgent::initialize(&home_bg)
-                .await
-            {
-                Ok(mut agent) => {
-                    // Attach capture handle before execution
-                    agent.sft_capture = sft_capture.clone();
-
-                    let spill_governance = json!({
-                        "schema": "company_os.auto_dispatch_spill_governance.v1",
-                        "identity": {"kind": "auto_dispatch", "actor": actor_bg},
-                        "auth_mode": "admitted_auto_dispatch",
-                        "company_id": company_id_bg,
-                        "task_id": task_id,
-                        "run_id": run_id,
-                    });
-                    if let Err(error) = super::agent_transport_adapter::install_governed_spill_store(
-                        &mut agent.tool_registry,
-                        pool_bg.clone(),
-                        company_id_bg,
-                        run_id,
-                        Some(task_id),
-                        None,
-                        actor_bg.clone(),
-                        spill_governance,
-                        format!("auto-dispatch-{task_id}-{run_id}"),
-                    ) {
-                        tracing::error!(
-                            target: "hsm_company_automation",
-                            %task_id,
-                            %run_id,
-                            %error,
-                            "governed tool-result spill configuration failed"
-                        );
-                        ("error".to_string(), None)
-                    } else {
-                        // Choice: route the run to the company's adopted model (the
-                        // one that passed the swap-parity gate). Opt-in so existing
-                        // deploys keep their env default until they adopt.
-                        if std::env::var("HSM_USE_COMPANY_ACTIVE_MODEL")
-                            .map(|v| v.trim() != "0")
-                            .unwrap_or(false)
-                        {
-                            if let Ok(Some(m)) = super::model_governance::resolve_runtime_model(
-                                &pool_bg,
-                                company_id_bg,
-                            )
-                            .await
-                            {
-                                agent.llm.set_model(m);
-                            }
-                        }
-
-                        let msg = Message {
-                            id: format!("auto-{task_id}"),
-                            platform: Platform::Web,
-                            channel_id: "company-os-auto".to_string(),
-                            channel_name: Some("company-os-auto".to_string()),
-                            user_id: actor_bg.clone(),
-                            user_name: actor_bg.clone(),
-                            content: prompt,
-                            timestamp: Utc::now(),
-                            attachments: Vec::new(),
-                            reply_to: None,
-                            thread_workspace_root: std::env::current_dir()
-                                .ok()
-                                .map(|p| p.to_string_lossy().to_string()),
-                        };
-                        match super::native_runtime_adapter::run_native_worker_turn(
-                            agent,
-                            super::native_runtime_adapter::NativeRuntimeTurnContext::new(
-                                hsm_agent_runtime::RuntimeSurface::NativeWorker,
-                                run_id.to_string(),
-                                format!("auto-dispatch-{task_id}-{run_id}"),
-                                company_id_bg.to_string(),
-                                task_id.to_string(),
-                                std::time::Duration::from_secs(operator_worker_timeout_secs()),
-                            ),
-                            msg,
-                        )
-                        .await
-                        {
-                            Ok(reply) => ("success".to_string(), Some(reply)),
-                            Err(e) => {
-                                tracing::warn!(target: "hsm_company_automation",
-                                        "auto-dispatch task {task_id} agent error: {e}");
-                                ("error".to_string(), None)
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(target: "hsm_company_automation",
-                            "auto-dispatch task {task_id} agent init failed: {e}");
-                    ("error".to_string(), None)
-                }
-            };
-
-            if run_status == "success" {
-                if let Err(failure) = super::grounded_answer::verify_high_risk_answer(
-                    agent_reply.as_deref().unwrap_or(""),
-                    run_id,
-                    0,
-                    &context_digest_bg,
-                ) {
-                    run_status = "error".to_string();
-                    if let Err(error) = sqlx::query(
-                        r#"INSERT INTO governance_events
-                           (company_id,actor,action,subject_type,subject_id,payload,severity,origin)
-                           VALUES($1,$2,'grounded_answer_refused','agent_run',$3,$4,'warning','system')"#,
-                    )
-                    .bind(company_id_bg)
-                    .bind(&actor_bg)
-                    .bind(run_id.to_string())
-                    .bind(SqlxJson(json!({
-                        "schema":"company_os.grounded_answer_refusal.v1",
-                        "task_id":task_id,
-                        "run_id":run_id,
-                        "execution_mode":"auto_dispatch",
-                        "reason":failure.reason,
-                        "invalid_refs":failure.invalid_refs,
-                        "recorded_tool_calls":0,
-                    })))
-                    .execute(&pool_bg)
-                    .await
-                    {
-                        tracing::error!(target: "hsm.grounded_answer", %task_id, %run_id, %error, "failed to persist auto-dispatch grounding refusal");
-                    }
-                }
-            }
-
-            let has_linked_bead: bool = match sqlx::query_scalar(
-                r#"SELECT EXISTS(
-                       SELECT 1 FROM bead_task_correlations
-                       WHERE company_id=$1 AND task_id=$2 AND phase='linked'
-                   )"#,
-            )
-            .bind(company_id_bg)
-            .bind(task_id)
-            .fetch_one(&pool_bg)
-            .await
-            {
-                Ok(value) => value,
-                Err(error) => {
-                    tracing::error!(target: "hsm_company_automation", %task_id, %run_id, %error, "failed to resolve linked settlement before auto-dispatch projection");
-                    return;
-                }
-            };
-            let projected_run_status = if run_status == "success" && has_linked_bead {
-                "settlement_pending"
-            } else {
-                run_status.as_str()
-            };
-
-            // ── SFT capture teardown — write trace before DB updates ──────────
-            if projected_run_status != "settlement_pending" {
-                if let Some(cap) = sft_capture {
-                    let trace = cap.finish(projected_run_status).await;
-                    let trace_path = home_bg.join("memory/sft_traces.jsonl");
-                    if let Err(e) = crate::sft::write_trace(&trace_path, &trace).await {
-                        tracing::warn!(target: "hsm_sft", "failed to write sft trace: {e}");
-                    } else {
-                        tracing::debug!(target: "hsm_sft",
-                        trace_id = %trace.id,
-                        tool_calls = trace.tool_calls_count,
-                        outcome = %trace.outcome,
-                        "sft trace written");
-                    }
-                }
-            }
-
-            let succeeded = run_status == "success";
-            let terminal_note = if succeeded && !has_linked_bead {
-                agent_reply.map(|reply| {
-                    let summary = truncate_worker_log(
-                        &reply,
-                        super::http_worker::WORKER_STIGMERGIC_NOTE_MAX_CHARS,
-                    );
-                    let note = serde_json::json!({
-                        "text": summary,
-                        "actor": actor_bg,
-                        "at": Utc::now().to_rfc3339(),
-                        "auto": true,
-                        "typed_controller": {
-                            "summary": controller_summary,
-                            "applied": controller_stats.applied,
-                            "original_chars": controller_stats.original_chars,
-                            "reduced_chars": controller_stats.reduced_chars,
-                            "chunk_count": controller_stats.chunk_count,
-                            "kept_chunks": controller_stats.kept_chunks,
-                        }
-                    });
-                    serde_json::json!([note])
-                })
-            } else if succeeded {
-                None
-            } else {
-                // Revert to open so it can be retried; leave a stigmergic note so the
-                // next agent knows what was attempted and why it failed.
-                let failure_note = serde_json::json!({
-                    "text": "Agent run failed — no output produced. Will retry on next dispatch cycle.",
-                    "actor": actor_bg,
-                    "at": Utc::now().to_rfc3339(),
-                    "auto": true,
-                    "error": true,
-                });
-                Some(serde_json::json!([failure_note]))
-            };
-            if let Err(error) = stage_auto_dispatch_outcome(
-                &pool_bg,
-                run_id,
-                task_id,
-                company_id_bg,
-                succeeded,
-                terminal_note.as_ref(),
-            )
-            .await
-            {
-                tracing::error!(target: "hsm_company_automation", %task_id, %run_id, %error, "failed to stage auto-dispatch outcome before terminal finalization");
-            }
-            if let Err(error) = finalize_auto_dispatch(
-                &pool_bg,
-                run_id,
-                task_id,
-                company_id_bg,
-                &actor_bg,
-                succeeded,
-                terminal_note,
-            )
-            .await
-            {
-                tracing::error!(target: "hsm_company_automation", %task_id, %run_id, %error, "auto-dispatch terminal ledger transaction failed; reconciliation required");
-            }
-        });
-    }
-}
-
 async fn enqueue_sla_escalation_jobs(pool: &PgPool) -> Result<(), sqlx::Error> {
     let rows = sqlx::query_as::<_, (Uuid, Uuid)>(
         r#"SELECT id, company_id
@@ -4524,11 +4051,19 @@ async fn process_due_automation_jobs(pool: &PgPool) -> Result<(), sqlx::Error> {
 
         match run_res {
             Ok(_) => {
-                mark_automation_job_done(pool, job_id).await?;
+                if let Err(error) = mark_automation_job_done(pool, job_id).await {
+                    tracing::error!(
+                        target: "hsm_company_automation",
+                        %job_id,
+                        %company_id,
+                        %error,
+                        "failed to mark automation job done after successful run; job will remain 'running'"
+                    );
+                }
             }
             Err(e) => {
                 let next_attempt = attempts + 1;
-                record_automation_job_failure(
+                if let Err(error) = record_automation_job_failure(
                     pool,
                     job_id,
                     company_id,
@@ -4538,7 +4073,16 @@ async fn process_due_automation_jobs(pool: &PgPool) -> Result<(), sqlx::Error> {
                     max_attempts,
                     &e,
                 )
-                .await?;
+                .await
+                {
+                    tracing::error!(
+                        target: "hsm_company_automation",
+                        %job_id,
+                        %company_id,
+                        %error,
+                        "failed to record automation job failure; job will remain 'running'"
+                    );
+                }
             }
         }
     }
@@ -4651,30 +4195,38 @@ async fn run_auto_revert_checks(pool: &PgPool) -> Result<(), sqlx::Error> {
         let Some(reason) = promotion_gates::should_auto_revert(&metrics.0, threshold) else {
             continue;
         };
-        {
-            let _ = sqlx::query(
-                r#"UPDATE improvement_runs
-                   SET status = 'reverted', decision_reason = $2, decided_by = 'automation_worker', decided_at = NOW(), updated_at = NOW()
-                   WHERE id = $1"#,
-            )
-            .bind(run_id)
-            .bind(&reason)
-            .execute(pool)
-            .await;
-            let _ = sqlx::query(
-                r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, decision, severity)
-                   VALUES ($1,'automation_worker','improvement_auto_revert','improvement_run',$2,$3,'reverted','warn')"#,
-            )
-            .bind(company_id)
-            .bind(run_id.to_string())
-            .bind(SqlxJson(json!({
-                "reason": reason,
-                "metrics": metrics.0,
-                "threshold_pct": threshold,
-            })))
-            .execute(pool)
-            .await;
+        let mut tx = pool.begin().await?;
+        let rows = sqlx::query(
+            r#"UPDATE improvement_runs
+               SET status = 'reverted', decision_reason = $3, decided_by = 'automation_worker', decided_at = NOW(), updated_at = NOW()
+               WHERE id = $1 AND company_id = $2 AND status = 'promoted'"#,
+        )
+        .bind(run_id)
+        .bind(company_id)
+        .bind(&reason)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if rows == 0 {
+            // Another reviewer or worker changed the run after the snapshot;
+            // do not emit a revert receipt for a transition that did not occur.
+            tx.rollback().await?;
+            continue;
         }
+        sqlx::query(
+            r#"INSERT INTO governance_events (company_id, actor, action, subject_type, subject_id, payload, decision, severity)
+               VALUES ($1,'automation_worker','improvement_auto_revert','improvement_run',$2,$3,'reverted','warn')"#,
+        )
+        .bind(company_id)
+        .bind(run_id.to_string())
+        .bind(SqlxJson(json!({
+            "reason": reason,
+            "metrics": metrics.0,
+            "threshold_pct": threshold,
+        })))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
     }
     Ok(())
 }
@@ -6059,6 +5611,12 @@ pub(super) struct LoadedOpsOverview {
     pub(super) heartbeats: Value,
     pub(super) tickets: Value,
     pub(super) config: Option<crate::personal::ops_config::OperationsConfig>,
+    /// True only when a config file was found but failed to parse or
+    /// validate (as opposed to no hsmii_home / no config file at all, which
+    /// is a legitimate "no budget policy configured" state). Callers that
+    /// gate hard-stop enforcement on `config` must fail closed on this flag
+    /// instead of silently treating a broken config the same as "no config".
+    pub(super) config_load_failed: bool,
 }
 
 pub(super) fn load_company_ops_overview(hsmii_home: Option<&str>) -> LoadedOpsOverview {
@@ -6071,6 +5629,7 @@ pub(super) fn load_company_ops_overview(hsmii_home: Option<&str>) -> LoadedOpsOv
             heartbeats: Value::Null,
             tickets: Value::Null,
             config: None,
+            config_load_failed: false,
         };
     };
     let home = StdPath::new(home_str);
@@ -6085,6 +5644,7 @@ pub(super) fn load_company_ops_overview(hsmii_home: Option<&str>) -> LoadedOpsOv
             heartbeats: Value::Null,
             tickets: Value::Null,
             config: None,
+            config_load_failed: false,
         };
     }
     match load_ops_config(&path).and_then(|cfg| {
@@ -6099,6 +5659,7 @@ pub(super) fn load_company_ops_overview(hsmii_home: Option<&str>) -> LoadedOpsOv
             heartbeats: serde_json::to_value(&cfg.heartbeats).unwrap_or(Value::Null),
             tickets: serde_json::to_value(&cfg.tickets).unwrap_or(Value::Null),
             config: Some(cfg),
+            config_load_failed: false,
         },
         Err(e) => LoadedOpsOverview {
             path: Some(path_string),
@@ -6108,6 +5669,7 @@ pub(super) fn load_company_ops_overview(hsmii_home: Option<&str>) -> LoadedOpsOv
             heartbeats: Value::Null,
             tickets: Value::Null,
             config: None,
+            config_load_failed: true,
         },
     }
 }
@@ -6156,6 +5718,18 @@ pub(crate) async fn enforce_runtime_budget_stop(
             })?
             .flatten();
     let ops = load_company_ops_overview(company_home.as_deref());
+    if ops.config_load_failed {
+        tracing::error!(
+            target: "hsm_company_budget",
+            %company_id,
+            error = ops.error.as_deref().unwrap_or("unknown"),
+            "operations budget config failed to load or validate; hard-stop enforcement blocked"
+        );
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "operations budget config invalid; execution blocked" })),
+        ));
+    }
     let Some(cfg) = ops.config else {
         return Ok(identity);
     };
