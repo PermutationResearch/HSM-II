@@ -551,11 +551,15 @@ async fn verify_result(
             String,
             Option<String>,
             String,
+            Uuid,
+            Uuid,
+            i64,
             i64,
             i64,
         ),
     >(
         r#"SELECT state, backend, content_digest, vcs_commit_id, vcs_change_id, workspace_slug,
+                  company_id, repository_id, repository_generation,
                   successor_device, successor_inode
              FROM company_vcs_broker_admin_completed_proof($1)"#,
     )
@@ -576,6 +580,17 @@ async fn verify_result(
             "probe result does not match the completed immutable ledger"
         ));
     }
+    let mut repository_hasher = Sha256::new();
+    repository_hasher.update(ledger.6.as_bytes());
+    repository_hasher.update(ledger.7.as_bytes());
+    repository_hasher.update(ledger.8.to_be_bytes());
+    repository_hasher.update(result.backend.as_bytes());
+    let ledger_repository_slot = format!("repository-{:x}", repository_hasher.finalize());
+    if ledger_repository_slot != result.repository_slot {
+        return Err(anyhow!(
+            "probe repository slot does not match the completed immutable ledger"
+        ));
+    }
     // Bind the workspace path to the completed ledger before reading any
     // root-owned publication data. The shape check above prevents traversal;
     // this equality check prevents a valid but unrelated workspace slug from
@@ -590,7 +605,7 @@ async fn verify_result(
         .parent()
         .ok_or_else(|| anyhow!("probe vault root is unavailable"))?
         .join("repositories")
-        .join(&result.repository_slot);
+        .join(&ledger_repository_slot);
     let repository_metadata =
         std::fs::symlink_metadata(&repository).context("probe repository slot is unavailable")?;
     if !repository_metadata.is_dir() || repository_metadata.file_type().is_symlink() {
@@ -604,9 +619,9 @@ async fn verify_result(
         return Err(anyhow!("probe publication payload does not match"));
     }
     let successor_device =
-        u64::try_from(ledger.6).context("probe ledger successor device is invalid")?;
+        u64::try_from(ledger.9).context("probe ledger successor device is invalid")?;
     let successor_inode =
-        u64::try_from(ledger.7).context("probe ledger successor inode is invalid")?;
+        u64::try_from(ledger.10).context("probe ledger successor inode is invalid")?;
     verify_broker_publication_artifact(
         &publication,
         successor_device,
