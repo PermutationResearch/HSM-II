@@ -127,6 +127,17 @@ pub struct PrologEngine {
     facts: Vec<Atom>,
     rules: Vec<Rule>,
     max_depth: usize,
+    applicability_context: ApplicabilityContext,
+}
+
+/// Action-time values used by skill applicability predicates. Missing values
+/// make their corresponding predicates fail closed.
+#[derive(Clone, Debug, Default)]
+pub struct ApplicabilityContext {
+    pub context_text: Option<String>,
+    pub action_is_destructive: Option<bool>,
+    pub novelty_score: Option<f64>,
+    pub mutation_type: Option<String>,
 }
 
 impl PrologEngine {
@@ -135,12 +146,22 @@ impl PrologEngine {
             facts: Vec::new(),
             rules: Vec::new(),
             max_depth,
+            applicability_context: ApplicabilityContext::default(),
         }
     }
 
     /// Build engine from current world state — extracts all facts and loads rules
     pub fn from_world(world: &HyperStigmergicMorphogenesis, skill_bank: &SkillBank) -> Self {
+        Self::from_world_with_context(world, skill_bank, ApplicabilityContext::default())
+    }
+
+    pub fn from_world_with_context(
+        world: &HyperStigmergicMorphogenesis,
+        skill_bank: &SkillBank,
+        applicability_context: ApplicabilityContext,
+    ) -> Self {
         let mut engine = Self::new(20);
+        engine.applicability_context = applicability_context;
         engine.load_world_facts(world);
         engine.load_skill_facts(skill_bank);
         engine.load_builtin_rules(world);
@@ -1132,9 +1153,12 @@ impl PrologEngine {
 
             // novelty_above(Threshold)
             "novelty_above" if goal.args.len() == 1 => {
-                // This is a dynamic check — novelty is computed per-action, not stored
-                // Always true for now; actual novelty checking happens at action time
-                Some(true)
+                let threshold = self.resolve(&goal.args[0], bindings).as_f64()?;
+                Some(
+                    self.applicability_context
+                        .novelty_score
+                        .is_some_and(|score| score > threshold),
+                )
             }
 
             // edge_density_range(Min, Max)
@@ -1181,28 +1205,47 @@ impl PrologEngine {
             }
 
             // action_is_destructive — marker for destructive action gating
-            "action_is_destructive" if goal.args.is_empty() => {
-                // This is context-dependent — checked at action proposal time
-                Some(false) // Default: not destructive
-            }
+            "action_is_destructive" if goal.args.is_empty() => Some(
+                self.applicability_context
+                    .action_is_destructive
+                    .unwrap_or(false),
+            ),
 
             // context_contains(Pattern) — check if current context contains substring
             "context_contains" if goal.args.len() == 1 => {
-                // This is a dynamic check against the current intent/context
-                // Always true in Prolog evaluation — actual filtering at retrieval time
-                Some(true)
+                let resolved = self.resolve(&goal.args[0], bindings);
+                let pattern = resolved.as_atom()?.to_owned();
+                Some(
+                    self.applicability_context
+                        .context_text
+                        .as_deref()
+                        .is_some_and(|context| context.contains(&pattern)),
+                )
             }
 
             // mutation_type_is(Type) — check current mutation type
             "mutation_type_is" if goal.args.len() == 1 => {
-                Some(true) // Dynamic, checked at action time
+                let resolved = self.resolve(&goal.args[0], bindings);
+                let expected = resolved.as_atom()?.to_owned();
+                Some(
+                    self.applicability_context
+                        .mutation_type
+                        .as_deref()
+                        .is_some_and(|actual| actual == expected),
+                )
             }
 
             // context_not_contains(Pattern) — negative applicability condition
             // Used by hard negative mining to prevent skill application in wrong contexts
             "context_not_contains" if goal.args.len() == 1 => {
-                // Dynamic — evaluated at retrieval time against actual context
-                Some(true)
+                let resolved = self.resolve(&goal.args[0], bindings);
+                let pattern = resolved.as_atom()?.to_owned();
+                Some(
+                    self.applicability_context
+                        .context_text
+                        .as_deref()
+                        .is_some_and(|context| !context.contains(&pattern)),
+                )
             }
 
             // llm_condition(Condition) — parsed from LLM output, always soft-true

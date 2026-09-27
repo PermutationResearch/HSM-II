@@ -158,10 +158,42 @@ impl Conductor {
         let skill_bank = &world.skill_bank;
 
         // Phase 1: Parallel reasoning braids
-        let synthesis = self
+        let mut synthesis = self
             .braid_orchestrator
             .execute_braids(&world, skill_bank)
             .await;
+
+        // Resolve context-sensitive skill predicates against the actual intent
+        // derived from world findings. No destructive-action, novelty, or
+        // mutation value is invented before a concrete action exists.
+        let intent = self.derive_intent(&synthesis);
+        let old_skill_summary = format!(
+            "{} skills applicable in current state",
+            synthesis.applicable_skill_ids.len()
+        );
+        let applicability = crate::prolog_engine::ApplicabilityContext {
+            context_text: Some(intent.clone()),
+            ..Default::default()
+        };
+        synthesis.applicable_skill_ids =
+            crate::prolog_engine::PrologEngine::from_world_with_context(
+                &world,
+                skill_bank,
+                applicability,
+            )
+            .find_applicable_skills(skill_bank);
+        let new_skill_summary = format!(
+            "{} skills applicable in current state",
+            synthesis.applicable_skill_ids.len()
+        );
+        for finding in &mut synthesis.skill_findings {
+            if finding == &old_skill_summary {
+                *finding = new_skill_summary.clone();
+            }
+        }
+        synthesis.prompt_section = synthesis
+            .prompt_section
+            .replace(&old_skill_summary, &new_skill_summary);
 
         // Phase 2: Retrieve applicable skills
         // Use the first agent's role as context (bid winner will be selected later)
@@ -204,7 +236,6 @@ impl Conductor {
         }
 
         // Phase 4: RLM execute with enriched context
-        let intent = self.derive_intent(&synthesis);
         let exec_result = rlm.execute(&intent).await;
 
         // Phase 5: Reflect (generates insights, beliefs, evolves prompt)
