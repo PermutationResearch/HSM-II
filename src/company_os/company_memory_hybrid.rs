@@ -119,7 +119,9 @@ pub fn normalize_embed_dims(mut emb: Vec<f32>) -> Vec<f32> {
     emb
 }
 
-/// Embed text via Ollama `/api/embeddings`.
+/// Embed text via Ollama `/api/embeddings`, or, when `HSM_EMBED_BACKEND` is
+/// `openai`/`lmstudio`/`lm_studio`, via an OpenAI-compatible `/v1/embeddings`
+/// endpoint instead (see `embed_backend`/`openai_compatible_embed_text`).
 pub async fn ollama_embed_text(client: &Client, text: &str) -> anyhow::Result<Vec<f32>> {
     if embed_backend() == "openai" {
         return openai_compatible_embed_text(client, text).await;
@@ -776,6 +778,9 @@ struct Bm25CorpusFingerprint {
 struct Bm25CorpusCacheEntry {
     fingerprint: Bm25CorpusFingerprint,
     index: Arc<Mutex<Connection>>,
+    /// Updated on every hit/insert so eviction can drop the truly least-recently-used
+    /// entry instead of the lexicographically-smallest cache key.
+    last_used: std::time::Instant,
 }
 
 static BM25_CORPUS_CACHE: OnceLock<tokio::sync::Mutex<BTreeMap<String, Bm25CorpusCacheEntry>>> =
@@ -985,10 +990,9 @@ async fn full_corpus_bm25_scored_ids(
 ) -> Result<Option<Vec<ScoredCandidate>>, sqlx::Error> {
     let max_documents = max_cached_documents();
     let key = bm25_cache_key(company_id, options);
-    let mut cache = bm25_corpus_cache().lock().await;
     let fingerprint = bm25_corpus_fingerprint(pool, company_id, options).await?;
     if fingerprint.document_count > max_documents as i64 {
-        cache.remove(&key);
+        bm25_corpus_cache().lock().await.remove(&key);
         return Ok(None);
     }
     let score_limit =
@@ -999,31 +1003,23 @@ async fn full_corpus_bm25_scored_ids(
                 .unwrap_or(max_documents)
                 .min(max_documents)
         };
-    let index = if let Some(entry) = cache.get(&key) {
-        if entry.fingerprint == fingerprint {
-            entry.index.clone()
-        } else {
-            let documents = load_bm25_corpus(
-                pool,
-                company_id,
-                options,
-                fingerprint.document_count.saturating_add(1),
-            )
-            .await?;
-            let connection = tokio::task::spawn_blocking(move || build_bm25_index(documents))
-                .await
-                .map_err(|error| sqlx::Error::Protocol(format!("BM25 index task failed: {error}")))?
-                .map_err(|error| sqlx::Error::Protocol(format!("BM25 index failed: {error}")))?;
-            let index = Arc::new(Mutex::new(connection));
-            cache.insert(
-                key.clone(),
-                Bm25CorpusCacheEntry {
-                    fingerprint: fingerprint.clone(),
-                    index: index.clone(),
-                },
-            );
-            index
+    // The process-wide cache lock is only held for the map lookup/insert themselves.
+    // The fingerprint query above and the corpus load / index build below run without
+    // it, so a rebuild for one tenant never serializes every other tenant's lexical
+    // search behind it. A concurrent miss on the same key may rebuild the index twice;
+    // that is wasted work, not a correctness problem.
+    let cached_index = {
+        let mut cache = bm25_corpus_cache().lock().await;
+        match cache.get_mut(&key) {
+            Some(entry) if entry.fingerprint == fingerprint => {
+                entry.last_used = std::time::Instant::now();
+                Some(entry.index.clone())
+            }
+            _ => None,
         }
+    };
+    let index = if let Some(index) = cached_index {
+        index
     } else {
         let documents = load_bm25_corpus(
             pool,
@@ -1037,8 +1033,13 @@ async fn full_corpus_bm25_scored_ids(
             .map_err(|error| sqlx::Error::Protocol(format!("BM25 index task failed: {error}")))?
             .map_err(|error| sqlx::Error::Protocol(format!("BM25 index failed: {error}")))?;
         let index = Arc::new(Mutex::new(connection));
-        if cache.len() >= 8 {
-            if let Some(oldest_key) = cache.keys().next().cloned() {
+        let mut cache = bm25_corpus_cache().lock().await;
+        if cache.len() >= 8 && !cache.contains_key(&key) {
+            if let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(existing_key, _)| existing_key.clone())
+            {
                 cache.remove(&oldest_key);
             }
         }
@@ -1047,11 +1048,11 @@ async fn full_corpus_bm25_scored_ids(
             Bm25CorpusCacheEntry {
                 fingerprint,
                 index: index.clone(),
+                last_used: std::time::Instant::now(),
             },
         );
         index
     };
-    drop(cache);
 
     let query = query.to_string();
     let ranked = tokio::task::spawn_blocking(move || {
@@ -1069,6 +1070,9 @@ async fn full_corpus_bm25_scored_ids(
 struct DenseCorpusCacheEntry {
     fingerprint: Bm25CorpusFingerprint,
     vectors: Arc<Vec<(Uuid, Vec<f32>)>>,
+    /// Updated on every hit/insert so eviction can drop the truly least-recently-used
+    /// entry instead of the lexicographically-smallest cache key.
+    last_used: std::time::Instant,
 }
 
 static DENSE_CORPUS_CACHE: OnceLock<tokio::sync::Mutex<BTreeMap<String, DenseCorpusCacheEntry>>> =
@@ -1160,42 +1164,26 @@ async fn full_corpus_dense_scored_ids(
 ) -> Result<Option<Vec<ScoredCandidate>>, sqlx::Error> {
     let max_documents = max_cached_documents();
     let key = bm25_cache_key(company_id, options);
-    let mut cache = dense_corpus_cache().lock().await;
     let fingerprint = bm25_corpus_fingerprint(pool, company_id, options).await?;
     if fingerprint.document_count > max_documents as i64 {
-        cache.remove(&key);
+        dense_corpus_cache().lock().await.remove(&key);
         return Ok(None);
     }
-    let vectors = if let Some(entry) = cache.get(&key) {
-        if entry.fingerprint == fingerprint {
-            entry.vectors.clone()
-        } else {
-            let rows = load_dense_corpus(
-                pool,
-                company_id,
-                options,
-                fingerprint.document_count.saturating_add(1),
-            )
-            .await?;
-            let vectors: Arc<Vec<(Uuid, Vec<f32>)>> = Arc::new(
-                rows.into_iter()
-                    .filter_map(|(id, value)| {
-                        serde_json::from_value::<Vec<f32>>(value)
-                            .ok()
-                            .filter(|embedding| !embedding.is_empty())
-                            .map(|embedding| (id, embedding))
-                    })
-                    .collect(),
-            );
-            cache.insert(
-                key.clone(),
-                DenseCorpusCacheEntry {
-                    fingerprint: fingerprint.clone(),
-                    vectors: vectors.clone(),
-                },
-            );
-            vectors
+    // As in full_corpus_bm25_scored_ids: hold the process-wide cache lock only for the
+    // map lookup/insert, not across the fingerprint query or the corpus load below, so
+    // one tenant's rebuild cannot serialize every other tenant's dense search.
+    let cached_vectors = {
+        let mut cache = dense_corpus_cache().lock().await;
+        match cache.get_mut(&key) {
+            Some(entry) if entry.fingerprint == fingerprint => {
+                entry.last_used = std::time::Instant::now();
+                Some(entry.vectors.clone())
+            }
+            _ => None,
         }
+    };
+    let vectors = if let Some(vectors) = cached_vectors {
+        vectors
     } else {
         let rows = load_dense_corpus(
             pool,
@@ -1214,8 +1202,13 @@ async fn full_corpus_dense_scored_ids(
                 })
                 .collect(),
         );
-        if cache.len() >= 8 {
-            if let Some(eviction_key) = cache.keys().next().cloned() {
+        let mut cache = dense_corpus_cache().lock().await;
+        if cache.len() >= 8 && !cache.contains_key(&key) {
+            if let Some(eviction_key) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(existing_key, _)| existing_key.clone())
+            {
                 cache.remove(&eviction_key);
             }
         }
@@ -1224,11 +1217,11 @@ async fn full_corpus_dense_scored_ids(
             DenseCorpusCacheEntry {
                 fingerprint,
                 vectors: vectors.clone(),
+                last_used: std::time::Instant::now(),
             },
         );
         vectors
     };
-    drop(cache);
 
     let query_embedding = query_embedding.to_vec();
     let mut scored = tokio::task::spawn_blocking(move || {
@@ -1401,7 +1394,8 @@ async fn fts_scored_ids(
              AND ($13::timestamptz IS NULL OR COALESCE(c.document_date, e.document_date) <= $13)
              AND ($14::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) >= $14)
              AND ($15::timestamptz IS NULL OR COALESCE(c.event_date, e.event_date) <= $15)
-             AND to_tsvector(
+             AND (
+             to_tsvector(
                     'english',
                     coalesce(e.title, '') || ' ' || coalesce(c.summary_l1, '') || ' ' || coalesce(c.summary_l0, '')
                   ) @@ CASE $17::text
@@ -1409,6 +1403,9 @@ async fn fts_scored_ids(
                          WHEN 'websearch_or' THEN websearch_to_tsquery('english', trim($2::text))
                          ELSE plainto_tsquery('english', trim($2::text))
                        END
+             OR (trim($2::text) <> '' AND
+                 concat_ws(' ', e.title, c.summary_l1, c.summary_l0) ILIKE $3 ESCAPE '\')
+             )
            GROUP BY c.memory_id
            ORDER BY raw_score DESC,
            MAX(e.updated_at) DESC
@@ -1459,7 +1456,8 @@ async fn fts_scored_ids(
              AND ($13::timestamptz IS NULL OR e.document_date <= $13)
              AND ($14::timestamptz IS NULL OR e.event_date >= $14)
              AND ($15::timestamptz IS NULL OR e.event_date <= $15)
-             AND to_tsvector(
+             AND (
+             to_tsvector(
                     'english',
                     coalesce(e.title, '') || ' ' ||
                     coalesce(e.body, '') || ' ' ||
@@ -1472,6 +1470,10 @@ async fn fts_scored_ids(
                          WHEN 'websearch_or' THEN websearch_to_tsquery('english', trim($2::text))
                          ELSE plainto_tsquery('english', trim($2::text))
                        END
+             OR (trim($2::text) <> '' AND
+                 concat_ws(' ', e.title, e.body, e.summary_l1, e.summary_l0, e.entity_type, e.entity_id)
+                     ILIKE $3 ESCAPE '\')
+             )
            ORDER BY raw_score DESC,
            e.updated_at DESC
            LIMIT $16"#
@@ -1765,8 +1767,22 @@ async fn ppr_ranked_ids(
         .and_then(|value| value.parse::<i64>().ok())
         .unwrap_or(2_000)
         .clamp(1, 10_000);
-    let node_rows: Vec<(Uuid,)> = sqlx::query_as(
-        r#"SELECT id
+    // Seeds must always be present in the graph node set: personalized_pagerank silently
+    // drops any seed that is not a known node, and in tenants with more than `node_limit`
+    // memories an unconditional `ORDER BY id LIMIT` cut would otherwise exclude the very
+    // seeds the walk is supposed to start from. Reserve the seed ids up front and only
+    // spend the remaining budget on the UUID-order filler.
+    let seed_ids: Vec<Uuid> = {
+        let mut ids: Vec<Uuid> = seeds.iter().map(|seed| seed.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    };
+    let filler_limit = node_limit.saturating_sub(seed_ids.len() as i64).max(0);
+    let mut node_ids: Vec<Uuid> = seed_ids.clone();
+    if filler_limit > 0 {
+        let filler_rows: Vec<(Uuid,)> = sqlx::query_as(
+            r#"SELECT id
            FROM company_memory_entries
            WHERE company_id = $1
              AND CASE $2::text
@@ -1788,26 +1804,29 @@ async fn ppr_ranked_ids(
              AND ($11::timestamptz IS NULL OR document_date <= $11)
              AND ($12::timestamptz IS NULL OR event_date >= $12)
              AND ($13::timestamptz IS NULL OR event_date <= $13)
+             AND NOT (id = ANY($15::uuid[]))
            ORDER BY id
            LIMIT $14"#,
-    )
-    .bind(company_id)
-    .bind(&options.mode_key)
-    .bind(options.scope_target)
-    .bind(options.latest_only)
-    .bind(options.entity_type.as_deref())
-    .bind(options.entity_id.as_deref())
-    .bind(options.context_key.as_deref())
-    .bind(options.artifact_type.as_deref())
-    .bind(options.valid_at)
-    .bind(options.document_date_from)
-    .bind(options.document_date_to)
-    .bind(options.event_date_from)
-    .bind(options.event_date_to)
-    .bind(node_limit)
-    .fetch_all(pool)
-    .await?;
-    let node_ids: Vec<Uuid> = node_rows.into_iter().map(|row| row.0).collect();
+        )
+        .bind(company_id)
+        .bind(&options.mode_key)
+        .bind(options.scope_target)
+        .bind(options.latest_only)
+        .bind(options.entity_type.as_deref())
+        .bind(options.entity_id.as_deref())
+        .bind(options.context_key.as_deref())
+        .bind(options.artifact_type.as_deref())
+        .bind(options.valid_at)
+        .bind(options.document_date_from)
+        .bind(options.document_date_to)
+        .bind(options.event_date_from)
+        .bind(options.event_date_to)
+        .bind(filler_limit)
+        .bind(&seed_ids)
+        .fetch_all(pool)
+        .await?;
+        node_ids.extend(filler_rows.into_iter().map(|row| row.0));
+    }
     if node_ids.is_empty() {
         return Ok(vec![]);
     }
@@ -1922,7 +1941,12 @@ async fn lazy_community_ranked_ids(
              AND ($5::text IS NULL OR entity_id = $5)
              AND ($6::text IS NULL OR context_key = $6)
              AND ($7::text IS NULL OR artifact_type = $7)
-           ORDER BY id LIMIT $8"#,
+           ORDER BY
+             CASE WHEN to_tsvector(
+                 'english', coalesce(title, '') || ' ' || coalesce(summary_l1, '') || ' ' || coalesce(body, '')
+             ) @@ plainto_tsquery('english', trim($8::text)) THEN 0 ELSE 1 END,
+             updated_at DESC, id
+           LIMIT $9"#,
     )
     .bind(company_id)
     .bind(&options.mode_key)
@@ -1931,6 +1955,7 @@ async fn lazy_community_ranked_ids(
     .bind(options.entity_id.as_deref())
     .bind(options.context_key.as_deref())
     .bind(options.artifact_type.as_deref())
+    .bind(query)
     .bind(budgets.max_nodes as i64)
     .fetch_all(pool)
     .await?;
@@ -2021,7 +2046,14 @@ async fn lazy_community_ranked_ids(
             let mut summary_text = String::new();
             for member in &community.member_sources {
                 if let Some((title, summary)) = row_map.get(&member.memory_id) {
-                    let excerpt: String = summary.chars().take(320).collect();
+                    // Redact before this is written to memory_community_summaries: that
+                    // table is append-only (its trigger only allows deleting a row once
+                    // a newer version exists), so an unredacted excerpt would outlive
+                    // erasure or redaction of the source memory. The BM25 lexical-text
+                    // path (bm25_document_text) redacts the same fields.
+                    let title = redact_secret_text(title);
+                    let excerpt: String =
+                        redact_secret_text(summary).chars().take(320).collect();
                     summary_text.push_str(&format!(
                         "[memory:{}] {}: {}\n",
                         member.memory_id, title, excerpt
@@ -2099,7 +2131,18 @@ async fn lazy_community_ranked_ids(
             }
             (summary_text, member_ids)
         };
-        let lower = summary_text.to_ascii_lowercase();
+        // Score against member content only, not the leading "[memory:<uuid>]"
+        // citation token that prefixes every line: that literal text contains
+        // "memory" and hex fragments of the uuid, both of which would otherwise
+        // score unrelated communities against common query tokens. The uuid can
+        // never itself contain "] ", so the first "] " on a citation-prefixed line
+        // is always exactly the marker's closing bracket.
+        let lower: String = summary_text
+            .lines()
+            .map(|line| line.split_once("] ").map_or(line, |(_, rest)| rest))
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
         let score = query_tokens
             .iter()
             .filter(|token| lower.contains(token.as_str()))
@@ -2170,7 +2213,19 @@ async fn optional_http_rerank(
         return None;
     }
     let r: RerankResp = resp.json().await.ok()?;
-    let mut pairs: Vec<(Uuid, f64)> = r.scores.into_iter().map(|s| (s.id, s.score)).collect();
+    // Only accept scores for ids we actually sent as candidates. The external reranker
+    // is not trusted to only echo back known ids: a misbehaving or shared reranker
+    // returning an arbitrary uuid would otherwise become a search result, and the
+    // caller hydrates by id with no company/scope filter of its own.
+    let mut pairs: Vec<(Uuid, f64)> = r
+        .scores
+        .into_iter()
+        .filter(|score| ids.contains(&score.id))
+        .map(|s| (s.id, s.score))
+        .collect();
+    if pairs.is_empty() {
+        return None;
+    }
     pairs.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     Some(pairs.into_iter().map(|x| x.0).collect())
 }
@@ -2182,11 +2237,17 @@ async fn optional_http_rerank(
 /// exactly that number (or a very short string that starts with one).
 ///
 /// Enabled when `HSM_MEMORY_RERANK_BUILTIN=true` **and** no external
-/// `HSM_MEMORY_RERANK_URL` is configured.  Falls back gracefully — if any
-/// candidate fails scoring it is kept at its original rank (score 0.0).
+/// `HSM_MEMORY_RERANK_URL` is configured.  A candidate that fails scoring is
+/// given score 0.0, which sinks it below every candidate that scored
+/// successfully (it is not kept at its original rank). If every candidate
+/// fails — for example because `HSM_MEMORY_RERANK_MODEL` names an
+/// embedding-only model that cannot serve `/api/chat` — this returns `None`
+/// so the caller does not report a rerank that did not actually happen.
 ///
-/// The chat model is configurable via `HSM_MEMORY_RERANK_MODEL` (defaults to
-/// the same model as the embed model, which is usually good enough).
+/// The chat model is configurable via `HSM_MEMORY_RERANK_MODEL`. It defaults
+/// to the embed model only as a last resort; that default is very likely to
+/// be an embedding-only model incapable of serving `/api/chat`, in which case
+/// every candidate will fail to score and this function returns `None`.
 ///
 /// We limit candidates to the top 20 to keep latency reasonable.
 async fn builtin_ollama_rerank(
@@ -2204,6 +2265,7 @@ async fn builtin_ollama_rerank(
     let slice = &ids[..take];
 
     let mut scored: Vec<(Uuid, f64)> = Vec::with_capacity(take);
+    let mut any_scored = false;
 
     for id in slice {
         let text = match id_to_text.get(id) {
@@ -2235,18 +2297,20 @@ async fn builtin_ollama_rerank(
         {
             Ok(resp) if resp.status().is_success() => {
                 let v: Value = resp.json().await.unwrap_or(Value::Null);
-                let raw = v
+                let parsed = v
                     .pointer("/message/content")
                     .and_then(|c| c.as_str())
-                    .unwrap_or("0")
-                    .trim()
-                    .to_string();
-                // Extract the first float-like token from the response.
-                raw.split_whitespace()
-                    .next()
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 1.0)
+                    .map(str::trim)
+                    .and_then(|raw| raw.split_whitespace().next())
+                    .and_then(|value| value.parse::<f64>().ok())
+                    .filter(|value| value.is_finite());
+                match parsed {
+                    Some(score) => {
+                        any_scored = true;
+                        score.clamp(0.0, 1.0)
+                    }
+                    None => 0.0,
+                }
             }
             _ => 0.0,
         };
@@ -2257,6 +2321,14 @@ async fn builtin_ollama_rerank(
     // Append any ids beyond our take limit at score 0 (preserve relative order).
     for id in ids.iter().skip(take) {
         scored.push((*id, 0.0));
+    }
+
+    if !any_scored {
+        // Every candidate failed to score (HTTP failure, or a chat-incapable model
+        // such as the embedding-model fallback for HSM_MEMORY_RERANK_MODEL). Report
+        // that no reranking happened instead of silently returning the input order
+        // relabeled as reranked.
+        return None;
     }
 
     scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -2391,7 +2463,17 @@ pub async fn hybrid_search_memory_debug(
     };
     let route_plan = options.adaptive_plan(q_search);
     let mut routed_options = options.clone();
-    routed_options.surface = route_plan.retrieval_surface;
+    // Only force the route plan's surface when the classified intent actually requires
+    // it: GlobalSynthesis reads community-level summary_l1/summary_l0 text, so it must
+    // run on L0L1 regardless of what was requested. build_adaptive_retrieval_plan maps
+    // every other intent to `Full`, and unconditionally applying that here used to
+    // silently discard a caller's `?surface=` request for every non-GlobalSynthesis
+    // query, while the company_memory FTS fallback kept honoring it — the two paths
+    // disagreed on the same parameter. Only overriding for the one intent where a
+    // different surface is load-bearing keeps both paths honoring the caller otherwise.
+    if route_plan.primary_intent == RetrievalIntent::GlobalSynthesis {
+        routed_options.surface = route_plan.retrieval_surface;
+    }
     let options = &routed_options;
     let route_candidate_limit = route_plan
         .budgets
@@ -2451,14 +2533,6 @@ pub async fn hybrid_search_memory_debug(
         .and_then(|s| s.parse().ok())
         .unwrap_or(200);
 
-    let w_fts: f64 = std::env::var("HSM_MEMORY_RRF_WEIGHT_FTS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1.0);
-    let w_vec: f64 = std::env::var("HSM_MEMORY_RRF_WEIGHT_VEC")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0.9);
     let w_rec: f64 = std::env::var("HSM_MEMORY_RRF_WEIGHT_RECENCY")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -2492,7 +2566,12 @@ pub async fn hybrid_search_memory_debug(
             let like = if term.is_empty() {
                 "%".to_string()
             } else {
-                format!("%{}%", term.replace('%', "\\%").replace('_', "\\_"))
+                format!(
+                    "%{}%",
+                    term.replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_")
+                )
             };
             let ids =
                 fts_scored_ids(&pool_a, company_id, &term, &opts_fts, &like, limit_fts).await?;
@@ -2536,7 +2615,10 @@ pub async fn hybrid_search_memory_debug(
     );
 
     let fts_scored_channels: Vec<Vec<ScoredCandidate>> = fts_channels_result.unwrap_or_else(|e| {
-        tracing::debug!(target: "hsm.company_memory", ?e, "parallel fts channels failed");
+        // This is the primary lexical channel, not a secondary enrichment signal like
+        // recency/temporal below: losing it silently degrades every search on this
+        // request, so operators need a level they actually monitor, not debug.
+        tracing::warn!(target: "hsm.company_memory", ?e, "primary lexical (fts) channel failed; continuing with degraded results");
         vec![]
     });
     let recency_ids: Vec<Uuid> = rec_res.unwrap_or_else(|e| {
@@ -2610,35 +2692,36 @@ pub async fn hybrid_search_memory_debug(
         vec![]
     };
 
+    // NOTE: this block previously also built a `weights: Vec<f64>` parallel to
+    // `channels`/`names`, pushed from w_fts/w_vec/0.8/w_rec/w_temporal, but nothing
+    // ever read that vector — actual fusion below uses min_max_fusion_scored with
+    // HSM_MEMORY_FUSION_WEIGHT_LEXICAL/_DENSE (and, for the temporal pass,
+    // `temporal_weights`, a separate vector). It was deleted as dead code; w_fts and
+    // w_vec (and their HSM_MEMORY_RRF_WEIGHT_FTS/_VEC env vars) had no other reader and
+    // were deleted with it. w_rec/w_temporal remain live via `temporal_weights` below.
     let mut channels: Vec<Vec<Uuid>> = Vec::new();
-    let mut weights: Vec<f64> = Vec::new();
     let mut names: Vec<String> = Vec::new();
 
     for (i, fts) in fts_scored_channels.iter().enumerate() {
         if !fts.is_empty() {
             channels.push(fts.iter().map(|candidate| candidate.id).collect());
-            weights.push(w_fts);
             names.push(format!("fts_{}", i));
         }
     }
     if !vec_scored.is_empty() {
         channels.push(vec_scored.iter().map(|candidate| candidate.id).collect());
-        weights.push(w_vec);
         names.push("vector".to_string());
     }
     if !community_ids.is_empty() {
         channels.push(community_ids.clone());
-        weights.push(0.8);
         names.push("community_summaries".to_string());
     }
     if !recency_ids.is_empty() {
         channels.push(recency_ids.clone());
-        weights.push(w_rec);
         names.push("recency".to_string());
     }
     if !temporal_ids.is_empty() {
         channels.push(temporal_ids.clone());
-        weights.push(w_temporal);
         names.push("temporal".to_string());
     }
 
@@ -2718,7 +2801,6 @@ pub async fn hybrid_search_memory_debug(
     if !graph_ids.is_empty() {
         let pre_graph = fused.clone();
         channels.push(graph_ids.clone());
-        weights.push(w_graph);
         names.push("graph_ppr".to_string());
         fused = reciprocal_rank_fusion_weighted(&[pre_graph, graph_ids], &[1.0, w_graph], rrf_out);
         for (rank, id) in fused.iter().enumerate() {
@@ -2734,18 +2816,30 @@ pub async fn hybrid_search_memory_debug(
 
     if route_plan.channel_enabled(RetrievalChannel::Rerank)
         && fused.len() > 2
+        && route_plan.budgets.rerank_candidates > 0
         && (rerank_url_set || builtin_rerank)
     {
-        let take = fused.len().min(80);
+        // Rerank exactly the head the route plan budgeted for (previously hardcoded to
+        // 80, ignoring `route_plan.budgets.rerank_candidates`), fetch text for exactly
+        // that head, and pass the reranker only those ids — not the full `fused` list —
+        // so it can never be asked to score (or told to keep) an id it has no text for.
+        // Everything past the head is appended back after reranking instead of being
+        // silently dropped.
+        let take = fused.len().min(route_plan.budgets.rerank_candidates);
         let slice: Vec<Uuid> = fused.iter().take(take).copied().collect();
+        let tail: Vec<Uuid> = fused.iter().skip(take).copied().collect();
         let rows: Vec<(Uuid, String, String, Option<String>, Option<String>)> = sqlx::query_as(
             r#"SELECT id, title, body, summary_l1, summary_l0
-               FROM company_memory_entries WHERE id = ANY($1::uuid[])"#,
+               FROM company_memory_entries WHERE company_id = $1 AND id = ANY($2::uuid[])"#,
         )
+        .bind(company_id)
         .bind(&slice[..])
         .fetch_all(pool)
         .await
-        .unwrap_or_default();
+        .unwrap_or_else(|e| {
+            tracing::debug!(target: "hsm.company_memory", ?e, "rerank text fetch failed");
+            vec![]
+        });
         let fetch_text: HashMap<Uuid, String> = rows
             .into_iter()
             .map(|(id, title, body, s1, s0)| {
@@ -2761,14 +2855,25 @@ pub async fn hybrid_search_memory_debug(
 
         // HTTP reranker takes precedence over built-in when both are configured.
         let rerank_result = if rerank_url_set {
-            optional_http_rerank(&client, q_search, &fused, &fetch_text).await
+            optional_http_rerank(&client, q_search, &slice, &fetch_text).await
         } else {
-            builtin_ollama_rerank(&client, q_search, &fused, &fetch_text).await
+            builtin_ollama_rerank(&client, q_search, &slice, &fetch_text).await
         };
 
         if let Some(re) = rerank_result {
             if !re.is_empty() {
-                fused = re;
+                // External rerankers may omit candidates or echo duplicates. Keep
+                // every candidate in the bounded head exactly once, in reranked
+                // order when returned and original order when omitted, then append
+                // the untouched tail.
+                let mut seen = std::collections::HashSet::new();
+                let mut new_fused: Vec<Uuid> = re
+                    .into_iter()
+                    .filter(|id| slice.contains(id) && seen.insert(*id))
+                    .collect();
+                new_fused.extend(slice.iter().filter(|id| !seen.contains(id)).copied());
+                new_fused.extend(tail);
+                fused = new_fused;
                 reranked = true;
             }
         }
