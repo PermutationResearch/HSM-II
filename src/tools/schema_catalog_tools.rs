@@ -73,8 +73,9 @@ impl Tool for CompanySchemaCatalogTool {
             Err(e) => return ToolOutput::error(e),
         };
         let url = format!(
-            "{}/api/company/companies/{company_id}/schema-catalog/sources",
-            company_api_base()
+            "{}/api/company/companies/{}/schema-catalog/sources",
+            company_api_base(),
+            urlencoding::encode(&company_id)
         );
         match super::company_os_tools::apply_company_bearer(self.client.get(&url))
             .send()
@@ -141,8 +142,9 @@ impl Tool for CompanySchemaSearchTool {
             return ToolOutput::error("company_schema_search: q is required");
         }
         let mut url = format!(
-            "{}/api/company/companies/{company_id}/schema-catalog/search?q={}",
+            "{}/api/company/companies/{}/schema-catalog/search?q={}",
             company_api_base(),
+            urlencoding::encode(&company_id),
             urlencoding::encode(q)
         );
         if let Some(sid) = p.get("source_id").and_then(|v| v.as_str()) {
@@ -220,8 +222,9 @@ impl Tool for CompanySchemaDescribeTool {
             _ => return ToolOutput::error("company_schema_describe: table_name required"),
         };
         let mut url = format!(
-            "{}/api/company/companies/{company_id}/schema-catalog/describe?table_schema={}&table_name={}",
+            "{}/api/company/companies/{}/schema-catalog/describe?table_schema={}&table_name={}",
             company_api_base(),
+            urlencoding::encode(&company_id),
             urlencoding::encode(schema),
             urlencoding::encode(table)
         );
@@ -361,8 +364,9 @@ impl Tool for CompanySqlQueryTool {
             )
         };
         let url = format!(
-            "{}/api/company/companies/{company_id}/{route}",
-            company_api_base()
+            "{}/api/company/companies/{}/{route}",
+            company_api_base(),
+            urlencoding::encode(&company_id)
         );
         match super::company_os_tools::apply_company_bearer(self.client.post(&url).json(&body))
             .send()
@@ -428,8 +432,9 @@ impl Tool for CompanySchemaEvolutionTool {
             Err(e) => return ToolOutput::error(e),
         };
         let mut url = format!(
-            "{}/api/company/companies/{company_id}/schema-catalog/evolution",
-            company_api_base()
+            "{}/api/company/companies/{}/schema-catalog/evolution",
+            company_api_base(),
+            urlencoding::encode(&company_id)
         );
         let mut qs = Vec::new();
         if let Some(sid) = p.get("source_id").and_then(|v| v.as_str()) {

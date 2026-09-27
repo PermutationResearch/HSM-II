@@ -23,7 +23,7 @@ impl Tool for TextReplaceTool {
     }
 
     fn description(&self) -> &str {
-        "Replace text in a string. Supports regex if regex=true."
+        "Replace text in a string (literal match only; regex is not implemented)."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -31,7 +31,7 @@ impl Tool for TextReplaceTool {
             ("text", "Source text", true),
             ("search", "Text to search for", true),
             ("replace", "Replacement text", true),
-            ("regex", "Use regex matching (default: false)", false),
+            ("regex", "Use regex matching (not implemented; must be false/omitted)", false),
             ("all", "Replace all occurrences (default: true)", false),
         ])
     }
@@ -50,20 +50,28 @@ impl Tool for TextReplaceTool {
             return ToolOutput::error("search parameter is required");
         }
 
-        let result = if use_regex {
-            // Simple regex replace (limited support)
-            if replace_all {
-                text.split(&search).collect::<Vec<_>>().join(replace)
-            } else {
-                text.replacen(search, replace, 1)
-            }
-        } else if replace_all {
+        if use_regex {
+            // No regex engine is wired up here; silently falling back to a literal
+            // split/join (the previous behavior) would match a pattern like `\d+`
+            // almost never and pass it off as regex support. Fail honestly instead.
+            return ToolOutput::error(
+                "text_replace: regex=true is not implemented; omit `regex` or pass regex=false for literal replacement",
+            );
+        }
+
+        let result = if replace_all {
             text.replace(search, replace)
         } else {
             text.replacen(search, replace, 1)
         };
 
-        let count = text.matches(search).count();
+        // `all=false` only ever replaces the first occurrence, so at most one
+        // replacement can have happened regardless of how many times `search` appears.
+        let count = if replace_all {
+            text.matches(search).count()
+        } else {
+            usize::from(text.contains(search))
+        };
 
         ToolOutput::success(result).with_metadata(serde_json::json!({
             "replacements": count,
