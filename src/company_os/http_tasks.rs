@@ -2731,6 +2731,10 @@ async fn patch_task_sla(
     };
     let sla_policy = body.sla_policy.as_deref().map(redact_text);
     let status_reason = body.status_reason.as_deref().map(redact_text);
+    // Match the bound create_task_tx applies at insert time (line ~2589) so this
+    // endpoint cannot push the row into a priority state creation could never
+    // produce.
+    let priority_val = body.priority.map(|p| p.clamp(-1000, 1000));
     let mut tx = pool.begin().await.map_err(task_db_err)?;
     let company_id = task_company_id_tx(&mut tx, task_id).await?;
     let (actor, governance) =
@@ -2751,7 +2755,7 @@ async fn patch_task_sla(
     .bind(sla_policy.as_ref())
     .bind(body.escalate_after)
     .bind(status_reason.as_ref())
-    .bind(body.priority)
+    .bind(priority_val)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
@@ -2767,7 +2771,7 @@ async fn patch_task_sla(
             Json(json!({ "error": "task not found" })),
         ));
     };
-    task_mutation_receipt_tx(&mut tx, company_id, &actor, "task_sla_updated", "task", &task_id.to_string(), json!({"due_at":body.due_at,"sla_policy":sla_policy,"escalate_after":body.escalate_after,"status_reason":status_reason,"priority":body.priority}), &governance).await?;
+    task_mutation_receipt_tx(&mut tx, company_id, &actor, "task_sla_updated", "task", &task_id.to_string(), json!({"due_at":body.due_at,"sla_policy":sla_policy,"escalate_after":body.escalate_after,"status_reason":status_reason,"priority":priority_val}), &governance).await?;
     tx.commit().await.map_err(task_db_err)?;
     Ok(Json(redact_value(&json!({ "task": task }))))
 }
@@ -5301,6 +5305,37 @@ fn approval_action_secret() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// RFC 2104 HMAC-SHA256 built directly on the `sha2` crate already used in
+/// this module (the workspace has no separate `hmac` dependency to pull in).
+/// A plain `SHA256(secret || message)` prefix construction is the classic
+/// Merkle-Damgard length-extension anti-pattern for a keyed MAC; HMAC's
+/// inner/outer padding avoids that weakness even though nothing here
+/// currently extends a captured digest.
+fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
+    const BLOCK_SIZE: usize = 64; // SHA-256 block size in bytes
+    let mut key_block = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let hashed = Sha256::digest(key);
+        key_block[..hashed.len()].copy_from_slice(&hashed);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; BLOCK_SIZE];
+    let mut opad = [0x5cu8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message);
+    let inner_digest = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    format!("{:x}", outer.finalize())
+}
+
 fn sign_handoff_action(
     secret: &str,
     payload: &HandoffActionTokenPayload,
@@ -5308,13 +5343,8 @@ fn sign_handoff_action(
 ) -> Result<String, String> {
     let payload_json =
         serde_json::to_string(payload).map_err(|e| format!("serialize payload: {e}"))?;
-    let mut hasher = Sha256::new();
-    hasher.update(secret.as_bytes());
-    hasher.update(b"|");
-    hasher.update(payload_json.as_bytes());
-    hasher.update(b"|");
-    hasher.update(decision.as_bytes());
-    Ok(format!("{:x}", hasher.finalize()))
+    let message = format!("{payload_json}|{decision}");
+    Ok(hmac_sha256_hex(secret.as_bytes(), message.as_bytes()))
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
