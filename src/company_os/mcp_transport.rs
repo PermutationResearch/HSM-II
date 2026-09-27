@@ -211,7 +211,8 @@ async fn stdio_write_line(stdin: &mut ChildStdin, message: &Value) -> Result<(),
 /// bound rather than buffering an unbounded server reply.
 async fn stdio_read_line(reader: &mut BufReader<ChildStdout>) -> Result<Value, String> {
     let mut line = Vec::new();
-    let mut bounded = AsyncReadExt::take(&mut *reader, (MCP_MAX_RESULT_BYTES + 1) as u64);
+    // Allow room for the maximum content plus CRLF (two delimiter bytes).
+    let mut bounded = AsyncReadExt::take(&mut *reader, (MCP_MAX_RESULT_BYTES + 2) as u64);
     let read = bounded
         .read_until(b'\n', &mut line)
         .await
