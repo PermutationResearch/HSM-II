@@ -253,7 +253,13 @@ fn parse_verdict(response: &str) -> CompanyRalphVerdict {
             return CompanyRalphVerdict::Ship;
         }
 
-        if upper.starts_with("BLOCKED") {
+        // Case-sensitive on purpose: the prompt requires the bare verdict
+        // token in ALL CAPS ("BLOCKED", optionally "BLOCKED REASON: ..." or
+        // followed by a REASON: line). Matching on `upper` here would also
+        // catch an ordinary-case wrapped continuation line of REVISE feedback
+        // that happens to start with "blocked"/"Blocked" as an English word,
+        // reporting a terminal Blocked verdict instead of Revise.
+        if trimmed.starts_with("BLOCKED") {
             // Look for REASON: on the next line or inline
             let reason = lines
                 .get(i + 1)
@@ -278,7 +284,10 @@ fn parse_verdict(response: &str) -> CompanyRalphVerdict {
             return CompanyRalphVerdict::Blocked { reason };
         }
 
-        if upper.starts_with("REVISE") {
+        // Same reasoning as BLOCKED above: case-sensitive so a BLOCKED
+        // REASON line that happens to start with "revise"/"Revise" in
+        // ordinary prose cannot be mistaken for the REVISE verdict token.
+        if trimmed.starts_with("REVISE") {
             // Look for FEEDBACK: on the next line or inline
             let feedback = lines
                 .get(i + 1)

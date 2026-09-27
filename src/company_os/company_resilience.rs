@@ -183,7 +183,7 @@ async fn load_work_pressure(
               ))::float8/3600.0 AS oldest_human_review_age_hours,
               (SELECT count(*)::bigint FROM agent_runs run
                 WHERE run.company_id=$1 AND run.status='error'
-                  AND run.started_at >= transaction_timestamp()-interval '24 hours')
+                  AND run.finished_at >= transaction_timestamp()-interval '24 hours')
                 AS failed_runs_24h,
               (SELECT count(*)::bigint FROM agent_runs run
                 WHERE run.company_id=$1 AND run.status IN ('success','error','cancelled')
@@ -572,6 +572,17 @@ fn resilience_snapshot(as_of: DateTime<Utc>, observation: &ResilienceObservation
     } else {
         "available"
     };
+    // A company with no terminal receipt head at all (sequence coalesced to
+    // 0, updated_at null) has produced no outcome evidence to read -- that is
+    // unknown, not healthy. Reporting it as "available" would contradict this
+    // same snapshot's own `unknownEvidenceNeverCountsAsCapabilityHealthy`.
+    let outcome_evidence_status = if observation.source_heads.terminal_receipt_sequence > 0
+        || observation.source_heads.terminal_receipt_updated_at.is_some()
+    {
+        "available"
+    } else {
+        "unknown"
+    };
     let provider_health = records::provider_health(&observation.records);
     let provider_evidence = records::provider_snapshot_evidence(&observation.records);
     let minimum_operating_set = match durable::company_minimum_operating_set(&observation.durable) {
@@ -607,7 +618,7 @@ fn resilience_snapshot(as_of: DateTime<Utc>, observation: &ResilienceObservation
             {"id":"truthful_state","status":state_integrity,"evidence":"task_state_projection_drift"},
             {"id":"governed_admission","status":admission_status,"evidence":"company_autonomy_policies"},
             {"id":"workforce_supply","status":workforce,"evidence":"company_agents_and_open_tasks"},
-            {"id":"outcome_evidence","status":"available","evidence":"company_terminal_receipt_head_readable"},
+            {"id":"outcome_evidence","status":outcome_evidence_status,"evidence":"company_terminal_receipt_head_readable"},
             {"id":"provider_access","status":provider_health,"evidence":"company_provider_observation_snapshot"},
             {"id":"human_review","status":if observation.work.human_review_backlog>0 {"stressed"} else {"available"},"evidence":"requires_human_task_backlog"}
         ],
