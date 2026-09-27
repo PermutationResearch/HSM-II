@@ -28,14 +28,40 @@ fn signing_key_from_environment() -> Result<Vec<u8>, String> {
         .ok_or_else(|| "run capability signing authority home is not configured".to_owned())?;
     let path = std::env::var("HSM_RUN_CAPABILITY_SIGNING_KEY_FILE")
         .unwrap_or_else(|_| format!("{auth_home}/company-os-run-capability-signing.key"));
-    let metadata = std::fs::symlink_metadata(&path)
+    let value = read_signing_key_file_no_follow(&path)?;
+    decode_base64_key_material(&value, "run capability signing key")
+}
+
+/// Open and read the signing key file without ever following a symlink in
+/// its final path component. `O_NOFOLLOW` makes the open itself the
+/// symlink check, and the same handle is then inspected and read, so there
+/// is no window between validating the path and using it (CWE-367 TOCTOU):
+/// an attacker able to write into the key file's directory cannot swap in a
+/// symlink between a separate check and a later reopen-by-path.
+#[cfg(unix)]
+fn read_signing_key_file_no_follow(path: &str) -> Result<String, String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
         .map_err(|_| "run capability signing authority is not configured".to_owned())?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
+    let metadata = file
+        .metadata()
+        .map_err(|_| "run capability signing key file could not be read".to_owned())?;
+    if !metadata.is_file() {
         return Err("run capability signing key file is not a regular file".to_owned());
     }
-    let value = std::fs::read_to_string(path)
+    let mut value = String::new();
+    file.read_to_string(&mut value)
         .map_err(|_| "run capability signing key file could not be read".to_owned())?;
-    decode_base64_key_material(&value, "run capability signing key")
+    Ok(value)
+}
+
+#[cfg(not(unix))]
+fn read_signing_key_file_no_follow(_path: &str) -> Result<String, String> {
+    Err("run capability signing key file requires no-follow open support".to_owned())
 }
 
 pub(crate) fn issue_run_capability_grant_from_environment(
