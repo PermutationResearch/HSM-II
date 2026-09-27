@@ -582,14 +582,15 @@ impl Conductor {
     pub async fn chat_and_act<F>(
         &self,
         _world: &HyperStigmergicMorphogenesis,
-        user_msg: &str,
-        on_chunk: F,
+        _user_msg: &str,
+        _on_chunk: F,
     ) -> anyhow::Result<String>
     where
         F: Fn(&str),
     {
-        on_chunk(&format!("Processing: {}", user_msg));
-        Ok(format!("Acknowledged: {}", user_msg))
+        anyhow::bail!(
+            "chat_and_act is unavailable: this conductor has no chat/action execution path"
+        )
     }
 }
 

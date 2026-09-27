@@ -689,7 +689,10 @@ async fn governed_write_locked(
             expected_file_digest,
         )
         .await
-        .map_err(anyhow::Error::msg)?;
+        .map_err(|message| RevisionError {
+            code: "pre_write_guard_refused",
+            message,
+        })?;
     }
     let ops = whole_file_ops(&snapshot, split_content_lines(content));
     if ops.is_empty() {
@@ -706,7 +709,7 @@ async fn governed_write_locked(
         if created {
             publish_guarded(&guard, b"", true)?;
         }
-        edit_receipt(
+        if let Err(receipt_error) = edit_receipt(
             pool,
             company_id,
             Some(lease),
@@ -977,7 +980,17 @@ async fn governed_edit_locked(
             "edit_refused",
             json!({ "reason": format!("old string not found: {preview:?}") }),
         )
-        .await?;
+        .await
+        {
+            tracing::warn!(
+                target: "hsm.workspace_hashline",
+                company_id = %company_id,
+                run_id = ?run_id,
+                path = %path,
+                error = %receipt_error,
+                "failed to record old-string-missing workspace edit refusal"
+            );
+        }
         return Err(anyhow!("old string not found in file: {preview:?}"));
     }
 
@@ -999,7 +1012,10 @@ async fn governed_edit_locked(
             expected_file_digest,
         )
         .await
-        .map_err(anyhow::Error::msg)?;
+        .map_err(|message| RevisionError {
+            code: "pre_write_guard_refused",
+            message,
+        })?;
     }
     let ops = minimal_replace_op(&snapshot, &current, old_string, new_string)?;
     let request = EditRequest {

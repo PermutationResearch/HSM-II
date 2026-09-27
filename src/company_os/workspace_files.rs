@@ -13,6 +13,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{types::Json as SqlxJson, PgPool, Postgres, Transaction};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
@@ -881,12 +882,27 @@ async fn get_workspace_file_raw(
             Json(json!({ "error": format!("file larger than {MAX_RAW_BYTES} bytes") })),
         ));
     }
-    let bytes = std::fs::read(&file_abs).map_err(|e| {
+    let mut file = std::fs::File::open(&file_abs).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
         )
     })?;
+    let mut bytes = Vec::with_capacity(MAX_READ_BYTES.min(meta.len() as usize));
+    Read::take(&mut file, MAX_READ_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    if bytes.len() > MAX_READ_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": format!("file larger than {MAX_READ_BYTES} bytes") })),
+        ));
+    }
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime_from_workspace_path(&file_abs))
@@ -954,18 +970,24 @@ async fn get_workspace_file(
             Json(json!({ "error": "not a file", "path": q.path })),
         ));
     }
+    let meta = std::fs::metadata(&file_abs).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    if meta.len() > MAX_READ_BYTES as u64 {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": format!("file larger than {MAX_READ_BYTES} bytes") })),
+        ));
+    }
     let bytes = std::fs::read(&file_abs).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
         )
     })?;
-    if bytes.len() > MAX_READ_BYTES {
-        return Err((
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(json!({ "error": format!("file larger than {MAX_READ_BYTES} bytes") })),
-        ));
-    }
     let path_disp = rel_display(&home_canon, &file_abs);
     match std::str::from_utf8(&bytes) {
         Ok(text) => Ok(Json(json!({
@@ -1503,6 +1525,10 @@ async fn put_workspace_file(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        // Binary content (images, PDFs, etc.) arrives base64-encoded; it is
+        // intentionally not gated by MAX_WRITE_BYTES (sized for plain-text
+        // edits) and instead uses the larger MAX_UPLOAD_BYTES check below,
+        // matching the multipart upload endpoint's limit for binary payloads.
         base64::engine::general_purpose::STANDARD
             .decode(b64)
             .map_err(|_| {
