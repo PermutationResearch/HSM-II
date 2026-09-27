@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::ollama_client::{OllamaClient, OllamaConfig};
 
+const MAX_PARALLEL_BRANCH_SIMULATIONS: usize = 4;
+
 /// Configuration for the scenario simulator.
 #[derive(Clone, Debug)]
 pub struct ScenarioSimulatorConfig {
@@ -122,11 +124,16 @@ impl ScenarioSimulator {
         let variants = self.generate_variants(topic, seeds, vars).await?;
 
         // Phase 2: Simulate each branch in parallel
-        let mut branches = Vec::new();
-        for variant in &variants {
-            let branch = self.simulate_branch(topic, seeds, vars, variant).await?;
-            branches.push(branch);
-        }
+        use futures::stream::StreamExt;
+        use futures::TryStreamExt;
+        let branches: Vec<ScenarioBranch> = futures::stream::iter(
+            variants
+                .iter()
+                .map(|variant| self.simulate_branch(topic, seeds, vars, variant)),
+        )
+        .buffered(MAX_PARALLEL_BRANCH_SIMULATIONS)
+        .try_collect()
+        .await?;
 
         // Phase 3: Synthesize
         let synthesis = self.synthesize(topic, &branches).await?;

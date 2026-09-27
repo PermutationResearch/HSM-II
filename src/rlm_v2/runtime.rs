@@ -134,7 +134,7 @@ impl RlmRuntime {
             let prompt = self.build_iteration_prompt(&query, context, iteration, &system_prompt);
 
             // Get action from LLM
-            let action = self.query_llm_for_action(&prompt).await?;
+            let (raw_llm_response, action) = self.query_llm_for_action(&prompt).await?;
 
             // Execute action
             let (execution_result, subquery_responses) = match &action {
@@ -184,6 +184,7 @@ impl RlmRuntime {
                 &execution_result,
                 &subquery_responses,
                 &prompt,
+                &raw_llm_response,
                 iter_start.elapsed().as_millis() as u64,
             );
             trajectory.add_iteration(snapshot);
@@ -255,7 +256,10 @@ impl RlmRuntime {
     }
 
     /// Query LLM for next action
-    async fn query_llm_for_action(&mut self, prompt: &str) -> Result<RlmAction, RlmError> {
+    /// Returns the raw LLM response text alongside the parsed action, so
+    /// callers can keep the real response text for trajectory logging
+    /// instead of only the parsed `RlmAction`.
+    async fn query_llm_for_action(&mut self, prompt: &str) -> Result<(String, RlmAction), RlmError> {
         let response = self
             .llm_bridge
             .generate_direct(prompt)
@@ -264,7 +268,7 @@ impl RlmRuntime {
 
         // Try to parse JSON from response
         let action = self.parse_action_from_response(&response)?;
-        Ok(action)
+        Ok((response, action))
     }
 
     /// Parse action from LLM response
@@ -408,8 +412,29 @@ impl RlmRuntime {
         // Execute in parallel
         let results = self.llm_bridge.query_parallel(llm_queries).await;
 
-        // Collect successful results
-        let responses: Vec<SubQueryResponse> = results.into_iter().filter_map(|r| r.ok()).collect();
+        // Collect successful results. This stays best-effort (one failed
+        // sub-query must not abort the others), but every failure is logged
+        // with context so a partial or total sub-query failure is
+        // distinguishable from a genuine "no relevant sub-answers" result.
+        let total = results.len();
+        let mut responses = Vec::with_capacity(total);
+        let mut failed = 0usize;
+        for result in results {
+            match result {
+                Ok(response) => responses.push(response),
+                Err(e) => {
+                    failed += 1;
+                    tracing::warn!(error = %e, "rlm sub-query failed");
+                }
+            }
+        }
+        if failed > 0 {
+            tracing::warn!(
+                failed = failed,
+                total = total,
+                "rlm sub-query batch had failures; returning partial results"
+            );
+        }
 
         Ok(responses)
     }
@@ -422,17 +447,44 @@ impl RlmRuntime {
         execution: &ExecutionResult,
         subquery_responses: &[SubQueryResponse],
         prompt: &str,
+        raw_llm_response: &str,
         duration_ms: u64,
     ) -> IterationSnapshot {
+        // RlmToolResult only carries call_id, so recover the tool name from
+        // the action's own tool calls (keyed by call_id).
+        let tool_name_by_call_id: std::collections::HashMap<&str, &str> = match action {
+            RlmAction::ExecuteTools { tool_calls } => tool_calls
+                .iter()
+                .map(|tc| (tc.call_id.as_str(), tc.tool_name.as_str()))
+                .collect(),
+            _ => std::collections::HashMap::new(),
+        };
+
+        // SubQueryResponse only carries query_id, so recover the chunk index
+        // from the action's own sub-queries (keyed by query_id).
+        let chunk_index_by_query_id: std::collections::HashMap<&str, usize> = match action {
+            RlmAction::SubQueries { queries } => {
+                queries.iter().map(|sq| (sq.id.as_str(), sq.chunk_index)).collect()
+            }
+            _ => std::collections::HashMap::new(),
+        };
+
         let tool_results = execution
             .tool_results
             .iter()
             .map(|r| {
                 ToolResultSnapshot {
-                    tool_name: "tool".to_string(), // Would need to map from call_id
+                    tool_name: tool_name_by_call_id
+                        .get(r.call_id.as_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| "unknown".to_string()),
                     success: r.success,
                     output_preview: r.output.chars().take(100).collect(),
                     error: r.error.clone(),
+                    // Not a per-tool measurement: the executor only reports
+                    // the whole iteration's tool duration here, so this
+                    // splits it evenly across the iteration's tool calls as
+                    // an estimate rather than a measured per-tool time.
                     duration_ms: duration_ms / execution.tool_results.len().max(1) as u64,
                 }
             })
@@ -443,7 +495,10 @@ impl RlmRuntime {
             .map(|r| {
                 SubQueryResultSnapshot {
                     query_id: r.query_id.clone(),
-                    chunk_index: 0, // Would need to track this
+                    chunk_index: chunk_index_by_query_id
+                        .get(r.query_id.as_str())
+                        .copied()
+                        .unwrap_or(0),
                     success: true,
                     result_preview: r.result.chars().take(100).collect(),
                     duration_ms: r.duration_ms,
@@ -463,7 +518,7 @@ impl RlmRuntime {
                 working_memory_size: self.working_memory.len(),
             },
             prompt_preview: prompt.chars().take(200).collect(),
-            response_preview: format!("{:?}", action),
+            response_preview: raw_llm_response.chars().take(200).collect(),
             duration_ms,
         }
     }

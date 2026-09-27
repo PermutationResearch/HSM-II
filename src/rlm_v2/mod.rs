@@ -167,10 +167,13 @@ pub fn truncate_for_llm(output: &str, max_len: usize) -> String {
     } else {
         let keep_chars = max_len.saturating_sub(100);
         let truncated = output.chars().take(keep_chars).collect::<String>();
+        // Compute the actual truncated byte count from the real byte lengths
+        // (output.len() and truncated.len() are both byte counts), rather
+        // than mixing a byte count with the char-based max_len/keep_chars.
+        let truncated_bytes = output.len().saturating_sub(truncated.len());
         format!(
             "{}\n\n[... {} bytes truncated ...]",
-            truncated,
-            output.len() - max_len + 100
+            truncated, truncated_bytes
         )
     }
 }
