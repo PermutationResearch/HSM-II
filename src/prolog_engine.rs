@@ -149,6 +149,16 @@ impl PrologEngine {
 
     /// Extract ground facts from world state
     fn load_world_facts(&mut self, world: &HyperStigmergicMorphogenesis) {
+        // Per-agent JW threshold for the `high_jw_agent` fact, queried by
+        // `named_query("high_jw_agents")`.
+        const HIGH_JW_AGENT_THRESHOLD: f64 = 0.7;
+        // Aggregate JW threshold for `high_jw_count` and `healthy_jw_economy`
+        // below. The existing aggregate cutoff differs from the per-agent
+        // cutoff; an owner decision is needed to establish whether those
+        // queries should use one shared definition of "high".
+        const HIGH_JW_AGGREGATE_THRESHOLD: f64 = 0.6;
+        const LOW_JW_THRESHOLD: f64 = 0.3;
+
         // Agent facts: agent(id, role, curiosity, harmony, growth)
         for agent in &world.agents {
             let role_str = format!("{:?}", agent.role).to_lowercase();
@@ -179,12 +189,12 @@ impl PrologEngine {
             ));
 
             // Classify agents by JW value
-            if agent.jw > 0.7 {
+            if agent.jw > HIGH_JW_AGENT_THRESHOLD {
                 self.facts.push(Atom::new(
                     "high_jw_agent",
                     vec![Term::Int(agent.id as i64), Term::float(agent.jw)],
                 ));
-            } else if agent.jw < 0.3 {
+            } else if agent.jw < LOW_JW_THRESHOLD {
                 self.facts.push(Atom::new(
                     "low_jw_agent",
                     vec![Term::Int(agent.id as i64), Term::float(agent.jw)],
@@ -198,8 +208,12 @@ impl PrologEngine {
             .push(Atom::new("global_jw", vec![Term::float(global_jw)]));
 
         // JW-based agent classification
-        let high_jw_count = world.agents.iter().filter(|a| a.jw > 0.6).count();
-        let low_jw_count = world.agents.iter().filter(|a| a.jw < 0.3).count();
+        let high_jw_count = world
+            .agents
+            .iter()
+            .filter(|a| a.jw > HIGH_JW_AGGREGATE_THRESHOLD)
+            .count();
+        let low_jw_count = world.agents.iter().filter(|a| a.jw < LOW_JW_THRESHOLD).count();
         self.facts.push(Atom::new(
             "high_jw_count",
             vec![Term::Int(high_jw_count as i64)],
@@ -210,9 +224,9 @@ impl PrologEngine {
         ));
 
         // JW health indicators
-        if global_jw > 0.6 {
+        if global_jw > HIGH_JW_AGGREGATE_THRESHOLD {
             self.facts.push(Atom::new("healthy_jw_economy", vec![]));
-        } else if global_jw < 0.3 {
+        } else if global_jw < LOW_JW_THRESHOLD {
             self.facts.push(Atom::new("jw_economy_at_risk", vec![]));
         }
 
@@ -1280,6 +1294,13 @@ impl PrologEngine {
     }
     pub fn rule_count(&self) -> usize {
         self.rules.len()
+    }
+
+    /// Read-only access to the engine's current fact base, for callers (e.g.
+    /// the embedding bridge) that need to index or inspect facts without
+    /// mutating the engine.
+    pub fn facts(&self) -> &[Atom] {
+        &self.facts
     }
 
     /// Add a custom rule

@@ -370,6 +370,9 @@ impl BraidOrchestrator {
                         "trust_violations" => {
                             synthesis.trust_violations.extend(result.findings.clone());
                         }
+                        "high_jw_agents" | "low_jw_agents" | "jw_economy_health" => {
+                            synthesis.jw_findings.extend(result.findings.clone());
+                        }
                         _ => {
                             synthesis.topology_findings.extend(result.findings.clone());
                         }
@@ -662,6 +665,13 @@ fn build_prompt_section(synthesis: &BraidSynthesis) -> String {
     if !synthesis.topology_findings.is_empty() {
         prompt.push_str("**Graph Topology:**\n");
         for finding in &synthesis.topology_findings {
+            prompt.push_str(&format!("- {}\n", finding));
+        }
+    }
+
+    if !synthesis.jw_findings.is_empty() {
+        prompt.push_str("\n**JW Economy:**\n");
+        for finding in &synthesis.jw_findings {
             prompt.push_str(&format!("- {}\n", finding));
         }
     }

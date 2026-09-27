@@ -340,29 +340,60 @@ fn parse_thinking(content: &str) -> (String, Option<String>) {
     let mut in_thinking = false;
 
     for line in content.lines() {
-        if line.contains("<think>") {
-            in_thinking = true;
-            let after = line.split("<think>").nth(1).unwrap_or("");
-            if !after.is_empty() {
-                thinking.push_str(after);
+        let open_idx = line.find("<think>");
+        let close_idx = line.find("</think>");
+
+        match (open_idx, close_idx) {
+            (Some(open), Some(close)) if open < close => {
+                // Both tags appear on the same line: emit the surrounding
+                // text as main content and only the interior as thinking,
+                // instead of treating the whole line (and everything after
+                // it) as thinking.
+                let before = &line[..open];
+                let thought = &line[open + "<think>".len()..close];
+                let after = &line[close + "</think>".len()..];
+
+                if !before.is_empty() {
+                    main_content.push_str(before);
+                    main_content.push('\n');
+                }
+                if !thought.is_empty() {
+                    thinking.push_str(thought);
+                    thinking.push('\n');
+                }
+                if !after.is_empty() {
+                    main_content.push_str(after);
+                    main_content.push('\n');
+                }
+                in_thinking = false;
+            }
+            (Some(_), _) => {
+                in_thinking = true;
+                let after = line.split("<think>").nth(1).unwrap_or("");
+                if !after.is_empty() {
+                    thinking.push_str(after);
+                    thinking.push('\n');
+                }
+            }
+            (None, Some(_)) => {
+                in_thinking = false;
+                let before = line.split("</think>").next().unwrap_or("");
+                thinking.push_str(before);
+
+                let after = line.split("</think>").nth(1).unwrap_or("");
+                if !after.is_empty() {
+                    main_content.push_str(after);
+                    main_content.push('\n');
+                }
+            }
+            (None, None) if in_thinking => {
+                thinking.push_str(line);
                 thinking.push('\n');
             }
-        } else if line.contains("</think>") {
-            in_thinking = false;
-            let before = line.split("</think>").next().unwrap_or("");
-            thinking.push_str(before);
-
-            let after = line.split("</think>").nth(1).unwrap_or("");
-            if !after.is_empty() {
-                main_content.push_str(after);
+            (None, None) => {
+                main_content.push_str(line);
                 main_content.push('\n');
             }
-        } else if in_thinking {
-            thinking.push_str(line);
-            thinking.push('\n');
-        } else {
-            main_content.push_str(line);
-            main_content.push('\n');
         }
     }
 

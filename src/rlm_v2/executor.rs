@@ -5,6 +5,7 @@
 
 use super::{RlmAction, RlmError, RlmToolCall, RlmToolResult};
 use crate::tools::ToolRegistry;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
@@ -51,8 +52,11 @@ impl Default for SandboxConfig {
             blocked_patterns: vec![
                 "rm -rf /".to_string(),
                 "> /dev".to_string(),
-                "curl.*|.*sh".to_string(),
-                "wget.*|.*sh".to_string(),
+                // Literal `|` escaped so this matches an actual shell pipe
+                // (e.g. `curl ... | sh`) rather than a regex alternation
+                // between "curl.*" and ".*sh".
+                "curl.*\\|.*sh".to_string(),
+                "wget.*\\|.*sh".to_string(),
             ],
             working_dir: ".".to_string(),
             allow_network: true,
@@ -280,12 +284,23 @@ impl RlmExecutor {
         self.config.allowed_tools.iter().any(|t| t == tool_name)
     }
 
-    /// Check for blocked patterns in parameters
+    /// Check for blocked patterns in parameters.
+    ///
+    /// Patterns are evaluated as regexes (some, like the curl/wget pipe-to-shell
+    /// entries, rely on this to match `curl ... | sh` style payloads rather than
+    /// a literal substring that never occurs in real commands). A pattern that
+    /// fails to compile as a regex falls back to a literal substring check so a
+    /// malformed entry still blocks its exact text instead of being silently
+    /// skipped.
     fn check_blocked_patterns(&self, params: &Value) -> Option<String> {
         let params_str = params.to_string();
 
         for pattern in &self.config.blocked_patterns {
-            if params_str.contains(pattern) {
+            let matched = match Regex::new(pattern) {
+                Ok(re) => re.is_match(&params_str),
+                Err(_) => params_str.contains(pattern.as_str()),
+            };
+            if matched {
                 return Some(pattern.clone());
             }
         }
@@ -393,7 +408,7 @@ pub fn create_full_sandbox() -> SandboxConfig {
         blocked_patterns: vec![
             "rm -rf /".to_string(),
             "> /dev".to_string(),
-            "curl.*|.*sh".to_string(),
+            "curl.*\\|.*sh".to_string(),
         ],
         working_dir: ".".to_string(),
         allow_network: true,
