@@ -106,6 +106,7 @@ impl ArgumentCache {
             if elapsed > self.ttl_secs {
                 entries.remove(&key);
                 self.misses.fetch_add(1, Ordering::Relaxed);
+                self.evictions.fetch_add(1, Ordering::Relaxed);
                 return None;
             }
 

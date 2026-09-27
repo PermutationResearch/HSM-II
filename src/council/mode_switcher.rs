@@ -146,9 +146,13 @@ impl ModeSwitcher {
         let ralph_score = self.score_ralph_suitability(proposal);
 
         // Apply historical effectiveness adjustments
+        // Debate and Orchestrate still have public mode variants, but their
+        // current implementations now fail honestly rather than returning
+        // heuristic approvals. Keep them visible in the raw report while
+        // excluding them from automatic selection until real evaluators exist.
         let adjusted_scores = [
-            debate_score * self.effectiveness_scores[0],
-            orchestrate_score * self.effectiveness_scores[1],
+            0.0,
+            0.0,
             simple_score * self.effectiveness_scores[2],
             llm_score * self.effectiveness_scores[3],
             ralph_score * self.effectiveness_scores[4],
