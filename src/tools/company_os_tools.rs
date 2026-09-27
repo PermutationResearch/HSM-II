@@ -5635,11 +5635,10 @@ fn workspace_session_access_allowed(meta: &Value, caller_params: &Value) -> bool
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let caller = caller_scope_field(field, caller_params);
         match stored {
-            None => true,
-            Some(stored_val) => {
-                caller_scope_field(field, caller_params).as_deref() == Some(stored_val)
-            }
+            None => caller.is_none(),
+            Some(stored_val) => caller.as_deref() == Some(stored_val),
         }
     };
     field_match("company_id") && field_match("task_id")
@@ -5694,6 +5693,15 @@ impl Tool for CompanyWorkspaceSessionRunTool {
 
         match action {
             "create" => {
+                let requested_scope = json!({
+                    "company_id": p.get("company_id").cloned().unwrap_or(Value::Null),
+                    "task_id": p.get("task_id").cloned().unwrap_or(Value::Null),
+                });
+                if !workspace_session_access_allowed(&requested_scope, &p) {
+                    return ToolOutput::error(
+                        "company_workspace_session_run create refused: requested session scope does not match the caller's company/task scope",
+                    );
+                }
                 if let Err(e) = std::fs::create_dir_all(&uploads)
                     .and_then(|_| std::fs::create_dir_all(&artifacts))
                 {
