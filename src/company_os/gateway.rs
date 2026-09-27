@@ -924,9 +924,6 @@ async fn post_claim_outbound(
         super::work_package_governance::SCOPE_TOOLS,
     )
     .await?;
-    GatewayOutboundStatus::Queued
-        .transition(GatewayOutboundAction::Claim)
-        .expect("static gateway transition must remain valid");
     let claim_token = Uuid::new_v4();
     let row: Option<(Uuid, Uuid, String, i32)> = sqlx::query_as(
         r#"UPDATE company_gateway_outbox
