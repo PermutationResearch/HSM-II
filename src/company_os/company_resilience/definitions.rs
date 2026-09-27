@@ -13,7 +13,8 @@ const MAX_CONDITIONS: usize = 100;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AttractorDefinitionV1 {
-    schema: String,
+    #[serde(rename = "schema")]
+    _schema: String,
     definition_id: Uuid,
     name: String,
     regime_id: String,
