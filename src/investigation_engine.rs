@@ -315,8 +315,6 @@ pub struct SessionSummary {
 /// Investigation Engine - orchestrates investigations
 pub struct InvestigationEngine {
     session: RwLock<InvestigationSession>,
-    #[allow(dead_code)]
-    tool_registry: InvestigationToolRegistry,
     agent_loop: AgentLoop,
     /// The loop's conversation state, shared with `agent_loop` so LCM
     /// compaction can rewrite committed history.
@@ -347,7 +345,7 @@ pub enum EngineEvent {
 impl InvestigationEngine {
     pub fn new(session: InvestigationSession) -> Self {
         let workspace = session.workspace.clone();
-        let tool_registry = InvestigationToolRegistry::new(workspace.clone());
+        let tool_registry = InvestigationToolRegistry::new(workspace);
         let state = Arc::new(RwLock::new(AgentState::new()));
         // Per-session LCM: archived turns stay recallable for the whole
         // investigation. The recall tools are registered alongside the
@@ -361,7 +359,6 @@ impl InvestigationEngine {
 
         Self {
             session: RwLock::new(session),
-            tool_registry: InvestigationToolRegistry::new(workspace),
             agent_loop,
             state,
             lcm,

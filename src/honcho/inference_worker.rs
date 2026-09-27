@@ -152,9 +152,14 @@ impl HonchoInferenceWorker {
         let summary_content = repr.render_context(2000);
         if !summary_content.is_empty() {
             let mut mem = self.hybrid_memory.write().await;
-            // Use a zero-length embedding (placeholder); real embedding would
-            // require the embedding engine to be wired in here.
-            let embedding = vec![0f32; 768];
+            // No embedding engine is wired in here yet, so use a genuinely
+            // zero-length placeholder rather than a fixed-length all-zero
+            // vector: `InMemoryEmbeddingIndex::insert` only indexes vectors
+            // matching its configured dimension, so an empty vector is
+            // skipped rather than being stored as a fake embedding that
+            // would be identical (and thus indistinguishable) across every
+            // peer.
+            let embedding = Vec::new();
             mem.retain(
                 &summary_content,
                 MemoryNetwork::EntitySummary,

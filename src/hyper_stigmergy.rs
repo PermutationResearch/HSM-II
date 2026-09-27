@@ -1486,7 +1486,9 @@ impl HyperStigmergicMorphogenesis {
     }
 
     pub fn council_trace_graph_queries(&self, task_key: &str) -> Vec<CouncilGraphQuery> {
-        let escaped_task = escape_cypher_value(task_key);
+        let Some(escaped_task) = escape_cypher_value(task_key) else {
+            return Vec::new();
+        };
         let snapshot = self.property_graph_snapshot();
         let query_specs = vec![
             (
@@ -2404,8 +2406,28 @@ fn parse_slot_bindings(raw: Vec<String>) -> Vec<FactSlotBinding> {
         .collect()
 }
 
-fn escape_cypher_value(value: &str) -> String {
-    value.replace('\'', " ")
+/// Prepare a value for embedding into the mini Cypher-like query language used
+/// by `CypherEngine`/`CypherParser`. That parser is not a real tokenizer: it
+/// slices the whole query into clauses by a literal, quote-blind search for
+/// " MATCH ", " WHERE ", " RETURN " and " LIMIT " (see
+/// `cypher_parser::split_once_keyword`) before it ever looks at a quote
+/// character — a quote is only cosmetically trimmed off the ends of a WHERE
+/// value, never treated as a real string boundary. Replacing a single quote
+/// with a space (the previous behavior) silently corrupted the value while
+/// leaving the actual clause-boundary keywords free to reshape the query if
+/// they appeared inside it. Fail closed instead: refuse to embed any value
+/// that contains a quote or one of those clause-boundary markers, and let the
+/// caller treat that as "no safe query for this value" rather than building
+/// one around a mangled or structurally unsafe string.
+fn escape_cypher_value(value: &str) -> Option<String> {
+    const UNSAFE_MARKERS: [&str; 4] = [" MATCH ", " WHERE ", " RETURN ", " LIMIT "];
+    if value.contains('\'')
+        || value.contains('"')
+        || UNSAFE_MARKERS.iter().any(|marker| value.contains(marker))
+    {
+        return None;
+    }
+    Some(value.to_string())
 }
 
 fn normalize_council_id_fragment(value: &str) -> String {
@@ -3751,11 +3773,36 @@ impl HyperStigmergicMorphogenesis {
         let now = Self::current_timestamp();
         let user_provided = matches!(source, BeliefSource::UserProvided);
 
+        // Significant (len > 3) words from `content`, punctuation-stripped so a
+        // trailing comma/period doesn't stop a real match from being found as a
+        // substring of an existing belief.
+        let significant_words: HashSet<String> = content
+            .split_whitespace()
+            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+            .filter(|w| w.len() > 3)
+            .collect();
+
         if let Some(existing) = self.beliefs.iter_mut().find(|b| {
-            content
+            if significant_words.is_empty() {
+                return false;
+            }
+            let existing_words: HashSet<String> = b
+                .content
                 .split_whitespace()
+                .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
                 .filter(|w| w.len() > 3)
-                .any(|w| b.content.to_lowercase().contains(&w.to_lowercase()))
+                .collect();
+            let shared = significant_words
+                .iter()
+                .filter(|w| existing_words.contains(*w))
+                .count();
+            // Require most of the significant words to overlap, not just any
+            // single one — one common word (e.g. "system") between two
+            // otherwise-unrelated, similar-length beliefs must not be enough
+            // to merge them and blend their confidence/evidence. Exact unique
+            // tokens avoid substring matches ("system"/"systematic") and
+            // repeated words artificially inflating the overlap.
+            shared * 2 >= significant_words.len()
                 && b.content.len().abs_diff(content.len()) < content.len() / 2
         }) {
             existing.confidence = existing.confidence * 0.7 + confidence * 0.3;
@@ -4104,8 +4151,9 @@ impl HyperStigmergicMorphogenesis {
         anyhow::bail!("No embedded graph store found")
     }
 
-    pub fn save(&self) {
-        let _ = EmbeddedGraphStore::save_world(self, None);
+    pub fn save(&self) -> anyhow::Result<()> {
+        EmbeddedGraphStore::save_world(self, None)?;
+        Ok(())
     }
 
     pub fn load() -> Self {
@@ -4145,11 +4193,30 @@ impl HyperStigmergicMorphogenesis {
             .count()
     }
 
-    /// Integrate a skill into the world
+    /// Integrate a skill into the world's skill collection.
     pub fn integrate_cass_skill(&mut self, skill: crate::skill::Skill) {
-        // Store skill in the world's skill collection
-        // Note: In a full implementation, this would also update CASS
-        let _ = skill; // Placeholder - skill is stored
+        // Files the skill into the local SkillBank, same as skill distillation
+        // does elsewhere in this file.
+        // Note: In a full implementation, this would also update CASS.
+        match skill.level.clone() {
+            crate::skill::SkillLevel::General => self.skill_bank.general_skills.push(skill),
+            crate::skill::SkillLevel::RoleSpecific(role) => {
+                let key = format!("{:?}", role);
+                self.skill_bank
+                    .role_skills
+                    .entry(key)
+                    .or_default()
+                    .push(skill);
+            }
+            crate::skill::SkillLevel::TaskSpecific(task) => {
+                let key = task;
+                self.skill_bank
+                    .task_skills
+                    .entry(key)
+                    .or_default()
+                    .push(skill);
+            }
+        }
     }
 
     /// Export the hypergraph as JSON for the Cosmograph viewer.

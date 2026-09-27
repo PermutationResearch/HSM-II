@@ -131,6 +131,14 @@ impl PackedContext {
             out.push('\n');
         }
 
+        if !self.messages.is_empty() {
+            out.push_str("## Recent Conversation\n");
+            for m in &self.messages {
+                out.push_str(&format!("**{}:** {}\n", m.role, m.content));
+            }
+            out.push('\n');
+        }
+
         if !self.conclusions.is_empty() {
             out.push_str("## Key conclusions from prior sessions\n");
             for c in &self.conclusions {
