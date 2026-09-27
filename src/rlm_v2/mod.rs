@@ -108,6 +108,8 @@ pub struct RlmToolResult {
     pub success: bool,
     pub output: String,
     pub error: Option<String>,
+    /// Measured wall time for this individual tool attempt, rounded down to ms.
+    pub duration_ms: u64,
 }
 
 /// Statistics for an RLM execution

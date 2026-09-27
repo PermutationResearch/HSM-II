@@ -155,6 +155,7 @@ impl RlmExecutor {
         let mut overall_success = true;
 
         for call in tool_calls {
+            let tool_start = Instant::now();
             // Check if tool is allowed
             if !self.is_tool_allowed(&call.tool_name) {
                 results.push(RlmToolResult {
@@ -165,6 +166,7 @@ impl RlmExecutor {
                         "Tool '{}' is not allowed in sandbox",
                         call.tool_name
                     )),
+                    duration_ms: tool_start.elapsed().as_millis() as u64,
                 });
                 overall_success = false;
                 continue;
@@ -177,26 +179,27 @@ impl RlmExecutor {
                     success: false,
                     output: String::new(),
                     error: Some(format!("Blocked pattern detected: {}", blocked)),
+                    duration_ms: tool_start.elapsed().as_millis() as u64,
                 });
                 overall_success = false;
                 continue;
             }
 
             // Execute tool with timeout
-            let tool_start = Instant::now();
             let result = tokio::time::timeout(
                 Duration::from_secs(self.config.timeout_secs),
                 self.execute_single_tool(call),
             )
             .await;
 
-            let tool_result = match result {
+            let mut tool_result = match result {
                 Ok(Ok(r)) => r,
                 Ok(Err(e)) => RlmToolResult {
                     call_id: call.call_id.clone(),
                     success: false,
                     output: String::new(),
                     error: Some(e.to_string()),
+                    duration_ms: 0,
                 },
                 Err(_) => RlmToolResult {
                     call_id: call.call_id.clone(),
@@ -206,8 +209,10 @@ impl RlmExecutor {
                         "Tool execution timed out after {}s",
                         self.config.timeout_secs
                     )),
+                    duration_ms: 0,
                 },
             };
+            tool_result.duration_ms = tool_start.elapsed().as_millis() as u64;
 
             if !tool_result.success {
                 overall_success = false;
@@ -218,7 +223,7 @@ impl RlmExecutor {
                 timestamp: chrono::Utc::now(),
                 tool_name: call.tool_name.clone(),
                 success: tool_result.success,
-                duration_ms: tool_start.elapsed().as_millis() as u64,
+                duration_ms: tool_result.duration_ms,
             });
 
             results.push(tool_result);
@@ -261,6 +266,7 @@ impl RlmExecutor {
             success: output.success,
             output: result,
             error: output.error,
+            duration_ms: 0,
         })
     }
 
