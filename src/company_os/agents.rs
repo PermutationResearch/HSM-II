@@ -67,6 +67,8 @@ pub struct CompanyAgentRow {
     pub capabilities: Option<String>,
     pub reports_to: Option<Uuid>,
     pub adapter_type: Option<String>,
+    /// Internal-only provider configuration; it may contain credentials and
+    /// is omitted from serialized roster/profile responses.
     #[serde(skip_serializing)]
     pub adapter_config: SqlxJson<Value>,
     pub budget_monthly_cents: Option<i32>,
