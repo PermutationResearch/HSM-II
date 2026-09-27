@@ -240,13 +240,16 @@ impl StigmergicEntity {
         world: &mut HyperStigmergicMorphogenesis,
         tick: u64,
     ) -> Option<StigmergicAction> {
-        if self.positions.is_empty() {
+        // Need a distinct previous position to form a trail; with fewer than 2
+        // positions, `len() - 2` would otherwise wrap to the current position
+        // itself (via `saturating_sub`) and produce a self-referential edge.
+        if self.positions.len() < 2 {
             return None;
         }
 
         // Connect current position to previous positions in trail
         let current = *self.positions.last()?;
-        let previous = self.positions.get(self.positions.len().saturating_sub(2))?;
+        let previous = self.positions.get(self.positions.len() - 2)?;
 
         let edge = HyperEdge {
             participants: vec![current as u64, *previous as u64],
@@ -677,11 +680,14 @@ impl StigmergicDKS {
         // Calculate world coherence influence on entities
         let coherence = world.global_coherence();
 
-        // Update entity energy based on coherence (stigmergic reward)
-        for _entity in self.population.entities_mut() {
+        // Update entity energy based on coherence (stigmergic reward). There is no
+        // direct energy setter on `Replicator`, so route the bonus through the
+        // existing `metabolize` conversion (bonus acts as "available resources",
+        // scaled by the entity's own metabolic efficiency and capped at its max
+        // energy storage, same as any other energy gain).
+        for entity in self.population.entities_mut() {
             let coherence_bonus = coherence * self.coherence_influence;
-            // Would modify energy through replicator interface
-            let _ = coherence_bonus; // Placeholder
+            entity.replicator.metabolize(coherence_bonus, 1.0);
         }
 
         StigmergicTickResult {

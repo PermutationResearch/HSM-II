@@ -373,6 +373,11 @@ pub async fn run_compounding_agent(
             avg_recall_score: mean(&recall_scores),
             avg_cold_score: mean(&cold_scores),
             total_tokens: epoch_tokens as usize,
+            // Always 0 here (unlike `run_compounding`'s real `m.total_prompt_tokens()`):
+            // `agent.llm.usage_snapshot()` (OllamaClient) only accumulates a combined
+            // (calls, completion tokens) pair via `record_call`, with no cumulative
+            // prompt-token counter, so there is nothing to report per epoch on this
+            // path without adding prompt-token tracking to `OllamaClient` itself.
             total_prompt_tokens: 0,
             total_llm_calls: epoch_calls as u32,
             avg_latency_ms,

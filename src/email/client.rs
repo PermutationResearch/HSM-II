@@ -127,8 +127,8 @@ impl EmailClient {
 
     /// Send an email
     pub async fn send(&self, email: OutgoingEmail) -> anyhow::Result<()> {
-        tracing::info!(to = %email.to, "SMTP send not implemented; configure relay separately");
-        Ok(())
+        tracing::warn!(to = %email.to, "SMTP send not implemented; email dropped");
+        anyhow::bail!("SMTP send not implemented; configure relay separately")
     }
 
     /// Mark an email in `INBOX` as read.
