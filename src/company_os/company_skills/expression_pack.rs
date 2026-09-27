@@ -380,7 +380,23 @@ async fn resolve_task_pack(
     .await
     .map_err(|error| db_err("load task expression binding", error))?
     .ok_or_else(|| error_response("expression_pack_not_found".into()))?;
-    http_ops::require_company_read_principal(pool, task.0, headers).await?;
+    // The task is looked up by bare id, across every company, before we know
+    // which company's read principal to require. If an authorization failure
+    // here were returned as-is (401/403), a caller with no valid token could
+    // tell a task id apart from one that doesn't exist anywhere by the status
+    // code alone — a company-boundary existence oracle. Fold that case into
+    // the same not-found response used above; let a genuine server error
+    // (never 401/403) surface unchanged.
+    if let Err((status, body)) =
+        http_ops::require_company_read_principal(pool, task.0, headers).await
+    {
+        return Err(match status {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                error_response("expression_pack_not_found".into())
+            }
+            _ => (status, body),
+        });
+    }
     let reference = select_expression_ref(task.1 .0.as_array().map(Vec::as_slice).unwrap_or(&[]))
         .map_err(error_response)?;
     let slug = reference.trim_start_matches("expression:");
@@ -546,9 +562,21 @@ mod tests {
         let body = body("private", "internal_approved", "reports");
         let (_, markdown) = parse_expression_body(&body).unwrap();
         assert_eq!(markdown, "hello\n");
+        // Hashing one literal against itself could not fail regardless of
+        // what `projection_digest` actually does. Check the two properties
+        // the test name promises instead: re-parsing the same body
+        // independently yields the same digest, and a different body does
+        // not collide onto it.
+        let (_, markdown_again) = parse_expression_body(&body).unwrap();
         assert_eq!(
             projection_digest(&json!({"body": markdown})),
-            projection_digest(&json!({"body": markdown}))
+            projection_digest(&json!({"body": markdown_again})),
+            "re-parsing the same body must project to the same digest"
+        );
+        assert_ne!(
+            projection_digest(&json!({"body": markdown_again})),
+            projection_digest(&json!({"body": "a different body\n"})),
+            "a different body must not collide onto the same digest"
         );
     }
 

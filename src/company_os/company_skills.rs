@@ -490,7 +490,7 @@ impl CompanySkillContract {
         let mut dependency_slugs = BTreeSet::new();
         for dependency in &self.dependencies {
             validate_slug(&dependency.slug)?;
-            if dependency.slug == self.slug {
+            if dependency.slug.eq_ignore_ascii_case(&self.slug) {
                 return Err("skill cannot depend on itself".to_string());
             }
             if !dependency_slugs.insert(dependency.slug.to_ascii_lowercase()) {
@@ -546,8 +546,55 @@ impl CompanySkillContract {
         Ok(())
     }
 
+    /// Digest of the content that must never change once written: everything
+    /// except the lifecycle projections (`enabled`, `trust_state`,
+    /// `reload_generation`) and the detached `signature` itself. Hashing those
+    /// would make an idempotent re-PUT with an unrelated `enabled` flip look
+    /// like "content changed", and hashing `signature` would make the digest a
+    /// signer signs depend on the signature it is about to produce.
     pub fn content_sha256(&self) -> Result<String, serde_json::Error> {
-        let encoded = serde_json::to_vec(self)?;
+        #[derive(Serialize)]
+        struct ImmutableSkillContent<'a> {
+            slug: &'a str,
+            name: &'a str,
+            description: &'a str,
+            version: &'a str,
+            owner: &'a str,
+            body: &'a str,
+            source: &'a str,
+            provenance: &'a Value,
+            permissions: &'a [SkillPermission],
+            required_tools: &'a [String],
+            expected_artifacts: &'a [ExpectedSkillArtifact],
+            eval_fixtures: &'a [SkillEvalFixture],
+            governance_class: SkillGovernanceClass,
+            lifecycle: SkillLifecycle,
+            promotion_evidence: &'a Option<SkillPromotionEvidence>,
+            import_format: &'a str,
+            skill_path: &'a str,
+            dependencies: &'a [SkillDependency],
+        }
+        let immutable = ImmutableSkillContent {
+            slug: &self.slug,
+            name: &self.name,
+            description: &self.description,
+            version: &self.version,
+            owner: &self.owner,
+            body: &self.body,
+            source: &self.source,
+            provenance: &self.provenance,
+            permissions: &self.permissions,
+            required_tools: &self.required_tools,
+            expected_artifacts: &self.expected_artifacts,
+            eval_fixtures: &self.eval_fixtures,
+            governance_class: self.governance_class,
+            lifecycle: self.lifecycle,
+            promotion_evidence: &self.promotion_evidence,
+            import_format: &self.import_format,
+            skill_path: &self.skill_path,
+            dependencies: &self.dependencies,
+        };
+        let encoded = serde_json::to_vec(&immutable)?;
         Ok(format!("{:x}", Sha256::digest(encoded)))
     }
 }
@@ -797,6 +844,25 @@ async fn put_company_skill(
                 "idempotent": true,
             })),
         ));
+    }
+    // A direct PUT must not be able to hand a *new* row `trusted` (and
+    // therefore, via the lifecycle "enable" action which only reads the
+    // stored trust_state, executable) without going through the same
+    // signature gate the "trust" lifecycle action enforces. Checked here,
+    // after the idempotent-replay branch above has already returned, so a
+    // retry of a row that was already committed keeps succeeding rather than
+    // failing behind new validation.
+    if contract.trust_state == SkillTrustState::Trusted {
+        let signature = contract.signature.as_ref().ok_or_else(|| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "trust_state=trusted requires a verified detached signature"
+                })),
+            )
+        })?;
+        verify_skill_signature(signature, &content_sha256)
+            .map_err(|error| (StatusCode::FORBIDDEN, Json(json!({ "error": error }))))?;
     }
     let metadata = json!({
         "contract_version": COMPANY_SKILL_CONTRACT_VERSION,

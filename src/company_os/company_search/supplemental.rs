@@ -3,13 +3,21 @@
 //! Each query is company-bounded before literal matching and returns at most a
 //! small candidate set. Workspace files here mean files durably registered by
 //! the workspace-ingest path; raw filesystem content is never read by search.
+//!
+//! SCORE SCALE. Each source scores an exact match, a prefix match, and any
+//! other substring match on a fixed 0.05 / 0.03 / 0.01 scale. `merge_ranked`
+//! (in the parent module) normalises every kind to its own best hit and then
+//! breaks ties on the *raw* score it was given, so these numbers have to sit
+//! below a realistic `ts_rank_cd` value for the indexed kinds — otherwise a
+//! merely-adequate substring hit here would out-rank a genuinely well-ranked
+//! FTS match every time the two are tied at 1.0 after normalisation.
 
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{SearchKind, SearchRow};
 
-const CANDIDATE_LIMIT: i64 = 50;
+pub(super) const CANDIDATE_LIMIT: i64 = 50;
 
 pub(super) async fn search(
     pool: &PgPool,
@@ -40,9 +48,9 @@ SELECT id,
        left(coalesce(source_uri, ''), 280) AS snippet,
        updated_at::text AS updated_at,
        CASE
-         WHEN lower(coalesce(title, source_uri, '')) = lower($2) THEN 1.0
-         WHEN strpos(lower(coalesce(title, source_uri, '')), lower($2)) = 1 THEN 0.8
-         ELSE 0.5
+         WHEN lower(coalesce(title, source_uri, '')) = lower($2) THEN 0.05
+         WHEN strpos(lower(coalesce(title, source_uri, '')), lower($2)) = 1 THEN 0.03
+         ELSE 0.01
        END::real AS score,
        source_uri::text AS href_ref
   FROM memory_artifacts
@@ -66,11 +74,13 @@ SELECT id,
        ) AS snippet,
        updated_at::text AS updated_at,
        CASE
-         WHEN lower(coalesce(title, source_uri, '')) = lower($2) THEN 1.0
-         WHEN strpos(lower(coalesce(title, source_uri, '')), lower($2)) = 1 THEN 0.8
-         ELSE 0.5
+         WHEN lower(coalesce(title, source_uri, '')) = lower($2) THEN 0.05
+         WHEN strpos(lower(coalesce(title, source_uri, '')), lower($2)) = 1 THEN 0.03
+         ELSE 0.01
        END::real AS score,
-       source_uri::text AS href_ref
+       -- SearchKind::href never reads a Document's href_ref (it links by id
+       -- alone); selecting source_uri here would be fetched and discarded.
+       NULL::text AS href_ref
   FROM memory_artifacts
  WHERE company_id = $1
    AND source_type <> 'file'
@@ -95,15 +105,28 @@ SELECT id,
        left(payload::text, 280) AS snippet,
        created_at::text AS updated_at,
        CASE
-         WHEN lower(event_type) = lower($2) THEN 1.0
-         WHEN strpos(lower(event_type), lower($2)) = 1 THEN 0.8
-         ELSE 0.5
+         WHEN lower(event_type) = lower($2) THEN 0.05
+         WHEN strpos(lower(event_type), lower($2)) = 1 THEN 0.03
+         ELSE 0.01
        END::real AS score,
-       task_id::text AS href_ref
+       -- SearchKind::href never reads Activity's href_ref (it links by
+       -- ?event={id}); selecting task_id here would be fetched and discarded.
+       NULL::text AS href_ref
   FROM task_events
  WHERE company_id = $1
    AND event_type <> 'stigmergic_note'
-   AND strpos(lower(concat_ws(' ', event_type, actor, payload::text)), lower($2)) > 0
+   -- Matching against payload::text would match the JSON's own key names
+   -- (every event has an "id"/"status"/"task" key), so a search for any of
+   -- those common words would hit nearly every row. jsonb_each_text gives
+   -- the top-level values alone, so a match now means the value text
+   -- actually contains the query, not merely that a key happens to.
+   AND strpos(
+         lower(concat_ws(
+           ' ', event_type, actor,
+           coalesce((SELECT string_agg(value, ' ') FROM jsonb_each_text(payload)), '')
+         )),
+         lower($2)
+       ) > 0
  ORDER BY score DESC, created_at DESC, id
  LIMIT $3
 "#;
@@ -117,7 +140,7 @@ SELECT id, title, subtitle, snippet, updated_at, score, href_ref
            left(coalesce(payload->>'note', ''), 280) AS snippet,
            created_at::text AS updated_at,
            CASE WHEN strpos(lower(coalesce(payload->>'note', '')), lower($2)) = 1
-                THEN 0.8 ELSE 0.5 END::real AS score,
+                THEN 0.03 ELSE 0.01 END::real AS score,
            ('task:' || task_id::text)::text AS href_ref,
            created_at
       FROM task_events
@@ -131,7 +154,7 @@ SELECT id, title, subtitle, snippet, updated_at, score, href_ref
            left(body, 280) AS snippet,
            created_at::text AS updated_at,
            CASE WHEN strpos(lower(body), lower($2)) = 1
-                THEN 0.8 ELSE 0.5 END::real AS score,
+                THEN 0.03 ELSE 0.01 END::real AS score,
            CASE WHEN task_id IS NULL THEN 'review:' || id::text
                 ELSE 'task:' || task_id::text END::text AS href_ref,
            created_at
@@ -150,11 +173,14 @@ SELECT id,
        left(connector_key, 280)::text AS snippet,
        updated_at::text AS updated_at,
        CASE
-         WHEN lower(label) = lower($2) THEN 1.0
-         WHEN strpos(lower(label), lower($2)) = 1 THEN 0.8
-         ELSE 0.5
+         WHEN lower(label) = lower($2) THEN 0.05
+         WHEN strpos(lower(label), lower($2)) = 1 THEN 0.03
+         ELSE 0.01
        END::real AS score,
-       connector_key::text AS href_ref
+       -- SearchKind::href never reads a Connector's href_ref (it links by
+       -- id alone); selecting connector_key here would be fetched and
+       -- discarded.
+       NULL::text AS href_ref
   FROM company_connectors
  WHERE company_id = $1
    AND strpos(lower(concat_ws(' ', label, connector_key, provider_key, status)), lower($2)) > 0
