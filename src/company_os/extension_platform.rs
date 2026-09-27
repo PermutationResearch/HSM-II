@@ -414,7 +414,9 @@ pub(crate) fn dependency_version_satisfies(candidate: &str, constraint: Option<&
         let lower = (major, minor, patch);
         let upper = if major > 0 {
             (major.saturating_add(1), 0, 0)
-        } else if minor > 0 || precision < 3 {
+        } else if precision == 1 {
+            (1, 0, 0)
+        } else if minor > 0 || precision == 2 {
             (0, minor.saturating_add(1), 0)
         } else {
             (0, 0, patch.saturating_add(1))
