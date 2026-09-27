@@ -99,7 +99,7 @@ pub async fn run_anti_sycophancy_loop(
     let mut draft = initial_draft.to_string();
     let mut aggregated: Vec<String> = seed_directives.to_vec();
     let mut rounds = Vec::new();
-    let mut stopped_reason = "max_rounds".to_string();
+    let mut stopped_reason = "max_rounds_reached".to_string();
 
     let max = cfg.max_rounds.max(1);
     for r in 0..max {

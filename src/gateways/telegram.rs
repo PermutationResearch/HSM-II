@@ -321,7 +321,7 @@ async fn handle_telegram_message(
                 {
                     // Fallback: try without escaping
                     let plain = response;
-                    let _ = bot.send_message(msg.chat.id, &plain).await;
+                    bot.send_message(msg.chat.id, &plain).await?;
                 }
             }
         }
