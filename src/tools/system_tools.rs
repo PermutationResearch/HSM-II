@@ -121,9 +121,20 @@ fn is_protected_env_mutation(name: &str) -> bool {
         "HSM_ALLOW_SENSITIVE_PATHS",
         "HSM_THREAD_WORKSPACE_STRICT",
     ];
+    let normalized = name.to_ascii_uppercase();
     PROTECTED
         .iter()
-        .any(|protected| name.eq_ignore_ascii_case(protected))
+        .any(|protected| normalized == *protected)
+        || [
+            "HSM_ALLOW_",
+            "HSM_UNSAFE_",
+            "HSM_BASH_",
+            "HSM_DOCKER_BASH",
+            "HSM_SUBPROCESS_",
+            "HSM_THREAD_WORKSPACE",
+        ]
+        .iter()
+        .any(|prefix| normalized.starts_with(prefix))
 }
 
 #[async_trait::async_trait]
