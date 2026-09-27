@@ -45,7 +45,13 @@ fn safe_workspace_path(raw: &str) -> Result<PathBuf, String> {
     {
         return Err("path must not contain parent directory components".to_string());
     }
-    Ok(path.to_path_buf())
+    // The textual checks above only reject a literal ".." component; they do not stop a
+    // symlink planted inside the workspace (a directory or the final component itself)
+    // from resolving outside it. Resolve through the same workspace-confinement helper the
+    // rest of the tool surface uses (e.g. resolve_bridge_workspace below, file_tools.rs,
+    // shell_tools.rs), which canonicalizes the path and fails closed if it escapes the
+    // active workspace root.
+    crate::harness::resolve_tool_fs_path(raw)
 }
 
 fn process_table() -> &'static Mutex<HashMap<String, Child>> {
@@ -603,6 +609,25 @@ impl Tool for EditResolveApplyTool {
         }
         let next = content.replacen(old_text, new_text, 1);
         let next_sha256 = sha256_hex(next.as_bytes());
+        // Re-verify immediately before the write: `next` was computed from the content read
+        // above, and a concurrent writer to the same path in that window would otherwise be
+        // silently clobbered. This narrows, but (absent a filesystem-level lock) cannot fully
+        // close, the read-verify-write race.
+        match tokio::fs::read_to_string(&path).await {
+            Ok(latest) if sha256_hex(latest.as_bytes()) == current_sha256 => {}
+            Ok(_) => {
+                return ToolOutput::error(format!(
+                    "stale edit anchor: {} changed concurrently while applying this edit",
+                    path.display()
+                ));
+            }
+            Err(err) => {
+                return ToolOutput::error(format!(
+                    "failed to re-read {} before write: {err}",
+                    path.display()
+                ));
+            }
+        }
         if let Err(err) = tokio::fs::write(&path, next).await {
             return ToolOutput::error(format!("failed to write {}: {err}", path.display()));
         }
