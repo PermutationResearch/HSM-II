@@ -193,7 +193,7 @@ async fn require_owner_or_admin(
     actor: &str,
 ) -> Result<(), (StatusCode, Json<Value>)> {
     let allowed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
     .bind(actor)
@@ -731,6 +731,10 @@ async fn registration_finish(
     let public_key_der =
         super::webauthn::public_key_der_base64(&passkey).map_err(ceremony_error)?;
     let passkey_value = super::webauthn::serialize_passkey(&passkey).map_err(ceremony_error)?;
+    let counter = super::webauthn::passkey_counter(&passkey).map_err(ceremony_error)?;
+    let backup_eligible =
+        super::webauthn::passkey_backup_eligible(&passkey).map_err(ceremony_error)?;
+    let backup_state = super::webauthn::passkey_backup_state(&passkey).map_err(ceremony_error)?;
     let (key_row_id, key_id) = super::event_signatures::register_webauthn_signing_key_tx(
         &mut tx,
         company_id,
@@ -756,9 +760,9 @@ async fn registration_finish(
     .bind(user_unique_id)
     .bind(&credential_id)
     .bind(SqlxJson(passkey_value))
-    .bind(super::webauthn::passkey_counter(&passkey) as i64)
-    .bind(super::webauthn::passkey_backup_eligible(&passkey))
-    .bind(super::webauthn::passkey_backup_state(&passkey))
+    .bind(counter as i64)
+    .bind(backup_eligible)
+    .bind(backup_state)
     .execute(&mut *tx)
     .await
     .map_err(|error| db_err("webauthn credential", error))?;
@@ -1073,7 +1077,9 @@ pub(crate) async fn verify_and_consume_authentication_tx(
     if super::webauthn::credential_id(&passkey) != response_credential_id {
         return Err("stored WebAuthn credential id does not match its immutable projection".into());
     }
-    if i64::try_from(super::webauthn::passkey_counter(&passkey)).ok() != Some(stored_counter) {
+    let deserialized_counter =
+        super::webauthn::passkey_counter(&passkey).map_err(|error| error.to_string())?;
+    if i64::try_from(deserialized_counter).ok() != Some(stored_counter) {
         return Err("stored WebAuthn counter does not match its credential state".into());
     }
     let projected_public_key =
