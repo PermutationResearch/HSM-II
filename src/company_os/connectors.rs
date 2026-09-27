@@ -305,8 +305,6 @@ fn connector_templates() -> Vec<ConnectorTemplate> {
     ]
 }
 
-type ProviderCounts = std::collections::HashMap<String, i64>;
-
 fn discovery_templates() -> Vec<ConnectorTemplate> {
     let mut templates = connector_templates();
     for app in super::account_connectors::catalog_templates() {
@@ -340,11 +338,12 @@ fn discovery_templates() -> Vec<ConnectorTemplate> {
 ///
 /// Only reached when the registry table is absent or unseeded; the rows in
 /// `company_mcp_connectors` are the source of truth everywhere else.
-fn static_catalog_templates(
-    connector_map: &ProviderCounts,
-    account_map: &ProviderCounts,
-    tool_map: &ProviderCounts,
-) -> Vec<Value> {
+///
+/// Does not fill in `configured_connectors` / `linked_accounts` /
+/// `catalog_tools` — the caller's post-`merge_catalog` pass unconditionally
+/// overwrites those three fields on every row from the same count maps, so
+/// computing them here was dead work.
+fn static_catalog_templates() -> Vec<Value> {
     connector_templates()
         .into_iter()
         .map(|t| {
@@ -361,9 +360,6 @@ fn static_catalog_templates(
                 "endpoint_url": Value::Null,
                 "builtin": true,
                 "scope": "platform",
-                "configured_connectors": connector_map.get(t.provider_key).copied().unwrap_or(0),
-                "linked_accounts": account_map.get(t.provider_key).copied().unwrap_or(0),
-                "catalog_tools": tool_map.get(t.provider_key).copied().unwrap_or(0),
             })
         })
         .collect()
@@ -521,8 +517,6 @@ struct CreateTriggerSubscriptionBody {
     action_payload: Option<Value>,
     #[serde(default)]
     target_session_key: Option<String>,
-    #[serde(default)]
-    created_by: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -719,18 +713,11 @@ async fn get_connector_catalog(
                     "builtin": row.builtin,
                     "scope": if row.company_id.is_none() { "platform" } else { "company" },
                     "status": row.status,
-                    "configured_connectors": connector_map
-                        .get(&row.provider_key).copied().unwrap_or(0),
-                    "linked_accounts": account_map
-                        .get(&row.provider_key).copied().unwrap_or(0),
-                    "catalog_tools": tool_map.get(&row.provider_key).copied().unwrap_or(0),
                 })
             })
             .collect::<Vec<_>>(),
-        Ok(_) => static_catalog_templates(&connector_map, &account_map, &tool_map),
-        Err(error) if registry_table_missing(&error) => {
-            static_catalog_templates(&connector_map, &account_map, &tool_map)
-        }
+        Ok(_) => static_catalog_templates(),
+        Err(error) if registry_table_missing(&error) => static_catalog_templates(),
         Err(error) => return Err(db_err("connectors", error)),
     };
     let templates = super::account_connectors::merge_catalog(templates)
@@ -1006,7 +993,7 @@ async fn put_connector_account_inner(
                refresh_token, token_expires_at, token_refresh_status, access_token_hint)
            VALUES
               ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,
-               COALESCE(NULLIF($14::text, ''), 'ok'),
+               COALESCE(NULLIF($14::text, ''), 'not_configured'),
                $15)
            ON CONFLICT (company_id, provider, account_ref) DO UPDATE
               SET status = EXCLUDED.status,
@@ -1021,7 +1008,12 @@ async fn put_connector_account_inner(
                   token_refresh_claim = CASE WHEN $16 OR $18 THEN NULL ELSE connector_accounts.token_refresh_claim END,
                   token_refresh_generation = connector_accounts.token_refresh_generation + CASE WHEN $16 OR $18 THEN 1 ELSE 0 END,
                   token_expires_at = CASE WHEN $19 THEN EXCLUDED.token_expires_at ELSE COALESCE(EXCLUDED.token_expires_at, connector_accounts.token_expires_at) END,
-                  access_token_hint = COALESCE(EXCLUDED.access_token_hint, connector_accounts.access_token_hint),
+                  -- Gated on the same $16 (auth_state_supplied) flag as
+                  -- auth_state itself: when the caller replaces auth_state
+                  -- with a version that has no access_token, the hint must
+                  -- clear to NULL along with it rather than keep advertising
+                  -- a hint for a token no longer in the vault.
+                  access_token_hint = CASE WHEN $16 THEN EXCLUDED.access_token_hint ELSE connector_accounts.access_token_hint END,
                   token_refresh_status = CASE
                     WHEN $14::text IS NULL THEN connector_accounts.token_refresh_status
                     ELSE COALESCE(NULLIF($14::text, ''), connector_accounts.token_refresh_status)
@@ -1366,7 +1358,6 @@ mod tests {
             filter_spec: None,
             action_payload: Some(json!({"target":"#company-os"})),
             target_session_key: None,
-            created_by: None,
         };
 
         let (missing_status, missing_body) = create_trigger_subscription(
@@ -1735,7 +1726,9 @@ async fn create_trigger_subscription(
     .bind(SqlxJson(body.action_payload.unwrap_or_else(|| json!({}))))
     .bind(body.target_session_key.as_deref().map(str::trim))
     .bind(persisted_status)
-    .bind(body.created_by.as_deref().map(str::trim))
+    // The governed actor resolved above, never a caller-supplied identity —
+    // otherwise a caller could attribute a subscription to anyone.
+    .bind(&actor)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("connectors", e))?;
@@ -1851,33 +1844,43 @@ async fn discover_connectors(
         .map_err(|e| db_err("connectors", e))?
     };
 
-    let session_allowed = if let Some(session_key) = body
+    // No `session_key` supplied means no restriction. A `session_key` that
+    // *is* supplied but matches no row must not collapse to that same "no
+    // restriction" state — that would fail open to the full catalog for a
+    // mistyped or deleted session instead of reporting the missing session.
+    let allowed_toolkits = match body
         .session_key
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        sqlx::query_scalar::<_, Value>(
-            r#"SELECT allowed_toolkits
-               FROM company_connector_sessions
-               WHERE company_id = $1 AND session_key = $2"#,
-        )
-        .bind(company_id)
-        .bind(session_key)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| db_err("connectors", e))?
-    } else {
-        None
+        Some(session_key) => {
+            let session_allowed: Option<Value> = sqlx::query_scalar::<_, Value>(
+                r#"SELECT allowed_toolkits
+                   FROM company_connector_sessions
+                   WHERE company_id = $1 AND session_key = $2"#,
+            )
+            .bind(company_id)
+            .bind(session_key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| db_err("connectors", e))?;
+            let Some(session_allowed) = session_allowed else {
+                return Err((
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": "session_key not found" })),
+                ));
+            };
+            session_allowed
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect::<std::collections::HashSet<_>>()
+        }
+        None => std::collections::HashSet::new(),
     };
-
-    let allowed_toolkits = session_allowed
-        .as_ref()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-        .collect::<std::collections::HashSet<_>>();
 
     let q = body
         .query
