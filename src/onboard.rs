@@ -148,7 +148,7 @@ pub async fn run_onboard_interactive(
 }
 
 /// Run non-interactive onboarding from a pre-filled answers map.
-/// Keys: "product", "market", "financial", "competitive", "advantage",
+/// Keys: "product", "market", "financial", "competitors", "advantage",
 ///        "operational", "usage", "avoid"
 pub fn run_onboard_batch(
     world: &mut HyperStigmergicMorphogenesis,
@@ -569,11 +569,10 @@ pub async fn ingest_file(
                 .or_insert(0) += 1;
 
             // Check for avoid patterns in strategic/preference
-            if belief.category == "preference"
-                || (belief.content.to_lowercase().contains("avoid")
+            if (belief.category == "preference" || belief.category == "strategic")
+                && (belief.content.to_lowercase().contains("avoid")
                     || belief.content.to_lowercase().contains("don't")
                     || belief.content.to_lowercase().contains("risk"))
-                    && belief.category == "strategic"
             {
                 living_prompt.add_avoid_pattern(belief.content.clone());
                 result.avoid_patterns_added += 1;
@@ -700,13 +699,15 @@ fn strip_html_tags(html: &str) -> String {
     let mut result = String::with_capacity(html.len());
     let mut in_tag = false;
     let mut in_script = false;
+    let mut tag_start = 0usize;
 
-    for ch in html.chars() {
+    for (idx, ch) in html.char_indices() {
         match ch {
             '<' => {
                 in_tag = true;
-                // Check for script/style start
-                let rest = &html[html.find('<').unwrap_or(0)..];
+                tag_start = idx;
+                // Check for script/style start at the tag that is opening now
+                let rest = &html[idx..];
                 if rest.to_lowercase().starts_with("<script")
                     || rest.to_lowercase().starts_with("<style")
                 {
@@ -716,9 +717,10 @@ fn strip_html_tags(html: &str) -> String {
             '>' => {
                 in_tag = false;
                 if in_script {
-                    let rest = &html[html.find('>').unwrap_or(0)..];
-                    if rest.to_lowercase().starts_with("</script")
-                        || rest.to_lowercase().starts_with("</style")
+                    // Look at the tag that just closed (from its '<' to this '>')
+                    let tag = &html[tag_start..=idx];
+                    if tag.to_lowercase().starts_with("</script")
+                        || tag.to_lowercase().starts_with("</style")
                     {
                         in_script = false;
                     }
