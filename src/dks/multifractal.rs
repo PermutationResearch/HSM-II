@@ -55,6 +55,7 @@ impl MultifractalSpectrum {
 
         for q in &q_values {
             let mut tau_q = 0.0;
+            let mut valid_q1_scales = 0;
 
             for &box_size in &box_sizes {
                 let partition = Self::calculate_partition(&values, box_size, *q);
@@ -69,13 +70,21 @@ impl MultifractalSpectrum {
                     let box_ln = (box_size as f64).ln();
                     if partition.is_finite() && box_ln != 0.0 {
                         tau_q += -partition / box_ln;
+                        valid_q1_scales += 1;
                     }
                 } else if partition.is_finite() && partition > 0.0 {
                     tau_q += partition.ln() / (box_size as f64).ln();
                 }
             }
 
-            tau_q /= box_sizes.len() as f64;
+            let scale_count = if *q == 1.0 {
+                valid_q1_scales
+            } else {
+                box_sizes.len()
+            };
+            if scale_count > 0 {
+                tau_q /= scale_count as f64;
+            }
             // At q=1 the division by (1-q) above has already been taken as a
             // limit, so tau_q *is* D(1); dividing again would reintroduce 0/0.
             let d_q = if *q == 1.0 { tau_q } else { tau_q / (1.0 - q) };
