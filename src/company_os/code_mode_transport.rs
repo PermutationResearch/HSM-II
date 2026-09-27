@@ -29,12 +29,23 @@
 //! host death) — surfaced as an error so the driver fails the cell closed
 //! instead of hanging.
 
+use std::time::Duration;
+
 use serde::Deserialize;
 
 use super::code_mode_driver::CodeModeHostTransport;
 
 /// How long each `next` request waits server-side before answering `pending`.
 const NEXT_WAIT_MS: u64 = 5_000;
+
+/// Per-request bound so a stalled or unresponsive executor cannot hang
+/// `exec`, nested tool-result delivery, `wait(terminate)`, or `fail_host`
+/// indefinitely. Comfortably above `NEXT_WAIT_MS` so a normal long-poll
+/// `pending` answer is never mistaken for a stalled connection.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bound on establishing the TCP connection itself, separate from the
+/// overall request bound above.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn executor_base_url() -> String {
     std::env::var("HSM_EXECUTOR_URL")
@@ -86,6 +97,30 @@ struct NextFrame {
     evidence: Option<FinishedCodeModeEvidence>,
 }
 
+async fn request_next_frame(
+    client: reqwest::Client,
+    url: String,
+    control_token: Option<String>,
+) -> Result<NextFrame, String> {
+    let mut request = client.get(url);
+    if let Some(token) = control_token {
+        request = request.bearer_auth(token);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| format!("code-mode receive failed: {error}"))?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(format!("code-mode receive rejected ({status}): {body}"));
+    }
+    response
+        .json()
+        .await
+        .map_err(|error| format!("code-mode frame is invalid: {error}"))
+}
+
 #[derive(Debug, Deserialize)]
 struct TerminationReply {
     terminated: bool,
@@ -130,6 +165,10 @@ pub struct HttpCodeModeTransport {
     last_evidence: Option<FinishedCodeModeEvidence>,
     active_cell: Option<u64>,
     observed_tool_results: usize,
+    // Keep an in-flight long-poll alive when the driver's yield deadline
+    // cancels `recv_line`. The next `wait` joins the same request and receives
+    // its frame instead of issuing a competing read or losing the result.
+    pending_read: Option<tokio::task::JoinHandle<Result<NextFrame, String>>>,
 }
 
 impl HttpCodeModeTransport {
@@ -140,7 +179,11 @@ impl HttpCodeModeTransport {
     /// When the executor is unreachable, refuses the control token, or cannot
     /// spawn the host.
     pub async fn open(workspace_root: &str) -> Result<Self, String> {
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(REQUEST_TIMEOUT)
+            .build()
+            .map_err(|error| format!("failed to build code-mode HTTP client: {error}"))?;
         let base = executor_base_url();
         let control_token = executor_control_token();
         let mut request = client
@@ -184,6 +227,7 @@ impl HttpCodeModeTransport {
             last_evidence: None,
             active_cell: None,
             observed_tool_results: 0,
+            pending_read: None,
         })
     }
 
@@ -223,6 +267,23 @@ impl CodeModeHostTransport for HttpCodeModeTransport {
         let trimmed = line.strip_suffix(b"\n").unwrap_or(&line);
         let message: serde_json::Value = serde_json::from_slice(trimmed)
             .map_err(|error| format!("outbound code-mode line is not JSON: {error}"))?;
+        let message_type = message
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let outbound_cell_id = message.get("cell_id").and_then(serde_json::Value::as_u64);
+        // Validate before the POST: once the request is sent, a malformed or
+        // mismatched line has already been delivered to the executor and a
+        // local `Err` afterwards cannot undo that delivery.
+        match message_type.as_deref() {
+            Some("execute") if outbound_cell_id.is_none() => {
+                return Err("outbound execute is missing a numeric cell id".to_owned());
+            }
+            Some("tool_result") if outbound_cell_id != self.active_cell => {
+                return Err("outbound tool result does not match the active cell".to_owned());
+            }
+            _ => {}
+        }
         let response = self
             .authorized(
                 self.client
@@ -236,25 +297,13 @@ impl CodeModeHostTransport for HttpCodeModeTransport {
             .await
             .map_err(|error| format!("code-mode send failed: {error}"))?;
         if response.status().is_success() {
-            match message.get("type").and_then(serde_json::Value::as_str) {
+            match message_type.as_deref() {
                 Some("execute") => {
-                    let cell_id = message
-                        .get("cell_id")
-                        .and_then(serde_json::Value::as_u64)
-                        .ok_or_else(|| {
-                            "outbound execute is missing a numeric cell id".to_owned()
-                        })?;
-                    self.active_cell = Some(cell_id);
+                    self.active_cell = outbound_cell_id;
                     self.observed_tool_results = 0;
                     self.last_evidence = None;
                 }
                 Some("tool_result") => {
-                    let cell_id = message.get("cell_id").and_then(serde_json::Value::as_u64);
-                    if cell_id != self.active_cell {
-                        return Err(
-                            "outbound tool result does not match the active cell".to_owned()
-                        );
-                    }
                     self.observed_tool_results = self.observed_tool_results.saturating_add(1);
                 }
                 _ => {}
@@ -269,23 +318,27 @@ impl CodeModeHostTransport for HttpCodeModeTransport {
 
     async fn recv_line(&mut self) -> Result<Option<Vec<u8>>, String> {
         loop {
-            let response = self
-                .authorized(self.client.get(format!(
+            if self.pending_read.is_none() {
+                let client = self.client.clone();
+                let url = format!(
                     "{}/code-mode/session/{}/next?wait_ms={NEXT_WAIT_MS}",
                     self.base, self.session_id
-                )))
-                .send()
-                .await
-                .map_err(|error| format!("code-mode receive failed: {error}"))?;
-            if !response.status().is_success() {
-                let status = response.status();
-                let body = response.text().await.unwrap_or_default();
-                return Err(format!("code-mode receive rejected ({status}): {body}"));
+                );
+                let control_token = self.control_token.clone();
+                self.pending_read = Some(tokio::spawn(async move {
+                    request_next_frame(client, url, control_token).await
+                }));
             }
-            let frame: NextFrame = response
-                .json()
-                .await
-                .map_err(|error| format!("code-mode frame is invalid: {error}"))?;
+            let frame_result = {
+                let pending_read = self
+                    .pending_read
+                    .as_mut()
+                    .expect("pending read was created");
+                pending_read.await
+            };
+            self.pending_read = None;
+            let frame = frame_result
+                .map_err(|error| format!("code-mode receive task failed: {error}"))??;
             if frame.eof {
                 return Ok(None);
             }
@@ -312,8 +365,15 @@ impl CodeModeHostTransport for HttpCodeModeTransport {
                     .map_err(|error| format!("code-mode frame cannot be re-encoded: {error}"));
             }
             // `pending` only means the cell is quiet — keep waiting and let the
-            // driver's yield deadline decide when to park it.
-            debug_assert!(frame.pending);
+            // driver's yield deadline decide when to park it. A frame that is
+            // none of line/eof/pending (e.g. `{}`) is malformed: report it
+            // instead of assuming `pending` (which panics in debug builds and
+            // silently spins forever in release).
+            if !frame.pending {
+                return Err(
+                    "code-mode frame is neither a line, eof, nor pending".to_owned()
+                );
+            }
         }
     }
 
