@@ -864,6 +864,10 @@ mod parity_tests {
             "looksLikeRepoInfoQuestion" => looks_like_repo_info_question(text),
             "looksLikeTechnicalQuestion" => looks_like_technical_question(text),
             "looksLikeActionableWorkTurn" => looks_like_actionable_work_turn(text),
+            "isReceiptOnlyNoToolReport" => is_receipt_only_no_tool_report(text),
+            "looksLikeCompanyEmailOperationalIntent" => {
+                looks_like_company_email_operational_intent(text)
+            }
             other => panic!("fixture names a predicate this module does not implement: {other}"),
         }
     }
