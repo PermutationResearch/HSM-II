@@ -782,9 +782,10 @@ pub async fn list_channels_for_principal(
     ).bind(company_id).bind(principal.trim()).bind(limit.clamp(1,MAX_CHANNEL_LIST_LIMIT)).fetch_all(pool).await?)
 }
 
-/// List only durable channels belonging to the requested tenant. This is a
-/// discovery projection for the Console; it does not create a channel or
-/// confer task/dialogue authority.
+/// List durable channels across the requested tenant without principal
+/// filtering. This low-level projection is not used by the Console GET route,
+/// which calls `list_channels_for_principal`; callers that expose this result
+/// must apply their own channel-visibility policy.
 pub async fn list_channels(
     pool: &PgPool,
     company_id: Uuid,
@@ -841,10 +842,8 @@ fn validate_attachments(refs: &Value) -> Result<(), ChannelError> {
     }
     // Rejecting `bytes`/`data` keys only blocks two specific names; it bounds
     // nothing about an overlong `ref` or a payload smuggled under any other
-    // key. Cap the total serialized size of all refs at MAX_BODY_CHARS bytes
-    // (the same bound `body` gets) so attachment_refs cannot be used to carry
-    // what `body` is not allowed to.
-    let mut total_bytes = 0usize;
+    // key. Validate references first, then cap the full serialized array (not
+    // just the sum of its items) at the same byte limit as `body`.
     for item in array {
         // References only: an object with a `ref` string, never inline bytes.
         let has_ref = item.get("ref").and_then(Value::as_str).is_some();
@@ -854,16 +853,13 @@ fn validate_attachments(refs: &Value) -> Result<(), ChannelError> {
                 "each attachment must be a reference {ref: string}, never inline bytes".into(),
             ));
         }
-        total_bytes = total_bytes.saturating_add(
-            serde_json::to_vec(item)
-                .map(|bytes| bytes.len())
-                .unwrap_or(usize::MAX),
-        );
-        if total_bytes > MAX_BODY_CHARS {
-            return Err(ChannelError::Invalid(format!(
-                "attachment_refs total size exceeds {MAX_BODY_CHARS} bytes; put long content in dialogue/artifacts"
-            )));
-        }
+    }
+    let serialized_bytes = serde_json::to_vec(refs)
+        .map_err(|error| ChannelError::Invalid(format!("invalid attachment refs: {error}")))?;
+    if serialized_bytes.len() > MAX_BODY_CHARS {
+        return Err(ChannelError::Invalid(format!(
+            "attachment_refs total size exceeds {MAX_BODY_CHARS} bytes; put long content in dialogue/artifacts"
+        )));
     }
     Ok(())
 }
