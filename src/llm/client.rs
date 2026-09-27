@@ -2168,8 +2168,18 @@ impl LlmClient {
 
         let model = json["model"].as_str().unwrap_or("unknown").to_string();
 
-        // Ollama doesn't provide token counts in the same format
-        let usage = Usage::default();
+        // Non-streaming Ollama `/api/chat` responses carry the same
+        // top-level prompt_eval_count/eval_count fields as the final NDJSON
+        // frame of a streamed response (see streaming.rs's
+        // ollama_ndjson_events, which extracts the same fields from the same
+        // endpoint's `done: true` frame).
+        let prompt_tokens = json["prompt_eval_count"].as_u64().unwrap_or(0) as usize;
+        let completion_tokens = json["eval_count"].as_u64().unwrap_or(0) as usize;
+        let usage = Usage {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens: prompt_tokens + completion_tokens,
+        };
 
         Ok(LlmResponse {
             content,

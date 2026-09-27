@@ -26,22 +26,20 @@ impl LlmEngine {
         params: GenerationParams,
         cache: &mut CacheManager,
     ) -> anyhow::Result<String> {
-        // Placeholder implementation
-        // In production, would:
+        // Not implemented:
         // 1. Tokenize prompt
         // 2. Run forward pass through model
         // 3. Sample next tokens
         // 4. Use KV cache for efficiency
-
+        //
+        // No inference backend is wired up here. Fail honestly instead of
+        // returning a fabricated echo of the prompt as if real inference ran.
         let _ = cache;
         let _ = params;
-
-        // Simulate generation
-        let response = format!(
-            "Generated response for: {}",
-            crate::text_boundary::prefix(prompt, 50)
-        );
-        Ok(response)
+        let _ = prompt;
+        Err(anyhow::anyhow!(
+            "LlmEngine::generate is not implemented: no inference backend is wired"
+        ))
     }
 
     /// Get embeddings
@@ -111,21 +109,26 @@ impl Default for GenerationParams {
 #[derive(Default)]
 pub struct StreamingGenerator {
     buffer: String,
+    /// Holds the most recently completed word so `next_token` can return a
+    /// borrow into `self` instead of leaking a freshly boxed string on every
+    /// completed token.
+    last_word: String,
 }
 
 impl StreamingGenerator {
     pub fn new() -> Self {
         Self {
             buffer: String::new(),
+            last_word: String::new(),
         }
     }
 
     pub fn next_token(&mut self, token: &str) -> Option<&str> {
         self.buffer.push_str(token);
         if self.buffer.ends_with(' ') || self.buffer.ends_with('\n') {
-            let word = self.buffer.trim().to_string();
+            self.last_word = self.buffer.trim().to_string();
             self.buffer.clear();
-            Some(Box::leak(word.into_boxed_str()))
+            Some(self.last_word.as_str())
         } else {
             None
         }
