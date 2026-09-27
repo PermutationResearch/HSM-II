@@ -87,6 +87,7 @@ impl DeonticEngine {
         let mut prohibitions = Vec::new();
         let mut obligations = Vec::new();
         let mut waivers = Vec::new();
+        let mut matching_rules = Vec::new();
 
         for policy in &self.policies {
             if !policy.active {
@@ -105,6 +106,7 @@ impl DeonticEngine {
                 continue;
             }
 
+            matching_rules.push(policy.clone());
             match policy.operator {
                 DeonticOperator::Permit => permits.push(policy.clone()),
                 DeonticOperator::Prohibit => prohibitions.push(policy.clone()),
@@ -122,6 +124,7 @@ impl DeonticEngine {
             &prohibitions,
             &obligations,
             &waivers,
+            &matching_rules,
         )
     }
 
@@ -155,6 +158,37 @@ impl DeonticEngine {
         }
     }
 
+    fn waiver_overrides(
+        &self,
+        waiver: &DeonticRule,
+        prohibition: &DeonticRule,
+        subject: &str,
+        action: &str,
+        matching_rules: &[DeonticRule],
+    ) -> bool {
+        match self.conflict_resolution {
+            // A prohibition is more restrictive than a waiver.
+            ConflictResolution::Strictest => false,
+            ConflictResolution::MostSpecific => {
+                let waiver_specificity = Self::specificity(waiver, subject, action);
+                let prohibition_specificity = Self::specificity(prohibition, subject, action);
+                waiver_specificity > prohibition_specificity
+                    || (waiver_specificity == prohibition_specificity
+                        && waiver.priority > prohibition.priority)
+            }
+            ConflictResolution::HighestPriority => waiver.priority > prohibition.priority,
+            ConflictResolution::MostRecent => {
+                let waiver_position = matching_rules
+                    .iter()
+                    .rposition(|rule| rule.id == waiver.id);
+                let prohibition_position = matching_rules
+                    .iter()
+                    .rposition(|rule| rule.id == prohibition.id);
+                matches!((waiver_position, prohibition_position), (Some(w), Some(p)) if w > p)
+            }
+        }
+    }
+
     fn resolve_conflicts(
         &self,
         subject: &str,
@@ -163,6 +197,7 @@ impl DeonticEngine {
         prohibitions: &[DeonticRule],
         obligations: &[DeonticRule],
         waivers: &[DeonticRule],
+        matching_rules: &[DeonticRule],
     ) -> DeonticDecision {
         // Determine which prohibition (if any) governs under the configured
         // conflict resolution strategy, so a waiver can be weighed against it
@@ -181,7 +216,15 @@ impl DeonticEngine {
         if !waivers.is_empty() {
             let waiver_winner = self.resolve_winner(waivers, subject, action);
             let overrides = prohibition_winner
-                .map(|rule| waiver_winner.priority >= rule.priority)
+                .map(|rule| {
+                    self.waiver_overrides(
+                        waiver_winner,
+                        rule,
+                        subject,
+                        action,
+                        matching_rules,
+                    )
+                })
                 .unwrap_or(true);
             if overrides {
                 return DeonticDecision {
