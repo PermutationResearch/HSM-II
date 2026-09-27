@@ -9,6 +9,10 @@ pub(crate) struct CompanyCapacityGuard {
     pub kill_switch: bool,
     pub max_concurrent_runs: i32,
     pub daily_budget_cents: Option<i64>,
+    /// Current day's spend, in the same snapshot as the rest of this guard.
+    /// `None` daily_budget_cents means no limit is configured, so this value
+    /// is meaningless (and always 0) in that case.
+    pub daily_spend_cents: i64,
     pub occupied_other_tasks: i64,
 }
 
@@ -17,6 +21,13 @@ impl CompanyCapacityGuard {
         self.autonomy_enabled
             && !self.kill_switch
             && self.occupied_other_tasks < i64::from(self.max_concurrent_runs)
+    }
+
+    /// Whether the company's configured daily spend limit is already met or
+    /// exceeded. Always `false` when no daily budget is configured.
+    pub(crate) fn daily_budget_exhausted(self) -> bool {
+        self.daily_budget_cents
+            .is_some_and(|limit| self.daily_spend_cents >= limit)
     }
 }
 
@@ -28,10 +39,20 @@ impl CompanyCapacityGuard {
 /// unattended work for every company that had never written a policy row
 /// (review finding AG-1). The claim lane always refused; this makes every
 /// canonical writer agree.
+///
+/// This also refuses on an exhausted daily budget. `available()` only covers
+/// autonomy/kill-switch/concurrency — it intentionally leaves the budget
+/// check out, because `claim_preparation/eligibility.rs` calls `available()`
+/// directly and re-evaluates its own fresher daily-spend snapshot later, with
+/// a distinct `company_daily_budget_exhausted` refusal code. Every other
+/// canonical writer (http_worker, external_adapter, auto_dispatch) calls only
+/// this function, so the budget check belongs here too, or those writers
+/// admit unattended work past a company's configured spend limit.
 pub(crate) fn admission_refusal(capacity: Option<CompanyCapacityGuard>) -> Option<&'static str> {
     match capacity {
         None => Some("capacity_policy_missing"),
         Some(guard) if !guard.available() => Some("company_capacity_unavailable"),
+        Some(guard) if guard.daily_budget_exhausted() => Some("company_daily_budget_exhausted"),
         Some(_) => None,
     }
 }
@@ -81,11 +102,28 @@ pub(crate) async fn lock_company_capacity_tx(
     .bind(task_id)
     .fetch_one(&mut **tx)
     .await?;
+    // Same current-spend snapshot claim_preparation/eligibility.rs takes
+    // separately for its own later, distinct refusal code. Loading it here
+    // too closes the gap for admission_refusal's other canonical callers
+    // (http_worker, external_adapter, auto_dispatch), which had no
+    // daily-budget check of their own before this.
+    let daily_spend_cents = if daily_budget_cents.is_some() {
+        sqlx::query_scalar::<_, i64>(
+            r#"SELECT COALESCE(round(sum(amount)*100),0)::bigint FROM spend_events
+               WHERE company_id=$1 AND created_at >= date_trunc('day',now())"#,
+        )
+        .bind(company_id)
+        .fetch_one(&mut **tx)
+        .await?
+    } else {
+        0
+    };
     Ok(Some(CompanyCapacityGuard {
         autonomy_enabled,
         kill_switch,
         max_concurrent_runs,
         daily_budget_cents,
+        daily_spend_cents,
         occupied_other_tasks,
     }))
 }
@@ -124,6 +162,7 @@ mod tests {
             kill_switch,
             max_concurrent_runs: 2,
             daily_budget_cents: None,
+            daily_spend_cents: 0,
             occupied_other_tasks: occupied,
         }
     }
