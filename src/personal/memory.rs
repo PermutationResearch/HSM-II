@@ -246,20 +246,23 @@ pub struct MemoryMd {
 
 impl MemoryMd {
     /// Parse from markdown content
-    pub fn parse(_content: &str) -> Result<Self> {
-        // Simple parser - in production, use a proper MD parser
-        let facts = Vec::new();
-        let projects = Vec::new();
-        let preferences = Vec::new();
-
-        // TODO: Implement proper markdown parsing
-        // For now, return empty
-
-        Ok(Self {
-            facts,
-            projects,
-            preferences,
-        })
+    ///
+    /// NOT YET IMPLEMENTED: this does not parse `content` back into facts,
+    /// projects, or preferences — it always returns an empty `MemoryMd`. Note
+    /// that `to_markdown()` also never persists `MemoryFact::created_at`,
+    /// `MemoryFact::confidence`, or `Project::started_at`/`completed_at`, so a
+    /// faithful round-trip parser cannot be built from the current on-disk
+    /// format without inventing those values. Until real parsing lands, refuse
+    /// non-default saved content so callers can see that the file cannot be
+    /// loaded instead of silently discarding it.
+    pub fn parse(content: &str) -> Result<Self> {
+        let default = Self::default();
+        if content.trim() != default.to_markdown().trim() {
+            anyhow::bail!(
+                "MEMORY.md parsing is not implemented; refusing to discard saved content"
+            );
+        }
+        Ok(default)
     }
 
     /// Convert to markdown
@@ -341,9 +344,19 @@ pub struct UserMd {
 
 impl UserMd {
     /// Parse from markdown
-    pub fn parse(_content: &str) -> Result<Self> {
-        // TODO: Proper parsing
-        Ok(Self::default())
+    ///
+    /// NOT YET IMPLEMENTED: this does not parse `content` — it always returns
+    /// `Self::default()`. Until real parsing lands, refuse non-default saved
+    /// content so callers can see that the profile cannot be loaded instead
+    /// of silently discarding it.
+    pub fn parse(content: &str) -> Result<Self> {
+        let default = Self::default();
+        if content.trim() != default.to_markdown().trim() {
+            anyhow::bail!(
+                "USER.md parsing is not implemented; refusing to discard saved profile content"
+            );
+        }
+        Ok(default)
     }
 
     /// Interactive creation
