@@ -389,10 +389,13 @@ fn build_visible_tool_lines(
     let is_company_os = prompt.contains("## Your execution identity");
     let excluded_for_company_os: &[&str] = &[
         "rlm_process",
-        "rlm_query",
+        "rlm_trajectory",
         "morphogenesis",
         "email_draft",
         "council_deliberate",
+        "browser_use_run",
+        "browser_navigate",
+        "browser_wait",
     ];
 
     for scored in &ranked_tools {
@@ -1071,12 +1074,14 @@ impl EnhancedPersonalAgent {
         }) else {
             return;
         };
-        let _ = crate::personal::ops_config::record_heartbeat_tick(
+        if let Err(e) = crate::personal::ops_config::record_heartbeat_tick(
             &self.base_path,
             &cfg,
             status,
             message,
-        );
+        ) {
+            warn!(target: "hsm_heartbeat", "failed to persist heartbeat status ({status}): {e}");
+        }
     }
 
     fn memory_journal_enabled(&self) -> bool {
@@ -1189,12 +1194,12 @@ impl EnhancedPersonalAgent {
     }
 
     /// Markdown block from [`BusinessPack`] + active persona (`HSM_BUSINESS_PERSONA` or config).
-    fn business_prompt_addon(&self) -> String {
-        self.business_prompt_addon_for_persona(None)
+    async fn business_prompt_addon(&self) -> String {
+        self.business_prompt_addon_for_persona(None).await
     }
 
     /// Same as [`Self::business_prompt_addon`], with optional per-turn persona from the prompt router.
-    fn business_prompt_addon_for_persona(&self, persona_override: Option<&str>) -> String {
+    async fn business_prompt_addon_for_persona(&self, persona_override: Option<&str>) -> String {
         let persona = persona_override
             .map(|s| s.to_string())
             .or_else(|| {
@@ -1218,7 +1223,7 @@ impl EnhancedPersonalAgent {
                 bound_file_paths = ?files,
                 "injecting business pack into prompt"
             );
-            return pack.render_prompt_addon(pid);
+            return pack.render_prompt_addon(pid).await;
         }
         String::new()
     }
@@ -1270,7 +1275,7 @@ impl EnhancedPersonalAgent {
             - Do **not** output JSON, code blocks containing only `{{...}}`, or `tool` / `read_file` calls — you cannot run tools here; MEMORY.md context is already in the system prompt when configured.\n",
             self.living_prompt.render(),
             self.persistent_memory_addon(),
-            self.business_prompt_addon(),
+            self.business_prompt_addon().await,
         );
         let user = format!("--- Inbound message ---\n\n{inbound}\n\n---\nDraft my reply.");
         self.ensure_host_model_binding()?;
@@ -1307,7 +1312,7 @@ impl EnhancedPersonalAgent {
             "{}{}{}\n{}{}",
             self.living_prompt.render(),
             self.persistent_memory_addon(),
-            self.business_prompt_addon(),
+            self.business_prompt_addon().await,
             tools_help,
             "## Task\nDraft a professional email reply. Do not invent legal/financial facts; use tool output when you read messages or policies.\n"
         );
@@ -2584,7 +2589,13 @@ impl EnhancedPersonalAgent {
                 harness_run: None,
                 idempotency_key: None,
             };
-            let _ = self.tool_registry.execute(call).await;
+            let result = self.tool_registry.execute(call).await;
+            if !result.output.success {
+                return Err(anyhow::anyhow!(
+                    "finalize_response failed for operator meta-intent shortcut: {}",
+                    result.output.error.as_deref().unwrap_or("unspecified tool error")
+                ));
+            }
             tools_executed.push("finalize_response".to_string());
             let suffix = format!(
                 "\n\n---\n*Hermes: capability reply in {:.1}s*",
@@ -2610,7 +2621,13 @@ impl EnhancedPersonalAgent {
                 harness_run: None,
                 idempotency_key: None,
             };
-            let _ = self.tool_registry.execute(call).await;
+            let result = self.tool_registry.execute(call).await;
+            if !result.output.success {
+                return Err(anyhow::anyhow!(
+                    "finalize_response failed for collaborative-planning-intent shortcut: {}",
+                    result.output.error.as_deref().unwrap_or("unspecified tool error")
+                ));
+            }
             tools_executed.push("finalize_response".to_string());
             let suffix = format!(
                 "\n\n---\n*Hermes: collaborative planning reply in {:.1}s*",
@@ -3756,7 +3773,7 @@ impl EnhancedPersonalAgent {
         // Build enriched prompt with RLM LivingPrompt context
         let enriched_prompt = self.living_prompt.render();
         let mem = self.persistent_memory_addon();
-        let biz = self.business_prompt_addon();
+        let biz = self.business_prompt_addon().await;
         let council_prompt = format!(
             "{}{}{}\n\n## Council Decision\nMode: {:?}\nOutcome: {}\nConfidence: {:.2}\nAgents: {:?}\n\nBased on the council's deliberation above, provide a helpful response to the user's query:\n{}",
             enriched_prompt,
@@ -3971,7 +3988,9 @@ impl EnhancedPersonalAgent {
             .as_ref()
             .map(|r| r.route(&msg.content))
             .unwrap_or_default();
-        let biz = self.business_prompt_addon_for_persona(route_hit.persona_key.as_deref());
+        let biz = self
+            .business_prompt_addon_for_persona(route_hit.persona_key.as_deref())
+            .await;
 
         let mut prefetch_block = String::new();
         let prefetch_on = std::env::var("HSM_MEMORY_PREFETCH")

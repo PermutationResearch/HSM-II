@@ -716,24 +716,21 @@ impl HsmSqliteStore {
 
         let rows = stmt
             .query_map([], |row| {
-                let decision_str: String = row.get(3)?;
-                let participants_str: String = row.get(4)?;
-                Ok(CouncilDecisionRow {
+                Ok(CouncilDecisionRawRow {
                     id: row.get(0)?,
                     proposal_id: row.get(1)?,
                     mode: row.get(2)?,
-                    decision: serde_json::from_str(&decision_str)
-                        .unwrap_or(serde_json::Value::Null),
-                    participants: serde_json::from_str(&participants_str)
-                        .unwrap_or(serde_json::Value::Null),
-                    timestamp: row.get::<_, i64>(5)? as u64,
+                    decision: row.get(3)?,
+                    participants: row.get(4)?,
+                    timestamp: row.get::<_, i64>(5)?,
                 })
             })
             .context("Failed to execute list_council_decisions query")?;
 
         let mut decisions = Vec::new();
         for row in rows {
-            decisions.push(row.context("Failed to read council decision row")?);
+            let r = row.context("Failed to read council decision row")?;
+            decisions.push(council_decision_from_row(r)?);
         }
         Ok(decisions)
     }
@@ -1032,6 +1029,32 @@ fn experience_from_row(r: ExperienceRow) -> Result<Experience> {
         embedding: None, // Not persisted in this table
         abstract_l0: r.abstract_l0,
         overview_l1: r.overview_l1,
+    })
+}
+
+/// Internal row type for council decisions read from SQLite (JSON columns still raw strings).
+struct CouncilDecisionRawRow {
+    id: String,
+    proposal_id: String,
+    mode: String,
+    decision: String,
+    participants: String,
+    timestamp: i64,
+}
+
+fn council_decision_from_row(r: CouncilDecisionRawRow) -> Result<CouncilDecisionRow> {
+    let decision: serde_json::Value = serde_json::from_str(&r.decision)
+        .context("Failed to deserialize council decision")?;
+    let participants: serde_json::Value = serde_json::from_str(&r.participants)
+        .context("Failed to deserialize council decision participants")?;
+
+    Ok(CouncilDecisionRow {
+        id: r.id,
+        proposal_id: r.proposal_id,
+        mode: r.mode,
+        decision,
+        participants,
+        timestamp: r.timestamp as u64,
     })
 }
 

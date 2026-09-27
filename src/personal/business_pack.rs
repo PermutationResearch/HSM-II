@@ -15,7 +15,6 @@
 use anyhow::Context;
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use tokio::io::AsyncReadExt;
 
@@ -134,7 +133,10 @@ fn resolve_pack_file(pack_root: &Path, rel: &str) -> Option<PathBuf> {
         return None;
     }
     let canonical = path.canonicalize().ok()?;
-    canonical.starts_with(&root).then_some(path)
+    // Return the canonicalized path (not the original `rel`-joined `path`) so callers that
+    // reopen it don't re-traverse a symlink component that could have been swapped after this
+    // check ran (TOCTOU): opening the already-resolved path narrows that window.
+    canonical.starts_with(&root).then_some(canonical)
 }
 
 impl BusinessPack {
@@ -321,7 +323,16 @@ impl BusinessPack {
             tracing::warn!(path = %rel, "business pack referenced file missing or unsafe");
             return Ok(None);
         };
-        let file = tokio::fs::File::open(&path).await?;
+        let mut open_options = tokio::fs::OpenOptions::new();
+        open_options.read(true);
+        // Canonicalization prevents reopening the original unchecked alias. Also refuse a
+        // symlink substituted at the resolved file path between validation and open.
+        #[cfg(unix)]
+        {
+            use tokio::fs::OpenOptionsExt;
+            open_options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = open_options.open(&path).await?;
         let mut bytes = Vec::with_capacity(max.saturating_add(1));
         file.take(max.saturating_add(1) as u64)
             .read_to_end(&mut bytes)
@@ -341,22 +352,11 @@ impl BusinessPack {
         Ok(Some(text))
     }
 
-    fn read_capped_sync(pack_root: &Path, rel: &str, max: usize) -> Option<String> {
-        let path = resolve_pack_file(pack_root, rel)?;
-        let mut file = std::fs::File::open(&path).ok()?;
-        let mut bytes = Vec::with_capacity(max.saturating_add(1));
-        file.by_ref()
-            .take(max.saturating_add(1) as u64)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        if bytes.len() > max {
-            bytes.truncate(max);
-        }
-        Some(String::from_utf8_lossy(&bytes).to_string())
-    }
-
     /// Markdown-ish block for system prompt injection.
-    pub fn render_prompt_addon(&self, persona_id: Option<&str>) -> String {
+    ///
+    /// Async because persona `extra_files` are read from disk per call; use [`Self::read_capped`]
+    /// (tokio I/O) rather than blocking `std::fs` so callers on the async runtime don't stall it.
+    pub async fn render_prompt_addon(&self, persona_id: Option<&str>) -> String {
         let mut out = String::from("\n\n## Business pack (configured)\n");
         if let Some(ref d) = self.last_reviewed {
             if !d.trim().is_empty() {
@@ -387,9 +387,15 @@ impl BusinessPack {
         }
         if !self.loaded_policy_text.is_empty() {
             out.push_str("\n### Policy excerpts (files)\n");
+            let mut total = out.len();
             for chunk in &self.loaded_policy_text {
+                if total + chunk.len() > MAX_TOTAL_INJECTED_BYTES {
+                    out.push_str("\n_(Further policy excerpts truncated to token budget.)_\n");
+                    break;
+                }
                 out.push_str(chunk);
                 out.push_str("\n\n");
+                total = out.len();
             }
         }
         if !self.loaded_knowledge_text.is_empty() {
@@ -432,12 +438,21 @@ impl BusinessPack {
                 if !p.extra_files.is_empty() {
                     out.push_str("\n**Attached notes (this persona):**\n");
                     for rel in &p.extra_files {
-                        match Self::read_capped_sync(&self.pack_root, rel, MAX_KNOWLEDGE_FILE_BYTES)
+                        match Self::read_capped(&self.pack_root, rel, MAX_KNOWLEDGE_FILE_BYTES)
+                            .await
                         {
-                            Some(text) => {
+                            Ok(Some(text)) => {
                                 out.push_str(&format!("--- `{rel}` ---\n{text}\n"));
                             }
-                            None => {
+                            Ok(None) => {
+                                out.push_str(&format!("- _(missing file `{rel}`)_\n"));
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    path = %rel,
+                                    error = %e,
+                                    "business pack persona extra_file read failed"
+                                );
                                 out.push_str(&format!("- _(missing file `{rel}`)_\n"));
                             }
                         }
@@ -477,8 +492,8 @@ pub fn validate_pack_yaml_file(path: &Path) -> anyhow::Result<PackValidationRepo
 mod tests {
     use super::*;
 
-    #[test]
-    fn parses_minimal_yaml() {
+    #[tokio::test]
+    async fn parses_minimal_yaml() {
         let y = r#"
 schema_version: 1
 company:
@@ -496,7 +511,7 @@ personas:
         let mut p: BusinessPack = serde_yaml::from_str(y).unwrap();
         p.pack_root = PathBuf::from("/tmp");
         assert_eq!(p.company.name, "TestCo");
-        let block = p.render_prompt_addon(Some("admin"));
+        let block = p.render_prompt_addon(Some("admin")).await;
         assert!(block.contains("TestCo"));
         assert!(block.contains("admin"));
         let v = p.validate();
