@@ -558,10 +558,8 @@ fn build_runtime_memory_rules(
 /// `ProgramResult.success` can never be `false` here. Real enforcement for a
 /// live call happens earlier in `runtime_research_preflight` via the
 /// TinyContainer capability/permission checks, the descriptor approval
-/// policy, the Deontic Policies engine, and Certified Purity. The caller's
-/// `if !program.success` check is kept for forward compatibility in case
-/// ToolPro later gains real per-step policy logic; today it is unreachable
-/// and must not be read as an active governance gate.
+/// policy, the Deontic Policies engine, and Certified Purity. This result is
+/// used only for audit metadata and is not a ToolPro governance gate.
 async fn execute_tool_program_preflight(
     tool_name: &str,
     effect: RuntimeToolEffect,
@@ -2234,15 +2232,6 @@ impl ToolRegistry {
             .map_err(|e| format!("runtime policy denied by Certified Purity: {e}"))?;
 
         let program = execute_tool_program_preflight(&call.name, effect).await;
-        // See execute_tool_program_preflight's doc comment: this is currently
-        // unreachable bookkeeping, not an active policy gate.
-        if !program.success {
-            return Err(format!(
-                "runtime policy denied by ToolPro: {:?}",
-                program.step_results
-            ));
-        }
-
         let firings = build_runtime_memory_rules(&call.name, effect);
         let requires_checkpoint = firings
             .iter()
