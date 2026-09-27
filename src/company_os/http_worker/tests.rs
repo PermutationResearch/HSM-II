@@ -2197,7 +2197,7 @@ async fn linked_native_success_is_idempotently_staged_close_pending(pool: PgPool
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn should_reject_stale_generation_after_redispatch(pool: PgPool) {
+async fn should_reject_terminal_replay_with_mismatched_content(pool: PgPool) {
     let (company_id, task_id) =
         seed_native_receipt_task(&pool, "native-terminal-mismatch-retry").await;
     let identity = NativeWorkerDispatchIdentity::new();
@@ -3605,11 +3605,11 @@ async fn native_reclaim_reopens_same_private_session_and_reuses_completed_tool_r
     pool: PgPool,
 ) {
     let _env = crate::company_os::tool_cycle_journal::credential_env_lock_for_tests().await;
-    std::env::set_var(
+    let _credentials = personal_recovery_tests::RestoredEnvVar::set(
         "HSM_COMPANY_CREDENTIALS_KEY",
         "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
     );
-    std::env::set_var(
+    let _credentials_id = personal_recovery_tests::RestoredEnvVar::set(
         "HSM_COMPANY_CREDENTIALS_KEY_ID",
         "native-reclaim-tool-cycle-test",
     );
@@ -3758,9 +3758,6 @@ async fn native_reclaim_reopens_same_private_session_and_reuses_completed_tool_r
     assert!(public_provider_text.contains("provider_resume_receipt"));
     assert!(!public_provider_text.contains(provider_response));
     assert!(!public_provider_text.contains("native-provider-key"));
-
-    std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY_ID");
-    std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
 }
 
 #[sqlx::test(migrations = "./migrations")]

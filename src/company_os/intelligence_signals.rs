@@ -197,7 +197,7 @@ pub async fn persist_escalation_task(
 
     // governance event
     let actor = dri_agent_ref.unwrap_or("intelligence_layer");
-    let _ = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO governance_events
            (company_id, actor, action, subject_type, subject_id, payload, severity)
            VALUES ($1, $2, 'escalation_carried_out', 'task', $3, $4, 'warning')"#,
@@ -214,17 +214,17 @@ pub async fn persist_escalation_task(
         "source_signal_pg_id": source_signal_pg_id,
     })))
     .execute(&mut *tx)
-    .await;
+    .await?;
 
     // update signal row if we have the pg id
     if let Some(sig_id) = source_signal_pg_id {
-        let _ = sqlx::query(
+        sqlx::query(
             "UPDATE intelligence_signals SET composed_task_id = $1, processed_at = now() WHERE id = $2",
         )
         .bind(task_id)
         .bind(sig_id)
         .execute(&mut *tx)
-        .await;
+        .await?;
     }
 
     tx.commit().await?;
