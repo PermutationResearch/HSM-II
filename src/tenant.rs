@@ -359,6 +359,7 @@ impl TenantRegistry {
         if tenant_dir.exists() {
             if let Err(e) = std::fs::remove_dir_all(&tenant_dir) {
                 warn!(tenant_id = %tenant_id, error = %e, "Failed to remove tenant directory from disk");
+                return Err(e.into());
             }
         }
 
