@@ -2863,6 +2863,8 @@ impl Tool for CompanyDelegateSubagentTool {
          means the tree budget or depth cap is exhausted — do not retry with a new wording. \
          `parent_run_id` defaults to the current task's running run. Set `dispatch: false` to \
          prepare the child without executing it. Retrying the same role+directive is idempotent. \
+         Set `wait_for_completion: true` to wait for the child run to finish and return its summary; \
+         the bounded wait defaults to 300 seconds and may be set with `wait_timeout_s`. \
          Dispatched children receive a deterministic, digest-verified copy-on-write workspace \
          and a signed grant narrowed to that one isolated root; missing managed parent workspace \
          evidence fails closed before provider or tool execution. \
@@ -2884,6 +2886,10 @@ impl Tool for CompanyDelegateSubagentTool {
                     "enum": ["scout", "researcher", "reviewer", "oracle", "worker"],
                     "description": "REQUIRED. Subagent role; decides the child's worker lane (only `worker` may mutate)."
                 },
+                "workflow_role": {
+                    "type": "string",
+                    "description": "Optional caller label copied into the receipt to distinguish parallel workstreams; it does not affect authorization."
+                },
                 "directive": {
                     "type": "string",
                     "description": "REQUIRED. The focused instruction the child executes. Self-contained: the child does not see this conversation."
@@ -2903,6 +2909,16 @@ impl Tool for CompanyDelegateSubagentTool {
                 "dispatch": {
                     "type": "boolean",
                     "description": "Execute the child immediately (default true). false prepares the spawn only."
+                },
+                "wait_for_completion": {
+                    "type": "boolean",
+                    "description": "When true, poll the child run until terminal and return its summary/evidence."
+                },
+                "wait_timeout_s": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 900,
+                    "description": "Maximum seconds to wait when wait_for_completion=true (default 300)."
                 },
                 "confirm": {
                     "type": "boolean",
@@ -3111,6 +3127,136 @@ impl Tool for CompanyDelegateSubagentTool {
             ));
         }
         let dispatched: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if params
+            .get("wait_for_completion")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            let Some(run_id) = dispatched
+                .get("run_id")
+                .and_then(Value::as_str)
+                .or_else(|| dispatched.pointer("/run/id").and_then(Value::as_str))
+                .filter(|value| !value.trim().is_empty())
+            else {
+                return ToolOutput::error(format!(
+                    "company_delegate_subagent: spawn {spawn_id} dispatch response had no child run_id"
+                ));
+            };
+            let run_id = run_id.to_owned();
+            let timeout_s = params
+                .get("wait_timeout_s")
+                .and_then(Value::as_u64)
+                .unwrap_or(300)
+                .clamp(1, 900);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_s);
+            let run_url = format!("{base}/api/company/companies/{company_id}/agent-runs/{run_id}");
+            loop {
+                let response = match apply_company_bearer(self.client.get(&run_url)).send().await {
+                    Ok(response) => response,
+                    Err(error) => return ToolOutput::error(format!(
+                        "company_delegate_subagent: child run {run_id} status lookup failed: {error}"
+                    )),
+                };
+                let status = response.status();
+                let body = match response_text_limited(response, MAX_COMPANY_PROVIDER_BODY_BYTES)
+                    .await
+                {
+                    Ok(body) if status.is_success() => body,
+                    Ok(body) => {
+                        return ToolOutput::error(format!(
+                            "company_delegate_subagent: child run {run_id} status HTTP {}: {}",
+                            status.as_u16(),
+                            body.chars().take(600).collect::<String>()
+                        ))
+                    }
+                    Err(error) => {
+                        let message = format!(
+                                "company_delegate_subagent: child run {run_id} status body failed: {error}"
+                            );
+                        return ToolOutput::error(message);
+                    }
+                };
+                let snapshot: Value = match serde_json::from_str(&body) {
+                    Ok(value) => value,
+                    Err(error) => return ToolOutput::error(format!(
+                        "company_delegate_subagent: child run {run_id} returned invalid status JSON: {error}"
+                    )),
+                };
+                let run = snapshot.get("run").unwrap_or(&snapshot);
+                let run_status = run
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                if run_status == "success" {
+                    let summary = run.get("summary").and_then(Value::as_str).unwrap_or("");
+                    if summary.trim().is_empty() {
+                        return ToolOutput::error(format!(
+                            "company_delegate_subagent: child run {run_id} succeeded without a result summary"
+                        ));
+                    }
+                    let Some(child_task_id) = spawn
+                        .get("child_task_id")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.trim().is_empty())
+                    else {
+                        return ToolOutput::error(format!(
+                            "company_delegate_subagent: spawn {spawn_id} has no child_task_id"
+                        ));
+                    };
+                    let workflow_role = params
+                        .get("workflow_role")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or(&role);
+                    // Keep the receipt machine-readable. company_tools_batch
+                    // projects a nested tool's result string, so prose here
+                    // would force the orchestrator to reconstruct IDs and the
+                    // exact child summary from a formatted sentence.
+                    let receipt = json!({
+                        "schema": "hsm.company_os.delegated_child_receipt.v1",
+                        "status": "success",
+                        "role": role.clone(),
+                        "workflow_role": workflow_role.to_string(),
+                        "spawn_id": spawn_id,
+                        "task_id": child_task_id,
+                        "run_id": run_id,
+                        "summary": summary,
+                    });
+                    return ToolOutput::success(
+                        serde_json::to_string(&receipt).unwrap_or_else(|_| "{}".to_string()),
+                    )
+                    .with_metadata(json!({
+                        "receipt": receipt,
+                        "completed": true,
+                    }));
+                }
+                if matches!(run_status, "waiting" | "error" | "cancelled") {
+                    return ToolOutput::error(format!(
+                        "company_delegate_subagent: child run {run_id} ended with status {run_status}; operator follow-up or repair is required"
+                    ))
+                    .with_metadata(json!({
+                        "spawn": spawn,
+                        "dispatch": dispatched,
+                        "child_run": run,
+                        "feedback": snapshot.get("feedback"),
+                        "completed": false,
+                    }));
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return ToolOutput::error(format!(
+                        "company_delegate_subagent: child run {run_id} did not reach a terminal status within {timeout_s}s (last status: {run_status})"
+                    ))
+                    .with_metadata(json!({
+                        "spawn": spawn,
+                        "dispatch": dispatched,
+                        "child_run": run,
+                        "completed": false,
+                    }));
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
         ToolOutput::success(format!(
             "delegated {role} subagent: spawn {spawn_id} dispatched; child task {}",
             spawn
@@ -7079,6 +7225,7 @@ impl CompanyToolsBatchTool {
         ins(Arc::new(CompanyPapercutTool::new()));
         ins(Arc::new(CompanyAgentRunFeedbackTool::new()));
         ins(Arc::new(CompanyPromoteFeedbackToTaskTool::new()));
+        ins(Arc::new(CompanyDelegateSubagentTool::new()));
         Self { tools }
     }
 }
@@ -7104,7 +7251,7 @@ impl super::Tool for CompanyToolsBatchTool {
          company_web_search, company_wideband_search, company_web_extract, company_ocr_extract, company_memory_search, company_memory_append, company_memory_ingest_file, company_memory_ingest_web, \
          company_memory_list_artifacts, workspace_colgrep, company_retrieval_program_run, company_snapshot_session_run, company_workspace_session_run, company_dynamic_workflow_run, company_browser_snapshot_capture, company_list_tasks, company_agent_mail_inbox, company_agent_mail_read, company_agent_mail_send, company_agent_mail_ack, company_agent_mail_overdue, company_create_task, \
          company_update_task, company_task_requires_human, company_papercut, company_run_feedback_append, \
-         company_promote_feedback_to_task. Returns a JSON array of {id, tool, ok, result} objects."
+         company_promote_feedback_to_task, company_delegate_subagent. Returns a JSON array of {id, tool, ok, result} objects."
     }
 
     fn parameters_schema(&self) -> Value {
