@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::honcho::user_representation::UserRepresentation;
+use super::user_representation::UserRepresentation;
 use crate::memory::RecallResult;
 
 // ── Token estimation ──────────────────────────────────────────────────────────

@@ -1109,7 +1109,7 @@ async fn honcho_get_peer(
     State(hs): State<HonchoApiState>,
     Path(peer_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    use crate::honcho::user_representation::UserRepresentation;
+    use crate::plugins::memory::honcho::user_representation::UserRepresentation;
     let path = UserRepresentation::file_path(&hs.honcho_home, &peer_id);
     let repr = match read_json_file_capped(&path, MAX_HONCHO_PEER_JSON_BYTES).await {
         Ok(raw) => serde_json::from_slice::<UserRepresentation>(&raw)
@@ -1136,8 +1136,8 @@ async fn honcho_packed_context(
     Path(peer_id): Path<String>,
     AxumQuery(q): AxumQuery<PackedContextQuery>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    use crate::honcho::context_packer::{ContextBudget, PackedContextBuilder};
-    use crate::honcho::user_representation::UserRepresentation;
+    use crate::plugins::memory::honcho::context_packer::{ContextBudget, PackedContextBuilder};
+    use crate::plugins::memory::honcho::user_representation::UserRepresentation;
 
     let path = UserRepresentation::file_path(&hs.honcho_home, &peer_id);
     let repr = match read_json_file_capped(&path, MAX_HONCHO_PEER_JSON_BYTES).await {
@@ -1214,7 +1214,7 @@ async fn honcho_get_visibility(
     State(hs): State<HonchoApiState>,
     Path(session_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    use crate::honcho::session_visibility::SessionVisibility;
+    use crate::plugins::memory::honcho::session_visibility::SessionVisibility;
     match SessionVisibility::load(&hs.honcho_home, &session_id).await {
         Ok(Some(vis)) => Ok(Json(serde_json::to_value(vis).unwrap_or_default())),
         Ok(None) => Err(StatusCode::NOT_FOUND),
@@ -1236,7 +1236,7 @@ async fn honcho_set_visibility(
     Path(session_id): Path<String>,
     Json(req): Json<SetVisibilityRequest>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    use crate::honcho::session_visibility::SessionVisibility;
+    use crate::plugins::memory::honcho::session_visibility::SessionVisibility;
 
     let mut vis = SessionVisibility::new_open(session_id, req.participants);
     for (observer, senders) in req.restrictions {
