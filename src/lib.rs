@@ -481,6 +481,7 @@ pub mod metrics_dks_ext;
 // Investigation Agent System
 pub mod investigation_engine;
 pub mod investigation_tools;
+pub mod repository_map;
 pub use investigation_engine::{
     DatasetInfo, EngineEvent, EntityInfo, EvidenceChainInfo, FindingInfo, FindingSeverity,
     InvestigationConfig, InvestigationEngine, InvestigationSession, InvestigationSummary,

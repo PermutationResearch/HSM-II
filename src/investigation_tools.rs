@@ -48,7 +48,7 @@ impl InvestigationToolRegistry {
         // Dataset & Workspace Tools (7)
         self.register_tool(Self::create_list_files_tool());
         self.register_tool(Self::create_search_files_tool());
-        self.register_tool(Self::create_repo_map_tool());
+        self.register_tool(Self::create_repo_map_tool(self.workspace.clone()));
         self.register_tool(Self::create_read_file_tool());
         self.register_tool(Self::create_write_file_tool());
         self.register_tool(Self::create_edit_file_tool());
@@ -152,7 +152,7 @@ impl InvestigationToolRegistry {
     }
 
     /// repo_map: Generate repository structure map
-    fn create_repo_map_tool() -> Tool {
+    fn create_repo_map_tool(workspace: PathBuf) -> Tool {
         Tool {
             name: "repo_map".to_string(),
             description: "Generate a structured map of the workspace or dataset organization"
@@ -160,6 +160,17 @@ impl InvestigationToolRegistry {
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Optional terms used to rank relevant repository paths",
+                        "default": ""
+                    },
+                    "token_budget": {
+                        "type": "integer",
+                        "description": "Hard maximum estimated model-visible tokens",
+                        "minimum": 64,
+                        "default": 2048
+                    },
                     "depth": {
                         "type": "integer",
                         "description": "Maximum depth to traverse",
@@ -167,7 +178,7 @@ impl InvestigationToolRegistry {
                     }
                 }
             }),
-            handler: Arc::new(RepoMapHandler),
+            handler: Arc::new(RepoMapHandler { workspace }),
         }
     }
 
@@ -565,7 +576,9 @@ struct ListFilesHandler;
 #[derive(Debug)]
 struct SearchFilesHandler;
 #[derive(Debug)]
-struct RepoMapHandler;
+struct RepoMapHandler {
+    workspace: PathBuf,
+}
 #[derive(Debug)]
 struct ReadFileHandler;
 #[derive(Debug)]
@@ -613,8 +626,23 @@ impl ToolHandler for SearchFilesHandler {
 #[async_trait::async_trait]
 impl ToolHandler for RepoMapHandler {
     async fn execute(&self, args: &Value) -> Result<String, ToolError> {
+        let query = args
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let token_budget = args
+            .get("token_budget")
+            .and_then(Value::as_u64)
+            .unwrap_or(2048);
         let depth = args.get("depth").and_then(|v| v.as_u64()).unwrap_or(3);
-        Ok(format!("Generated repo map with depth {}", depth))
+        let request = crate::repository_map::RepositoryMapRequest {
+            query: query.to_string(),
+            token_budget: usize::try_from(token_budget).unwrap_or(usize::MAX),
+            max_depth: usize::try_from(depth).unwrap_or(usize::MAX),
+        };
+        crate::repository_map::build_repository_map(&self.workspace, &request)
+            .and_then(|map| serde_json::to_string(&map).map_err(Into::into))
+            .map_err(|error: anyhow::Error| ToolError::ExecutionError(error.to_string()))
     }
 }
 
