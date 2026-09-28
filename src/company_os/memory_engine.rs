@@ -146,8 +146,9 @@ fn ingest_db_err(context: &str, error: &sqlx::Error) -> (StatusCode, Json<Value>
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
-struct MemoryArtifactRow {
-    id: Uuid,
+pub(super) struct MemoryArtifactRow {
+    pub(super) id: Uuid,
+    parent_artifact_id: Option<Uuid>,
     company_id: Uuid,
     memory_id: Option<Uuid>,
     media_type: String,
@@ -245,7 +246,7 @@ enum IngestSourceKind {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-struct IngestArtifactPayload {
+pub(super) struct IngestArtifactPayload {
     source_kind: IngestSourceKind,
     scope: Option<String>,
     company_agent_id: Option<Uuid>,
@@ -264,6 +265,44 @@ struct IngestArtifactPayload {
     valid_to: Option<DateTime<Utc>>,
     entity_type: Option<String>,
     entity_id: Option<String>,
+}
+
+pub(super) fn watched_web_payload(
+    watch_id: Uuid,
+    source_uri: String,
+    title: Option<String>,
+    tags: Vec<String>,
+    parent_artifact_id: Option<Uuid>,
+    checksum: String,
+    size_bytes: i64,
+    extracted_text: String,
+) -> IngestArtifactPayload {
+    IngestArtifactPayload {
+        source_kind: IngestSourceKind::Web,
+        scope: Some("shared".to_string()),
+        company_agent_id: None,
+        title,
+        tags,
+        kind: Some("general".to_string()),
+        source_uri: Some(source_uri),
+        file_path: None,
+        media_type: "web".to_string(),
+        provider: Some("http_watch".to_string()),
+        extracted_text: Some(extracted_text),
+        metadata: json!({
+            "watched_source": true,
+            "watch_id": watch_id,
+            "parent_artifact_id": parent_artifact_id,
+            "source_checksum": checksum,
+            "source_size_bytes": size_bytes,
+        }),
+        document_date: None,
+        event_date: None,
+        valid_from: None,
+        valid_to: None,
+        entity_type: None,
+        entity_id: None,
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -675,7 +714,7 @@ fn estimate_tokens(text: &str) -> i32 {
     i32::try_from(words.max(1)).unwrap_or(i32::MAX)
 }
 
-fn bytes_checksum(bytes: &[u8]) -> String {
+pub(super) fn bytes_checksum(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     format!("{:x}", hasher.finalize())
@@ -814,28 +853,36 @@ fn resolve_company_file_path(
 
 /// Transaction-bound core of `create_artifact_job`, so an ingest route can commit the artifact
 /// row in the same transaction that revalidated its authority.
-async fn create_artifact_job_tx(
+pub(super) async fn create_artifact_job_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
     payload: &IngestArtifactPayload,
 ) -> Result<MemoryArtifactRow, sqlx::Error> {
+    let parent_artifact_id = payload
+        .metadata
+        .get("parent_artifact_id")
+        .and_then(Value::as_str)
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(|error| sqlx::Error::Protocol(format!("invalid parent artifact id: {error}")))?;
     sqlx::query_as::<_, MemoryArtifactRow>(
         r#"INSERT INTO memory_artifacts (
-               company_id, media_type, source_type, source_uri, title,
+               company_id, parent_artifact_id, media_type, source_type, source_uri, title,
                extraction_provider, document_date, event_date, valid_from, valid_to,
                entity_type, entity_id, metadata
            ) VALUES (
-               $1, $2, $3, $4, $5,
-               $6, $7, $8, $9, $10,
-               $11, $12, $13::jsonb
+               $1, $2, $3, $4, $5, $6,
+               $7, $8, $9, $10, $11,
+               $12, $13, $14::jsonb
            )
-           RETURNING id, company_id, memory_id, media_type, source_type, source_uri, storage_uri,
+           RETURNING id, company_id, parent_artifact_id, memory_id, media_type, source_type, source_uri, storage_uri,
                      title, checksum, size_bytes, extraction_status, extraction_provider,
                      retry_count, last_error, document_date, event_date, valid_from, valid_to,
                      entity_type, entity_id, contains_pii, redacted_text, extracted_text,
                      metadata, created_at, updated_at"#,
     )
     .bind(company_id)
+    .bind(parent_artifact_id)
     .bind(&payload.media_type)
     .bind(match payload.source_kind {
         IngestSourceKind::Web => "web",
@@ -870,7 +917,7 @@ async fn create_artifact_job(
     Ok(artifact)
 }
 
-async fn enqueue_artifact_processing(pool: PgPool, artifact_id: Uuid) {
+pub(super) async fn enqueue_artifact_processing(pool: PgPool, artifact_id: Uuid) {
     tokio::spawn(async move {
         if let Err(err) = process_artifact_job(&pool, artifact_id).await {
             tracing::error!(target: "hsm.memory_engine", %artifact_id, error = %err, "artifact ingest failed");
@@ -883,7 +930,7 @@ async fn read_artifact_job_payload(
     artifact_id: Uuid,
 ) -> Result<(MemoryArtifactRow, IngestArtifactPayload), anyhow::Error> {
     let artifact = sqlx::query_as::<_, MemoryArtifactRow>(
-        r#"SELECT id, company_id, memory_id, media_type, source_type, source_uri, storage_uri,
+        r#"SELECT id, company_id, parent_artifact_id, memory_id, media_type, source_type, source_uri, storage_uri,
                   title, checksum, size_bytes, extraction_status, extraction_provider,
                   retry_count, last_error, document_date, event_date, valid_from, valid_to,
                   entity_type, entity_id, contains_pii, redacted_text, extracted_text,
@@ -925,7 +972,7 @@ async fn set_artifact_status(
     Ok(())
 }
 
-async fn extract_text_from_web(url: &str) -> anyhow::Result<(Vec<u8>, String)> {
+pub(super) async fn extract_text_from_web(url: &str) -> anyhow::Result<(Vec<u8>, String)> {
     let safe_url = validate_outbound_url(url).map_err(anyhow::Error::msg)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
@@ -1112,7 +1159,7 @@ async fn persist_memory_from_artifact(
             ..Default::default()
         },
         admission: crate::company_os::memory_arbitrator::MemoryWriteAdmission::RequireReview,
-            is_latest: None,
+        is_latest: None,
         ingest: Some(super::memory_arbitrator::MemoryIngestExtra {
             document_date: payload.document_date,
             event_date: payload.event_date,
@@ -1246,6 +1293,140 @@ async fn persist_memory_from_artifact(
     Ok((memory_id, embed_queue))
 }
 
+fn push_extractive_fact_candidate(facts: &mut Vec<String>, candidate: &str) {
+    let candidate = candidate.trim();
+    let length = candidate.chars().count();
+    if !(40..=600).contains(&length)
+        || facts.len() >= 24
+        || facts.iter().any(|existing| existing == candidate)
+    {
+        return;
+    }
+    facts.push(candidate.to_string());
+}
+
+fn extractive_fact_candidates(text: &str) -> Vec<String> {
+    let characters: Vec<(usize, char)> = text.char_indices().collect();
+    let mut facts = Vec::new();
+    let mut segment_start = 0;
+    for (position, (byte_start, ch)) in characters.iter().enumerate() {
+        let byte_end = *byte_start + ch.len_utf8();
+        let sentence_end = matches!(*ch, '.' | '!' | '?')
+            && characters
+                .get(position + 1)
+                .is_some_and(|(_, next)| next.is_whitespace());
+        if *ch == '\n' || sentence_end {
+            push_extractive_fact_candidate(&mut facts, &text[segment_start..byte_end]);
+            segment_start = byte_end;
+            if facts.len() >= 24 {
+                break;
+            }
+        }
+    }
+    if facts.len() < 24 && segment_start < text.len() {
+        push_extractive_fact_candidate(&mut facts, &text[segment_start..]);
+    }
+    facts
+}
+
+async fn persist_watched_source_artifact(
+    pool: &PgPool,
+    artifact: &MemoryArtifactRow,
+    payload: &IngestArtifactPayload,
+    extracted_text: &str,
+    checksum: Option<&str>,
+    size_bytes: Option<i64>,
+) -> anyhow::Result<usize> {
+    let cleaned = normalize_whitespace(extracted_text);
+    let (contains_pii, redacted_text) = redact_sensitive_text(&cleaned);
+    let candidate_source = redacted_text.as_deref().unwrap_or(&cleaned);
+    let facts = extractive_fact_candidates(candidate_source);
+    let title = build_artifact_title(payload, &cleaned);
+    let watch_id = payload
+        .metadata
+        .get("watch_id")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(|| anyhow::anyhow!("watched source payload is missing watch_id"))?;
+    let context_key = context_key_from_tags(&payload.tags);
+    let artifact_type =
+        artifact_type_from_tags(&payload.tags).unwrap_or_else(|| "general".to_string());
+    let mut tx =
+        company_os_core::database::begin_tenant_transaction(pool, artifact.company_id).await?;
+
+    for (index, fact) in facts.iter().enumerate() {
+        let candidate_title = format!("{} — fact {}", title, index + 1);
+        let (summary_l0, summary_l1) = derive_summary_l0_l1(&candidate_title, fact);
+        let mut tags = payload.tags.clone();
+        tags.push("extractive_fact_candidate".to_string());
+        tags.push(format!("memory_artifact:{}", artifact.id));
+        tags.push(format!("memory_source_watch:{watch_id}"));
+        let mut request = super::memory_arbitrator::MemoryWriteRequest {
+            admission: super::memory_arbitrator::MemoryWriteAdmission::RequireReview,
+            company_id: artifact.company_id,
+            scope: "shared".to_string(),
+            company_agent_id: None,
+            project_id: None,
+            title: candidate_title,
+            body: fact.clone(),
+            tags,
+            source: "memory_source_watch".to_string(),
+            kind: Some("general".to_string()),
+            context_key: context_key.clone(),
+            artifact_type: Some(artifact_type.clone()),
+            summary_l0,
+            summary_l1,
+            source_type: Some("import".to_string()),
+            source_uri: payload.source_uri.clone(),
+            entity_type: Some("memory_artifact_version".to_string()),
+            entity_id: Some(artifact.id.to_string()),
+            provenance: super::memory_arbitrator::MemoryWriteProvenance {
+                written_by: Some("memory_source_watch".to_string()),
+                ..Default::default()
+            },
+            is_latest: None,
+            ingest: None,
+        };
+        match super::memory_arbitrator::write_memory_tx(&mut tx, &mut request).await? {
+            super::memory_arbitrator::MemoryWriteTxOutcome::Stored { .. } => {
+                anyhow::bail!("watched source fact bypassed human review");
+            }
+            super::memory_arbitrator::MemoryWriteTxOutcome::Denied { denial } => {
+                super::memory_arbitrator::retain_memory_candidate_tx(&mut tx, &denial).await?;
+            }
+        }
+    }
+
+    let metadata = SqlxJson(json!({
+        "watched_source": true,
+        "watch_id": watch_id,
+        "parent_artifact_id": artifact.parent_artifact_id,
+        "source_checksum": checksum,
+        "candidate_count": facts.len(),
+    }));
+    let updated = sqlx::query(
+        r#"UPDATE memory_artifacts
+           SET memory_id=NULL, checksum=$3, size_bytes=$4, extracted_text=$5,
+               redacted_text=$6, contains_pii=$7, extraction_status='indexed',
+               metadata=$8, updated_at=NOW()
+           WHERE company_id=$1 AND id=$2"#,
+    )
+    .bind(artifact.company_id)
+    .bind(artifact.id)
+    .bind(checksum)
+    .bind(size_bytes)
+    .bind(&cleaned)
+    .bind(redacted_text.as_deref())
+    .bind(contains_pii)
+    .bind(metadata)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() != 1 {
+        anyhow::bail!("watched source artifact disappeared before indexing");
+    }
+    tx.commit().await?;
+    Ok(facts.len())
+}
 async fn process_artifact_job(pool: &PgPool, artifact_id: Uuid) -> anyhow::Result<()> {
     let permit = ingest_semaphore().acquire_owned().await?;
     let (artifact, payload) = read_artifact_job_payload(pool, artifact_id).await?;
@@ -1254,16 +1435,49 @@ async fn process_artifact_job(pool: &PgPool, artifact_id: Uuid) -> anyhow::Resul
     let extraction: anyhow::Result<(Option<String>, Option<i64>, String)> = async {
         match payload.source_kind {
             IngestSourceKind::Web => {
-                let source_uri = payload
-                    .source_uri
-                    .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("url required"))?;
-                let (bytes, text) = extract_text_from_web(source_uri).await?;
-                Ok((
-                    Some(bytes_checksum(&bytes)),
-                    Some(i64::try_from(bytes.len()).unwrap_or(i64::MAX)),
-                    text,
-                ))
+                if payload
+                    .metadata
+                    .get("watched_source")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                {
+                    let text = payload
+                        .extracted_text
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("watched source payload is missing text"))?;
+                    let checksum = payload
+                        .metadata
+                        .get("source_checksum")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("watched source payload is missing checksum")
+                        })?;
+                    let size_bytes = payload
+                        .metadata
+                        .get("source_size_bytes")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("watched source payload is missing byte size")
+                        })?;
+                    Ok((
+                        Some(checksum.to_string()),
+                        Some(size_bytes),
+                        truncate_chars(text, max_ingest_chars()),
+                    ))
+                } else {
+                    let source_uri = payload
+                        .source_uri
+                        .as_deref()
+                        .ok_or_else(|| anyhow::anyhow!("url required"))?;
+                    let (bytes, text) = extract_text_from_web(source_uri).await?;
+                    Ok((
+                        Some(bytes_checksum(&bytes)),
+                        Some(i64::try_from(bytes.len()).unwrap_or(i64::MAX)),
+                        text,
+                    ))
+                }
             }
             IngestSourceKind::File => {
                 let path = payload
@@ -1316,6 +1530,42 @@ async fn process_artifact_job(pool: &PgPool, artifact_id: Uuid) -> anyhow::Resul
     match extraction {
         Ok((checksum, size_bytes, extracted_text)) => {
             set_artifact_status(pool, artifact_id, "chunked", None).await?;
+            if payload
+                .metadata
+                .get("watched_source")
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                let candidate_count = match persist_watched_source_artifact(
+                    pool,
+                    &artifact,
+                    &payload,
+                    &extracted_text,
+                    checksum.as_deref(),
+                    size_bytes,
+                )
+                .await
+                {
+                    Ok(count) => count,
+                    Err(error) => {
+                        let message = truncate_chars(&error.to_string(), 600);
+                        set_artifact_status(pool, artifact_id, "retry_waiting", Some(&message))
+                            .await?;
+                        return Err(error);
+                    }
+                };
+                crate::telemetry::client().record_technical(
+                    "company.memory.source_refresh.completed",
+                    json!({
+                        "artifact_id": artifact_id,
+                        "company_id": artifact.company_id,
+                        "parent_artifact_id": artifact.parent_artifact_id,
+                        "candidate_count": candidate_count,
+                    }),
+                );
+                drop(permit);
+                return Ok(());
+            }
             let (memory_id, chunk_embeddings) = persist_memory_from_artifact(
                 pool,
                 &artifact,
@@ -1682,7 +1932,7 @@ async fn list_memory_artifacts(
     verify_company(pool, company_id).await?;
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     let rows = sqlx::query_as::<_, MemoryArtifactRow>(
-        r#"SELECT id, company_id, memory_id, media_type, source_type, source_uri, storage_uri,
+        r#"SELECT id, company_id, parent_artifact_id, memory_id, media_type, source_type, source_uri, storage_uri,
                   title, checksum, size_bytes, extraction_status, extraction_provider,
                   retry_count, last_error, document_date, event_date, valid_from, valid_to,
                   entity_type, entity_id, contains_pii, redacted_text, extracted_text,
@@ -1710,7 +1960,7 @@ async fn get_memory_artifact(
         return Err(no_db());
     };
     let artifact = sqlx::query_as::<_, MemoryArtifactRow>(
-        r#"SELECT id, company_id, memory_id, media_type, source_type, source_uri, storage_uri,
+        r#"SELECT id, company_id, parent_artifact_id, memory_id, media_type, source_type, source_uri, storage_uri,
                   title, checksum, size_bytes, extraction_status, extraction_provider,
                   retry_count, last_error, document_date, event_date, valid_from, valid_to,
                   entity_type, entity_id, contains_pii, redacted_text, extracted_text,
@@ -1845,7 +2095,7 @@ async fn get_memory_inspect(
         ));
     };
     let artifacts = sqlx::query_as::<_, MemoryArtifactRow>(
-        r#"SELECT id, company_id, memory_id, media_type, source_type, source_uri, storage_uri,
+        r#"SELECT id, company_id, parent_artifact_id, memory_id, media_type, source_type, source_uri, storage_uri,
                   title, checksum, size_bytes, extraction_status, extraction_provider,
                   retry_count, last_error, document_date, event_date, valid_from, valid_to,
                   entity_type, entity_id, contains_pii, redacted_text, extracted_text,

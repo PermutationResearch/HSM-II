@@ -85,6 +85,7 @@ pub fn router() -> Router<ConsoleState> {
         .merge(context_repo::router())
         .merge(company_memory::router())
         .merge(memory_engine::router())
+        .merge(super::memory_source_watch::router())
         .merge(traces::router())
         .merge(trace_query::router())
         .merge(trace_stream::router())

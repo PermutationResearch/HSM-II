@@ -370,6 +370,12 @@ async fn run() -> anyhow::Result<()> {
         tracing::info!(
             "Company OS retention collector started (1-h interval; HSM_RETENTION_COLLECTOR=0 disables)"
         );
+        unattended_workers.retain(hyper_stigmergy::company_os::memory_source_watch::start(
+            pool.clone(),
+        ));
+        tracing::info!(
+            "Company OS memory source watcher evaluated (HSM_MEMORY_SOURCE_WATCHER=0 disables)"
+        );
         unattended_workers.retain(
             hyper_stigmergy::company_os::control_liveness::start_canary_daemon(pool.clone()),
         );
