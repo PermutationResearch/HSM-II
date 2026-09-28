@@ -54,9 +54,10 @@ const MAX_PROVIDER_RESPONSE_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PROVIDER_ERROR_PREVIEW_BYTES: usize = 2 * 1024;
 
 /// Company OS adapter for the transport crate's oversized tool-result spill
-/// seam. It uploads the complete result to the configured object store, then
-/// records the tenant-scoped pointer and governance receipt in one Postgres
-/// transaction. A failed index/receipt never returns a locator to the model.
+/// seam. It conditionally uploads the complete result to object storage, then
+/// records the tenant-scoped pointer and governance receipt in one short
+/// Postgres transaction. A failed index/receipt never returns a locator to the
+/// model.
 pub struct CompanyOsSpillStore {
     pool: sqlx::PgPool,
     company_id: Uuid,
@@ -138,18 +139,17 @@ impl SpillStore for CompanyOsSpillStore {
     ) -> Result<(), String> {
         let bytes = content.as_bytes();
         let content_digest = format!("sha256:{:x}", Sha256::digest(bytes));
-        let mut tx =
+        let lock_key = format!("agent-tool-result-spill:{}:{}", self.company_id, locator);
+
+        // Fast idempotency check under the locator lock, then release the
+        // transaction before any object-store request.
+        let mut check_tx =
             company_os_core::database::begin_tenant_transaction(&self.pool, self.company_id)
                 .await
                 .map_err(|error| format!("begin governed spill transaction: {error}"))?;
-        // Serialize retries and concurrent workers for the deterministic
-        // locator. This makes a repeated put idempotent before touching the
-        // object store, and prevents a changed result from overwriting an
-        // already-governed artifact under the same session/call identity.
-        let lock_key = format!("agent-tool-result-spill:{}:{}", self.company_id, locator);
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(&lock_key)
-            .execute(&mut *tx)
+            .execute(&mut *check_tx)
             .await
             .map_err(|error| format!("lock governed spill locator: {error}"))?;
         let existing: Option<(Uuid, Option<String>, i32)> = sqlx::query_as(
@@ -162,11 +162,98 @@ impl SpillStore for CompanyOsSpillStore {
         )
         .bind(self.company_id)
         .bind(locator)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *check_tx)
         .await
         .map_err(|error| format!("check governed spill idempotency: {error}"))?;
-        if let Some((artifact_id, Some(existing_digest), existing_size)) = existing {
-            if existing_digest != content_digest || existing_size != bytes.len() as i32 {
+        if let Some((artifact_id, existing_digest, existing_size)) = existing {
+            if existing_digest.as_deref() != Some(content_digest.as_str())
+                || existing_size != bytes.len() as i32
+            {
+                return Err(format!(
+                    "governed spill locator already owns different content: {locator}"
+                ));
+            }
+            check_tx
+                .commit()
+                .await
+                .map_err(|error| format!("commit governed spill idempotency check: {error}"))?;
+            tracing::debug!(
+                %artifact_id,
+                %locator,
+                "reused existing governed tool-result spill"
+            );
+            return Ok(());
+        }
+        check_tx
+            .commit()
+            .await
+            .map_err(|error| format!("commit governed spill preflight: {error}"))?;
+
+        // S3 conditional creation arbitrates concurrent writers after the DB
+        // lock is released. Existing objects are accepted only when their full
+        // bounded contents match this call exactly.
+        let (object, created) =
+            crate::object_storage::put_spill_blob_if_absent(self.company_id, locator, bytes)
+                .await
+                .map_err(|error| format!("governed spill object upload failed: {error}"))?;
+        let object_location = format!("{}/{}", object.bucket, object.key);
+        if !created {
+            let existing_bytes = crate::object_storage::get_object(
+                &object.bucket,
+                &object.key,
+                bytes.len().saturating_add(1),
+            )
+            .await
+            .map_err(|error| {
+                format!("read existing governed spill object for idempotency: {error}")
+            })?;
+            if existing_bytes != bytes {
+                return Err(format!(
+                    "governed spill locator already owns different object content: {locator}"
+                ));
+            }
+        }
+
+        // Reacquire the same lock and recheck after upload. A competing writer
+        // may have indexed the same object while this call was in S3.
+        let mut tx = company_os_core::database::begin_tenant_transaction(
+            &self.pool,
+            self.company_id,
+        )
+        .await
+        .map_err(|error| {
+            format!(
+                "begin governed spill index transaction; object retained at {object_location}: {error}"
+            )
+        })?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(&lock_key)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| {
+                format!(
+                    "lock governed spill index transaction; object retained at {object_location}: {error}"
+                )
+            })?;
+        let existing: Option<(Uuid, Option<String>, i32)> = sqlx::query_as(
+            r#"SELECT id, metadata->>'content_digest', byte_size
+                 FROM company_blob_artifacts
+                WHERE company_id=$1
+                  AND artifact_type='agent_tool_result_spill'
+                  AND metadata->>'locator'=$2
+                LIMIT 1"#,
+        )
+        .bind(self.company_id)
+        .bind(locator)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| {
+            format!("recheck governed spill index; object retained at {object_location}: {error}")
+        })?;
+        if let Some((artifact_id, existing_digest, existing_size)) = existing {
+            if existing_digest.as_deref() != Some(content_digest.as_str())
+                || existing_size != bytes.len() as i32
+            {
                 return Err(format!(
                     "governed spill locator already owns different content: {locator}"
                 ));
@@ -177,26 +264,11 @@ impl SpillStore for CompanyOsSpillStore {
             tracing::debug!(
                 %artifact_id,
                 %locator,
-                "reused existing governed tool-result spill"
+                "reused concurrently indexed governed tool-result spill"
             );
             return Ok(());
         }
 
-        // The xact advisory lock is what currently protects the deterministic
-        // locator from concurrent uploads with different content. This keeps
-        // the network write inside an open transaction; moving it out safely
-        // requires a cross-file conditional/no-overwrite object-store contract
-        // plus a DB recheck, recorded as a follow-up rather than weakening
-        // locator idempotency here.
-        let object =
-            match crate::object_storage::put_spill_blob(self.company_id, locator, bytes).await {
-                Ok(object) => object,
-                Err(error) => {
-                    // No object was accepted, so the open transaction can simply
-                    // roll back without a compensating delete.
-                    return Err(format!("governed spill object upload failed: {error}"));
-                }
-            };
         let metadata = json!({
             "schema": "company_os.agent_tool_result_spill.v1",
             "locator": locator,
@@ -224,11 +296,10 @@ impl SpillStore for CompanyOsSpillStore {
         {
             Ok(artifact_id) => artifact_id,
             Err(error) => {
-                let cleanup =
-                    crate::object_storage::delete_object(&object.bucket, &object.key).await;
+                let rollback = tx.rollback().await.err().map(|error| error.to_string());
                 return Err(format!(
-                    "index governed spill artifact: {error}; uploaded object cleanup: {}",
-                    cleanup.err().unwrap_or_else(|| "ok".to_string())
+                    "index governed spill artifact: {error}; object retained at {object_location} for retry or cleanup; rollback: {}",
+                    rollback.unwrap_or_else(|| "ok".to_string()),
                 ));
             }
         };
@@ -244,10 +315,10 @@ impl SpillStore for CompanyOsSpillStore {
         )
         .await
         {
-            let cleanup = crate::object_storage::delete_object(&object.bucket, &object.key).await;
+            let rollback = tx.rollback().await.err().map(|error| error.to_string());
             return Err(format!(
-                "record governed spill receipt: {body:?}; uploaded object cleanup: {}",
-                cleanup.err().unwrap_or_else(|| "ok".to_string())
+                "record governed spill receipt: {body:?}; object retained at {object_location} for retry or cleanup; rollback: {}",
+                rollback.unwrap_or_else(|| "ok".to_string()),
             ));
         }
         if let Err(error) = tx.commit().await {
