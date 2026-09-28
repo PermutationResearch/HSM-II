@@ -1,0 +1,99 @@
+{
+  "case_id": "declaration_units",
+  "mode": "baseline",
+  "question": "How does agent research extract declaration units across Python, Rust, and JavaScript, and which JavaScript variable declarations does it deliberately omit? Cite the implementation file.",
+  "answer": "Agent research does not extract local JavaScript variable declarations because the implementation in `scripts/lib/agent-research-symbols.mjs` explicitly omits them by stating: \"Local variables are not useful navigation units. Keep module-level bindings while retaining nested functions, classes, and Rust items.\" This rule is applied during declaration unit extraction in JavaScript. The implementation file is `scripts/lib/agent-research-symbols.mjs`.",
+  "score": {
+    "passed": false,
+    "source_cited": true,
+    "source_observed": true,
+    "facts": [
+      {
+        "label": "Python handling",
+        "passed": false
+      },
+      {
+        "label": "Rust handling",
+        "passed": true
+      },
+      {
+        "label": "JavaScript handling",
+        "passed": true
+      },
+      {
+        "label": "local binding exclusion",
+        "passed": true
+      }
+    ],
+    "forbidden": [
+      {
+        "label": "invented @js binding",
+        "present": false
+      }
+    ]
+  },
+  "trace": [
+    {
+      "step": 1,
+      "model": {
+        "text": "{\"action\":\"search\",\"query\":\"agent research declaration units Python Rust JavaScript\"}",
+        "input_tokens": 208,
+        "output_tokens": 16,
+        "finish_reason": "stop"
+      },
+      "action": {
+        "action": "search",
+        "query": "agent research declaration units Python Rust JavaScript"
+      },
+      "tool_result": "{\"query\": \"agent research declaration units Python Rust JavaScript\", \"results\": [{\"path\": \"anti-rust-slop/skills/install-anti-rust-slop/agents/openai.yaml\", \"matches\": [\"2:  display_name: \\\"Anti Rust Slop\\\"\", \"3:  short_description: \\\"Install evidence-backed Rust quality gates\\\"\", \"4:  default_prompt: \\\"Use $install-anti-rust-slop to add a conservative Rust evidence policy to this repository.\\\"\"]}, {\"path\": \"crates/hsm-agent-bindings/src/python.rs\", \"matches\": [\"1://! Python shell over [`BindingSession`] (feature `python`).\", \"5://! stay in the kernel, so a Python embedder gets exactly what a Rust embedder\", \"12://! - `prompt` and `poll_event` block a Rust thread, so they release the GIL for\"]}, {\"path\": \"scripts/agent-research-agent-eval.py\", \"matches\": [\"1:#!/usr/bin/env python3\", \"2:\\\"\\\"\\\"Paired, local-only source-answer evaluation for the agent research CLI.\", \"4:Run with the Python environment that contains mlx_lm. This script makes no\"]}, {\"path\": \"scripts/agent-research-eval.mjs\", \"matches\": [\"2:// Repeatable top-k evidence check for the Company OS research packet.\", \"16:const packPath = resolve(option('--pack', 'docs/company-os/examples/agent-research-eval.v1.json'));\", \"23:if (!['rerank', 'research'].includes(judgeMode)) throw new Error('judge-mode must be rerank or research');\"]}, {\"path\": \"scripts/agent-research-openjev-judge.mjs\", \"matches\": [\"2:// Adapt Open JEV's local Choice API to agent-research's scored-candidate contract.\", \"6:  && process.env.AGENT_RESEARCH_ALLOW_REMOTE_JUDGE !== '1') {\", \"7:  throw new Error('Remote Open JEV host requires AGENT_RESEARCH_ALLOW_REMOTE_JUDGE=1');\"]}, {\"path\": \"scripts/agent-research-openjev-judge.test.mjs\", \"matches\": [\"8:const adapter = resolve('scripts/agent-research-openjev-judge.mjs');\", \"33:      input: JSON.stringify({ schema: 'hsm.agent_research_judge.v1',\"]}, {\"path\": \"scripts/agent-research-openjev-local.sh\", \"matches\": [\"7:python_bin=\\\"$runtime_root/.venv-mlx/bin/python\\\"\", \"9:if [[ ! -f \\\"$runtime_root/decisionmaking/server.py\\\" || ! -x \\\"$python_bin\\\" ]]; then\", \"19:  \\\"$python_bin\\\" -m uvicorn decisionmaking.server:app \\\\\"]}, {\"path\": \"scripts/agent-research.mjs\", \"matches\": [\"2:// Return a compact, source-backed research packet for coding agents.\", \"7:import { discover, queryTerms, sensitivePath } from './lib/agent-research-discovery.mjs';\", \"9:const END_MARKER = 'END_AGENT_RESEARCH_V1';\"]}]}"
+    },
+    {
+      "step": 2,
+      "model": {
+        "text": "{\"action\":\"search\",\"query\":\"JavaScript variable declarations omitted agent research\"}",
+        "input_tokens": 901,
+        "output_tokens": 15,
+        "finish_reason": "stop"
+      },
+      "action": {
+        "action": "search",
+        "query": "JavaScript variable declarations omitted agent research"
+      },
+      "tool_result": "{\"query\": \"JavaScript variable declarations omitted agent research\", \"results\": [{\"path\": \"scripts/agent-research-agent-eval.py\", \"matches\": [\"2:\\\"\\\"\\\"Paired, local-only source-answer evaluation for the agent research CLI.\", \"18:DEFAULT_FIXTURE = ROOT / \\\"docs/company-os/examples/agent-research-agent-eval.v1.json\\\"\", \"20:SKILL = ROOT / \\\"skills/agent-research/SKILL.md\\\"\"]}, {\"path\": \"scripts/agent-research-eval.mjs\", \"matches\": [\"2:// Repeatable top-k evidence check for the Company OS research packet.\", \"16:const packPath = resolve(option('--pack', 'docs/company-os/examples/agent-research-eval.v1.json'));\", \"23:if (!['rerank', 'research'].includes(judgeMode)) throw new Error('judge-mode must be rerank or research');\"]}, {\"path\": \"scripts/agent-research-openjev-judge.mjs\", \"matches\": [\"2:// Adapt Open JEV's local Choice API to agent-research's scored-candidate contract.\", \"6:  && process.env.AGENT_RESEARCH_ALLOW_REMOTE_JUDGE !== '1') {\", \"7:  throw new Error('Remote Open JEV host requires AGENT_RESEARCH_ALLOW_REMOTE_JUDGE=1');\"]}, {\"path\": \"scripts/agent-research-openjev-judge.test.mjs\", \"matches\": [\"8:const adapter = resolve('scripts/agent-research-openjev-judge.mjs');\", \"33:      input: JSON.stringify({ schema: 'hsm.agent_research_judge.v1',\"]}, {\"path\": \"scripts/agent-research.mjs\", \"matches\": [\"2:// Return a compact, source-backed research packet for coding agents.\", \"7:import { discover, queryTerms, sensitivePath } from './lib/agent-research-discovery.mjs';\", \"9:const END_MARKER = 'END_AGENT_RESEARCH_V1';\"]}, {\"path\": \"scripts/agent-research.test.mjs\", \"matches\": [\"8:const cli = resolve('scripts/agent-research.mjs');\", \"11:  const root = mkdtempSync(join(tmpdir(), 'agent-research-test-'));\", \"25:function research(root, extra = []) {\"]}, {\"path\": \"scripts/lib/agent-research-discovery.mjs\", \"matches\": [\"6:import { extractUnits } from './agent-research-symbols.mjs';\", \"11:const MAX_GUIDED_DECLARATIONS = 28;\", \"78:  const directory = cacheDir ? resolve(cacheDir) : join(tmpdir(), 'hsm-agent-research');\"]}, {\"path\": \"scripts/lib/agent-research-symbols.mjs\", \"matches\": [\"1:// Small, dependency-free source units for the agent research CLI. This is a\", \"115:    // Local variables are not useful navigation units. Keep module-level\"]}]}"
+    },
+    {
+      "step": 3,
+      "model": {
+        "text": "{\"action\":\"read_source\",\"path\":\"scripts/lib/agent-research-symbols.mjs\",\"start\":115}",
+        "input_tokens": 1567,
+        "output_tokens": 26,
+        "finish_reason": "stop"
+      },
+      "action": {
+        "action": "read_source",
+        "path": "scripts/lib/agent-research-symbols.mjs",
+        "start": 115
+      },
+      "tool_result": "{\"path\": \"scripts/lib/agent-research-symbols.mjs\", \"start\": 115, \"lines\": [\"115:     // Local variables are not useful navigation units. Keep module-level\", \"116:     // bindings while retaining nested functions, classes, and Rust items.\", \"117:     if (js && match[2] && /^\\\\s/.test(masked[index])) continue;\", \"118:     const start = index + 1;\", \"119:     const end = python ? pythonEnd(masked, start) : braceEnd(masked, start);\", \"120:     units.push({ name: match[1] ?? match[2], start, end, preview: preview(lines, start, end) });\", \"121:   }\", \"122:   return units.length ? units : fallbackUnits(lines);\", \"123: }\"]}"
+    },
+    {
+      "step": 4,
+      "model": {
+        "text": "{\"action\":\"final\",\"answer\":\"Agent research does not extract local JavaScript variable declarations because the implementation in `scripts/lib/agent-research-symbols.mjs` explicitly omits them by stating: \\\"Local variables are not useful navigation units. Keep module-level bindings while retaining nested functions, classes, and Rust items.\\\" This rule is applied during declaration unit extraction in JavaScript. The implementation file is `scripts/lib/agent-research-symbols.mjs`.\"}",
+        "input_tokens": 1809,
+        "output_tokens": 93,
+        "finish_reason": "stop"
+      },
+      "action": {
+        "action": "final",
+        "answer": "Agent research does not extract local JavaScript variable declarations because the implementation in `scripts/lib/agent-research-symbols.mjs` explicitly omits them by stating: \"Local variables are not useful navigation units. Keep module-level bindings while retaining nested functions, classes, and Rust items.\" This rule is applied during declaration unit extraction in JavaScript. The implementation file is `scripts/lib/agent-research-symbols.mjs`."
+      }
+    }
+  ],
+  "usage": {
+    "input_tokens": 4485,
+    "output_tokens": 150
+  },
+  "tool_calls": 3,
+  "wall_seconds": 24.65
+}

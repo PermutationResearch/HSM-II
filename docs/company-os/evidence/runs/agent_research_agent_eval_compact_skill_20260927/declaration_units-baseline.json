@@ -1,0 +1,99 @@
+{
+  "case_id": "declaration_units",
+  "mode": "baseline",
+  "question": "How does agent research extract declaration units across Python, Rust, and JavaScript, and which JavaScript binding does it deliberately skip? Cite the implementation file.",
+  "answer": "Agent research extracts declaration units by providing a uniform, kernel-first binding contract across Python, Rust, and JavaScript, where each language binding acts as a minimal adapter to the core `hsm-agent-core` runtime. The implementation is defined in `crates/hsm-agent-bindings/src/lib.rs`. It deliberately skips the browser WASM binding, as stated in the documentation: \"Browser WASM deliberately does not port [`BlockingAgent`].\" This decision is made to maintain a clean, toolchain-free kernel and avoid browser-specific dependencies like `wasm-bindgen` and browser APIs.",
+  "score": {
+    "passed": false,
+    "source_cited": false,
+    "source_observed": false,
+    "facts": [
+      {
+        "label": "Python handling",
+        "passed": true
+      },
+      {
+        "label": "Rust handling",
+        "passed": true
+      },
+      {
+        "label": "JavaScript handling",
+        "passed": true
+      },
+      {
+        "label": "local binding exclusion",
+        "passed": false
+      }
+    ],
+    "forbidden": [
+      {
+        "label": "invented @js binding",
+        "present": true
+      }
+    ]
+  },
+  "trace": [
+    {
+      "step": 1,
+      "model": {
+        "text": "{\"action\":\"search\",\"query\":\"agent research declaration units Python Rust JavaScript\"}",
+        "input_tokens": 180,
+        "output_tokens": 16,
+        "finish_reason": "stop"
+      },
+      "action": {
+        "action": "search",
+        "query": "agent research declaration units Python Rust JavaScript"
+      },
+      "tool_result": "{\"query\": \"agent research declaration units Python Rust JavaScript\", \"results\": [{\"path\": \"anti-rust-slop/skills/install-anti-rust-slop/agents/openai.yaml\", \"matches\": [\"2:  display_name: \\\"Anti Rust Slop\\\"\", \"3:  short_description: \\\"Install evidence-backed Rust quality gates\\\"\", \"4:  default_prompt: \\\"Use $install-anti-rust-slop to add a conservative Rust evidence policy to this repository.\\\"\"]}, {\"path\": \"crates/hsm-agent-bindings/src/python.rs\", \"matches\": [\"1://! Python shell over [`BindingSession`] (feature `python`).\", \"5://! stay in the kernel, so a Python embedder gets exactly what a Rust embedder\", \"12://! - `prompt` and `poll_event` block a Rust thread, so they release the GIL for\"]}, {\"path\": \"scripts/agent-research-agent-eval.py\", \"matches\": [\"1:#!/usr/bin/env python3\", \"2:\\\"\\\"\\\"Paired, local-only source-answer evaluation for the agent research CLI.\", \"4:Run with the Python environment that contains mlx_lm. This script makes no\"]}, {\"path\": \"scripts/agent-research-eval.mjs\", \"matches\": [\"2:// Repeatable top-k evidence check for the Company OS research packet.\", \"16:const packPath = resolve(option('--pack', 'docs/company-os/examples/agent-research-eval.v1.json'));\", \"23:if (!['rerank', 'research'].includes(judgeMode)) throw new Error('judge-mode must be rerank or research');\"]}, {\"path\": \"scripts/agent-research-openjev-judge.mjs\", \"matches\": [\"2:// Adapt Open JEV's local Choice API to agent-research's scored-candidate contract.\", \"6:  && process.env.AGENT_RESEARCH_ALLOW_REMOTE_JUDGE !== '1') {\", \"7:  throw new Error('Remote Open JEV host requires AGENT_RESEARCH_ALLOW_REMOTE_JUDGE=1');\"]}, {\"path\": \"scripts/agent-research-openjev-judge.test.mjs\", \"matches\": [\"8:const adapter = resolve('scripts/agent-research-openjev-judge.mjs');\", \"33:      input: JSON.stringify({ schema: 'hsm.agent_research_judge.v1',\"]}, {\"path\": \"scripts/agent-research-openjev-local.sh\", \"matches\": [\"7:python_bin=\\\"$runtime_root/.venv-mlx/bin/python\\\"\", \"9:if [[ ! -f \\\"$runtime_root/decisionmaking/server.py\\\" || ! -x \\\"$python_bin\\\" ]]; then\", \"19:  \\\"$python_bin\\\" -m uvicorn decisionmaking.server:app \\\\\"]}, {\"path\": \"scripts/agent-research.mjs\", \"matches\": [\"2:// Return a compact, source-backed research packet for coding agents.\", \"7:import { discover, queryTerms, sensitivePath } from './lib/agent-research-discovery.mjs';\", \"9:const END_MARKER = 'END_AGENT_RESEARCH_V1';\"]}]}"
+    },
+    {
+      "step": 2,
+      "model": {
+        "text": "{\"action\":\"search\",\"query\":\"agent research declaration units JavaScript binding\"}",
+        "input_tokens": 873,
+        "output_tokens": 15,
+        "finish_reason": "stop"
+      },
+      "action": {
+        "action": "search",
+        "query": "agent research declaration units JavaScript binding"
+      },
+      "tool_result": "{\"query\": \"agent research declaration units JavaScript binding\", \"results\": [{\"path\": \"crates/hsm-agent-bindings/Cargo.toml\", \"matches\": [\"2:name = \\\"hsm-agent-bindings\\\"\", \"5:description = \\\"Foreign-language adapters over the hsm-agent-core handle\\\"\", \"10:# Deliberately narrow: the binding chain must not drag CLI/provider machinery\"]}, {\"path\": \"crates/hsm-agent-bindings/exit-smoke.mjs\", \"matches\": [\"6:// JsAgentSession::new the session holds Node's event loop open forever and this\", \"11:const { openAgentSession } = await import('./index.mjs');\", \"12:const session = openAgentSession((instruction) => `exit:${instruction}`);\"]}, {\"path\": \"crates/hsm-agent-bindings/index.mjs\", \"matches\": [\"1:// Supported entry point for the Node binding (bead hsm-nanocodex-bindings-e5n).\", \"4:// AgentSession and does exactly one thing of its own \\u2014 make the turn callback\", \"58:      return 'libhsm_agent_bindings.dylib';\"]}, {\"path\": \"crates/hsm-agent-bindings/node-smoke.mjs\", \"matches\": [\"1:// Smoke test for the Node addon (bead hsm-nanocodex-bindings-e5n).\", \"4://   cargo build -p hsm-agent-bindings --features node\", \"5://   node crates/hsm-agent-bindings/node-smoke.mjs\"]}, {\"path\": \"crates/hsm-agent-bindings/resolver-smoke.mjs\", \"matches\": [\"1:// Addon resolution tests (bead hsm-nanocodex-bindings-e5n, npm packaging).\", \"26:const previous = process.env.HSM_AGENT_ADDON;\", \"29:  process.env.HSM_AGENT_ADDON = join(staging, 'absent.dylib');\"]}, {\"path\": \"crates/hsm-agent-bindings/src/blocking.rs\", \"matches\": [\"1://! Blocking facade over the async agent handle \\u2014 bead\", \"2://! `hsm-nanocodex-bindings-e5n`, first slice.\", \"4://! Every language binding (Python/pyo3, Node/napi, WASM) needs the same\"]}, {\"path\": \"crates/hsm-agent-bindings/src/lib.rs\", \"matches\": [\"1://! Foreign-language adapters over the `hsm-agent-core` handle \\u2014 bead\", \"2://! `hsm-nanocodex-bindings-e5n` (Phase 7).\", \"6://! Phase 1 made the agent runtime library-first: `(Agent, AgentEvents)` plus a\"]}, {\"path\": \"crates/hsm-agent-bindings/src/node.rs\", \"matches\": [\"1://! Node addon over [`BindingSession`] (feature `node`).\", \"10://! interpreter, so a blocking `prompt` works. JavaScript has no equivalent: a\", \"31:use crate::{BindingError, BindingPoll, BindingSession};\"]}]}"
+    },
+    {
+      "step": 3,
+      "model": {
+        "text": "{\"action\":\"read_source\",\"path\":\"crates/hsm-agent-bindings/src/lib.rs\",\"start\":1}",
+        "input_tokens": 1570,
+        "output_tokens": 24,
+        "finish_reason": "stop"
+      },
+      "action": {
+        "action": "read_source",
+        "path": "crates/hsm-agent-bindings/src/lib.rs",
+        "start": 1
+      },
+      "tool_result": "{\"path\": \"crates/hsm-agent-bindings/src/lib.rs\", \"start\": 1, \"lines\": [\"1: //! Foreign-language adapters over the `hsm-agent-core` handle \\u2014 bead\", \"2: //! `hsm-nanocodex-bindings-e5n` (Phase 7).\", \"3: //!\", \"4: //! # Why this crate exists\", \"5: //!\", \"6: //! Phase 1 made the agent runtime library-first: `(Agent, AgentEvents)` plus a\", \"7: //! typed `Turn`. Phase 7 makes that surface reachable from outside Rust. The\", \"8: //! binding contract is deliberately narrow, because the bead's constraint is\", \"9: //! that bindings **add no orchestration of their own** \\u2014 they are adapters, not\", \"10: //! a second runtime. Concretely, everything a foreign caller can do here maps\", \"11: //! one-to-one onto something an embedded Rust caller can already do:\", \"12: //!\", \"13: //! | Foreign call     | Kernel operation                              |\", \"14: //! |------------------|-----------------------------------------------|\", \"15: //! | `prompt`         | `Agent::prompt` + `Turn::result`              |\", \"16: //! | `poll_event`     | `AgentEvents::recv` under a timeout           |\", \"17: //! | the callback     | one `TurnExecutor::execute`                   |\", \"18: //!\", \"19: //! Turn ordering, the totally-ordered event sequence, lifecycle-event\", \"20: //! ownership, and the `ReconciliationRequired` distinction all stay in the\", \"21: //! kernel. No binding can weaken them because no binding implements them.\", \"22: //!\", \"23: //! # Shape of the boundary\", \"24: //!\", \"25: //! Two decisions make one core serve every language:\", \"26: //!\", \"27: //! 1. **Events cross as JSON, not as a mapped type.** [`AgentEvent`] already\", \"28: //!    has a pinned wire contract (`protocol_version`, `session_id`, `seq`,\", \"29: //!    `type`, `payload`), so re-modelling it per language would create three\", \"30: //!    places for the contract to drift. Bindings hand over the encoded event.\", \"31: //! 2. **The executor is a callback.** A foreign caller cannot implement a Rust\", \"32: //!    trait with an `impl Future` return, so the turn body arrives as a plain\", \"33: //!    `instruction -> message` function. That is the smallest thing that is\", \"34: //!    still a real executor, and it keeps the driver in charge of the turn.\", \"35: //!\", \"36: //! Poll results are a tri-state ([`BindingPoll`]): an idle stream and a closed\", \"37: //! stream are different facts, and collapsing them into \\\"no event\\\" is how\", \"38: //! foreign callers end up spinning forever on an agent that already finished.\", \"39: //!\", \"40: //! # Language shells\", \"41: //!\", \"42: //! Each toolchain is a feature that is **off by default**, so the ordinary\", \"43: //! workspace build never pulls pyo3/napi/wasm-bindgen and the kernel crates\", \"44: //! stay toolchain-free:\", \"45: //!\", \"46: //! - `python` \\u2014 [`mod@python`], a pyo3 module (see its docs for the GIL rules).\", \"47: //! - `node` \\u2014 [`mod@node`], a napi addon. Not quite a mirror of the Python\", \"48: //!   shell: JS can only be called on its own thread, so `prompt` must return a\", \"49: //!   Promise or the turn callback deadlocks. See that module for the two\", \"50: //!   constraints that force its shape.\", \"51: //!\", \"52: //! Node also has an out-of-process path that predates the addon: the\", \"53: //! `hsm_agent` binary in `hsm-agent-cli` is a headless streaming-JSON adapter\", \"54: //! over this same kernel, and `acp::AcpAgent` speaks the editor protocol.\", \"55: //!\", \"56: //! Browser WASM deliberately does not port [`BlockingAgent`]. The kernel now\", \"57: //! accepts an `AgentRuntime`, and `hsm-agent-web` supplies browser-local task\", \"58: //! and clock adapters plus a Promise/event/cancellation shell. Provider HTTP\", \"59: //! delegates to `globalThis.fetch()`. This native binding crate remains free\", \"60: //! of wasm-bindgen and browser dependencies.\", \"61: //!\", \"62: //! This crate is original work over Company OS's own kernel. Upstream nanocodex\", \"63: //! ships bindings of its own, but they are not part of the vendored subset in\", \"64: //! `third_party/nanocodex/`, so nothing here is derived from it and it carries\", \"65: //! no provenance header.\", \"66: \", \"67: pub mod blocking;\", \"68: \", \"69: #[cfg(feature = \\\"node\\\")]\", \"70: pub mod node;\", \"71: \", \"72: #[cfg(feature = \\\"python\\\")]\", \"73: pub mod python;\", \"74: \", \"75: use std::sync::Arc;\", \"76: use std::time::Duration;\", \"77: \", \"78: use hsm_agent_core::{AgentError, EventSink, Prompt, TurnCancellation, TurnExecutor};\", \"79: \", \"80: pub use blocking::{BlockingAgent, BlockingEventPoll};\"]}"
+    },
+    {
+      "step": 4,
+      "model": {
+        "text": "{\"action\":\"final\",\"answer\":\"Agent research extracts declaration units by providing a uniform, kernel-first binding contract across Python, Rust, and JavaScript, where each language binding acts as a minimal adapter to the core `hsm-agent-core` runtime. The implementation is defined in `crates/hsm-agent-bindings/src/lib.rs`. It deliberately skips the browser WASM binding, as stated in the documentation: \\\"Browser WASM deliberately does not port [`BlockingAgent`].\\\" This decision is made to maintain a clean, toolchain-free kernel and avoid browser-specific dependencies like `wasm-bindgen` and browser APIs.\"}",
+        "input_tokens": 2917,
+        "output_tokens": 126,
+        "finish_reason": "stop"
+      },
+      "action": {
+        "action": "final",
+        "answer": "Agent research extracts declaration units by providing a uniform, kernel-first binding contract across Python, Rust, and JavaScript, where each language binding acts as a minimal adapter to the core `hsm-agent-core` runtime. The implementation is defined in `crates/hsm-agent-bindings/src/lib.rs`. It deliberately skips the browser WASM binding, as stated in the documentation: \"Browser WASM deliberately does not port [`BlockingAgent`].\" This decision is made to maintain a clean, toolchain-free kernel and avoid browser-specific dependencies like `wasm-bindgen` and browser APIs."
+      }
+    }
+  ],
+  "usage": {
+    "input_tokens": 5540,
+    "output_tokens": 181
+  },
+  "tool_calls": 3,
+  "wall_seconds": 40.593
+}

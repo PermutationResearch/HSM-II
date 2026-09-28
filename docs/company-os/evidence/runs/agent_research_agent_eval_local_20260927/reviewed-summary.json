@@ -1,0 +1,247 @@
+{
+  "schema": "hsm.agent_research_agent_eval_reviewed.v1",
+  "provenance": "rescored saved agent answers; model and tools were not rerun",
+  "original_summary_sha256": "5795273ed383c0a69e7b819d1e63347ca33a7ff4998d973c6fcce7d6b129af65",
+  "review_fixture_sha256": "3ff0894045029757010a68a31c388bce7a9a50b690b8bc24625b72b6d7384225",
+  "review_runner_sha256": "4ef522d44ab85b01fdec3ee4c68b99e7c76647b191766c9cf33e4eb799947040",
+  "aggregate": {
+    "baseline": {
+      "cases": 3,
+      "passed": 0,
+      "input_tokens": 15857,
+      "output_tokens": 575,
+      "tool_calls": 9,
+      "wall_seconds": 95.825
+    },
+    "research": {
+      "cases": 3,
+      "passed": 1,
+      "input_tokens": 41354,
+      "output_tokens": 540,
+      "tool_calls": 9,
+      "wall_seconds": 196.506
+    }
+  },
+  "runs": [
+    {
+      "case_id": "source_safety",
+      "mode": "baseline",
+      "answer": "The agent research CLI keeps returned source excerpts within the workspace by relying on local file paths and relative resolution, enforced through the `lib/agent-research-discovery.mjs` module which ensures all source paths are resolved relative to the workspace root. Excerpt size limits are defined in `scripts/lib/agent-research-symbols.mjs`: the preview length is capped at 500 characters (`PREVIEW_CHARS = 500`), and fallback excerpts are limited to 40 lines (`FALLBACK_LINES = 40`). These limits ensure compact, safe, and contained source excerpts are returned.",
+      "score": {
+        "passed": false,
+        "source_cited": false,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "canonical path containment",
+            "passed": false
+          },
+          {
+            "label": "workspace root boundary",
+            "passed": true
+          },
+          {
+            "label": "sensitive path exclusion",
+            "passed": false
+          },
+          {
+            "label": "24 line limit",
+            "passed": false
+          },
+          {
+            "label": "4000 character limit",
+            "passed": false
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 5433,
+        "output_tokens": 186
+      },
+      "tool_calls": 3,
+      "wall_seconds": 30.725
+    },
+    {
+      "case_id": "source_safety",
+      "mode": "research",
+      "answer": "",
+      "score": {
+        "passed": false,
+        "source_cited": false,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "canonical path containment",
+            "passed": false
+          },
+          {
+            "label": "workspace root boundary",
+            "passed": false
+          },
+          {
+            "label": "sensitive path exclusion",
+            "passed": false
+          },
+          {
+            "label": "24 line limit",
+            "passed": false
+          },
+          {
+            "label": "4000 character limit",
+            "passed": false
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 18017,
+        "output_tokens": 102
+      },
+      "tool_calls": 4,
+      "wall_seconds": 77.297
+    },
+    {
+      "case_id": "declaration_units",
+      "mode": "baseline",
+      "answer": "Agent research extracts declaration units by providing a uniform, kernel-first binding contract across Python, Rust, and JavaScript, where each language binding acts as a minimal adapter to the core `hsm-agent-core` runtime. The implementation is defined in `crates/hsm-agent-bindings/src/lib.rs`. It deliberately skips the JavaScript binding via the `wasm-bindgen` path, as browser WASM does not port the `BlockingAgent` and instead uses a Promise/event/cancellation shell with a native binding crate free of browser dependencies. The decision to skip the `wasm-bindgen` path is explicitly stated in the documentation: 'Browser WASM deliberately does not port [`BlockingAgent`].'",
+      "score": {
+        "passed": false,
+        "source_cited": false,
+        "source_observed": false,
+        "facts": [
+          {
+            "label": "Python handling",
+            "passed": true
+          },
+          {
+            "label": "Rust handling",
+            "passed": true
+          },
+          {
+            "label": "JavaScript handling",
+            "passed": true
+          },
+          {
+            "label": "local binding exclusion",
+            "passed": false
+          }
+        ],
+        "forbidden": [
+          {
+            "label": "invented @js binding",
+            "present": true
+          }
+        ]
+      },
+      "usage": {
+        "input_tokens": 5528,
+        "output_tokens": 202
+      },
+      "tool_calls": 3,
+      "wall_seconds": 33.602
+    },
+    {
+      "case_id": "declaration_units",
+      "mode": "research",
+      "answer": "Agent research extracts declaration units by parsing source files based on extension: for Python, it matches `def` or `class` declarations; for Rust, it matches `fn`, `struct`, `enum`, `trait`, `impl`, `mod`, `type`, `const`, or `static`; for JavaScript, it matches `function`, `class`, `interface`, `type`, `enum`, or `namespace` declarations, with local variables filtered out. It deliberately skips the `@js` binding, as indicated by the conditional logic in `scripts/lib/agent-research-symbols.mjs` that excludes `@js` bindings via the `js` flag and filters out local variables using `if (js && match[2] && /^\\s/.test(masked[index])) continue;`. The implementation is in `scripts/lib/agent-research-symbols.mjs`.",
+      "score": {
+        "passed": false,
+        "source_cited": true,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "Python handling",
+            "passed": true
+          },
+          {
+            "label": "Rust handling",
+            "passed": true
+          },
+          {
+            "label": "JavaScript handling",
+            "passed": true
+          },
+          {
+            "label": "local binding exclusion",
+            "passed": true
+          }
+        ],
+        "forbidden": [
+          {
+            "label": "invented @js binding",
+            "present": true
+          }
+        ]
+      },
+      "usage": {
+        "input_tokens": 13267,
+        "output_tokens": 270
+      },
+      "tool_calls": 3,
+      "wall_seconds": 65.178
+    },
+    {
+      "case_id": "openjev_scoring",
+      "mode": "baseline",
+      "answer": "The OpenJev research adapter groups candidates by enforcing a maximum of 8 options per question (via validation in the test) and maps candidate probabilities into a ranking score by assigning equal probability shares to each option (e.g., 0.8 divided among options). In the test, the probability of the last candidate is set to 0.8, while others are distributed equally (e.g., 0.0833 each), resulting in a ranking score that reflects these probabilities. This behavior is implemented in `scripts/agent-research-openjev-judge.test.mjs`.",
+      "score": {
+        "passed": false,
+        "source_cited": false,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "seven candidates per group",
+            "passed": false
+          },
+          {
+            "label": "none anchor",
+            "passed": false
+          },
+          {
+            "label": "relative odds formula",
+            "passed": false
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 4896,
+        "output_tokens": 187
+      },
+      "tool_calls": 3,
+      "wall_seconds": 31.498
+    },
+    {
+      "case_id": "openjev_scoring",
+      "mode": "research",
+      "answer": "The OpenJev research adapter groups candidates into batches of up to seven per group, forming at most 100 groups. It then converts each candidate's probability into a ranking score using the formula: score = probability / (probability + none), where 'none' is the probability assigned to the 'none' option. This normalization ensures the scores are comparable across groups and are derived from Open JEV's choice probabilities. The implementation is in `scripts/agent-research-openjev-judge.mjs`.",
+      "score": {
+        "passed": true,
+        "source_cited": true,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "seven candidates per group",
+            "passed": true
+          },
+          {
+            "label": "none anchor",
+            "passed": true
+          },
+          {
+            "label": "relative odds formula",
+            "passed": true
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 10070,
+        "output_tokens": 168
+      },
+      "tool_calls": 2,
+      "wall_seconds": 54.031
+    }
+  ]
+}

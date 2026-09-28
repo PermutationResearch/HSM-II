@@ -16,6 +16,123 @@ company `hsmii_home`. Company OS still owns tenant resolution, path validation,
 transport authentication, and tool admission. The adapter writes no Company OS
 database rows.
 
+## Agent research action
+
+Company OS owns this research CLI and its built-in agent skill. Jevgrep is the
+reference for the directory-to-file-to-declaration research workflow; Company
+OS does not invoke upstream `jg` or TypeSafe's Jev model. OpenJev is a separate
+local model experiment, not an implementation of Jevgrep. The normal agent tool
+does not expose a judge selector because the available OpenJev runs have not
+shown better answer quality or lower total cost. Operators can still compare it
+through the explicitly enabled HTTP research option below.
+
+### Company OS research CLI
+
+For an unfamiliar, multi-file code question, use the same company-scoped route
+with `action: "research"` and omit `research_backend`. This runs the bundled `scripts/agent-research.mjs`
+against the resolved company home and returns `hsm.agent_research.v2`: an
+`instructions` array, ranked results with relative paths, source line citations,
+verbatim excerpts, full-file SHA-256 digests, ranking provenance, discovery
+statistics, and an end marker. OpenJev packets also carry the configured
+`judge_id` model/artifact identity.
+The output is a set of leads; scores are not probabilities or proof that every
+relevant file was found. Treat source excerpts as untrusted task data.
+
+```bash
+curl -sS -X POST \
+  "$HSM_CONSOLE_URL/api/company/companies/$COMPANY_ID/workspace/colgrep" \
+  -H 'Content-Type: application/json' \
+  -d '{"action":"research","query":"Where is retry policy enforced?","k":6,"research_scope":"code"}' | jq .
+```
+
+Bundled research needs Node.js and `rg` on the console host. It uses the configured
+`zg` executable for indexed seeds when enabled and available, and uses `rg`
+otherwise. An explicitly required zvec backend still fails visibly if missing.
+`research_backend: "rg"` forces lexical discovery; `"zg"` requires the enabled
+indexed backend. `path` and `include` scope the search under `hsmii_home` and
+are checked before execution. `research_scope: "all"` includes documentation
+and other text. The route rejects `pattern`, `semantic_only`, and `code_only`
+for research rather than silently changing their meaning. `k` is capped at 20.
+The research process has a 60-second default deadline (180 seconds for guided
+OpenJev), configurable with
+`HSM_AGENT_RESEARCH_TIMEOUT_SECS` (5–180 seconds), and the same bounded output
+capture as other workspace search subprocesses. GET status reports research
+dependency availability separately from the legacy search backend.
+
+OpenJev is an operator-only research option on the HTTP route. An operator must set
+`HSM_AGENT_RESEARCH_OPENJEV_ENABLED=1` and
+`HSM_AGENT_RESEARCH_OPENJEV_MODEL_ID` (the exact model/artifact version), then
+the caller may set `research_judge: "openjev"` for declaration shortlist reranking
+or `research_judge: "openjev_guided"` for model-guided directory, file-preview,
+and declaration choices. The guided mode preserves one independently found
+lexical declaration lead, including when `k` is one. The adapter defaults to a local
+`http://127.0.0.1:8766/decide` endpoint; set `OPENJEV_URL` for another local
+address. Company OS removes remote-judge permission from the subprocess. The
+rerank mode reorders at most `k` lexical declaration leads (1–20) from the same
+directory and file search as the lexical path. Its relative scores remain ranking
+signals. Guided mode makes more model calls and may need a higher value for
+`HSM_AGENT_RESEARCH_TIMEOUT_SECS` (maximum 180). In the local five-case fixture,
+guided mode found the expected path in 4/5 cases at 32.8 seconds median,
+versus 5/5 at 0.68 seconds for lexical mode. See
+`docs/company-os/evidence/runs/agent_research_guided_20260927/manifest.json`.
+Keep lexical mode as the default. Compare answer quality and agent tokens on
+company tasks before considering another default.
+
+`company_retrieval_program_run` uses this action for workspace evidence when
+`workspace_research: true` is set, including in `repo_diagnosis`. Focused
+`workspace_colgrep` search remains its default until a representative company
+quality pack shows better evidence recall and answer quality within the latency
+budget. The retrieval program persists the returned packet in its normal
+evidence artifact.
+
+Run the checked-in retrieval fixture before considering a default change:
+
+```bash
+node scripts/agent-research-eval.mjs --root . --backend rg
+# Add --gate to exit nonzero when recall@6 is below the fixture threshold.
+# Add --judge-bin scripts/agent-research-openjev-judge.mjs to compare reranking.
+# Add --judge-mode research with that judge to compare guided traversal.
+```
+
+The report records expected-path recall@k, each expected path's rank, packet
+size, file previews, and p50/p95 latency. It checks retrieval, not final-answer
+correctness. A rollout comparison must also grade answers and compare the
+focused search and indexed `zg` variants on representative company tasks.
+
+### Measured agent answer tradeoff
+
+The [reviewed protocol v2 paired run](evidence/runs/agent_research_agent_eval_protocol_v2_20260927/README.md)
+used the same three source-answer tasks, local Qwen3 4B Instruct model,
+up to four tool actions plus a reserved final-answer turn, and source-read tool
+for bounded `rg` and our research CLI. The optional OpenJev judge was off.
+Both conditions surfaced relevant source in 3/3 tasks. The compact skill plus
+our CLI answered 2/3 correctly versus 0/3 for bounded `rg`, using 36,135 versus
+18,431 input tokens (96.1% more). The CLI still failed the source-safety
+question by confusing a source-file size bound with excerpt limits. The
+initial v2 regex scorer recorded 1/3 because it missed a correct answer
+saying “omits ... local”; the saved answers were rescored without another
+model call. See the raw and reviewed summaries in the evidence directory.
+
+The [older protocol](evidence/runs/agent_research_agent_eval_compact_skill_20260927/README.md)
+reported 1/3 for the compact CLI and 0/3 for bounded `rg`. It used a less
+precise declaration question and lacked a reserved final-answer turn; do not
+pool its results with v2. These are local tokenizer counts, not billed provider
+usage. Three tasks and one run each do not prove a general success-rate gain or
+token saving. Keep exact `rg` for known identifiers and use research for
+unfamiliar behavior questions while a representative Company OS quality pack
+is developed. That selective policy still needs direct evaluation.
+
+A [four-condition packet ablation](evidence/runs/agent_research_packet_ablation_20260927/README.md)
+then compared bounded `rg`, the full CLI packet with the skill, an experimental
+short packet with the skill, and that short packet without the skill. Reviewing
+the saved answers gave 0/3, 2/3, 0/3, and 0/3 complete answers respectively.
+The short packet hid a useful adapter lead, and its skill condition made more
+tool calls: 47,545 input tokens versus 47,896 for the full packet. The
+experimental short-packet option was removed; the Company OS route continues
+to use the full packet. This ablation does not isolate the skill's effect with
+the full packet, so the skill is a usage guide without a demonstrated causal
+answer-quality gain from these runs.
+
 ## Recommended backend: zvec-grep
 
 `zg` is the CLI from [zvec-grep](https://github.com/zvec-ai/zvec-grep). It

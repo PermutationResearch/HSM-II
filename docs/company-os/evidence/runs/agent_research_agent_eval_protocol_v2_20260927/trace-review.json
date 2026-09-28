@@ -1,0 +1,10 @@
+{
+  "schema": "hsm.agent_research_agent_eval_trace_review.v2",
+  "method": "Evaluate saved final answers against cited implementation source and tool trajectories. This is evaluating-agent review, not independent human or blinded review.",
+  "reviewed_summary": "reviewed-summary.json",
+  "results": [
+    {"case_id": "source_safety", "baseline": "fail", "research": "fail", "reason": "The baseline said excerpt bounds could not be determined. The research agent cited a workspace-scope test and gave the 1 MB source-file limit from another module, missing canonical containment and the 24-line/4,000-character excerpt bounds in scripts/agent-research.mjs."},
+    {"case_id": "declaration_units", "baseline": "fail", "research": "pass", "reason": "The baseline cited the right file but described only the JavaScript omission, leaving out Python and Rust handling. The research agent cited extractUnits and correctly gave the extension-specific Python, Rust, and JavaScript patterns and the exclusion of indented local JavaScript const/let/var bindings. The initial regex scorer missed 'omits ... local'; the revised rubric accepts it."},
+    {"case_id": "openjev_scoring", "baseline": "fail", "research": "pass", "reason": "The baseline inferred an incorrect eight-option/equal-share mechanism from a test. The research agent cited the adapter and correctly gave seven candidates plus none and probability/(probability+none). Its cross-group comparability wording is stronger than the source comment's 'roughly comparable' qualifier."}
+  ]
+}

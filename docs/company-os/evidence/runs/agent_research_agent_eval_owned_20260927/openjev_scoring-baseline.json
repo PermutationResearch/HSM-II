@@ -1,0 +1,90 @@
+{
+  "case_id": "openjev_scoring",
+  "mode": "baseline",
+  "question": "How does the OpenJev research adapter group candidates and turn a candidate probability into a ranking score? Cite the implementation file.",
+  "answer": "The OpenJev research adapter groups candidates by enforcing a maximum of 8 options per question (via validation in the test) and maps candidate probabilities into a ranking score by assigning equal probability shares to each option (e.g., 0.8 divided among options). In the test, the probability of the last candidate is set to 0.8, while others are distributed equally (e.g., 0.0833 each), resulting in a ranking score that reflects these probabilities. This behavior is implemented in `scripts/agent-research-openjev-judge.test.mjs`.",
+  "score": {
+    "passed": false,
+    "source_cited": false,
+    "source_observed": true,
+    "facts": [
+      {
+        "label": "seven candidates per group",
+        "passed": false
+      },
+      {
+        "label": "none anchor",
+        "passed": false
+      },
+      {
+        "label": "relative odds formula",
+        "passed": false
+      }
+    ],
+    "forbidden": []
+  },
+  "trace": [
+    {
+      "step": 1,
+      "model": {
+        "text": "{\"action\":\"search\",\"query\":\"OpenJev research adapter\"}",
+        "input_tokens": 176,
+        "output_tokens": 14,
+        "finish_reason": "stop"
+      },
+      "action": {
+        "action": "search",
+        "query": "OpenJev research adapter"
+      },
+      "tool_result": "{\"query\": \"OpenJev research adapter\", \"results\": [{\"path\": \"scripts/agent-research-openjev-judge.mjs\", \"matches\": [\"2:// Adapt Open JEV's local Choice API to agent-research's scored-candidate contract.\", \"3:const endpoint = new URL('/decide', process.env.OPENJEV_URL ?? 'http://127.0.0.1:8766');\", \"4:if (!['http:', 'https:'].includes(endpoint.protocol)) throw new Error('OPENJEV_URL must use HTTP or HTTPS');\"]}, {\"path\": \"scripts/agent-research-openjev-judge.test.mjs\", \"matches\": [\"8:const adapter = resolve('scripts/agent-research-openjev-judge.mjs');\", \"10:test('Open JEV adapter groups candidates within Choice limits and maps probabilities', () => {\", \"11:  const root = mkdtempSync(join(tmpdir(), 'openjev-judge-test-'));\"]}, {\"path\": \"scripts/agent-research-openjev-local.sh\", \"matches\": [\"5:runtime_root=\\\"${OPENJEV_RUNTIME_ROOT:-$repo_root/.cache/openjev/runtime}\\\"\", \"6:assets_file=\\\"${OPENJEV_ASSETS_FILE:-$repo_root/.cache/openjev/assets.json}\\\"\", \"10:  echo \\\"Local OpenJev runtime is missing at $runtime_root\\\" >&2\"]}, {\"path\": \"crates/hsm-agent-adapters/Cargo.toml\", \"matches\": [\"2:name = \\\"hsm-agent-adapters\\\"\", \"5:description = \\\"Company-agnostic adapter contracts around hsm-agent-core; concrete Company OS, provider, store, governance, and executor implementations live above this crate.\\\"\"]}, {\"path\": \"crates/hsm-agent-adapters/src/lib.rs\", \"matches\": [\"1://! Strict adapter contracts around the dependency-light agent kernel.\", \"50:    canonical_input_digest, AdapterError, AdapterScope, EffectClaim, EffectIntent, EffectLease,\", \"51:    EffectReceipt, ExecutionAdapter, ExecutionRequest, ExecutionResult, GovernanceAdapter,\"]}, {\"path\": \"crates/hsm-agent-adapters/src/ports.rs\", \"matches\": [\"16:/// Product-neutral authority and turn identity passed to every adapter.\", \"21:pub struct AdapterScope {\", \"28:pub enum AdapterError {\"]}, {\"path\": \"crates/hsm-agent-adapters/src/testing.rs\", \"matches\": [\"1://! Deterministic fakes for adapter contract and downstream composition tests.\", \"11:    canonical_input_digest, AdapterError, EffectClaim, EffectIntent, EffectLease, EffectReceipt,\", \"12:    ExecutionAdapter, ExecutionRequest, ExecutionResult, GovernanceAdapter, GovernanceReceipt,\"]}, {\"path\": \"crates/hsm-agent-adapters/tests/contracts.rs\", \"matches\": [\"1:use hsm_agent_adapters::{\", \"4:    AdapterError, AdapterScope, EffectClaim, EffectIntent, EffectLease, EffectReceipt,\", \"5:    ExecutionAdapter, ExecutionRequest, GovernanceAdapter, GovernanceReceipt, GovernanceRequest,\"]}]}"
+    },
+    {
+      "step": 2,
+      "model": {
+        "text": "{\"action\":\"search\",\"query\":\"OpenJev research adapter candidate grouping\"}",
+        "input_tokens": 868,
+        "output_tokens": 16,
+        "finish_reason": "stop"
+      },
+      "action": {
+        "action": "search",
+        "query": "OpenJev research adapter candidate grouping"
+      },
+      "tool_result": "{\"query\": \"OpenJev research adapter candidate grouping\", \"results\": [{\"path\": \"scripts/agent-research-openjev-judge.mjs\", \"matches\": [\"2:// Adapt Open JEV's local Choice API to agent-research's scored-candidate contract.\", \"3:const endpoint = new URL('/decide', process.env.OPENJEV_URL ?? 'http://127.0.0.1:8766');\", \"4:if (!['http:', 'https:'].includes(endpoint.protocol)) throw new Error('OPENJEV_URL must use HTTP or HTTPS');\"]}, {\"path\": \"scripts/agent-research-openjev-judge.test.mjs\", \"matches\": [\"8:const adapter = resolve('scripts/agent-research-openjev-judge.mjs');\", \"10:test('Open JEV adapter groups candidates within Choice limits and maps probabilities', () => {\", \"11:  const root = mkdtempSync(join(tmpdir(), 'openjev-judge-test-'));\"]}, {\"path\": \"scripts/agent-research-openjev-local.sh\", \"matches\": [\"5:runtime_root=\\\"${OPENJEV_RUNTIME_ROOT:-$repo_root/.cache/openjev/runtime}\\\"\", \"6:assets_file=\\\"${OPENJEV_ASSETS_FILE:-$repo_root/.cache/openjev/assets.json}\\\"\", \"10:  echo \\\"Local OpenJev runtime is missing at $runtime_root\\\" >&2\"]}, {\"path\": \"crates/hsm-agent-adapters/Cargo.toml\", \"matches\": [\"2:name = \\\"hsm-agent-adapters\\\"\", \"5:description = \\\"Company-agnostic adapter contracts around hsm-agent-core; concrete Company OS, provider, store, governance, and executor implementations live above this crate.\\\"\"]}, {\"path\": \"crates/hsm-agent-adapters/src/lib.rs\", \"matches\": [\"1://! Strict adapter contracts around the dependency-light agent kernel.\", \"50:    canonical_input_digest, AdapterError, AdapterScope, EffectClaim, EffectIntent, EffectLease,\", \"51:    EffectReceipt, ExecutionAdapter, ExecutionRequest, ExecutionResult, GovernanceAdapter,\"]}, {\"path\": \"crates/hsm-agent-adapters/src/ports.rs\", \"matches\": [\"16:/// Product-neutral authority and turn identity passed to every adapter.\", \"21:pub struct AdapterScope {\", \"28:pub enum AdapterError {\"]}, {\"path\": \"crates/hsm-agent-adapters/src/testing.rs\", \"matches\": [\"1://! Deterministic fakes for adapter contract and downstream composition tests.\", \"11:    canonical_input_digest, AdapterError, EffectClaim, EffectIntent, EffectLease, EffectReceipt,\", \"12:    ExecutionAdapter, ExecutionRequest, ExecutionResult, GovernanceAdapter, GovernanceReceipt,\"]}, {\"path\": \"crates/hsm-agent-adapters/tests/contracts.rs\", \"matches\": [\"1:use hsm_agent_adapters::{\", \"4:    AdapterError, AdapterScope, EffectClaim, EffectIntent, EffectLease, EffectReceipt,\", \"5:    ExecutionAdapter, ExecutionRequest, GovernanceAdapter, GovernanceReceipt, GovernanceRequest,\"]}]}"
+    },
+    {
+      "step": 3,
+      "model": {
+        "text": "{\"action\":\"read_source\",\"path\":\"scripts/agent-research-openjev-judge.test.mjs\",\"start\":10}",
+        "input_tokens": 1564,
+        "output_tokens": 28,
+        "finish_reason": "stop"
+      },
+      "action": {
+        "action": "read_source",
+        "path": "scripts/agent-research-openjev-judge.test.mjs",
+        "start": 10
+      },
+      "tool_result": "{\"path\": \"scripts/agent-research-openjev-judge.test.mjs\", \"start\": 10, \"lines\": [\"10: test('Open JEV adapter groups candidates within Choice limits and maps probabilities', () => {\", \"11:   const root = mkdtempSync(join(tmpdir(), 'openjev-judge-test-'));\", \"12:   try {\", \"13:     const mock = join(root, 'mock-fetch.mjs');\", \"14:     writeFileSync(mock, `globalThis.fetch = async (url, options) => {\", \"15:   if (new URL(url).pathname !== '/decide') throw new Error('wrong endpoint');\", \"16:   const request = JSON.parse(options.body);\", \"17:   if (request.questions.some(question => question.options.length > 8)) {\", \"18:     throw new Error('too many options');\", \"19:   }\", \"20:   const results = request.questions.map(question => {\", \"21:     const count = question.options.length - 1;\", \"22:     const probabilities = { none: 0.2 };\", \"23:     for (let index = 0; index < count; index++) probabilities['c' + index] = 0.8 / count;\", \"24:     return { id: question.id, probabilities };\", \"25:   });\", \"26:   return Response.json({ results });\", \"27: };\", \"28: `);\", \"29:     const candidates = Array.from({ length: 8 }, (_, index) => ({\", \"30:       id: `candidate-${index}`, path: `src/file-${index}.ts`, kind: 'file', preview: 'source',\", \"31:     }));\", \"32:     const result = spawnSync(adapter, [], { encoding: 'utf8', timeout: 10_000,\", \"33:       input: JSON.stringify({ schema: 'hsm.agent_research_judge.v1',\", \"34:         question: 'Where is the pool closed?', stage: 'file-preview', candidates }),\", \"35:       env: { ...process.env, OPENJEV_URL: 'http://127.0.0.1:8766',\", \"36:         NODE_OPTIONS: `--import=${mock}` } });\", \"37:     assert.equal(result.status, 0, result.stderr);\", \"38:     const scores = JSON.parse(result.stdout).scores;\", \"39:     assert.deepEqual(scores.map((row) => row.id), candidates.map((row) => row.id));\", \"40:     assert.ok(scores[0].score > 0.36 && scores[0].score < 0.37);\", \"41:     assert.equal(scores[7].score, 0.8);\", \"42:   } finally {\", \"43:     rmSync(root, { recursive: true, force: true });\", \"44:   }\", \"45: });\"]}"
+    },
+    {
+      "step": 4,
+      "model": {
+        "text": "{\"action\":\"final\",\"answer\":\"The OpenJev research adapter groups candidates by enforcing a maximum of 8 options per question (via validation in the test) and maps candidate probabilities into a ranking score by assigning equal probability shares to each option (e.g., 0.8 divided among options). In the test, the probability of the last candidate is set to 0.8, while others are distributed equally (e.g., 0.0833 each), resulting in a ranking score that reflects these probabilities. This behavior is implemented in `scripts/agent-research-openjev-judge.test.mjs`.\"}",
+        "input_tokens": 2288,
+        "output_tokens": 129,
+        "finish_reason": "stop"
+      },
+      "action": {
+        "action": "final",
+        "answer": "The OpenJev research adapter groups candidates by enforcing a maximum of 8 options per question (via validation in the test) and maps candidate probabilities into a ranking score by assigning equal probability shares to each option (e.g., 0.8 divided among options). In the test, the probability of the last candidate is set to 0.8, while others are distributed equally (e.g., 0.0833 each), resulting in a ranking score that reflects these probabilities. This behavior is implemented in `scripts/agent-research-openjev-judge.test.mjs`."
+      }
+    }
+  ],
+  "usage": {
+    "input_tokens": 4896,
+    "output_tokens": 187
+  },
+  "tool_calls": 3,
+  "wall_seconds": 30.69
+}

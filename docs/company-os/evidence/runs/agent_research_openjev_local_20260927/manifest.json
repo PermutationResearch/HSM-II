@@ -1,0 +1,53 @@
+{
+  "schema": "hsm.agent_research_openjev_local_evidence.v1",
+  "date": "2026-09-27",
+  "question": "Where is agent research declaration extraction implemented?",
+  "openjev_source_revision": "ff94f61ec3b2d6a71b4c2b01e76104dfe37da4e6",
+  "model_repo": "mlx-community/Qwen3-4B-Instruct-2507-8bit",
+  "model_revision": "0e42af58449718de7931ee04f28191fbe6c43a56",
+  "weight_sha256": "a6d98b6b22bd3928f0a9e38aea84c085e678bba1e03d028f21cbf6e0f6ed9f2c",
+  "model_note": "Community conversion with the same Qwen3-4B base and 8-bit configuration; distinct from the frozen OpenJev evaluated artifact.",
+  "runtime": "OpenJev /decide on local MLX 8-bit; ready=true from /status",
+  "lexical": {
+    "command": "node scripts/agent-research.mjs 'Where is agent research declaration extraction implemented?' --root . --backend rg --limit 6",
+    "wall_seconds": 1.09,
+    "expected_path_rank": 4,
+    "expected_path_line": 95,
+    "previewed_files": 115
+  },
+  "openjev": {
+    "command": "AGENT_RESEARCH_JUDGE_ID=0e42af58449718de7931ee04f28191fbe6c43a56 node scripts/agent-research.mjs 'Where is agent research declaration extraction implemented?' --root . --backend rg --limit 6 --judge-bin \"$PWD/scripts/agent-research-openjev-judge.mjs\"",
+    "wall_seconds": 9.3,
+    "expected_path_rank": 6,
+    "expected_path_line": 1,
+    "previewed_files": 59
+  },
+  "direct_choice": {
+    "selected_id": "eval",
+    "probabilities": {
+      "extract": 8.76424905982276e-8,
+      "delegation": 4.2777892339529444e-11,
+      "eval": 0.9999998807907104,
+      "workflow": 4.599058078813556e-10,
+      "none": 4.944448406263291e-9
+    },
+    "input_tokens": 556,
+    "model_elapsed_ms": 1760.4412919899914,
+    "protocol_sha256": "dad529b413631cae93ffe2082aa61a17e0672415dc8a08c4f32f9356e6c51b8e"
+  },
+  "source_verification": {
+    "declaration": "scripts/lib/agent-research-symbols.mjs:95",
+    "caller": "scripts/lib/agent-research-discovery.mjs:264"
+  },
+  "limitations": [
+    "One repository question; no final-answer quality evaluation.",
+    "The judge path changes search breadth and candidate generation, so the comparison does not isolate model scoring.",
+    "Choice probabilities are conditional on supplied candidates and are not calibrated correctness."
+  ],
+  "files": [
+    "lexical.json",
+    "openjev.json",
+    "direct-choice-request.json",
+    "direct-choice-response.json"
+  ]
+}

@@ -1,0 +1,492 @@
+{
+  "schema": "hsm.agent_research_agent_eval_result.v1",
+  "protocol": "v2",
+  "max_model_turns": 5,
+  "model": "/Users/cno/hyper-stigmergic-morphogenesisII/.cache/openjev/model",
+  "model_identity": {
+    "model_repo": "mlx-community/Qwen3-4B-Instruct-2507-8bit",
+    "model_revision": "0e42af58449718de7931ee04f28191fbe6c43a56",
+    "artifact_sha256": "a6d98b6b22bd3928f0a9e38aea84c085e678bba1e03d028f21cbf6e0f6ed9f2c",
+    "conversion_note": "Community conversion of the same base model and 8-bit configuration; distinct from OpenJev frozen artifact."
+  },
+  "fixture_sha256": "d2dd1f64c5f577d41917dda15a57b53c7eed9a3dbf980a6e677d40330acb343d",
+  "skill_sha256": "0c9ffb936a90671cc3028ead8537bd9696ddc99f803d455cfe27731251890c0f",
+  "runner_sha256": "91511d2eae400bee42f05c5d2c1104050007c8ec19a3579f9517930cba652efb",
+  "research_cli_sha256": "07bc4aff8a7130f2e71ec4f25cd2876ea47e9de0954e5f861aaf3b7d670c7c73",
+  "conditions": {
+    "baseline": "bounded rg + source read",
+    "research_full": "agent-research skill + full CLI packet with rg backend; no OpenJev judge",
+    "research_compact": "agent-research skill + compact CLI packet with rg backend; no OpenJev judge",
+    "research_compact_no_skill": "compact CLI packet without the bundled skill; rg backend"
+  },
+  "aggregate": {
+    "baseline": {
+      "cases": 3,
+      "passed": 0,
+      "input_tokens": 18431,
+      "output_tokens": 552,
+      "tool_calls": 10,
+      "wall_seconds": 109.33
+    },
+    "research_full": {
+      "cases": 3,
+      "passed": 2,
+      "input_tokens": 47896,
+      "output_tokens": 727,
+      "tool_calls": 10,
+      "wall_seconds": 254.409
+    },
+    "research_compact": {
+      "cases": 3,
+      "passed": 1,
+      "input_tokens": 47545,
+      "output_tokens": 761,
+      "tool_calls": 12,
+      "wall_seconds": 265.851
+    },
+    "research_compact_no_skill": {
+      "cases": 3,
+      "passed": 1,
+      "input_tokens": 23730,
+      "output_tokens": 571,
+      "tool_calls": 8,
+      "wall_seconds": 151.908
+    }
+  },
+  "runs": [
+    {
+      "case_id": "source_safety",
+      "mode": "baseline",
+      "score": {
+        "passed": false,
+        "source_cited": false,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "canonical path containment",
+            "passed": false
+          },
+          {
+            "label": "workspace root boundary",
+            "passed": true
+          },
+          {
+            "label": "sensitive path exclusion",
+            "passed": false
+          },
+          {
+            "label": "24 line limit",
+            "passed": false
+          },
+          {
+            "label": "4000 character limit",
+            "passed": false
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 8942,
+        "output_tokens": 210
+      },
+      "tool_calls": 4,
+      "wall_seconds": 46.143
+    },
+    {
+      "case_id": "source_safety",
+      "mode": "research_full",
+      "score": {
+        "passed": false,
+        "source_cited": true,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "canonical path containment",
+            "passed": false
+          },
+          {
+            "label": "workspace root boundary",
+            "passed": true
+          },
+          {
+            "label": "sensitive path exclusion",
+            "passed": false
+          },
+          {
+            "label": "24 line limit",
+            "passed": true
+          },
+          {
+            "label": "4000 character limit",
+            "passed": true
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 22147,
+        "output_tokens": 275
+      },
+      "tool_calls": 4,
+      "wall_seconds": 106.904
+    },
+    {
+      "case_id": "source_safety",
+      "mode": "research_compact",
+      "score": {
+        "passed": false,
+        "source_cited": false,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "canonical path containment",
+            "passed": false
+          },
+          {
+            "label": "workspace root boundary",
+            "passed": true
+          },
+          {
+            "label": "sensitive path exclusion",
+            "passed": false
+          },
+          {
+            "label": "24 line limit",
+            "passed": false
+          },
+          {
+            "label": "4000 character limit",
+            "passed": false
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 17650,
+        "output_tokens": 249
+      },
+      "tool_calls": 4,
+      "wall_seconds": 99.091
+    },
+    {
+      "case_id": "source_safety",
+      "mode": "research_compact_no_skill",
+      "score": {
+        "passed": false,
+        "source_cited": true,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "canonical path containment",
+            "passed": false
+          },
+          {
+            "label": "workspace root boundary",
+            "passed": true
+          },
+          {
+            "label": "sensitive path exclusion",
+            "passed": false
+          },
+          {
+            "label": "24 line limit",
+            "passed": true
+          },
+          {
+            "label": "4000 character limit",
+            "passed": true
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 5267,
+        "output_tokens": 152
+      },
+      "tool_calls": 2,
+      "wall_seconds": 35.047
+    },
+    {
+      "case_id": "declaration_units",
+      "mode": "research_full",
+      "score": {
+        "passed": true,
+        "source_cited": true,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "Python handling",
+            "passed": true
+          },
+          {
+            "label": "Rust handling",
+            "passed": true
+          },
+          {
+            "label": "JavaScript handling",
+            "passed": true
+          },
+          {
+            "label": "local binding exclusion",
+            "passed": true
+          }
+        ],
+        "forbidden": [
+          {
+            "label": "invented @js binding",
+            "present": false
+          }
+        ]
+      },
+      "usage": {
+        "input_tokens": 18300,
+        "output_tokens": 305
+      },
+      "tool_calls": 4,
+      "wall_seconds": 101.069
+    },
+    {
+      "case_id": "declaration_units",
+      "mode": "research_compact",
+      "score": {
+        "passed": true,
+        "source_cited": true,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "Python handling",
+            "passed": true
+          },
+          {
+            "label": "Rust handling",
+            "passed": true
+          },
+          {
+            "label": "JavaScript handling",
+            "passed": true
+          },
+          {
+            "label": "local binding exclusion",
+            "passed": true
+          }
+        ],
+        "forbidden": [
+          {
+            "label": "invented @js binding",
+            "present": false
+          }
+        ]
+      },
+      "usage": {
+        "input_tokens": 14008,
+        "output_tokens": 256
+      },
+      "tool_calls": 4,
+      "wall_seconds": 79.958
+    },
+    {
+      "case_id": "declaration_units",
+      "mode": "research_compact_no_skill",
+      "score": {
+        "passed": true,
+        "source_cited": true,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "Python handling",
+            "passed": true
+          },
+          {
+            "label": "Rust handling",
+            "passed": true
+          },
+          {
+            "label": "JavaScript handling",
+            "passed": true
+          },
+          {
+            "label": "local binding exclusion",
+            "passed": true
+          }
+        ],
+        "forbidden": [
+          {
+            "label": "invented @js binding",
+            "present": false
+          }
+        ]
+      },
+      "usage": {
+        "input_tokens": 9032,
+        "output_tokens": 226
+      },
+      "tool_calls": 3,
+      "wall_seconds": 54.557
+    },
+    {
+      "case_id": "declaration_units",
+      "mode": "baseline",
+      "score": {
+        "passed": false,
+        "source_cited": true,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "Python handling",
+            "passed": false
+          },
+          {
+            "label": "Rust handling",
+            "passed": true
+          },
+          {
+            "label": "JavaScript handling",
+            "passed": true
+          },
+          {
+            "label": "local binding exclusion",
+            "passed": true
+          }
+        ],
+        "forbidden": [
+          {
+            "label": "invented @js binding",
+            "present": false
+          }
+        ]
+      },
+      "usage": {
+        "input_tokens": 4485,
+        "output_tokens": 150
+      },
+      "tool_calls": 3,
+      "wall_seconds": 24.65
+    },
+    {
+      "case_id": "openjev_scoring",
+      "mode": "research_compact",
+      "score": {
+        "passed": false,
+        "source_cited": false,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "seven candidates per group",
+            "passed": false
+          },
+          {
+            "label": "none anchor",
+            "passed": false
+          },
+          {
+            "label": "relative odds formula",
+            "passed": false
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 15887,
+        "output_tokens": 256
+      },
+      "tool_calls": 4,
+      "wall_seconds": 86.802
+    },
+    {
+      "case_id": "openjev_scoring",
+      "mode": "research_compact_no_skill",
+      "score": {
+        "passed": false,
+        "source_cited": false,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "seven candidates per group",
+            "passed": false
+          },
+          {
+            "label": "none anchor",
+            "passed": false
+          },
+          {
+            "label": "relative odds formula",
+            "passed": false
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 9431,
+        "output_tokens": 193
+      },
+      "tool_calls": 3,
+      "wall_seconds": 62.304
+    },
+    {
+      "case_id": "openjev_scoring",
+      "mode": "baseline",
+      "score": {
+        "passed": false,
+        "source_cited": false,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "seven candidates per group",
+            "passed": false
+          },
+          {
+            "label": "none anchor",
+            "passed": false
+          },
+          {
+            "label": "relative odds formula",
+            "passed": false
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 5004,
+        "output_tokens": 192
+      },
+      "tool_calls": 3,
+      "wall_seconds": 38.537
+    },
+    {
+      "case_id": "openjev_scoring",
+      "mode": "research_full",
+      "score": {
+        "passed": true,
+        "source_cited": true,
+        "source_observed": true,
+        "facts": [
+          {
+            "label": "seven candidates per group",
+            "passed": true
+          },
+          {
+            "label": "none anchor",
+            "passed": true
+          },
+          {
+            "label": "relative odds formula",
+            "passed": true
+          }
+        ],
+        "forbidden": []
+      },
+      "usage": {
+        "input_tokens": 7449,
+        "output_tokens": 147
+      },
+      "tool_calls": 2,
+      "wall_seconds": 46.436
+    }
+  ],
+  "limitations": [
+    "Small, repository-specific answer fixture.",
+    "One run per case and condition; no uncertainty interval.",
+    "Local Qwen base model, not Company OS's production agent runtime.",
+    "Regex fact checks are a screen; inspect raw answers for semantic correctness."
+  ]
+}

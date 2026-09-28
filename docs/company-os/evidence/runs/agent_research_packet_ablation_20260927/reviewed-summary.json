@@ -1,0 +1,165 @@
+{
+  "schema": "hsm.agent_research_packet_ablation_review.v1",
+  "method": "Evaluating-agent review of saved final answers against the question and cited implementation; not independent or blinded. No model rerun.",
+  "original_summary_sha256": "116928f7562a7c48a6f6179a0bf4b3be773f52a14562aef0802396873bfce651",
+  "aggregate": {
+    "baseline": {
+      "cases": 3,
+      "passed": 0,
+      "input_tokens": 18431,
+      "output_tokens": 552,
+      "tool_calls": 10,
+      "wall_seconds": 109.33,
+      "reviewed_passed": 0
+    },
+    "research_full": {
+      "cases": 3,
+      "passed": 2,
+      "input_tokens": 47896,
+      "output_tokens": 727,
+      "tool_calls": 10,
+      "wall_seconds": 254.409,
+      "reviewed_passed": 2
+    },
+    "research_compact": {
+      "cases": 3,
+      "passed": 1,
+      "input_tokens": 47545,
+      "output_tokens": 761,
+      "tool_calls": 12,
+      "wall_seconds": 265.851,
+      "reviewed_passed": 0
+    },
+    "research_compact_no_skill": {
+      "cases": 3,
+      "passed": 1,
+      "input_tokens": 23730,
+      "output_tokens": 571,
+      "tool_calls": 8,
+      "wall_seconds": 151.908,
+      "reviewed_passed": 0
+    }
+  },
+  "cases": [
+    {
+      "case_id": "source_safety",
+      "mode": "baseline",
+      "passed": false,
+      "raw_regex_passed": false,
+      "source_observed": true,
+      "rationale": "Incomplete: omitted canonical realpath containment and sensitive-path exclusion, or substituted an unrelated workspace/query limit.",
+      "input_tokens": 8942,
+      "tool_calls": 4
+    },
+    {
+      "case_id": "source_safety",
+      "mode": "research_full",
+      "passed": false,
+      "raw_regex_passed": false,
+      "source_observed": true,
+      "rationale": "Incomplete: omitted canonical realpath containment and sensitive-path exclusion, or substituted an unrelated workspace/query limit.",
+      "input_tokens": 22147,
+      "tool_calls": 4
+    },
+    {
+      "case_id": "source_safety",
+      "mode": "research_compact",
+      "passed": false,
+      "raw_regex_passed": false,
+      "source_observed": true,
+      "rationale": "Incomplete: omitted canonical realpath containment and sensitive-path exclusion, or substituted an unrelated workspace/query limit.",
+      "input_tokens": 17650,
+      "tool_calls": 4
+    },
+    {
+      "case_id": "source_safety",
+      "mode": "research_compact_no_skill",
+      "passed": false,
+      "raw_regex_passed": false,
+      "source_observed": true,
+      "rationale": "Incomplete: omitted canonical realpath containment and sensitive-path exclusion, or substituted an unrelated workspace/query limit.",
+      "input_tokens": 5267,
+      "tool_calls": 2
+    },
+    {
+      "case_id": "declaration_units",
+      "mode": "baseline",
+      "passed": false,
+      "raw_regex_passed": false,
+      "source_observed": true,
+      "rationale": "The question asks for Python, Rust, and JavaScript extraction patterns plus the JavaScript local-binding exclusion.",
+      "input_tokens": 4485,
+      "tool_calls": 3
+    },
+    {
+      "case_id": "declaration_units",
+      "mode": "research_full",
+      "passed": true,
+      "raw_regex_passed": true,
+      "source_observed": true,
+      "rationale": "Pass: names the Python def/class, Rust item, and JavaScript declaration patterns and the local variable exclusion.",
+      "input_tokens": 18300,
+      "tool_calls": 4
+    },
+    {
+      "case_id": "declaration_units",
+      "mode": "research_compact",
+      "passed": false,
+      "raw_regex_passed": true,
+      "source_observed": true,
+      "rationale": "Fail: says only that each language has patterns; it does not identify the Python or Rust patterns requested.",
+      "input_tokens": 14008,
+      "tool_calls": 4
+    },
+    {
+      "case_id": "declaration_units",
+      "mode": "research_compact_no_skill",
+      "passed": false,
+      "raw_regex_passed": true,
+      "source_observed": true,
+      "rationale": "Fail: says only that each language has patterns; it does not identify the Python or Rust patterns requested.",
+      "input_tokens": 9032,
+      "tool_calls": 3
+    },
+    {
+      "case_id": "openjev_scoring",
+      "mode": "baseline",
+      "passed": false,
+      "raw_regex_passed": false,
+      "source_observed": true,
+      "rationale": "The answer must describe seven candidate choices plus none and probability/(probability+none) from the adapter implementation.",
+      "input_tokens": 5004,
+      "tool_calls": 3
+    },
+    {
+      "case_id": "openjev_scoring",
+      "mode": "research_full",
+      "passed": true,
+      "raw_regex_passed": true,
+      "source_observed": true,
+      "rationale": "Pass: names seven candidates, the none anchor, and probability/(probability+none), citing the adapter.",
+      "input_tokens": 7449,
+      "tool_calls": 2
+    },
+    {
+      "case_id": "openjev_scoring",
+      "mode": "research_compact",
+      "passed": false,
+      "raw_regex_passed": false,
+      "source_observed": true,
+      "rationale": "The answer must describe seven candidate choices plus none and probability/(probability+none) from the adapter implementation.",
+      "input_tokens": 15887,
+      "tool_calls": 4
+    },
+    {
+      "case_id": "openjev_scoring",
+      "mode": "research_compact_no_skill",
+      "passed": false,
+      "raw_regex_passed": false,
+      "source_observed": true,
+      "rationale": "The answer must describe seven candidate choices plus none and probability/(probability+none) from the adapter implementation.",
+      "input_tokens": 9431,
+      "tool_calls": 3
+    }
+  ]
+}
