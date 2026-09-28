@@ -75,6 +75,7 @@ pub struct RegistryBackedToolFacade {
     registry: Arc<tokio::sync::Mutex<ToolRegistry>>,
     descriptor: ToolDescriptor,
     company_gateway: Option<crate::company_os::model_gateway::ActiveLlmGateway>,
+    workspace_root: Option<std::path::PathBuf>,
 }
 
 impl RegistryBackedToolFacade {
@@ -96,7 +97,17 @@ impl RegistryBackedToolFacade {
             registry,
             descriptor,
             company_gateway: None,
+            workspace_root: None,
         })
+    }
+
+    /// Confine the tool's filesystem paths to `root` for every call. Like the
+    /// gateway, the scope is re-entered per call because agent drivers execute
+    /// tools on spawned tasks that task-locals do not follow.
+    #[must_use]
+    pub fn with_workspace_root(mut self, root: std::path::PathBuf) -> Self {
+        self.workspace_root = Some(root);
+        self
     }
 
     /// Re-enter the immutable Company gateway around registry execution.
@@ -180,13 +191,19 @@ impl AgentTool for RegistryBackedToolFacade {
             let registry = self.registry.lock().await;
             registry.fork_for_execution()
         };
-        let result = if let Some(gateway) = self.company_gateway.clone() {
-            crate::company_os::model_gateway::with_company_llm_scope(gateway, async {
+        let run = async {
+            if let Some(gateway) = self.company_gateway.clone() {
+                crate::company_os::model_gateway::with_company_llm_scope(gateway, async {
+                    execution_registry.execute(call).await
+                })
+                .await
+            } else {
                 execution_registry.execute(call).await
-            })
-            .await
-        } else {
-            execution_registry.execute(call).await
+            }
+        };
+        let result = match self.workspace_root.clone() {
+            Some(root) => crate::harness::with_tool_workspace_root(root, run).await,
+            None => run.await,
         };
         Self::execution_from_output(result.output)
     }
@@ -328,5 +345,64 @@ mod tests {
 
         assert!(!execution.success(), "missing principal must be refused");
         assert_eq!(executions.load(Ordering::SeqCst), 0, "inner tool ran");
+    }
+
+    /// Resolves `.` the way the filesystem tools do.
+    struct ReportsResolvedRoot;
+
+    #[async_trait]
+    impl RegistryTool for ReportsResolvedRoot {
+        fn name(&self) -> &str {
+            "read"
+        }
+
+        fn description(&self) -> &str {
+            "Reports where `.` resolves for filesystem tools."
+        }
+
+        fn parameters_schema(&self) -> serde_json::Value {
+            json!({"type": "object", "properties": {}})
+        }
+
+        async fn execute(&self, _params: serde_json::Value) -> ToolOutput {
+            match crate::harness::resolve_tool_fs_path(".") {
+                Ok(path) => ToolOutput::success(path.display().to_string()),
+                Err(error) => ToolOutput::error(error),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_root_confines_tools_run_on_spawned_tasks() {
+        let root = std::env::temp_dir().join(format!("hsm-facade-root-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("create workspace root");
+        let expected = root.canonicalize().expect("canonical workspace root");
+        let mut registry = ToolRegistry::new_with_permissions(ToolPermissionContext::permissive());
+        registry.register(Arc::new(ReportsResolvedRoot));
+        let facade = RegistryBackedToolFacade::from_registry(
+            Arc::new(tokio::sync::Mutex::new(registry)),
+            "read",
+        )
+        .await
+        .expect("registered tool builds a facade")
+        .with_workspace_root(root.clone());
+
+        // Agent drivers execute tools on spawned tasks, which task-locals do
+        // not follow; the facade must carry the root itself.
+        let execution = tokio::spawn(async move {
+            facade
+                .execute(ToolInput::function(&json!({})).unwrap(), context())
+                .await
+        })
+        .await
+        .expect("spawned tool call joins");
+
+        assert!(execution.success(), "{}", execution.output);
+        assert!(
+            execution.output.contains(&expected.display().to_string()),
+            "`.` must resolve inside the facade's workspace root, got {}",
+            execution.output
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

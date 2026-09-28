@@ -71,6 +71,27 @@ test("future DSL files trigger fail-closed validators", () => {
   assert.match(installer, /sha256sum -c/);
 });
 
+test("the unfiltered library test job runs against Postgres", () => {
+  const workflow = read(".github/workflows/ci-cognitive-infra.yml");
+  const job = topLevelWorkflowSection(workflow, "  lib-tests", "  minimal-native-agent");
+  assert.match(job, /run: cargo test --lib\s*$/m, "lib-tests must run the whole library suite, unfiltered");
+  assert.match(
+    job,
+    /image: pgvector\/pgvector:pg16/,
+    "lib-tests needs a Postgres service: every #[sqlx::test] panics on a missing DATABASE_URL",
+  );
+  assert.match(
+    job,
+    /DATABASE_URL: postgres:\/\/hsm:hsm@127\.0\.0\.1:5432\/hsm_company_os/,
+    "lib-tests must point #[sqlx::test] at its Postgres service",
+  );
+  assert.match(
+    job,
+    /RUST_MIN_STACK: "8388608"/,
+    "fresh-dispatch tests overflow libtest's 2 MiB thread stack and abort the whole run",
+  );
+});
+
 test("canonical workflows explicitly compile the workspace and native member", () => {
   const companyWorkflow = read(".github/workflows/company-os.yml");
   const cognitiveWorkflow = read(".github/workflows/ci-cognitive-infra.yml");

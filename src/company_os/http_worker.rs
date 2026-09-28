@@ -5512,6 +5512,33 @@ async fn execute_worker_inner_for_surface_timed(
                         .as_ref()
                         .map(|lease| lease.canonical_root.to_string_lossy().into_owned())
                 };
+                // A sub-agent without a workspace lease gets an empty scratch
+                // workspace of its own for native and REPL tool calls: never the
+                // parent's checkout, and never the rootless host paths hsm_console
+                // refuses. (Coding lanes still require a real leased workspace.)
+                let subagent_scratch_root =
+                    if isolated_workspace_root.is_none() && subagent_runtime_bg.is_some() {
+                        match crate::harness::ensure_thread_workspace_on_disk(
+                            &crate::harness::appliance_home(),
+                            &format!("subagent-{run_id}"),
+                        )
+                        .await
+                        {
+                            Ok(root) => Some(root.to_string_lossy().into_owned()),
+                            Err(error) => {
+                                tracing::warn!(
+                                    target: "hsm_worker_receipts",
+                                    %task_id,
+                                    %run_id,
+                                    %error,
+                                    "sub-agent scratch workspace unavailable; its file tools stay refused"
+                                );
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
 
                 if operator_planning_bg {
                     let snapshot = fetch_open_tasks_for_planning(&pool_bg, task_company_id).await;
@@ -5803,7 +5830,7 @@ async fn execute_worker_inner_for_surface_timed(
                     if rlm_repl::executor_reachable().await {
                         let workspace_root = isolated_workspace_root.clone().or_else(|| {
                             if subagent_runtime_bg.is_some() {
-                                None
+                                subagent_scratch_root.clone()
                             } else {
                                 std::env::current_dir()
                                     .ok()
@@ -6462,7 +6489,7 @@ async fn execute_worker_inner_for_surface_timed(
                                 thread_workspace_root: isolated_workspace_root.clone().or_else(
                                     || {
                                         if subagent_runtime_bg.is_some() {
-                                            None
+                                            subagent_scratch_root.clone()
                                         } else {
                                             std::env::current_dir()
                                                 .ok()

@@ -130,15 +130,22 @@ export async function POST(req: NextRequest) {
 
   try {
     if (checkpoint?.approval_key) {
-      await fetchExpectOk(`${UPSTREAM}/api/approvals/decide`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          key: checkpoint.approval_key,
-          outcome: "allow",
-          actor: "operator_resume",
-        }),
-      }, "approval resume");
+      // Tool-call approvals live in the Company approval ledger; the governed
+      // decision route derives the deciding human from the admitted principal.
+      const decision = await fetch(
+        `${UPSTREAM}/api/company/companies/${encodeURIComponent(companyId)}/tool-call-approvals/decision`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ approval_key: checkpoint.approval_key, decision: "approve" }),
+        },
+      );
+      if (decision.status === 404 || decision.status === 409) {
+        // Already decided or lapsed: the resumed call re-requests if needed.
+        warnings.push(`tool-call approval was not pending (${decision.status})`);
+      } else if (!decision.ok) {
+        throw new Error(`tool-call approval failed with ${decision.status}`);
+      }
     }
     if (checkpoint?.execution_id) {
       await fetchExpectOk(

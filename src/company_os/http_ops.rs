@@ -872,6 +872,7 @@ const MUTATION_SCOPE_RULES: &[MutationScopeRule] = &[
     MutationScopeRule::contains("/gateway/inbound", SCOPE_TASKS),
     MutationScopeRule::contains("/gateway/outbox", SCOPE_TOOLS),
     MutationScopeRule::contains("/native-action-approvals", SCOPE_TASKS),
+    MutationScopeRule::contains("/tool-call-approvals", SCOPE_TOOLS),
     MutationScopeRule::contains("/cli-auth/", SCOPE_POLICY),
     // Human-access routes are a specialised identity lane like `/cli-auth/`:
     // the handler authenticates a server-held device key (and mints principal
@@ -1748,6 +1749,9 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // The denied-native-action doorbell decision: SCOPE_TASKS lock and
     // revalidation, then the immutable decision receipt, in one transaction.
     MutationRoutePattern::template("/api/company/companies/*/native-action-approvals/*/decision"),
+    // The tool-call approval decision: SCOPE_TOOLS lock and revalidation, then
+    // the decision and its governed receipt, in one transaction.
+    MutationRoutePattern::template("/api/company/companies/*/tool-call-approvals/decision"),
     // The provider-neutral runtime_event.v2 append: SCOPE_TASKS lock and
     // revalidation ahead of the validated envelope insert.
     MutationRoutePattern::template("/api/company/companies/*/agent-runs/*/execution-events/v2"),
