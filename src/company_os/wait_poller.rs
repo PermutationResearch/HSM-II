@@ -1068,18 +1068,10 @@ pub fn router() -> axum::Router<crate::console::ConsoleState> {
             "/api/company/companies/:company_id/agent-runs/:run_id/pause",
             axum::routing::post(post_pause_run),
         )
-        // NOTE: kept as literal `{company_id}`/`{run_id}` text (not axum's
-        // `:name` param syntax) because `agent_runs::router()` already
-        // registers `POST /api/company/companies/:company_id/agent-runs/:run_id/resume`
-        // for a distinct claim/task-bound resume flow (see agent_runs.rs
-        // `resume_agent_run`). Converting this to `:company_id`/`:run_id`
-        // would make the path byte-identical to that route and panic at
-        // startup when the two routers are merged (`Router::merge` rejects
-        // overlapping method+path registrations). Making this route
-        // reachable needs a cross-file decision: mount it under a distinct
-        // path, or reconcile it with `resume_agent_run`.
+        // Keep wait-predicate release distinct from the durable task-bound
+        // resume route in agent_runs::router().
         .route(
-            "/api/company/companies/{company_id}/agent-runs/{run_id}/resume",
+            "/api/company/companies/:company_id/agent-runs/:run_id/wait-resume",
             axum::routing::post(post_resume_run),
         )
 }
