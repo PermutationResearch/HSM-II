@@ -1004,6 +1004,10 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // condition's own row so the poller re-admits through the one resume door.
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/agent-runs/*/pause"),
     MutationRoutePattern::method_template("POST", "/api/company/companies/*/agent-runs/*/resume"),
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/agent-runs/*/wait-resume",
+    ),
     // The news-digest trigger performs a bounded external feed fetch and one
     // LLM synthesis between two handler-owned SCOPE_POLICY transactions
     // (authorize+receipt before the wire call; persist+receipt after).
