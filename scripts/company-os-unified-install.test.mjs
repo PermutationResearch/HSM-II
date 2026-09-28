@@ -22,6 +22,7 @@ test("one command installs a published verified desktop with the stack", () => {
     const dmg = join(fixture, "company-os-desktop-0.2.1-macos-arm64.dmg");
     const installDir = join(fixture, "install");
     const applications = join(fixture, "Applications");
+    const openLog = join(fixture, "open.log");
     mkdirSync(join(sourceApp, "Contents", "MacOS"), { recursive: true });
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(sourceApp, "Contents", "MacOS", "company-os-desktop"), "verified app", { mode: 0o755 });
@@ -80,13 +81,13 @@ fi`);
     executable(join(bin, "spctl"), "exit 0");
     executable(join(bin, "xcrun"), "exit 0");
     executable(join(bin, "ditto"), 'cp -R "$1" "$2"');
+    executable(join(bin, "open"), 'printf "%s\\n" "$*" >"$FIXTURE_OPEN_LOG"');
 
     const result = spawnSync("bash", [
       installer,
       "--dir", installDir,
       "--profile", "dev",
       "--image", "company-os:test",
-      "--no-open",
       "--desktop", "on",
       "--desktop-manifest", "https://downloads.invalid/manifest.json",
     ], {
@@ -100,6 +101,7 @@ fi`);
         FIXTURE_DMG: dmg,
         FIXTURE_APP: sourceApp,
         FIXTURE_DOCKER_LOG: dockerLog,
+        FIXTURE_OPEN_LOG: openLog,
         CI: "1",
       },
     });
@@ -109,6 +111,8 @@ fi`);
       "verified app",
     );
     assert.match(result.stdout, /Installed Company OS Desktop/);
+    assert.equal(readFileSync(openLog, "utf8").trim(), join(applications, "Company OS.app"),
+      "a verified desktop install must open the canonical app instead of a browser setup surface");
     assert.ok(readFileSync(join(installDir, ".env"), "utf8").includes("COMPANY_OS_PROFILE=dev"));
 
     const failedUpgrade = spawnSync("bash", [

@@ -15,7 +15,7 @@ HSM-II is different. It's a **multi-agent operating system** built in Rust where
 
 ## Install
 
-**For you** — one command, Docker is the only prerequisite:
+**Current published installer** — one Docker-backed command:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/HSM-II/company-os-install/main/install.sh | bash
@@ -42,12 +42,19 @@ Any other MCP host uses the same stdio server:
     "env": { "HSM_COMPANY_API_BASE": "http://127.0.0.1:3847" } } } }
 ```
 
-**Docker is the only prerequisite.** Nothing compiles on your machine: this pulls the published image, generates one set of credentials for this install, provisions the five database authority lanes, applies the schema, and verifies the stack answers before it claims to be done. On macOS arm64, the same command also installs Company OS Desktop once a signed, notarized release is published; an unpublished manifest is skipped rather than treated as an installable build. Then the console opens at http://127.0.0.1:3050.
+Today this installer uses Docker rather than a bundled single binary. Nothing
+compiles on your machine: it pulls the published image, generates one set of
+credentials for this install, provisions the five database authority lanes,
+applies the schema, and verifies the stack answers before it claims to be done.
+On macOS arm64, the same command also installs Company OS Desktop once a
+signed, notarized release is published; an unpublished manifest is skipped
+rather than treated as an installable build. Then the console opens at
+http://127.0.0.1:3050.
 
 The same entrypoint owns the complete lifecycle: `--upgrade`, `--rollback`,
 `--uninstall` (preserves data), and explicit `--purge` (removes data). From a
-source checkout the equivalent verbs are `bash scripts/company-os install`,
-`upgrade`, `rollback`, `uninstall`, and `purge`.
+source checkout the equivalent verbs are `./company-os install`, `upgrade`,
+`rollback`, `uninstall`, and `purge`.
 
 Run `bash install.sh --help` for the option list; [docs/QUICKSTART.md](docs/QUICKSTART.md) documents every option and is contract-tested against that help output. To check a running install at any time:
 
@@ -64,7 +71,18 @@ It adds a private OpenRouter credential gateway and refuses unsupported tools
 and execution backends. Its live release proof is separate from the companion
 installer and from the packaged-desktop release gate.
 
-**Building from source** is a separate path, for developing HSM-II rather than running it — `bash scripts/company-os-up.sh` from a checkout, which needs Rust and Node as well. See the [operator guide](docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md).
+**Building from source** is a separate path, for developing HSM-II rather than
+running the published stack:
+
+```bash
+./company-os
+```
+
+It starts or reuses the local workspace, opens it, and prints one ready URL.
+For the Zeron preview from the same checkout, run `./company-os desktop`.
+`scripts/company-os-up.sh` remains an internal supervisor rather than a
+user-facing command. The signed public desktop package remains release-gated;
+see the [operator guide](docs/company-os/HSM_II_COMPANY_OS_OPERATOR_GUIDE.md).
 
 ---
 
@@ -135,8 +153,8 @@ The first reference pack is the redacted Gestion Velora document and property
 operations pack. Inspect it without starting the server:
 
 ```bash
-bash scripts/company-os pack validate packs/gestion-velora-property-management
-bash scripts/company-os pack preview packs/gestion-velora-property-management --task prepare_board_minutes
+./company-os pack validate packs/gestion-velora-property-management
+./company-os pack preview packs/gestion-velora-property-management --task prepare_board_minutes
 ```
 
 Packs declare requirements, workflows, styles, and approvals; the

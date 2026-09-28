@@ -123,22 +123,24 @@ for any executed agent turn. Docker may provide PostgreSQL; an explicit
 ```bash
 git clone https://github.com/PermutationResearch/HSM-II.git
 cd HSM-II
-bash scripts/company-os
+./company-os
 ```
 
 The friendly launcher builds or starts `hsm_console`, starts the Company
 Console, waits for API and AgentChat runtime readiness, and opens
-`/workspace/start`. `scripts/company-os-up.sh` is the low-level operator path
-for startup diagnostics.
+`/workspace/start`, then prints one ready URL. `scripts/company-os-up.sh` is
+the low-level implementation path for startup diagnostics, not a normal user
+command. On macOS arm64, `./company-os desktop` builds or opens the local Zeron
+preview and lets it own API startup.
 
 Useful commands:
 
 ```bash
-bash scripts/company-os --status
-bash scripts/company-os --no-open
-bash scripts/company-os --force-restart
-bash scripts/company-os --smoke
-bash scripts/company-os --stop
+./company-os status
+./company-os up --no-open
+./company-os up --force-restart
+./company-os up --smoke
+./company-os down
 ```
 
 First success means both endpoints answer and the runtime response accurately

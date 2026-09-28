@@ -75,17 +75,15 @@ not ship as a customer fallback. See [ADR 0001](adr/0001-canonical-self-serve-de
 
 ## Start with the Company Console
 
-For the current self-hosted build, an administrator starts the local Company OS services. From the repository root:
+From a source checkout, run one command from the repository root:
 
 ```bash
-bash scripts/company-os-up.sh
+./company-os
 ```
 
-Then open:
-
-```text
-http://127.0.0.1:3050/workspace/start
-```
+It starts or reuses local services, opens the Workspace, and prints the one
+ready URL. `scripts/company-os-up.sh` is the private supervisor behind that
+command, not a second setup step.
 
 On the **Start** page:
 
@@ -106,7 +104,12 @@ The complete startup and troubleshooting instructions are in [Company OS workspa
 
 ### Before first use
 
-Company OS Desktop is currently a native preview, not a verified public App Store or notarized-download release. A technical operator must install the preview, start or configure the Company OS service, connect a company, and provide an authenticated identity with the required scopes.
+Company OS Desktop is currently a native preview, not a verified public App
+Store or notarized-download release. From a source checkout, use
+`./company-os desktop`: it launches Zeron, which starts or attaches to the
+local Company OS service itself. The signed public desktop distribution remains
+gated; no customer should be asked to manually start web services before
+opening the eventual packaged app.
 
 If the app displays **Authorization required**, it has stopped safely. Ask the Company OS administrator to connect the company and your authority. Do not work around this boundary by switching to an ungoverned runtime.
 

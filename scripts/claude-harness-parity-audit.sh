@@ -66,12 +66,15 @@ else
   missing=1
 fi
 
-if rg -q 'HSM_CLAUDE_HARNESS_REQUIRED="\$\{HSM_CLAUDE_HARNESS_REQUIRED:-1\}"' "$UP_SCRIPT" \
-  && rg -q 'HSM_EXECUTOR="\$\{HSM_EXECUTOR:-1\}"' "$UP_SCRIPT" \
-  && rg -q 'HSM_CLAUDE_CLI_REQUIRE_LOCAL="\$\{HSM_CLAUDE_CLI_REQUIRE_LOCAL:-1\}"' "$UP_SCRIPT"; then
-  echo "ok   launcher defaults: harness required + executor on + local claude cli required"
+# Company task execution answers 410 for claude_harness/ax_harness, so the
+# claude backend must keep this sidecar opt-in rather than force or require it.
+if rg -q 'HSM_CLAUDE_HARNESS_REQUIRED="\$\{HSM_CLAUDE_HARNESS_REQUIRED:-0\}"' "$UP_SCRIPT" \
+  && ! rg -q '^  export HSM_CLAUDE_HARNESS_REQUIRED=1$' "$UP_SCRIPT" \
+  && rg -q '^  export HSM_EXECUTOR=1$' "$UP_SCRIPT" \
+  && rg -q '^  export HSM_CLAUDE_CLI_REQUIRE_LOCAL=1$' "$UP_SCRIPT"; then
+  echo "ok   launcher defaults: sidecar opt-in + executor on + local claude cli required"
 else
-  echo "MISS launcher defaults not strict"
+  echo "MISS launcher defaults: claude backend must keep the sidecar opt-in"
   missing=1
 fi
 
@@ -79,7 +82,7 @@ echo ""
 echo "-- typed builds --"
 npm --prefix "$ROOT/services/claude-harness" run -s typecheck >/dev/null
 echo "ok   claude-harness typecheck"
-npx --yes tsc --noEmit -p "$ROOT/web/company-console/tsconfig.json" >/dev/null
+"$ROOT/web/company-console/node_modules/.bin/tsc" --noEmit -p "$ROOT/web/company-console/tsconfig.json" >/dev/null
 echo "ok   company-console typecheck"
 
 if [[ "$missing" -ne 0 ]]; then

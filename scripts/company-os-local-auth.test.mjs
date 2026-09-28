@@ -282,6 +282,35 @@ test("company-os-up wires auth after env loading without putting the bearer on a
   );
 });
 
+test("company-os-up refuses env files readable by group or other users", () => {
+  const source = readFileSync(launcher, "utf8");
+  const functionStart = source.indexOf("assert_private_env_file() {");
+  const functionEnd = source.indexOf("\n}\n\nCC=", functionStart);
+  assert.notEqual(functionStart, -1, "private env-file guard must exist");
+  assert.notEqual(functionEnd, -1, "env-file guard must be independently extractable");
+  const functionSource = source.slice(functionStart, functionEnd + 2);
+
+  const fixture = mkdtempSync(resolve(tmpdir(), "hsm-env-mode-"));
+  const envFile = resolve(fixture, ".env.local");
+  writeFileSync(envFile, "AWS_SECRET_ACCESS_KEY=not-printed\n", { mode: 0o644 });
+  const refused = spawnSync(
+    "bash",
+    ["-c", `${functionSource}\nassert_private_env_file "$1"`, "env-mode-probe", envFile],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /chmod 600/);
+  assert.doesNotMatch(`${refused.stdout}${refused.stderr}`, /not-printed/);
+
+  chmodSync(envFile, 0o600);
+  const accepted = spawnSync(
+    "bash",
+    ["-c", `${functionSource}\nassert_private_env_file "$1"`, "env-mode-probe", envFile],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  assert.equal(accepted.status, 0, accepted.stderr || accepted.stdout);
+});
+
 test("launcher health checks send the bearer over curl config stdin, never argv", () => {
   const source = readFileSync(launcher, "utf8");
   const functionStart = source.indexOf("company_api_curl() {");

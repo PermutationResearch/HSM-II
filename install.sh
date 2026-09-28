@@ -726,9 +726,16 @@ verify_stack() {
   fi
 }
 
-open_browser() {
-  local url="http://127.0.0.1:${CONSOLE_PORT}"
+open_product() {
+  local url="http://127.0.0.1:${CONSOLE_PORT}/workspace/start"
+  local app="$USER_APPLICATIONS/Company OS.app"
   if [[ "$OPEN_BROWSER" != "1" ]]; then return 0; fi
+  # A verified Desktop is the customer shell. It owns its own service lifecycle
+  # and only renders after the Company OS API is healthy, so do not make a
+  # newly installed customer find the app after the installer has done its job.
+  if [[ -x "$app/Contents/MacOS/company-os-desktop" ]] && command -v open >/dev/null 2>&1; then
+    open "$app" >/dev/null 2>&1 && return 0
+  fi
   if command -v open >/dev/null 2>&1; then open "$url" >/dev/null 2>&1 || true
   elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$url" >/dev/null 2>&1 || true
   fi
@@ -754,7 +761,7 @@ print_summary() {
 
 Company OS is running.
 
-  Console  http://127.0.0.1:${CONSOLE_PORT}
+  Workspace http://127.0.0.1:${CONSOLE_PORT}/workspace/start
   API      http://127.0.0.1:${API_PORT}/api/company/health
   Config   $INSTALL_DIR/.env   (credentials — chmod 600, not in any repo)
 
@@ -1095,7 +1102,7 @@ main() {
   fi
   cleanup_desktop_stage
   print_summary
-  open_browser
+  open_product
 }
 
 main "$@"

@@ -40,8 +40,12 @@ OpenHands is not a Company OS dependency. OpenHands-style ideas such as terminal
 ## One Command
 
 ```bash
-bash scripts/company-os-up.sh
+./company-os
 ```
+
+The command starts or reuses the local workspace and prints one ready URL.
+`scripts/company-os-up.sh` remains the internal supervisor for diagnostics and
+test harnesses, not the default product command.
 
 Default profile:
 
@@ -65,7 +69,7 @@ or cloud/provider lanes.
 
 ```mermaid
 flowchart TB
-  Cmd["bash scripts/company-os-up.sh"] --> Pg["Postgres world model"]
+  Cmd["./company-os"] --> Pg["Postgres world model"]
   Cmd --> Api["hsm_console API"]
   Cmd --> Ui["Company Console"]
   Cmd --> Model["OpenRouter openai/gpt-oss-120b:free"]
@@ -282,7 +286,7 @@ Run the live stack when local prerequisites are ready:
 
 ```bash
 bash scripts/ollama-pull-chat-model.sh
-bash scripts/company-os-up.sh
+./company-os
 bash scripts/company-os-new-operator-smoke.sh
 ```
 

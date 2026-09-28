@@ -177,11 +177,26 @@ grep -q 'migrate-only' src/bin/hsm_console.rs \
 [[ -x scripts/company-os ]] \
   || fail "scripts/company-os must exist and be executable"
 
+[[ -x company-os ]] \
+  || fail "the public source-checkout company-os command must exist and be executable"
+
+[[ -x scripts/company-os-desktop.sh ]] \
+  || fail "the Zeron desktop launcher must exist and be executable"
+
 [[ -x scripts/agentchat ]] \
   || fail "scripts/agentchat alias must exist and be executable"
 
-grep -Fq 'exec bash "$ROOT/scripts/company-os-agentchat.sh" "$@"' scripts/company-os \
-  || fail "scripts/company-os must delegate to the friendly AgentChat launcher"
+grep -Fq 'WEB_LAUNCHER=' scripts/company-os \
+  || fail "company-os must keep a configurable web launcher seam"
+
+grep -Fq 'exec bash "$WEB_LAUNCHER" "$@"' scripts/company-os \
+  || fail "company-os must delegate web startup to the friendly AgentChat launcher"
+
+grep -Fq 'DESKTOP_LAUNCHER=' scripts/company-os \
+  || fail "company-os must keep a configurable Zeron desktop launcher seam"
+
+grep -Fq 'desktop)' scripts/company-os \
+  || fail "company-os must expose the Zeron desktop command"
 
 grep -Fq 'exec bash "$ROOT/scripts/company-os-agentchat.sh" "$@"' scripts/agentchat \
   || fail "scripts/agentchat must delegate to the friendly AgentChat launcher"

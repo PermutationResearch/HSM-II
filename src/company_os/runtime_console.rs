@@ -68,13 +68,10 @@ fn optional_lane_status(id: &str) -> (&'static str, &'static str) {
             "off",
             "Opt-in with HSM_EXECUTOR=1 and HSM_CONSOLE_CODE_AGENT=rlm_repl",
         ),
-        "claude_ax"
-            if env_flag_enabled("HSM_CLAUDE_HARNESS")
-                || std::env::var("HSM_EXECUTION_BACKEND").ok().as_deref() == Some("claude") =>
-        {
-            ("enabled", "Claude/Ax sidecar lane is active")
-        }
-        "claude_ax" => ("off", "Opt-in with HSM_CLAUDE_HARNESS=1"),
+        // Task execution refuses claude_harness/ax_harness with 410, so no env
+        // setting makes this a usable lane; HSM_CLAUDE_HARNESS=1 only starts the
+        // standalone eval sidecar.
+        "claude_ax" => ("retired", execution_controller::LEGACY_HARNESS_REFUSAL),
         "openrouter"
             if std::env::var("HSM_AGENT_CHAT_PROVIDER").ok().as_deref() == Some("openrouter") =>
         {
@@ -170,7 +167,11 @@ fn optional_lanes_json() -> Vec<Value> {
     [
         ("hsm_native_worker", "HSM native worker", "Default worker"),
         ("rlm_repl", "RLM REPL", "Optional code executor"),
-        ("claude_ax", "Claude/Ax", "Optional sidecar harness"),
+        (
+            "claude_ax",
+            "Claude/Ax",
+            "Retired sidecar harness (eval tooling)",
+        ),
         ("openrouter", "OpenRouter", "Optional cloud models"),
         (
             "baselayer",
@@ -427,4 +428,22 @@ pub fn router() -> Router<ConsoleState> {
         "/api/company/companies/:company_id/runtime/console",
         get(get_runtime_console),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::optional_lane_status;
+
+    #[test]
+    fn claude_ax_lane_is_retired_because_task_execution_refuses_it() {
+        let (status, note) = optional_lane_status("claude_ax");
+        assert_eq!(
+            status, "retired",
+            "claude_ax must not report a usable lane while execute refuses it: {note}"
+        );
+        assert!(
+            note.contains("isolated from Company task settlement"),
+            "the lane note must carry the 410 refusal reason: {note}"
+        );
+    }
 }

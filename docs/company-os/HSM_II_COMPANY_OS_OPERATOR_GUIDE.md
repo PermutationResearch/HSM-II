@@ -18,7 +18,7 @@ From there the natural move is **self-improvement with receipts**: the agent can
 
 **Where people want this to go** (and what the substrate is for): teams building toward **autonomous operating companies**—agents that don’t only answer tickets but **grow** how the business runs (and, when you wire the tools and policy, **outbound** work like campaigns or partnerships). **Today’s repo** is the **control plane + execution + ledger** for that story; it is **not** a turnkey “AI runs my ads while I sleep” product until **you** connect models, keys, skills, and governance you trust.
 
-**Models and keys:** default startup uses **OpenRouter** and requires `OPENROUTER_API_KEY`. Ollama remains an explicit local-only provider override; `HSM_COMPANY_OS_ALLOW_DEGRADED=1` starts only the UI/API when no selected-provider credential is available. See **`company-os-up.sh`**, **`COMPANY_OS_AGENT_CHAT_LAUNCH.md`**, and **`.env.example`** for the executable contract.
+**Models and keys:** default startup uses **OpenRouter** and requires `OPENROUTER_API_KEY`. Ollama remains an explicit local-only provider override; `HSM_COMPANY_OS_ALLOW_DEGRADED=1` starts only the UI/API when no selected-provider credential is available. See **`./company-os`**, **`COMPANY_OS_AGENT_CHAT_LAUNCH.md`**, and **`.env.example`** for the executable contract.
 
 ### Why you’d actually open the repo {#why-try-it}
 
@@ -40,7 +40,7 @@ When someone asks “how do I run it?” → **`docs/company-os/COMPANY_OS_AGENT
 | If you are… | Do this one thing | How you know it worked |
 |-------------|-------------------|-------------------------|
 | A **human** trying the stack | Run **`curl -fsSL https://raw.githubusercontent.com/PermutationResearch/HSM-II/main/install.sh \| bash`**, then open **http://127.0.0.1:3050/workspace/start** | Console loads; **Start** shows create company, model choice, proof demo, success checklist, and trust summary |
-| An **LLM** asked to bring up or debug the stack | Read **`docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** (or **`DOCS_ORIGIN/llm/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** on the docs site) **before** inventing ports | Your answer names **`company-os-up.sh`**, **3050** / **3847** (or env overrides), Postgres, and **`.env`** keys from that file |
+| An **LLM** asked to bring up or debug the stack | Read **`docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** (or **`DOCS_ORIGIN/llm/COMPANY_OS_AGENT_CHAT_LAUNCH.md`** on the docs site) before inventing ports | For a normal checkout launch, your answer gives `./company-os`, waits for its one URL, and keeps ports, Postgres, and `.env` details inside the launcher unless diagnosing a failure |
 | An **LLM** changing **how agent-chat runs** | Trace **Next** `app/api/agent-chat-reply` / `stream` → **`web/company-console/app/lib/agent-chat-server.ts`** (and related) → upstream **`HSM_CONSOLE_URL`** → **`/api/company/tasks/.../execute-worker`** | You cite **routes**, **telemetry wait** env vars (see **`.env.example`**), and **`web/company-console/app/lib/operator-chat-timeouts.ts`** |
 | An **LLM** extending **tools / MCP / connectors** | Read **`docs/HSMII_ACTION_LAYER.md`** and **`docs/company-os/connectors-sessions-and-triggers.md`** | You name **Rust modules** or **HTTP routes** from those docs, not guessed APIs |
 
@@ -124,8 +124,16 @@ explicit `--purge` for the complete lifecycle.
 From the **repository root**:
 
 ```bash
-bash scripts/company-os-up.sh
+./company-os
 ```
+
+The command starts or reuses the stack, waits for readiness, opens the
+Workspace, and prints one URL. `scripts/company-os-up.sh` is its internal
+supervisor rather than a separate user step. For the local Zeron preview, use
+`./company-os desktop`; it owns its own startup and API readiness gate.
+This is the source-development path, so it still relies on local Rust,
+Node/npm, and Postgres (or Docker) rather than claiming the unpublished
+desktop release is a dependency-free customer installer.
 
 **Defaults (when you do not override ports):**
 
@@ -133,12 +141,6 @@ bash scripts/company-os-up.sh
 |---------|-----|
 | **Company Console** (workspace + operator UI + agent-chat) | http://127.0.0.1:3050 |
 | **Company OS API** (`hsm_console`) | http://127.0.0.1:3847 |
-
-**Prerequisites** (summarized; full table in **`docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md`**):
-
-- Rust + Node
-- Postgres (Docker compose from the script, or **`HSM_COMPANY_OS_DATABASE_URL`**)
-- Ollama with a local chat model (`bash scripts/ollama-pull-chat-model.sh`), or explicit cloud provider keys if you opt into a cloud lane
 
 **Model choice:** the first-run flow lets you connect OpenRouter, select an installed Ollama model,
 or inspect the UI without execution. Advanced execution profiles live behind Lab Mode so the
@@ -180,7 +182,7 @@ set a distinct principal name before launch:
 
 ```bash
 HSM_COMPANY_OS_PLATFORM_PRINCIPAL=local-platform-operator \
-  bash scripts/company-os-up.sh
+  ./company-os
 ```
 
 The launcher generates or reuses a separate mode-0600 token at
