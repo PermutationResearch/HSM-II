@@ -47,6 +47,32 @@ delivery point; bytes or external effects already emitted cannot be recalled.
 Workers without a real mid-run input mode return a typed refusal instead of a
 false success.
 
+## Model-specific edit-format selection
+
+Every coding-worker manifest derives a deterministic
+`hsm.company_os.edit_format_selection.v1` receipt from the run's immutable
+`HostModelBinding`. Codex-family model ids select `apply_patch`, Claude-family
+ids select `str_replace`, and unknown families select the explicit
+`hashline_anchored` fallback. The receipt includes the selector version,
+binding digest, optional compatible caller request, reason, selection digest,
+and the fixed publication backend `governed_hashline`.
+
+This selection changes model-facing syntax, not authority. A caller may repeat
+the selected format as an assertion, but a contradictory override fails
+closed. The vendor CLI shim validates the receipt and prepends the selected
+format contract to the actual prompt delivered to the bound model. The prompt
+forbids native file mutators and directs publication through the executor's
+`tools.call("edit", …)` seam. That seam still acquires the file lease,
+synthesizes the minimal Hashline anchors, revalidates digest, generation, and
+fence, publishes atomically, and records the existing edit receipt. No model
+family can select raw filesystem publication.
+
+The selector contract and deterministic tests live in
+`src/company_os/edit_format_selection.rs` and
+`tests/model_specific_edit_format.rs`; manifest wiring lives in
+`src/company_os/coding_worker_runtime.rs`, and model-facing consumption is in
+`services/vendor-cli-shim/src/index.ts`.
+
 ## Implemented provider-resilience slice
 
 The portable provider router lives in
@@ -132,7 +158,7 @@ compaction bypasses economic preference but still requires semantic admission.
 | `HSM_COMPACTION_PROJECTED_FUTURE_MODEL_CALLS` | `4` | Expected calls reusing the compacted prefix |
 | `HSM_COMPACTION_UNCACHED_INPUT_USD_PER_MILLION` | `1.00` | Uncached input price |
 | `HSM_COMPACTION_CACHED_INPUT_USD_PER_MILLION` | `0.25` | Cached input price |
-| `HSM_COMPACTION_PROJECTED_CACHE_HIT_RATIO` | `0.50` | Expected removed-prefix cache hit ratio |
+| `HSM_COMPACTION_PROJECTED_CACHE_HIT_RATIO` | `0.0` | Expected removed-prefix cache hit ratio; set a nonzero value only from route-specific provider hit-token evidence |
 | `HSM_COMPACTION_COST_USD` | `0.00005` | Local synthesis and validation cost |
 | `HSM_COMPACTION_MIN_NET_SAVINGS_USD` | `0.0001` | Minimum net projected savings |
 | `HSM_COMPACTION_MIN_TOKEN_SAVINGS` | `512` | Minimum absolute token reduction |
@@ -140,6 +166,29 @@ compaction bypasses economic preference but still requires semantic admission.
 
 Invalid values fail closed. `context.compaction` events retain the reason-coded
 economic report next to semantic validation and the compaction receipt.
+
+### Measured prompt-cache route
+
+The default OpenRouter free route reported zero cached tokens in the September
+2026 synthetic repeated-request probe. On the same configured OpenRouter
+account, pinned `openai/gpt-4.1-mini` reported 2,432 cached input tokens on
+the repeated 2,506-token request and a provider cost of $0.0002776 instead of
+$0.0010072 for the cold request. This is one probe, not a fleet savings rate;
+its [credential-free record](evidence/runs/provider_cache_probe_gpt41mini_20260927.json)
+contains the exact prefix digests and timing.
+
+An operator can opt into that **paid** pinned route with
+`HSM_COMPANY_OS_MODEL_PRESET=cache bash scripts/company-os-up.sh`. The preset
+sets all three model-routing lanes to the same model after dotenv loading;
+existing gateway spend caps still apply. `HSM_OPENROUTER_CACHE_MODEL` can name
+another pinned paid model, but its cache behavior needs a fresh provider probe.
+The launcher never assumes a positive cache-hit ratio from this one test.
+Zeron's Company OS model picker also offers `GPT-4.1 mini · paid cache route`
+as an explicit choice alongside its default free policy route. Zeron sends that
+selection through its governed OMP/OpenRouter broker as
+`openrouter/openai/gpt-4.1-mini`; the provider model is
+`openai/gpt-4.1-mini`. The synthetic hit does not establish a Zeron turn hit
+rate, and the installed desktop must be rebuilt and updated to show the choice.
 
 ## Finite model-gateway ceilings (2026-09-15)
 

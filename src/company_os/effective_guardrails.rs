@@ -35,8 +35,11 @@ pub(crate) fn live_deferred_compaction_lane(
     };
     use std::sync::Arc;
 
+    // A stable prefix is not evidence of provider reuse. The configured free
+    // route has reported zero hit tokens, so assume no discount until a
+    // deployment supplies an observed, route-specific value.
     let projected_cache_hit_ratio =
-        env_f64("HSM_COMPACTION_PROJECTED_CACHE_HIT_RATIO", 0.50, 0.0, 1.0)?;
+        env_f64("HSM_COMPACTION_PROJECTED_CACHE_HIT_RATIO", 0.0, 0.0, 1.0)?;
     let min_token_savings_ratio =
         env_f64("HSM_COMPACTION_MIN_TOKEN_SAVINGS_RATIO", 0.05, 0.0, 1.0)?;
     let projected_future_model_calls =
