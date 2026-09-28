@@ -9,6 +9,7 @@
 
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 /// Root for workspaces + default skill install target (override with `HSM_APPLIANCE_HOME`).
@@ -32,6 +33,33 @@ fn env_truthy(name: &str) -> bool {
 /// When true, [`activate_thread_workspace`] and path resolution apply.
 pub fn thread_workspace_enabled() -> bool {
     env_truthy("HSM_THREAD_WORKSPACE")
+}
+
+static TOOL_WORKSPACE_ROOT_REQUIRED: AtomicBool = AtomicBool::new(false);
+
+/// Refuse tool filesystem paths whenever no workspace root is active.
+///
+/// `hsm_console` calls this at boot: a server turn without a root would
+/// otherwise resolve model-supplied paths against the whole host, where only a
+/// short home-directory blocklist stood between a `read` and operator
+/// credentials. Local tools may opt out with `HSM_THREAD_WORKSPACE_STRICT=0`.
+pub fn require_tool_workspace_root() {
+    TOOL_WORKSPACE_ROOT_REQUIRED.store(true, Ordering::Release);
+}
+
+/// Whether a path may be resolved against the host when no root is active.
+fn rootless_resolution_refused(strict_env: Option<&str>, process_requires_root: bool) -> bool {
+    match strict_env.map(str::trim) {
+        Some(value) if value == "0" || value.eq_ignore_ascii_case("false") => false,
+        Some(value)
+            if value == "1"
+                || value.eq_ignore_ascii_case("true")
+                || value.eq_ignore_ascii_case("yes") =>
+        {
+            true
+        }
+        _ => process_requires_root,
+    }
 }
 
 static ACTIVE_ROOT: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
@@ -219,7 +247,10 @@ fn is_subpath(base: &Path, candidate: &Path) -> bool {
     }
 }
 
-/// Resolve a user-supplied path for sandboxed tools. When no workspace is active, returns the path as-is.
+/// Resolve a user-supplied path for sandboxed tools, confined to the active
+/// workspace root. Without a root the path is refused when the process requires
+/// one ([`require_tool_workspace_root`]) or `HSM_THREAD_WORKSPACE_STRICT=1`;
+/// otherwise it resolves on the host behind the credential blocklists.
 pub fn resolve_tool_fs_path(user_path: &str) -> Result<PathBuf, String> {
     let t = user_path.trim();
     if t.is_empty() {
@@ -227,13 +258,18 @@ pub fn resolve_tool_fs_path(user_path: &str) -> Result<PathBuf, String> {
     }
 
     let Some(base) = current_root() else {
-        if env_truthy("HSM_THREAD_WORKSPACE_STRICT") {
+        let strict_env = std::env::var("HSM_THREAD_WORKSPACE_STRICT").ok();
+        if rootless_resolution_refused(
+            strict_env.as_deref(),
+            TOOL_WORKSPACE_ROOT_REQUIRED.load(Ordering::Acquire),
+        ) {
             return Err(
-                "thread workspace strict mode is enabled but no active workspace is set".into(),
+                "no workspace is active for this run, so tool file paths are refused".into(),
             );
         }
         let p = crate::tools::security::expand_user_path_hint(t);
         crate::tools::security::deny_sensitive_tool_path(&p)?;
+        crate::tools::security::deny_untrusted_workspace_path(&p)?;
         return Ok(p);
     };
 
@@ -362,6 +398,44 @@ mod task_local_workspace_tests {
 
         for root in [legacy_root, first_root, second_root] {
             let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn rootless_paths_follow_the_process_requirement_unless_env_overrides() {
+        assert!(
+            rootless_resolution_refused(None, true),
+            "hsm_console refuses"
+        );
+        assert!(
+            !rootless_resolution_refused(None, false),
+            "local tools resolve"
+        );
+        assert!(
+            !rootless_resolution_refused(Some("0"), true),
+            "explicit opt-out"
+        );
+        assert!(
+            rootless_resolution_refused(Some("1"), false),
+            "explicit strict"
+        );
+        assert!(rootless_resolution_refused(Some(" yes "), false));
+    }
+
+    #[tokio::test]
+    async fn rootless_host_fallback_still_refuses_agent_credential_directories() {
+        let base = std::env::temp_dir().join(format!("hsm-rootless-{}", uuid::Uuid::new_v4()));
+        for relative in [
+            ".codex/auth.json",
+            ".claude/settings.json",
+            ".git/config",
+            ".env.local",
+        ] {
+            let path = base.join(relative);
+            assert!(
+                resolve_tool_fs_path(&path.to_string_lossy()).is_err(),
+                "{relative} must be refused without a workspace root"
+            );
         }
     }
 

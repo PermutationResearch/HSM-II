@@ -124,6 +124,10 @@ async fn run() -> anyhow::Result<()> {
     company_os_core::credential_boundary::CredentialBoundaryConfig::from_env()
         .map_err(anyhow::Error::msg)?;
 
+    // Every model turn this server runs must name a workspace root; a tool call
+    // without one is refused rather than resolved against the whole host.
+    hyper_stigmergy::harness::require_tool_workspace_root();
+
     hyper_stigmergy::policy_config::ensure_loaded();
     hyper_stigmergy::telemetry::init_from_env();
     let _telemetry_session = hyper_stigmergy::telemetry::start_session_guard();

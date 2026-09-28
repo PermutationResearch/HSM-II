@@ -263,9 +263,11 @@ impl BackgroundJobTool {
             Err(error) => return ToolOutput::error(error.to_string()),
         };
 
-        // Spawn outside the registry lock. Re-enter the Company gateway and
-        // principal scope: task-locals do not follow `tokio::spawn`.
+        // Spawn outside the registry lock. Re-enter the Company gateway,
+        // principal scope and tool workspace root: task-locals do not follow
+        // `tokio::spawn`, and a server turn without a root refuses file paths.
         let gateway = crate::company_os::model_gateway::peek_active();
+        let workspace_root = crate::harness::current_root();
         let principal = self.scope.principal.clone();
         let pool = self.pool.clone();
         let company_id = self.scope.company_id;
@@ -309,6 +311,12 @@ impl BackgroundJobTool {
                     principal,
                     execution_registry.execute(call),
                 );
+                let run_inner = async move {
+                    match workspace_root {
+                        Some(root) => crate::harness::with_tool_workspace_root(root, run_inner).await,
+                        None => run_inner.await,
+                    }
+                };
                 let output = match gateway {
                     Some(gateway) => {
                         crate::company_os::model_gateway::with_company_llm_scope(gateway, run_inner)

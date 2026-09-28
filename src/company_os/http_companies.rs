@@ -5345,6 +5345,14 @@ async fn run_admitted_agent_chat_inner(
         )
         .await;
         let selected = agent_chat_tool_names(&*registry.lock().await, &prompt);
+        // Tool file paths resolve inside this thread's own workspace, never
+        // against the host: hsm_console refuses rootless tool paths.
+        let workspace_root = crate::harness::ensure_thread_workspace_on_disk(
+            &crate::harness::appliance_home(),
+            &format!("agent-chat-{company_id}-{thread_id}"),
+        )
+        .await
+        .map_err(|error| format!("could not prepare the thread workspace: {error}"))?;
         let mut tools = hsm_agent_tools::Tools::builder().without_defaults();
         for name in selected {
             let facade = crate::tools::agent_tools_facade::RegistryBackedToolFacade::from_registry(
@@ -5352,7 +5360,8 @@ async fn run_admitted_agent_chat_inner(
                 &name,
             )
             .await?
-            .with_company_gateway(gateway.clone());
+            .with_company_gateway(gateway.clone())
+            .with_workspace_root(workspace_root.clone());
             tools = tools.tool(facade);
         }
         let tools = tools.build().map_err(|error| error.to_string())?;
