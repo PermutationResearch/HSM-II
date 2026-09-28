@@ -55,6 +55,7 @@ impl HttpCodec for EchoCodec {
             tool_calls: Vec::new(),
             total_tokens: None,
             reasoning: Vec::new(),
+            usage: Default::default(),
         })
     }
 }
@@ -133,9 +134,66 @@ async fn anthropic_adapter_maps_headers_messages_and_content_blocks() {
     assert_eq!(headers["anthropic-version"], "2023-06-01");
     assert!(!headers.contains_key("authorization"));
     assert_eq!(body["model"], "claude-test");
-    assert_eq!(body["system"], "be concise");
+    assert_eq!(body["system"][0]["text"], "be concise");
     assert_eq!(body["messages"][0]["role"], "user");
     assert_eq!(body["stream"], true);
+}
+
+#[tokio::test]
+async fn anthropic_prompt_cache_marks_system_prefix_and_conversation_tail() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let route_seen = Arc::clone(&seen);
+    let base = serve(Router::new().route(
+        "/v1/messages",
+        post(move |Json(body): Json<Value>| {
+            let route_seen = Arc::clone(&route_seen);
+            async move {
+                route_seen.lock().unwrap().push(body);
+                Json(json!({"content": [{"type": "text", "text": "ok"}]}))
+            }
+        }),
+    ))
+    .await;
+    let config = AnthropicConfig::new(
+        format!("{base}/v1"),
+        "anthropic-secret",
+        "claude-test",
+        Duration::from_secs(1),
+    );
+    let messages = vec![
+        ChatMessage::text(ChatRole::System, "stable harness prompt"),
+        ChatMessage::text(ChatRole::User, "hello"),
+    ];
+    AnthropicModel::new(config.clone())
+        .unwrap()
+        .call(attempt(messages.clone()))
+        .await
+        .unwrap();
+    AnthropicModel::new(config.with_prompt_cache(false))
+        .unwrap()
+        .call(attempt(messages))
+        .await
+        .unwrap();
+
+    let bodies = seen.lock().unwrap();
+    let cached = &bodies[0];
+    assert_eq!(
+        cached["system"],
+        json!([{
+            "type": "text",
+            "text": "stable harness prompt",
+            "cache_control": {"type": "ephemeral"}
+        }]),
+        "the static system prefix carries an explicit breakpoint"
+    );
+    assert_eq!(
+        cached["cache_control"],
+        json!({"type": "ephemeral"}),
+        "automatic caching follows the growing conversation"
+    );
+    let uncached = &bodies[1];
+    assert_eq!(uncached["system"], "stable harness prompt");
+    assert!(uncached.get("cache_control").is_none());
 }
 
 #[tokio::test]
@@ -298,4 +356,84 @@ async fn local_adapter_is_keyless_and_openai_compatible() {
         .take()
         .unwrap()
         .contains_key("authorization"));
+}
+
+#[tokio::test]
+async fn anthropic_usage_splits_cache_classes_and_totals_the_full_prompt() {
+    let base = serve(Router::new().route(
+        "/v1/messages",
+        post(|| async {
+            Json(json!({
+                "content": [{"type": "text", "text": "cached answer"}],
+                "usage": {
+                    "input_tokens": 40,
+                    "cache_read_input_tokens": 9000,
+                    "cache_creation_input_tokens": 300,
+                    "output_tokens": 25
+                }
+            }))
+        }),
+    ))
+    .await;
+    let mut model = AnthropicModel::new(AnthropicConfig::new(
+        format!("{base}/v1"),
+        "anthropic-secret",
+        "claude-test",
+        Duration::from_secs(1),
+    ))
+    .unwrap();
+
+    let response = model
+        .call(attempt(vec![ChatMessage::text(ChatRole::User, "hello")]))
+        .await
+        .unwrap();
+
+    assert_eq!(response.usage.input_tokens, Some(40));
+    assert_eq!(response.usage.cache_read_input_tokens, Some(9000));
+    assert_eq!(response.usage.cache_creation_input_tokens, Some(300));
+    assert_eq!(response.usage.output_tokens, Some(25));
+    assert_eq!(
+        response.total_tokens,
+        Some(9365),
+        "context accounting must count cached input, or compaction never triggers"
+    );
+}
+
+#[tokio::test]
+async fn anthropic_stream_merges_cache_usage_from_start_and_delta() {
+    let base = serve(Router::new().route(
+        "/v1/messages",
+        post(|| async {
+            (
+                [("content-type", "text/event-stream")],
+                concat!(
+                    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12,\"cache_read_input_tokens\":5000,\"cache_creation_input_tokens\":80,\"output_tokens\":1}}}\n\n",
+                    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"ok\"}}\n\n",
+                    "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":30}}\n\n",
+                    "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                ),
+            )
+        }),
+    ))
+    .await;
+    let mut model = AnthropicModel::new(AnthropicConfig::new(
+        format!("{base}/v1"),
+        "anthropic-secret",
+        "claude-test",
+        Duration::from_secs(1),
+    ))
+    .unwrap();
+
+    let response = model
+        .call(attempt(vec![ChatMessage::text(ChatRole::User, "hello")]))
+        .await
+        .unwrap();
+
+    assert_eq!(response.usage.cache_read_input_tokens, Some(5000));
+    assert_eq!(
+        response.usage.output_tokens,
+        Some(30),
+        "delta output is cumulative"
+    );
+    assert_eq!(response.total_tokens, Some(5122));
 }

@@ -110,6 +110,7 @@ impl HttpCodec for BufferedCodec {
             tool_calls: Vec::new(),
             total_tokens: None,
             reasoning: Vec::new(),
+            usage: Default::default(),
         })
     }
 }

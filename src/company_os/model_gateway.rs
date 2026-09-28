@@ -30,6 +30,9 @@ pub struct ActiveLlmGateway {
     pub openrouter_base_url: String,
     pub ollama_base_url: Option<String>,
     pub tokens_this_run: std::sync::Arc<AtomicUsize>,
+    /// Provider calls logged so far in this run; the 1-based sequence number
+    /// is the call's turn index in the gateway usage log.
+    pub calls_this_run: std::sync::Arc<AtomicUsize>,
     pub api_token_sha256: Option<String>,
     pub max_completion_tokens_per_run: Option<i32>,
     /// Immutable tenant identity for agent-attributed `spend_events`.
@@ -74,6 +77,7 @@ impl ActiveLlmGateway {
             openrouter_base_url: "https://openrouter.ai/api/v1".into(),
             ollama_base_url: None,
             tokens_this_run: Arc::new(AtomicUsize::new(0)),
+            calls_this_run: Arc::new(AtomicUsize::new(0)),
             api_token_sha256: None,
             max_completion_tokens_per_run: None,
             spend_company_agent_id: None,
@@ -964,6 +968,7 @@ pub async fn enter_company_llm_scope(
         openrouter_base_url,
         ollama_base_url,
         tokens_this_run: std::sync::Arc::new(AtomicUsize::new(0)),
+        calls_this_run: std::sync::Arc::new(AtomicUsize::new(0)),
         api_token_sha256: bearer_sha256,
         max_completion_tokens_per_run,
         spend_company_agent_id,
@@ -1003,9 +1008,10 @@ pub fn note_completion_tokens_for_run(completion_tokens: usize) -> Result<(), St
     assert_tokens_per_run_before_llm_call()
 }
 
-// 13 arguments: this is the gateway event record, one parameter per column the
-// receipt carries. A params struct here would be the same 13 fields with an extra
-// name, and both call sites already pass them positionally from a single site.
+// 13 arguments plus the usage detail: this is the gateway event record, one
+// parameter per column the receipt carries. A params struct here would be the
+// same fields with an extra name, and both call sites already pass them
+// positionally from a single site.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_log_llm_gateway_event(
     pool: PgPool,
@@ -1023,6 +1029,7 @@ pub fn spawn_log_llm_gateway_event(
     latency_ms: i64,
     key_mode: String,
     api_token_sha256: Option<String>,
+    detail: GatewayUsageDetail,
 ) {
     tokio::spawn(async move {
         if let Err(e) = record_llm_gateway_event(
@@ -1041,6 +1048,7 @@ pub fn spawn_log_llm_gateway_event(
             latency_ms,
             &key_mode,
             api_token_sha256.as_deref(),
+            detail,
         )
         .await
         {
@@ -1067,11 +1075,12 @@ async fn record_llm_gateway_event(
     latency_ms: i64,
     key_mode: &str,
     api_token_sha256: Option<&str>,
+    detail: GatewayUsageDetail,
 ) -> Result<(), sqlx::Error> {
     let mut tx = company_os_core::database::begin_tenant_transaction(pool, company_id).await?;
     sqlx::query(
         r#"SELECT public.company_record_llm_gateway_event_with_cache(
-               $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::numeric,$12,$13,$14
+               $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::numeric,$12,$13,$14,$15,$16,$17,$18
            )"#,
     )
     .bind(company_id)
@@ -1088,9 +1097,71 @@ async fn record_llm_gateway_event(
     .bind(latency_ms)
     .bind(key_mode)
     .bind(api_token_sha256)
+    .bind(detail.cache_read_input_tokens)
+    .bind(detail.cache_creation_input_tokens)
+    .bind(detail.reasoning_output_tokens)
+    .bind(detail.call_seq)
     .execute(&mut *tx)
     .await?;
     tx.commit().await
+}
+
+/// Billing classes beyond the prompt/completion totals, `None` when the
+/// provider did not report them (migration 20260929010000).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GatewayUsageDetail {
+    pub cache_read_input_tokens: Option<i32>,
+    pub cache_creation_input_tokens: Option<i32>,
+    pub reasoning_output_tokens: Option<i32>,
+    pub call_seq: Option<i32>,
+}
+
+impl GatewayUsageDetail {
+    /// Keeps only classes consistent with the row's totals. The recorder
+    /// refuses cache tokens above `prompt_tokens` or reasoning above
+    /// `completion_tokens`, and a refusal would drop the whole receipt, so an
+    /// inconsistent provider report is recorded as not reported instead.
+    fn from_billing(
+        billing: &hsm_agent_transport::TokenUsage,
+        call_seq: usize,
+        prompt_tokens: i32,
+        completion_tokens: i32,
+    ) -> Self {
+        let narrow = |value: Option<u64>| value.and_then(|value| i32::try_from(value).ok());
+        let (cache_read, cache_write) = (
+            narrow(billing.cache_read_input_tokens),
+            narrow(billing.cache_creation_input_tokens),
+        );
+        let cache_fits = i64::from(cache_read.unwrap_or(0)) + i64::from(cache_write.unwrap_or(0))
+            <= i64::from(prompt_tokens);
+        let reasoning = narrow(billing.reasoning_output_tokens)
+            .filter(|reasoning| *reasoning <= completion_tokens);
+        Self {
+            cache_read_input_tokens: cache_read.filter(|_| cache_fits),
+            cache_creation_input_tokens: cache_write.filter(|_| cache_fits),
+            reasoning_output_tokens: reasoning,
+            call_seq: i32::try_from(call_seq).ok(),
+        }
+    }
+}
+
+/// Top-level `cache_control` marker for an OpenRouter request, when it pays.
+///
+/// OpenRouter caches OpenAI, DeepSeek and similar models automatically, but
+/// Anthropic models only when the request asks; the top-level form follows
+/// the growing conversation like Anthropic's automatic caching. Returns
+/// `None` for other endpoints and models, or when
+/// `HSM_OPENROUTER_PROMPT_CACHE` is `0`/`false`/`off`.
+pub(crate) fn openrouter_prompt_cache_marker(base_url: &str, model: &str) -> Option<Value> {
+    let disabled = std::env::var("HSM_OPENROUTER_PROMPT_CACHE")
+        .map(|value| matches!(value.trim(), "0" | "false" | "off"))
+        .unwrap_or(false);
+    let anthropic = model
+        .trim()
+        .trim_start_matches("openrouter/")
+        .starts_with("anthropic/");
+    (!disabled && anthropic && base_url.contains("openrouter.ai"))
+        .then(|| serde_json::json!({"type": "ephemeral"}))
 }
 
 pub fn log_from_active_response(
@@ -1118,6 +1189,8 @@ pub fn log_from_active_response(
     let cost = cost_from_body
         .or_else(|| usage.get("cost").and_then(|v| v.as_f64()))
         .or_else(|| usage.get("total_cost").and_then(|v| v.as_f64()));
+    let billing = hsm_agent_transport::TokenUsage::from_openai_chat(usage);
+    let call_seq = g.calls_this_run.fetch_add(1, Ordering::Relaxed) + 1;
     let pool = g.evidence_pool.clone();
     spawn_log_llm_gateway_event(
         pool,
@@ -1135,6 +1208,7 @@ pub fn log_from_active_response(
         latency_ms as i64,
         g.key_mode.clone(),
         g.api_token_sha256.clone(),
+        GatewayUsageDetail::from_billing(&billing, call_seq, pt, ct),
     );
     tracing::info!(
         target: "hsm_llm_gateway",
@@ -1142,12 +1216,18 @@ pub fn log_from_active_response(
         thread_id = ?g.thread_id,
         task_id = ?g.task_id,
         run_id = %g.run_id,
+        call_seq,
         model = %model,
         prompt_tokens = pt,
         cached_input_tokens = ?cached_input_tokens,
-        cache_creation_input_tokens = ?cache_creation_input_tokens,
+        provider_cache_creation_input_tokens = ?cache_creation_input_tokens,
         completion_tokens = ct,
         total_tokens = tt,
+        uncached_input_tokens = ?billing.input_tokens,
+        cache_read_input_tokens = ?billing.cache_read_input_tokens,
+        cache_creation_input_tokens = ?billing.cache_creation_input_tokens,
+        cache_hit = billing.cache_read_input_tokens.is_some_and(|read| read > 0),
+        reasoning_output_tokens = ?billing.reasoning_output_tokens,
         cost_usd = ?cost,
         latency_ms,
         key_mode = %g.key_mode,
@@ -1222,6 +1302,58 @@ mod tests {
         assert_eq!(
             cache_token_counts(&serde_json::json!({"cached_input_tokens": -1})),
             (None, None)
+        );
+    }
+
+    #[test]
+    fn gateway_usage_detail_keeps_only_classes_consistent_with_totals() {
+        let billing = hsm_agent_transport::TokenUsage {
+            input_tokens: Some(50),
+            cache_read_input_tokens: Some(800),
+            cache_creation_input_tokens: Some(150),
+            output_tokens: Some(40),
+            reasoning_output_tokens: Some(20),
+        };
+        assert_eq!(
+            GatewayUsageDetail::from_billing(&billing, 3, 1000, 40),
+            GatewayUsageDetail {
+                cache_read_input_tokens: Some(800),
+                cache_creation_input_tokens: Some(150),
+                reasoning_output_tokens: Some(20),
+                call_seq: Some(3),
+            }
+        );
+        let unfit = GatewayUsageDetail::from_billing(&billing, 1, 0, 10);
+        assert_eq!(
+            (unfit.cache_read_input_tokens, unfit.cache_creation_input_tokens, unfit.reasoning_output_tokens),
+            (None, None, None),
+            "a report the recorder would refuse is kept as not reported, so the receipt still lands"
+        );
+    }
+
+    #[test]
+    fn openrouter_prompt_cache_marker_only_targets_anthropic_on_openrouter() {
+        let openrouter = "https://openrouter.ai/api/v1";
+        assert_eq!(
+            openrouter_prompt_cache_marker(openrouter, "anthropic/claude-sonnet-5"),
+            Some(serde_json::json!({"type": "ephemeral"}))
+        );
+        assert!(
+            openrouter_prompt_cache_marker(openrouter, "openrouter/anthropic/claude-sonnet-5")
+                .is_some()
+        );
+        assert_eq!(
+            openrouter_prompt_cache_marker(openrouter, "openai/gpt-5.6"),
+            None,
+            "OpenAI models cache automatically"
+        );
+        assert_eq!(
+            openrouter_prompt_cache_marker(
+                "http://127.0.0.1:11434/v1",
+                "anthropic/claude-sonnet-5"
+            ),
+            None,
+            "only OpenRouter understands the marker"
         );
     }
 
@@ -1310,6 +1442,7 @@ mod tests {
             10,
             "platform",
             None,
+            GatewayUsageDetail::default(),
         )
         .await
         .expect("f64 application cost must resolve the NUMERIC procedure signature");

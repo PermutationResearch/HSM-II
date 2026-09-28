@@ -474,3 +474,33 @@ async fn sse_finish_marker_completes_without_waiting_for_connection_eof() {
 
     assert_eq!(response.message, "done");
 }
+
+#[tokio::test]
+async fn usage_splits_cached_prompt_tokens_into_billing_classes() {
+    let base_url = serve(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            Json(json!({
+                "choices": [{"message": {"content": "hello back"}}],
+                "usage": {
+                    "prompt_tokens": 1000,
+                    "completion_tokens": 50,
+                    "total_tokens": 1050,
+                    "prompt_tokens_details": {"cached_tokens": 800, "cache_write_tokens": 150},
+                    "completion_tokens_details": {"reasoning_tokens": 20}
+                }
+            }))
+        }),
+    ))
+    .await;
+    let mut model = OpenAiCompatibleModel::new(config(base_url)).unwrap();
+
+    let response = model.call(attempt()).await.unwrap();
+
+    assert_eq!(response.usage.input_tokens, Some(50));
+    assert_eq!(response.usage.cache_read_input_tokens, Some(800));
+    assert_eq!(response.usage.cache_creation_input_tokens, Some(150));
+    assert_eq!(response.usage.output_tokens, Some(50));
+    assert_eq!(response.usage.reasoning_output_tokens, Some(20));
+    assert_eq!(response.total_tokens, Some(1050));
+}

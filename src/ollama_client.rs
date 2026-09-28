@@ -496,12 +496,18 @@ async fn call_cloud_chat(
         "{}/chat/completions",
         config.base_url
     ))?;
-    let body = json!({
+    let mut body = json!({
         "model": config.model_id,
         "messages": messages,
         "temperature": temperature,
         "max_tokens": max_tokens,
     });
+    if let Some(marker) = crate::company_os::model_gateway::openrouter_prompt_cache_marker(
+        &config.base_url,
+        &config.model_id,
+    ) {
+        body["cache_control"] = marker;
+    }
 
     let client = reqwest::Client::builder()
         .redirect(RedirectPolicy::none())
@@ -546,6 +552,23 @@ async fn call_cloud_chat(
         .as_str()
         .unwrap_or("")
         .to_string();
+    let reasoning_details = json["choices"][0]["message"]["reasoning_details"]
+        .as_array()
+        .filter(|details| !details.is_empty())
+        .map(|details| serde_json::Value::Array(details.clone()));
+    if reasoning_details.is_none()
+        && json["choices"][0]["message"]["reasoning"]
+            .as_str()
+            .is_some_and(|reasoning| !reasoning.trim().is_empty())
+    {
+        // Reasoning text without replayable blocks cannot be passed back
+        // verbatim; surface it so a silent loss of continuity is visible.
+        tracing::warn!(
+            target: "hsm.harness.llm",
+            model = %config.model_id,
+            "provider returned reasoning without reasoning_details; it will not be replayed"
+        );
+    }
     let provider_finished = json["choices"][0]["finish_reason"]
         .as_str()
         .is_some_and(|reason| !reason.trim().is_empty());
@@ -621,6 +644,7 @@ async fn call_cloud_chat(
         cached: false,
         timed_out: false,
         provider_finished,
+        reasoning_details,
     })
 }
 
@@ -747,6 +771,50 @@ pub struct LlmResult {
     /// nonempty body without this marker is incomplete and must not advance a
     /// resumable Company OS cycle.
     pub provider_finished: bool,
+    /// The provider's structured reasoning for `text` (OpenRouter
+    /// `message.reasoning_details`), kept verbatim so the next call can replay
+    /// it. `None` when the model returned none or the path cannot carry it.
+    pub reasoning_details: Option<serde_json::Value>,
+}
+
+/// One completed exchange in a chat history. `reasoning_details` is the
+/// provider's reasoning behind `assistant`; replaying it unmodified keeps a
+/// reasoning model's plan across tool turns instead of rebuilding it.
+#[derive(Clone, Debug, Default)]
+pub struct ChatTurn {
+    pub user: String,
+    pub assistant: String,
+    pub reasoning_details: Option<serde_json::Value>,
+}
+
+/// `HSM_WORKER_REASONING_PASSBACK=0|false|off` stops replaying reasoning.
+/// Replay is the default: provider docs recommend it, and dropping it cost
+/// reasoning models 12–40% on multi-tool agent benchmarks.
+fn reasoning_passback_enabled() -> bool {
+    !std::env::var("HSM_WORKER_REASONING_PASSBACK")
+        .is_ok_and(|value| matches!(value.trim(), "0" | "false" | "off"))
+}
+
+/// OpenAI-compatible messages for a cloud chat call. Each earlier assistant
+/// turn carries its `reasoning_details` exactly as the provider returned them
+/// (OpenRouter requires the block sequence unmodified) when `replay_reasoning`.
+fn cloud_chat_messages(
+    system_prompt: &str,
+    history: &[ChatTurn],
+    user_message: &str,
+    replay_reasoning: bool,
+) -> Vec<serde_json::Value> {
+    let mut messages = vec![json!({"role": "system", "content": system_prompt})];
+    for turn in history {
+        messages.push(json!({"role": "user", "content": turn.user}));
+        let mut assistant = json!({"role": "assistant", "content": turn.assistant});
+        if let Some(details) = turn.reasoning_details.as_ref().filter(|_| replay_reasoning) {
+            assistant["reasoning_details"] = details.clone();
+        }
+        messages.push(assistant);
+    }
+    messages.push(json!({"role": "user", "content": user_message}));
+    messages
 }
 
 async fn persist_provider_spend(
@@ -786,6 +854,7 @@ async fn persist_provider_spend(
             cached: false,
             timed_out: true,
             provider_finished: false,
+            reasoning_details: None,
         };
         publish_model_call_receipt(&failed);
         return failed;
@@ -1079,6 +1148,7 @@ impl OllamaClient {
                         cached: false,
                         timed_out: false,
                         provider_finished: true,
+                        reasoning_details: None,
                     };
                     persist_provider_spend(
                         &self.config.model,
@@ -1127,6 +1197,25 @@ impl OllamaClient {
         user_message: &str,
         history: &[(String, String)],
     ) -> LlmResult {
+        let turns = history
+            .iter()
+            .map(|(user, assistant)| ChatTurn {
+                user: user.clone(),
+                assistant: assistant.clone(),
+                reasoning_details: None,
+            })
+            .collect::<Vec<_>>();
+        self.chat_turns(system_prompt, user_message, &turns).await
+    }
+
+    /// [`Self::chat`] with each earlier turn's provider reasoning, replayed on
+    /// cloud calls (see [`reasoning_passback_enabled`]).
+    pub async fn chat_turns(
+        &self,
+        system_prompt: &str,
+        user_message: &str,
+        history: &[ChatTurn],
+    ) -> LlmResult {
         if let Some(error) = self.active_host_model_error() {
             return self.fallback_result(&error);
         }
@@ -1141,12 +1230,12 @@ impl OllamaClient {
 
         // Provider-namespaced models are cloud models, not Ollama tags.
         if let Some(cloud) = get_cloud_config(&self.config.model) {
-            let mut api_messages = vec![json!({"role": "system", "content": system_prompt})];
-            for (user_msg, assistant_msg) in history {
-                api_messages.push(json!({"role": "user", "content": user_msg}));
-                api_messages.push(json!({"role": "assistant", "content": assistant_msg}));
-            }
-            api_messages.push(json!({"role": "user", "content": user_message}));
+            let api_messages = cloud_chat_messages(
+                system_prompt,
+                history,
+                user_message,
+                reasoning_passback_enabled(),
+            );
             match call_cloud_chat(
                 &cloud,
                 api_messages,
@@ -1176,11 +1265,11 @@ impl OllamaClient {
                 system_prompt.to_string(),
             )];
 
-            for (user_msg, assistant_msg) in history {
-                messages.push(ChatMessage::new(MessageRole::User, user_msg.clone()));
+            for turn in history {
+                messages.push(ChatMessage::new(MessageRole::User, turn.user.clone()));
                 messages.push(ChatMessage::new(
                     MessageRole::Assistant,
-                    assistant_msg.clone(),
+                    turn.assistant.clone(),
                 ));
             }
 
@@ -1243,6 +1332,7 @@ impl OllamaClient {
                         cached: false,
                         timed_out: false,
                         provider_finished,
+                        reasoning_details: None,
                     };
                     persist_provider_spend(
                         &self.config.model,
@@ -1322,6 +1412,7 @@ impl OllamaClient {
                 cached: false,
                 timed_out: true,
                 provider_finished: false,
+                reasoning_details: None,
             }
         } else {
             result
@@ -1432,6 +1523,7 @@ impl OllamaClient {
             cached: false,
             timed_out: true,
             provider_finished: false,
+            reasoning_details: None,
         }
     }
 }
@@ -1615,6 +1707,48 @@ impl CouncilPromptBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_messages_replay_each_turns_reasoning_verbatim() {
+        let details = json!([
+            {"type": "reasoning.text", "text": "check the ledger first", "format": "unknown", "index": 0}
+        ]);
+        let history = [
+            ChatTurn {
+                user: "task".into(),
+                assistant: r#"{"tool": "company_list_tasks", "parameters": {}}"#.into(),
+                reasoning_details: Some(details.clone()),
+            },
+            ChatTurn {
+                user: "Tool 'company_list_tasks' returned: []".into(),
+                assistant: "no reasoning on this turn".into(),
+                reasoning_details: None,
+            },
+        ];
+
+        let messages = cloud_chat_messages("system", &history, "continue", true);
+
+        assert_eq!(messages.len(), 6, "system + 2 turns + latest user message");
+        assert_eq!(
+            messages[2],
+            json!({
+                "role": "assistant",
+                "content": r#"{"tool": "company_list_tasks", "parameters": {}}"#,
+                "reasoning_details": details,
+            }),
+            "reasoning is replayed unmodified on the turn it came from"
+        );
+        assert!(messages[4].get("reasoning_details").is_none());
+        assert_eq!(messages[5], json!({"role": "user", "content": "continue"}));
+
+        let without = cloud_chat_messages("system", &history, "continue", false);
+        assert!(
+            without
+                .iter()
+                .all(|message| message.get("reasoning_details").is_none()),
+            "HSM_WORKER_REASONING_PASSBACK=0 sends no reasoning"
+        );
+    }
 
     /// OpenRouter `:free` ids must route to the cloud path, never to local
     /// Ollama — while registry-namespaced local tags stay local even though

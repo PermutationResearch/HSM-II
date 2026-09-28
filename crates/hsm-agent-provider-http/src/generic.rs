@@ -9,7 +9,8 @@ use std::{
 
 use hsm_agent_core::AgentEventKind;
 use hsm_agent_transport::{
-    tower::Service, ChatResponse, ProviderAttempt, ProviderToolCall, ReasoningItem, TransportError,
+    tower::Service, ChatResponse, ProviderAttempt, ProviderToolCall, ReasoningItem, TokenUsage,
+    TransportError,
 };
 use sha2::{Digest, Sha256};
 
@@ -46,9 +47,10 @@ pub enum ProviderStreamEvent {
         content: String,
         signature: Option<String>,
     },
+    /// Usage normalized into billing classes by the codec. Fields the event
+    /// does not report stay `None` and do not overwrite earlier reports.
     Usage {
-        input_tokens: Option<u64>,
-        output_tokens: Option<u64>,
+        usage: TokenUsage,
         total_tokens: Option<u64>,
     },
     Done,
@@ -401,8 +403,7 @@ struct StreamAccumulator {
     message: String,
     tool_calls: BTreeMap<usize, ToolCallAccumulator>,
     reasoning: BTreeMap<usize, ReasoningAccumulator>,
-    input_tokens: Option<u64>,
-    output_tokens: Option<u64>,
+    usage: TokenUsage,
     total_tokens: Option<u64>,
     done: bool,
 }
@@ -463,16 +464,10 @@ impl StreamAccumulator {
                 Ok(None)
             }
             ProviderStreamEvent::Usage {
-                input_tokens,
-                output_tokens,
+                usage,
                 total_tokens,
             } => {
-                if input_tokens.is_some() {
-                    self.input_tokens = input_tokens;
-                }
-                if output_tokens.is_some() {
-                    self.output_tokens = output_tokens;
-                }
+                self.usage.merge(usage);
                 if total_tokens.is_some() {
                     self.total_tokens = total_tokens;
                 }
@@ -503,11 +498,7 @@ impl StreamAccumulator {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let total_tokens = self.total_tokens.or_else(|| {
-            self.input_tokens
-                .zip(self.output_tokens)
-                .and_then(|(input, output)| input.checked_add(output))
-        });
+        let total_tokens = self.total_tokens.or_else(|| self.usage.total_tokens());
         let reasoning = self
             .reasoning
             .into_values()
@@ -523,6 +514,7 @@ impl StreamAccumulator {
             tool_calls,
             total_tokens,
             reasoning,
+            usage: self.usage,
         })
     }
 }

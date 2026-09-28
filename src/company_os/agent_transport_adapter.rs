@@ -35,7 +35,7 @@ use std::{
 use async_trait::async_trait;
 use hsm_agent_transport::{
     tower::Service, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall, RecoveryCapability,
-    SpillStore, ToolAdmission, ToolExecutionJournal, TransportError,
+    SpillStore, TokenUsage, ToolAdmission, ToolExecutionJournal, TransportError,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -862,7 +862,7 @@ async fn dispatch(
     inner: Arc<Inner>,
     attempt: ProviderAttempt,
 ) -> Result<ChatResponse, TransportError> {
-    let body = json!({
+    let mut body = json!({
         "model": inner.config.model,
         "messages": attempt
             .messages
@@ -879,6 +879,12 @@ async fn dispatch(
         })).collect::<Vec<_>>(),
         "stream": false,
     });
+    if let Some(marker) = super::model_gateway::openrouter_prompt_cache_marker(
+        &inner.config.base_url,
+        &inner.config.model,
+    ) {
+        body["cache_control"] = marker;
+    }
 
     // 1. Journal-before-dispatch. A failure here means the request never
     //    left: NotDispatched, safely retryable by any capability.
@@ -1122,6 +1128,7 @@ async fn dispatch(
             tool_calls,
             total_tokens: reported_total_tokens,
             reasoning: Vec::new(),
+            usage: TokenUsage::from_openai_chat(&usage),
         });
     }
 

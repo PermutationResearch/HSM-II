@@ -833,9 +833,98 @@ pub struct LlmResponse {
 /// Token usage
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Usage {
+    /// Full prompt size, including input served from or written to the
+    /// provider's prompt cache.
     pub prompt_tokens: usize,
     pub completion_tokens: usize,
     pub total_tokens: usize,
+    /// Cached shares of `prompt_tokens`, in the OpenAI wire shape so the
+    /// serialized usage normalizes like a provider `usage` object.
+    #[serde(skip_serializing_if = "PromptTokensDetails::is_empty")]
+    pub prompt_tokens_details: PromptTokensDetails,
+}
+
+/// Portion of a prompt billed at cache rates rather than the full input rate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct PromptTokensDetails {
+    pub cached_tokens: usize,
+    pub cache_write_tokens: usize,
+}
+
+impl PromptTokensDetails {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Reads `prompt_tokens_details` from an OpenAI-compatible `usage` object;
+    /// OpenRouter adds `cache_write_tokens` beside `cached_tokens`.
+    pub(crate) fn from_openai_usage(usage: &Value) -> Self {
+        let details = &usage["prompt_tokens_details"];
+        Self {
+            cached_tokens: details["cached_tokens"].as_u64().unwrap_or(0) as usize,
+            cache_write_tokens: details["cache_write_tokens"]
+                .as_u64()
+                .or_else(|| usage["cache_write_tokens"].as_u64())
+                .unwrap_or(0) as usize,
+        }
+    }
+}
+
+/// `HSM_ANTHROPIC_PROMPT_CACHE=1` turns on [`apply_anthropic_cache_breakpoints`].
+/// Off by default: while a caller still puts per-turn material in its system
+/// prompt, a breakpoint there pays the cache-write premium on every call and
+/// is never read back.
+fn anthropic_prompt_cache_enabled() -> bool {
+    std::env::var("HSM_ANTHROPIC_PROMPT_CACHE").is_ok_and(|value| value.trim() == "1")
+}
+
+/// Explicit prompt-cache breakpoints on the system prompt and on the message
+/// before the latest one. With per-turn context carried by the latest message
+/// (the Console's `HSM_AGENT_CHAT_CACHE_LAYOUT`), that message is where the
+/// previous turn's request ends, so the next request reads everything up to
+/// it. Empty text cannot carry a breakpoint and is left as is.
+pub(crate) fn apply_anthropic_cache_breakpoints(body: &mut Value) {
+    let marked = |text: &str| json!([{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]);
+    if let Some(system) = body["system"]
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+    {
+        body["system"] = marked(&system);
+    }
+    if let Some(messages) = body["messages"].as_array_mut() {
+        if let Some(stable_end) = messages
+            .len()
+            .checked_sub(2)
+            .map(|index| &mut messages[index])
+        {
+            if let Some(text) = stable_end["content"]
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+            {
+                stable_end["content"] = marked(&text);
+            }
+        }
+    }
+}
+
+/// Anthropic reports `input_tokens` as the uncached remainder; the full
+/// prompt adds cache reads and writes.
+pub(crate) fn anthropic_usage(usage: &Value, completion_tokens: usize) -> Usage {
+    let uncached = usage["input_tokens"].as_u64().unwrap_or(0) as usize;
+    let prompt_tokens_details = PromptTokensDetails {
+        cached_tokens: usage["cache_read_input_tokens"].as_u64().unwrap_or(0) as usize,
+        cache_write_tokens: usage["cache_creation_input_tokens"].as_u64().unwrap_or(0) as usize,
+    };
+    let prompt_tokens =
+        uncached + prompt_tokens_details.cached_tokens + prompt_tokens_details.cache_write_tokens;
+    Usage {
+        prompt_tokens,
+        completion_tokens,
+        total_tokens: prompt_tokens + completion_tokens,
+        prompt_tokens_details,
+    }
 }
 
 /// Retry configuration
@@ -1981,6 +2070,9 @@ impl LlmClient {
         if let Some(system) = system_msg {
             body["system"] = json!(system);
         }
+        if anthropic_prompt_cache_enabled() {
+            apply_anthropic_cache_breakpoints(&mut body);
+        }
         apply_anthropic_eager_tool_streaming(&mut body);
 
         let response = self
@@ -2125,6 +2217,7 @@ impl LlmClient {
             prompt_tokens: json["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as usize,
             completion_tokens: json["usage"]["completion_tokens"].as_u64().unwrap_or(0) as usize,
             total_tokens: json["usage"]["total_tokens"].as_u64().unwrap_or(0) as usize,
+            prompt_tokens_details: PromptTokensDetails::from_openai_usage(&json["usage"]),
         };
 
         Ok(LlmResponse {
@@ -2144,12 +2237,10 @@ impl LlmClient {
 
         let model = json["model"].as_str().unwrap_or("unknown").to_string();
 
-        let usage = Usage {
-            prompt_tokens: json["usage"]["input_tokens"].as_u64().unwrap_or(0) as usize,
-            completion_tokens: json["usage"]["output_tokens"].as_u64().unwrap_or(0) as usize,
-            total_tokens: json["usage"]["input_tokens"].as_u64().unwrap_or(0) as usize
-                + json["usage"]["output_tokens"].as_u64().unwrap_or(0) as usize,
-        };
+        let usage = anthropic_usage(
+            &json["usage"],
+            json["usage"]["output_tokens"].as_u64().unwrap_or(0) as usize,
+        );
 
         Ok(LlmResponse {
             content,
@@ -2713,12 +2804,37 @@ mod tests {
         assert_eq!(open_until, 12345);
     }
 
+    #[test]
+    fn anthropic_cache_breakpoints_mark_system_and_the_end_of_stable_history() {
+        let mut body = json!({
+            "system": "stable prompt",
+            "messages": [
+                {"role": "user", "content": "q1"},
+                {"role": "assistant", "content": "a1"},
+                {"role": "user", "content": "context\n\n## Latest message\nq2"}
+            ]
+        });
+
+        apply_anthropic_cache_breakpoints(&mut body);
+
+        let marker = json!({"type": "ephemeral"});
+        assert_eq!(body["system"][0]["text"], "stable prompt");
+        assert_eq!(body["system"][0]["cache_control"], marker);
+        assert_eq!(body["messages"][1]["content"][0]["text"], "a1");
+        assert_eq!(body["messages"][1]["content"][0]["cache_control"], marker);
+        assert!(
+            body["messages"][2]["content"].is_string(),
+            "the per-turn latest message stays after the breakpoint"
+        );
+    }
+
     #[tokio::test]
     async fn unscoped_stream_meter_preserves_terminal_usage() {
         let usage = Usage {
             prompt_tokens: 3,
             completion_tokens: 5,
             total_tokens: 8,
+            ..Default::default()
         };
         let source: LlmEventStream = Box::pin(futures_util::stream::iter(vec![Ok(
             crate::llm::streaming::LlmStreamEvent::Done {

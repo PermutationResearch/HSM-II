@@ -271,6 +271,8 @@ docs/e2e-snapshots/
 # Generated run artifacts and local daemon state.
 /artifacts/
 /.hermes/
+# Tool output offloaded from model context into the active workspace.
+.hsm-tool-results/
 
 # Database dumps written by scripts/company_os_backup.sh. A full dump of a
 # working Company OS measures ~1.8 GB; nothing in here belongs in git.

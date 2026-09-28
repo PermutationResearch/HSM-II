@@ -233,6 +233,51 @@ async fn anthropic_usage_merges_input_and_output_tokens() {
 }
 
 #[tokio::test]
+async fn anthropic_usage_counts_cached_input_in_the_prompt() {
+    let events = collect(anthropic_sse_events(chunks(&[
+        b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-x\",\"usage\":{\"input_tokens\":40,\"cache_read_input_tokens\":6000,\"cache_creation_input_tokens\":200,\"output_tokens\":1}}}\n\n",
+        b"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":9}}\n\n",
+        b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+    ])))
+    .await;
+    match done_event(&events) {
+        Some(LlmStreamEvent::Done {
+            usage: Some(usage), ..
+        }) => {
+            assert_eq!(
+                usage.prompt_tokens, 6240,
+                "run budgets must see the full prompt, not the uncached remainder"
+            );
+            assert_eq!(usage.prompt_tokens_details.cached_tokens, 6000);
+            assert_eq!(usage.prompt_tokens_details.cache_write_tokens, 200);
+            assert_eq!(usage.total_tokens, 6249);
+        }
+        other => panic!("expected Done with cached usage, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn openai_usage_reports_cached_prompt_tokens() {
+    let events = collect(openai_sse_events(
+        chunks(&[
+            br#"data: {"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":5,"total_tokens":1005,"prompt_tokens_details":{"cached_tokens":900}}}"#,
+            b"\n\ndata: [DONE]\n\n",
+        ]),
+        LlmProvider::OpenAi,
+    ))
+    .await;
+    match done_event(&events) {
+        Some(LlmStreamEvent::Done {
+            usage: Some(usage), ..
+        }) => {
+            assert_eq!(usage.prompt_tokens, 1000);
+            assert_eq!(usage.prompt_tokens_details.cached_tokens, 900);
+        }
+        other => panic!("expected Done with usage, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn ollama_usage_from_eval_counts() {
     let events = collect(ollama_ndjson_events(chunks(&[
         br#"{"model":"llama3","message":{"content":"hi"},"done":false}"#,

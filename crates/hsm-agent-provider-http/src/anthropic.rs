@@ -8,7 +8,7 @@ use std::{
 
 use hsm_agent_transport::{
     tower::Service, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall, ReasoningItem,
-    TransportError,
+    TokenUsage, TransportError,
 };
 use serde_json::{json, Value};
 
@@ -25,6 +25,11 @@ pub struct AnthropicConfig {
     pub request_timeout: Duration,
     pub max_output_tokens: u32,
     pub api_version: String,
+    /// Requests prompt caching: a breakpoint on the system prompt (which
+    /// also covers the tool definitions rendered before it) and automatic
+    /// caching of the growing conversation. Disable for gateways that reject
+    /// `cache_control`, such as the legacy Bedrock integration.
+    pub prompt_cache: bool,
 }
 
 impl AnthropicConfig {
@@ -42,7 +47,14 @@ impl AnthropicConfig {
             request_timeout,
             max_output_tokens: 4096,
             api_version: "2023-06-01".into(),
+            prompt_cache: true,
         }
+    }
+
+    #[must_use]
+    pub fn with_prompt_cache(mut self, enabled: bool) -> Self {
+        self.prompt_cache = enabled;
+        self
     }
 
     fn transport(&self) -> Result<GenericHttpConfig, TransportError> {
@@ -65,6 +77,7 @@ impl std::fmt::Debug for AnthropicConfig {
             .field("request_timeout", &self.request_timeout)
             .field("max_output_tokens", &self.max_output_tokens)
             .field("api_version", &self.api_version)
+            .field("prompt_cache", &self.prompt_cache)
             .finish()
     }
 }
@@ -73,6 +86,7 @@ impl std::fmt::Debug for AnthropicConfig {
 struct AnthropicCodec {
     model: String,
     max_output_tokens: u32,
+    prompt_cache: bool,
 }
 
 impl HttpCodec for AnthropicCodec {
@@ -138,7 +152,7 @@ impl HttpCodec for AnthropicCodec {
                 ChatRole::System => unreachable!("system filtered above"),
             })
             .collect::<Vec<_>>();
-        serde_json::to_vec(&json!({
+        let mut body = json!({
             "model": self.model,
             "max_tokens": self.max_output_tokens,
             "system": system,
@@ -149,8 +163,20 @@ impl HttpCodec for AnthropicCodec {
                 "input_schema": tool.parameters,
             })).collect::<Vec<_>>(),
             "stream": true,
-        }))
-        .map_err(|error| error.to_string())
+        });
+        if self.prompt_cache {
+            // Tools render before system, so this breakpoint caches both; the
+            // top-level marker moves with the conversation tail each turn.
+            if !system.is_empty() {
+                body["system"] = json!([{
+                    "type": "text",
+                    "text": system,
+                    "cache_control": {"type": "ephemeral"},
+                }]);
+            }
+            body["cache_control"] = json!({"type": "ephemeral"});
+        }
+        serde_json::to_vec(&body).map_err(|error| error.to_string())
     }
 
     #[allow(clippy::excessive_nesting, reason = "provider wire-format decoder")]
@@ -199,18 +225,13 @@ impl HttpCodec for AnthropicCodec {
                 _ => {}
             }
         }
-        let total_tokens = match (
-            parsed["usage"]["input_tokens"].as_u64(),
-            parsed["usage"]["output_tokens"].as_u64(),
-        ) {
-            (Some(input), Some(output)) => input.checked_add(output),
-            _ => None,
-        };
+        let usage = anthropic_usage(&parsed["usage"]);
         Ok(ChatResponse {
             message: texts.join(""),
             tool_calls,
-            total_tokens,
+            total_tokens: usage.total_tokens(),
             reasoning,
+            usage,
         })
     }
 
@@ -230,8 +251,7 @@ impl HttpCodec for AnthropicCodec {
             .unwrap_or_default();
         match kind {
             "message_start" => Ok(vec![ProviderStreamEvent::Usage {
-                input_tokens: parsed["message"]["usage"]["input_tokens"].as_u64(),
-                output_tokens: None,
+                usage: anthropic_usage(&parsed["message"]["usage"]),
                 total_tokens: None,
             }]),
             "content_block_start" => {
@@ -317,14 +337,25 @@ impl HttpCodec for AnthropicCodec {
                 }
             }
             "message_delta" => Ok(vec![ProviderStreamEvent::Usage {
-                input_tokens: parsed["usage"]["input_tokens"].as_u64(),
-                output_tokens: parsed["usage"]["output_tokens"].as_u64(),
+                usage: anthropic_usage(&parsed["usage"]),
                 total_tokens: None,
             }]),
             "message_stop" => Ok(vec![ProviderStreamEvent::Done]),
             "error" => Err(format!("provider stream error: {}", parsed["error"])),
             _ => Ok(Vec::new()),
         }
+    }
+}
+
+/// Anthropic reports `input_tokens` as the uncached remainder, with cache
+/// reads and writes in their own fields, so the classes map one to one.
+fn anthropic_usage(usage: &Value) -> TokenUsage {
+    TokenUsage {
+        input_tokens: usage["input_tokens"].as_u64(),
+        cache_read_input_tokens: usage["cache_read_input_tokens"].as_u64(),
+        cache_creation_input_tokens: usage["cache_creation_input_tokens"].as_u64(),
+        output_tokens: usage["output_tokens"].as_u64(),
+        reasoning_output_tokens: None,
     }
 }
 
@@ -339,6 +370,7 @@ impl AnthropicModel {
             AnthropicCodec {
                 model: config.model,
                 max_output_tokens: config.max_output_tokens,
+                prompt_cache: config.prompt_cache,
             },
         )?))
     }
@@ -353,6 +385,7 @@ impl AnthropicModel {
             AnthropicCodec {
                 model: config.model,
                 max_output_tokens: config.max_output_tokens,
+                prompt_cache: config.prompt_cache,
             },
             journal,
         )?))

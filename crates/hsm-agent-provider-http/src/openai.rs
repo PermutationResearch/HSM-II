@@ -8,7 +8,7 @@ use std::{
 
 use hsm_agent_transport::{
     tower::Service, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
-    ReasoningItem, TransportError,
+    ReasoningItem, TokenUsage, TransportError,
 };
 use serde_json::json;
 
@@ -114,6 +114,7 @@ impl HttpCodec for OpenAiCodec {
                 .to_owned(),
             tool_calls: parse_tool_calls(&parsed)?,
             total_tokens: parsed["usage"]["total_tokens"].as_u64(),
+            usage: TokenUsage::from_openai_chat(&parsed["usage"]),
             reasoning: parsed["choices"][0]["message"]["reasoning_content"]
                 .as_str()
                 .filter(|content| !content.is_empty())
@@ -182,8 +183,7 @@ impl HttpCodec for OpenAiCodec {
         }
         if let Some(total_tokens) = parsed["usage"]["total_tokens"].as_u64() {
             events.push(ProviderStreamEvent::Usage {
-                input_tokens: parsed["usage"]["prompt_tokens"].as_u64(),
-                output_tokens: parsed["usage"]["completion_tokens"].as_u64(),
+                usage: TokenUsage::from_openai_chat(&parsed["usage"]),
                 total_tokens: Some(total_tokens),
             });
         }
