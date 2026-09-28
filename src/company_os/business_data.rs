@@ -69,6 +69,8 @@ struct SyncRunBody {
     #[serde(default)]
     source_id: Option<Uuid>,
     #[serde(default)]
+    source_snapshot_id: Option<Uuid>,
+    #[serde(default)]
     source_kind: Option<String>,
     #[serde(default)]
     source_name: Option<String>,
@@ -282,7 +284,23 @@ async fn record_sync_run(
     )
     .await?;
     let source_id = match body.source_id {
-        Some(source_id) => Some(source_id),
+        Some(source_id) => {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM company_business_sources WHERE company_id=$1 AND id=$2)",
+            )
+            .bind(company_id)
+            .bind(source_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| db_err("business_data.record_sync.source", e))?;
+            if !exists {
+                return Err((
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": "business source not found" })),
+                ));
+            }
+            Some(source_id)
+        }
         None => {
             let name =
                 non_empty(body.source_name.as_deref()).unwrap_or_else(|| source_kind.to_string());
@@ -305,6 +323,27 @@ async fn record_sync_run(
             )
         }
     };
+    let source_snapshot_id = match body.source_snapshot_id {
+        Some(snapshot_id) => {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM company_business_source_snapshots WHERE company_id=$1 AND id=$2 AND source_id=$3)",
+            )
+            .bind(company_id)
+            .bind(snapshot_id)
+            .bind(source_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| db_err("business_data.record_sync.snapshot", e))?;
+            if !exists {
+                return Err((
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": "source snapshot not found for this business source" })),
+                ));
+            }
+            Some(snapshot_id)
+        }
+        None => None,
+    };
 
     let ingested_counts = ingest_records(&mut tx, company_id, source_id, &records).await?;
     let entity_counts = merge_counts(
@@ -315,8 +354,8 @@ async fn record_sync_run(
         r#"
         WITH inserted AS (
             INSERT INTO company_data_sync_runs
-                (company_id, source_id, source_kind, status, entity_counts, sample_payload, actor, error, started_at, finished_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now(), CASE WHEN $4 IN ('succeeded','partial','failed') THEN now() ELSE NULL END)
+                (company_id, source_id, source_snapshot_id, source_kind, status, entity_counts, sample_payload, actor, error, started_at, finished_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now(), CASE WHEN $5 IN ('succeeded','partial','failed') THEN now() ELSE NULL END)
             RETURNING *
         )
         SELECT to_jsonb(inserted) FROM inserted
@@ -324,6 +363,7 @@ async fn record_sync_run(
     )
     .bind(company_id)
     .bind(source_id)
+    .bind(source_snapshot_id)
     .bind(&source_kind)
     .bind(&status)
     .bind(SqlxJson(entity_counts.clone()))
@@ -364,6 +404,7 @@ async fn record_sync_run(
         json!({
             "source_kind": source_kind,
             "status": status,
+            "source_snapshot_id": source_snapshot_id,
             "entity_counts": entity_counts,
         }),
         &governance,
@@ -2007,6 +2048,7 @@ mod sync_auto_refresh_tests {
             admission,
             Json(SyncRunBody {
                 source_id: None,
+                source_snapshot_id: None,
                 source_kind: Some("crm".to_string()),
                 source_name: None,
                 status: Some("succeeded".to_string()),
@@ -2073,6 +2115,7 @@ mod sync_auto_refresh_tests {
             admission,
             Json(SyncRunBody {
                 source_id: None,
+                source_snapshot_id: None,
                 source_kind: Some("crm".to_string()),
                 source_name: None,
                 status: Some("failed".to_string()),
@@ -2155,6 +2198,7 @@ mod customer_identity_tests {
             admission,
             Json(SyncRunBody {
                 source_id: None,
+                source_snapshot_id: None,
                 source_kind: source_kind.map(str::to_string),
                 source_name: None,
                 status: Some("succeeded".to_string()),
