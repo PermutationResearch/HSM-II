@@ -1057,3 +1057,91 @@ the installed empty, typing and multiline states alongside the Home reference.
 - **Verification:** `DATABASE_URL=postgres://hsm:hsm@127.0.0.1:5432/hsm_company_os
   bash scripts/cargo-reliable.sh test --lib -- intelligence_operator::tests` leaves
   one memory row and one governance event after three unchanged ticks.
+
+## 2026-09-26 — Read-only governance needs a nonlocking delegation capability
+
+- **Evidence:** the authenticated blob-artifact index returned HTTP 500 because
+  `hsm_company_readonly` could not execute `company_active_delegation(UUID,TEXT,TEXT,BOOLEAN)`.
+  A fresh isolated database now grants a fixed nonlocking wrapper to the read-only
+  and runtime roles; the rebuilt API returned HTTP 200 and read both child bundles
+  with matching digests.
+- **Guardrail:** when a read-only route uses governance preflight, check function
+  privileges under its actual pool role. Keep the boolean locking authority
+  function exclusive to the runtime role, and grant a tenant-checked wrapper
+  that always passes `false` to read-only callers. Mutation preflight shares this
+  nonlocking path, so the runtime role needs the wrapper too.
+- **Verification:** on a migrated scratch database, check
+  `has_function_privilege('hsm_company_readonly',
+  'public.company_active_delegation_read(uuid,text,text)','EXECUTE')` is true
+  and the same check for `company_active_delegation(uuid,text,text,boolean)` is
+  false; then read an authenticated blob index through the read-only API lane.
+
+## 2026-09-27 — Own the Jevgrep-like Company OS workflow
+
+- **Evidence:** the user wants a grep-style CLI owned by Company OS, with
+  agent instructions in its structured output and a built-in skill that teaches
+  when and how to use it. Our `scripts/agent-research.mjs` already emits
+  `instructions`, ranked source leads, citations, and an end marker; an
+  upstream `jg` integration was the wrong interpretation. The local five-case
+  lexical retrieval fixture found the expected paths 5/5 times, which does
+  not establish agent task success or token savings.
+- **Guardrail:** lead with our CLI and its `skills/agent-research/SKILL.md`.
+  Show a command, actual packet fields, and the agent's next verification step.
+  Treat external retrieval projects as reference material, not product
+  dependencies, unless the user explicitly requests their integration.
+- **Verification:** run `node scripts/agent-research.mjs "How are source
+  declarations extracted in agent-research-symbols.mjs?" --root . --backend
+  rg --include scripts/lib/agent-research-symbols.mjs --limit 3` and inspect
+  its instructions, cited results, and end marker.
+
+## 2026-09-27 — Keep Jevgrep's workflow separate from OpenJev experiments
+
+- **Evidence:** OpenJev is an independent local model, not TypeSafe's Jev or
+  Jevgrep. The five-case local guided comparison found expected paths in 4/5
+  cases at 32.8 seconds median, versus 5/5 at 0.68 seconds for the lexical
+  path. No paired agent-answer result supports choosing OpenJev for agents.
+- **Guardrail:** expose our own research CLI and skill as the agent workflow.
+  Keep the OpenJev judge behind operator enablement and the HTTP experiment
+  interface; never describe its results as Jevgrep results.
+- **Verification:** inspect the `workspace_colgrep` tool schema for the normal
+  research action and confirm the OpenJev option remains explicitly gated in
+  `src/company_os/colgrep_bridge.rs`.
+
+## 2026-09-27 — Show answer outcomes and token cost for agent research
+
+- **Evidence:** the initial three-task protocol gave bounded `rg` 0/3 with
+  15,889 input tokens and our compact-skill CLI 1/3 with 27,967. Its declaration
+  question was ambiguous and agents had no reserved final-answer turn. In the
+  corrected protocol v2, both surfaced relevant source in 3/3 tasks; bounded
+  `rg` answered 0/3 with 18,431 input tokens and our CLI answered 2/3 with
+  36,135. The initial v2 scorer falsely marked the correct “omits ... local”
+  answer wrong; saved answers were reviewed and rescored without rerunning the
+  model. See
+  `docs/company-os/evidence/runs/agent_research_agent_eval_protocol_v2_20260927/`.
+- **Guardrail:** show task answers, actual tokenizer counts, and failures next
+  to retrieval recall. Say explicitly when one metric improves while another
+  worsens. Keep the entry skill short and move advanced options to a reference;
+  test any broader routing or token-saving claim on a representative Company OS
+  quality pack before promoting it.
+- **Verification:** run `python3 -m unittest scripts/test_agent_research_agent_eval.py`
+  for the rubric regression; inspect saved answers against source and use the
+  reviewed summary, because regex checks can miss correct answers or accept
+  hallucinations. For new evidence, rerun the v2 protocol with the same local
+  model and a new evidence directory.
+
+## 2026-09-27 — Do not confuse a shorter research packet with a better agent
+
+- **Evidence:** a four-condition local ablation found 2/3 complete answers for
+  the full CLI packet plus skill and 0/3 after answer review for either short
+  packet condition. The short packet with skill used 47,545 input tokens versus
+  47,896 for the full packet because it made more tool calls. A filename-ranking
+  tweak also reduced the five-case retrieval fixture from 5/5 to 3/5 and was
+  reverted. The failed packet variant was removed from the product CLI. See
+  `docs/company-os/evidence/runs/agent_research_packet_ablation_20260927/`.
+- **Guardrail:** compare final answers and tool trajectories before promoting a
+  smaller agent packet. Review regex passes for missing requested facts. Keep
+  the full packet and describe the skill as a usage guide until a same-packet
+  skill ablation on representative tasks establishes its contribution.
+- **Verification:** run `node scripts/agent-research-eval.mjs --root . --backend rg
+  --gate` and review the saved ablation answers beside
+  `reviewed-summary.json`; do not use raw regex passes as the final verdict.
