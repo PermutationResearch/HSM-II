@@ -203,6 +203,8 @@ pub fn workspace_search_status() -> Value {
             "colgrep" => colgrep_bin(),
             _ => zvec_grep_bin(),
         });
+    let research_lexical_available =
+        command_version_available("node") && command_version_available("rg");
     json!({
         "enabled": match selected {
             Some(WorkspaceSearchBackend::ZvecGrep) => zvec_enabled,
@@ -215,6 +217,11 @@ pub fn workspace_search_status() -> Value {
         "configured_backend": configured_name,
         "selected_backend": selected_name,
         "selection_error": selection_error,
+        "research": {
+            "lexical_available": research_lexical_available,
+            "indexed_available": research_lexical_available && zvec_available,
+            "openjev_enabled": env_flags::env_truthy("HSM_AGENT_RESEARCH_OPENJEV_ENABLED", false),
+        },
         "backends": {
             "zvec-grep": {
                 "enabled": zvec_enabled,
@@ -228,6 +235,16 @@ pub fn workspace_search_status() -> Value {
             },
         },
     })
+}
+
+fn command_version_available(bin: &str) -> bool {
+    std::process::Command::new(bin)
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
 }
 
 pub fn colgrep_enabled() -> bool {
@@ -279,6 +296,15 @@ pub struct ColgrepRequest {
     /// Relative subdirectory under `hsmii_home` to scope search/init.
     #[serde(default)]
     pub path: String,
+    /// `code` (default) or `all`, used only by the agent research action.
+    #[serde(default)]
+    pub research_scope: Option<String>,
+    /// `auto` (default), `rg`, or `zg`.
+    #[serde(default)]
+    pub research_backend: Option<String>,
+    /// `lexical` (default), `openjev`, or model-guided `openjev_guided`.
+    #[serde(default)]
+    pub research_judge: Option<String>,
 }
 
 const MAX_WORKSPACE_SEARCH_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
@@ -322,6 +348,9 @@ pub fn run_workspace_search_for_home(home: &Path, req: &ColgrepRequest) -> Resul
     let home = home
         .canonicalize()
         .map_err(|e| format!("canonicalize hsmii_home: {e}"))?;
+    if req.action.trim().eq_ignore_ascii_case("research") {
+        return run_agent_research(&home, req);
+    }
     let backend = selected_workspace_search_backend()?;
     if !workspace_backend_enabled(backend) {
         return Err(workspace_backend_disabled_message(backend));
@@ -338,6 +367,163 @@ pub fn run_workspace_search_for_home(home: &Path, req: &ColgrepRequest) -> Resul
         return run_selected_workspace_backend(backend, &home, req);
     }
     run_selected_workspace_backend(backend, &home, req)
+}
+
+/// Bounded agent-oriented discovery through the same tenant-scoped workspace route.
+/// Code assets are embedded at build time, never loaded from the tenant home.
+fn run_agent_research(home: &Path, req: &ColgrepRequest) -> Result<Value, String> {
+    let query = req
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 500)
+        .ok_or_else(|| "research requires a question of 1 to 500 characters".to_string())?;
+    if req
+        .pattern
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+        || req.semantic_only
+        || req.code_only
+    {
+        return Err("research does not support pattern, semantic_only, or code_only".into());
+    }
+    let scope = req.research_scope.as_deref().unwrap_or("code");
+    if !matches!(scope, "code" | "all") {
+        return Err("research_scope must be code or all".into());
+    }
+    let judge = req.research_judge.as_deref().unwrap_or("lexical");
+    if !matches!(judge, "lexical" | "openjev" | "openjev_guided") {
+        return Err("research_judge must be lexical, openjev, or openjev_guided".into());
+    }
+    let assets = materialize_agent_research_assets()?;
+    let script = assets.path().join("agent-research.mjs");
+    let requested_backend = req.research_backend.as_deref().unwrap_or("auto");
+    if !matches!(requested_backend, "auto" | "rg" | "zg") {
+        return Err("research_backend must be auto, rg, or zg".into());
+    }
+    let configured = configured_workspace_search_backend()?;
+    let backend = match requested_backend {
+        "rg" => "rg",
+        "zg" if zvec_grep_available() => "zg",
+        "zg" if !zvec_grep_enabled() => {
+            return Err(workspace_backend_disabled_message(
+                WorkspaceSearchBackend::ZvecGrep,
+            ));
+        }
+        "zg" => {
+            return Err(workspace_backend_missing_message(
+                WorkspaceSearchBackend::ZvecGrep,
+            ))
+        }
+        _ if configured == WorkspaceSearchBackend::Auto && zvec_grep_available() => "auto",
+        _ if configured == WorkspaceSearchBackend::ZvecGrep && zvec_grep_available() => "zg",
+        _ if configured == WorkspaceSearchBackend::ZvecGrep && !zvec_grep_enabled() => {
+            return Err(workspace_backend_disabled_message(
+                WorkspaceSearchBackend::ZvecGrep,
+            ));
+        }
+        _ if configured == WorkspaceSearchBackend::ZvecGrep => {
+            return Err(workspace_backend_missing_message(
+                WorkspaceSearchBackend::ZvecGrep,
+            ));
+        }
+        _ => "rg",
+    };
+    let mut cmd = std::process::Command::new("node");
+    cmd.arg(&script)
+        .arg(query)
+        .arg("--root")
+        .arg(home)
+        .arg("--backend")
+        .arg(backend)
+        .arg("--scope")
+        .arg(scope)
+        .arg("--limit")
+        .arg(req.k.clamp(1, 20).to_string());
+    if backend != "rg" {
+        cmd.arg("--zg-bin").arg(zvec_grep_bin());
+    }
+    for include in zvec_globs(home, &req.path, req.include.as_deref())? {
+        cmd.arg("--include").arg(include);
+    }
+    if matches!(judge, "openjev" | "openjev_guided") {
+        if !env_flags::env_truthy("HSM_AGENT_RESEARCH_OPENJEV_ENABLED", false) {
+            return Err(
+                "OpenJev research judge is disabled; set HSM_AGENT_RESEARCH_OPENJEV_ENABLED=1"
+                    .into(),
+            );
+        }
+        let model_id = std::env::var("HSM_AGENT_RESEARCH_OPENJEV_MODEL_ID")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                "HSM_AGENT_RESEARCH_OPENJEV_MODEL_ID is required for cache provenance".to_string()
+            })?;
+        let adapter = assets.path().join("agent-research-openjev-judge.mjs");
+        cmd.arg("--judge-bin").arg(adapter);
+        if judge == "openjev_guided" {
+            cmd.arg("--judge-mode").arg("research");
+        }
+        cmd.env("AGENT_RESEARCH_JUDGE_ID", model_id);
+        cmd.env_remove("AGENT_RESEARCH_ALLOW_REMOTE_JUDGE");
+    }
+    let (stdout, stderr, code) = run_command(
+        &mut cmd,
+        timeout_from_env(
+            "HSM_AGENT_RESEARCH_TIMEOUT_SECS",
+            if judge == "openjev_guided" { 180 } else { 60 },
+            5,
+            180,
+        ),
+        "agent research",
+    )?;
+    if code != 0 {
+        return Err(format!("agent research exited {code}: {}", stderr.trim()));
+    }
+    let mut packet: Value = serde_json::from_str(&stdout)
+        .map_err(|error| format!("agent research returned invalid JSON: {error}"))?;
+    if packet.get("schema").and_then(Value::as_str) != Some("hsm.agent_research.v2")
+        || !packet.get("results").is_some_and(Value::is_array)
+    {
+        return Err("agent research returned an unsupported packet".into());
+    }
+    // The script's absolute root is an implementation detail; paths in results
+    // remain relative to the company's home for source citations.
+    packet["root"] = json!(".");
+    packet["ok"] = json!(true);
+    packet["action"] = json!("research");
+    Ok(packet)
+}
+
+fn materialize_agent_research_assets() -> Result<tempfile::TempDir, String> {
+    let assets = tempfile::Builder::new()
+        .prefix("hsm-agent-research-")
+        .tempdir()
+        .map_err(|error| format!("create agent research runtime: {error}"))?;
+    std::fs::create_dir(assets.path().join("lib"))
+        .map_err(|error| format!("create agent research lib directory: {error}"))?;
+    for (name, source) in [
+        (
+            "agent-research.mjs",
+            include_str!("../../scripts/agent-research.mjs"),
+        ),
+        (
+            "agent-research-openjev-judge.mjs",
+            include_str!("../../scripts/agent-research-openjev-judge.mjs"),
+        ),
+        (
+            "lib/agent-research-discovery.mjs",
+            include_str!("../../scripts/lib/agent-research-discovery.mjs"),
+        ),
+        (
+            "lib/agent-research-symbols.mjs",
+            include_str!("../../scripts/lib/agent-research-symbols.mjs"),
+        ),
+    ] {
+        std::fs::write(assets.path().join(name), source)
+            .map_err(|error| format!("write agent research runtime {name}: {error}"))?;
+    }
+    Ok(assets)
 }
 
 fn run_selected_workspace_backend(
@@ -1017,6 +1203,65 @@ mod tests {
         let req: ColgrepRequest = serde_json::from_value(json!({ "query": "auth" })).unwrap();
         assert_eq!(req.action, "search");
         assert_eq!(req.k, 15);
+    }
+
+    #[test]
+    fn company_research_action_returns_scoped_cited_packet() {
+        if std::process::Command::new("node")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .status()
+            .is_err()
+            || std::process::Command::new("rg")
+                .arg("--version")
+                .stdout(Stdio::null())
+                .status()
+                .is_err()
+        {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("company-research-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        std::fs::write(
+            root.join("src/pool.ts"),
+            "export function closePool() { return 'closed'; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("other/pool.ts"),
+            "export function closePool() { return 'wrong'; }\n",
+        )
+        .unwrap();
+        let req: ColgrepRequest = serde_json::from_value(json!({
+            "action": "research",
+            "query": "Where is pool shutdown?",
+            "research_backend": "rg",
+            "path": "src",
+            "include": "*.ts",
+            "k": 3
+        }))
+        .unwrap();
+        let packet = run_workspace_search_for_home(&root, &req).unwrap();
+        assert_eq!(packet["schema"], "hsm.agent_research.v2");
+        assert_eq!(packet["action"], "research");
+        assert_eq!(packet["root"], ".");
+        assert_eq!(packet["results"][0]["path"], "src/pool.ts");
+        assert!(packet["results"][0]["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("closePool"));
+        let escaped: ColgrepRequest = serde_json::from_value(json!({
+            "action": "research",
+            "query": "pool shutdown",
+            "research_backend": "rg",
+            "path": "../other"
+        }))
+        .unwrap();
+        assert!(run_workspace_search_for_home(&root, &escaped)
+            .unwrap_err()
+            .contains("path escapes workspace"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
