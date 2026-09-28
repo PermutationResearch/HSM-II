@@ -54,10 +54,9 @@ const MAX_PROVIDER_RESPONSE_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PROVIDER_ERROR_PREVIEW_BYTES: usize = 2 * 1024;
 
 /// Company OS adapter for the transport crate's oversized tool-result spill
-/// seam. It conditionally uploads the complete result to object storage, then
-/// records the tenant-scoped pointer and governance receipt in one short
-/// Postgres transaction. A failed index/receipt never returns a locator to the
-/// model.
+/// seam. It uploads each attempt to a unique object key, then records the
+/// tenant-scoped pointer and governance receipt in one short Postgres
+/// transaction. A failed index/receipt never returns a locator to the model.
 pub struct CompanyOsSpillStore {
     pool: sqlx::PgPool,
     company_id: Uuid,
@@ -189,39 +188,30 @@ impl SpillStore for CompanyOsSpillStore {
             .await
             .map_err(|error| format!("commit governed spill preflight: {error}"))?;
 
-        // S3 conditional creation arbitrates concurrent writers after the DB
-        // lock is released. Existing objects are accepted only when their full
-        // bounded contents match this call exactly.
-        let (object, created) =
-            crate::object_storage::put_spill_blob_if_absent(self.company_id, locator, bytes)
-                .await
-                .map_err(|error| format!("governed spill object upload failed: {error}"))?;
+        // Give each attempt a distinct object key. That lets concurrent
+        // attempts upload without holding a DB lock across network I/O, and
+        // lets a losing attempt safely clean up only its own unindexed object.
+        let object = crate::object_storage::put_company_blob(
+            self.company_id,
+            "agent_tool_result_spill",
+            Some(session_id),
+            Some(locator),
+            bytes,
+        )
+        .await
+        .map_err(|error| format!("governed spill object upload failed: {error}"))?;
         let object_location = format!("{}/{}", object.bucket, object.key);
-        if !created {
-            let existing_bytes = crate::object_storage::get_object(
-                &object.bucket,
-                &object.key,
-                bytes.len().saturating_add(1),
-            )
-            .await
-            .map_err(|error| {
-                format!("read existing governed spill object for idempotency: {error}")
-            })?;
-            if existing_bytes != bytes {
-                return Err(format!(
-                    "governed spill locator already owns different object content: {locator}"
-                ));
-            }
-        }
 
-        // Reacquire the same lock and recheck after upload. A competing writer
-        // may have indexed the same object while this call was in S3.
+        // Recheck under the transaction-scoped locator lock after upload. A
+        // concurrent attempt may already have won the index race; its object
+        // is independent, so this attempt can discard its own object safely.
         let mut tx = company_os_core::database::begin_tenant_transaction(
             &self.pool,
             self.company_id,
         )
         .await
         .map_err(|error| {
+            tracing::warn!(%locator, %object_location, %error, "could not begin spill index transaction; retaining unique object for reconciliation");
             format!(
                 "begin governed spill index transaction; object retained at {object_location}: {error}"
             )
@@ -231,6 +221,7 @@ impl SpillStore for CompanyOsSpillStore {
             .execute(&mut *tx)
             .await
             .map_err(|error| {
+                tracing::warn!(%locator, %object_location, %error, "could not lock spill index transaction; retaining unique object for reconciliation");
                 format!(
                     "lock governed spill index transaction; object retained at {object_location}: {error}"
                 )
@@ -248,19 +239,27 @@ impl SpillStore for CompanyOsSpillStore {
         .fetch_optional(&mut *tx)
         .await
         .map_err(|error| {
+            tracing::warn!(%locator, %object_location, %error, "could not recheck spill index; retaining unique object for reconciliation");
             format!("recheck governed spill index; object retained at {object_location}: {error}")
         })?;
         if let Some((artifact_id, existing_digest, existing_size)) = existing {
+            tx.commit().await.map_err(|error| {
+                format!("commit governed spill idempotency check is ambiguous; object retained at {object_location}: {error}")
+            })?;
             if existing_digest.as_deref() != Some(content_digest.as_str())
                 || existing_size != bytes.len() as i32
             {
-                return Err(format!(
-                    "governed spill locator already owns different content: {locator}"
-                ));
+                let cleanup = delete_unindexed_spill_object(&object.bucket, &object.key).await;
+                return Err(match cleanup {
+                    Ok(()) => {
+                        format!("governed spill locator already owns different content: {locator}")
+                    }
+                    Err(error) => format!(
+                        "governed spill locator already owns different content: {locator}; {error}"
+                    ),
+                });
             }
-            tx.commit()
-                .await
-                .map_err(|error| format!("commit governed spill idempotency check: {error}"))?;
+            delete_unindexed_spill_object(&object.bucket, &object.key).await?;
             tracing::debug!(
                 %artifact_id,
                 %locator,
@@ -296,10 +295,15 @@ impl SpillStore for CompanyOsSpillStore {
         {
             Ok(artifact_id) => artifact_id,
             Err(error) => {
-                let rollback = tx.rollback().await.err().map(|error| error.to_string());
+                if let Err(rollback) = tx.rollback().await {
+                    return Err(format!(
+                        "index governed spill artifact: {error}; rollback failed, object retained at {object_location}: {rollback}"
+                    ));
+                }
+                let cleanup = delete_unindexed_spill_object(&object.bucket, &object.key).await;
                 return Err(format!(
-                    "index governed spill artifact: {error}; object retained at {object_location} for retry or cleanup; rollback: {}",
-                    rollback.unwrap_or_else(|| "ok".to_string()),
+                    "index governed spill artifact: {error}; object cleanup: {}",
+                    cleanup.err().unwrap_or_else(|| "ok".to_string()),
                 ));
             }
         };
@@ -315,10 +319,15 @@ impl SpillStore for CompanyOsSpillStore {
         )
         .await
         {
-            let rollback = tx.rollback().await.err().map(|error| error.to_string());
+            if let Err(rollback) = tx.rollback().await {
+                return Err(format!(
+                    "record governed spill receipt: {body:?}; rollback failed, object retained at {object_location}: {rollback}"
+                ));
+            }
+            let cleanup = delete_unindexed_spill_object(&object.bucket, &object.key).await;
             return Err(format!(
-                "record governed spill receipt: {body:?}; object retained at {object_location} for retry or cleanup; rollback: {}",
-                rollback.unwrap_or_else(|| "ok".to_string()),
+                "record governed spill receipt: {body:?}; object cleanup: {}",
+                cleanup.err().unwrap_or_else(|| "ok".to_string()),
             ));
         }
         if let Err(error) = tx.commit().await {
@@ -334,6 +343,12 @@ impl SpillStore for CompanyOsSpillStore {
         }
         Ok(())
     }
+}
+
+async fn delete_unindexed_spill_object(bucket: &str, key: &str) -> Result<(), String> {
+    crate::object_storage::delete_object(bucket, key)
+        .await
+        .map_err(|error| format!("delete unindexed spill object {bucket}/{key}: {error}"))
 }
 
 /// Maps the transport crate's capability to the journal contract's. The two
