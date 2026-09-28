@@ -1,8 +1,9 @@
 //! LLM inference engine.
 
 use super::CacheManager;
+use anyhow::bail;
 
-/// Core inference engine
+/// Local inference boundary. Loading fails until a model backend is wired in.
 pub struct LlmEngine {
     _model_id: String,
     _config: super::FrankenConfig,
@@ -11,59 +12,25 @@ pub struct LlmEngine {
 impl LlmEngine {
     /// Load a model
     pub async fn load(model_id: &str, config: super::FrankenConfig) -> anyhow::Result<Self> {
-        // In production, would download and load model weights
-        // For now, return placeholder
-        Ok(Self {
-            _model_id: model_id.to_string(),
-            _config: config,
-        })
+        let _ = config;
+        bail!("local inference is unavailable: no model backend is configured for {model_id}")
     }
 
     /// Generate text
     pub async fn generate(
         &mut self,
-        prompt: &str,
+        _prompt: &str,
         params: GenerationParams,
         cache: &mut CacheManager,
     ) -> anyhow::Result<String> {
-        // Placeholder implementation
-        // In production, would:
-        // 1. Tokenize prompt
-        // 2. Run forward pass through model
-        // 3. Sample next tokens
-        // 4. Use KV cache for efficiency
-
         let _ = cache;
         let _ = params;
-
-        // Simulate generation
-        let response = format!(
-            "Generated response for: {}",
-            &prompt[..prompt.len().min(50)]
-        );
-        Ok(response)
+        bail!("local inference is unavailable: no model backend is configured")
     }
 
     /// Get embeddings
-    pub async fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
-        // Placeholder: return random embedding
-        let dim = 384;
-        let mut embedding = vec![0.0f32; dim];
-
-        // Simple hash-based embedding for determinism
-        for (i, byte) in text.bytes().enumerate() {
-            embedding[i % dim] += (byte as f32) / 255.0;
-        }
-
-        // Normalize
-        let norm: f32 = embedding.iter().map(|x| x * x).sum::<f32>().sqrt();
-        if norm > 0.0 {
-            for x in &mut embedding {
-                *x /= norm;
-            }
-        }
-
-        Ok(embedding)
+    pub async fn embed(&self, _text: &str) -> anyhow::Result<Vec<f32>> {
+        bail!("local embeddings are unavailable: no model backend is configured")
     }
 }
 
@@ -111,21 +78,24 @@ impl Default for GenerationParams {
 #[derive(Default)]
 pub struct StreamingGenerator {
     buffer: String,
+    emitted: String,
 }
 
 impl StreamingGenerator {
     pub fn new() -> Self {
         Self {
             buffer: String::new(),
+            emitted: String::new(),
         }
     }
 
     pub fn next_token(&mut self, token: &str) -> Option<&str> {
         self.buffer.push_str(token);
         if self.buffer.ends_with(' ') || self.buffer.ends_with('\n') {
-            let word = self.buffer.trim().to_string();
+            self.emitted.clear();
+            self.emitted.push_str(self.buffer.trim());
             self.buffer.clear();
-            Some(Box::leak(word.into_boxed_str()))
+            Some(&self.emitted)
         } else {
             None
         }

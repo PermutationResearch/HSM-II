@@ -73,22 +73,27 @@ impl ModelLoader {
     /// Check if model is cached locally
     pub fn is_cached(&self, model_id: &str) -> bool {
         let model_path = self.cache_dir.join(model_id.replace('/', "--"));
-        model_path.exists()
+        match std::fs::metadata(&model_path) {
+            Ok(metadata) if metadata.is_file() => metadata.len() > 0,
+            Ok(metadata) if metadata.is_dir() => std::fs::read_dir(&model_path)
+                .ok()
+                .and_then(|mut entries| entries.next())
+                .is_some_and(|entry| entry.is_ok()),
+            _ => false,
+        }
     }
 
-    /// Download model if not cached
+    /// Return an existing non-empty cache path; downloading is not configured.
     pub async fn download(&self, model_id: &str) -> anyhow::Result<std::path::PathBuf> {
         let model_path = self.cache_dir.join(model_id.replace('/', "--"));
 
-        if model_path.exists() {
+        if self.is_cached(model_id) {
             return Ok(model_path);
         }
 
-        // In production, would download from HuggingFace
-        // For now, create placeholder
-        std::fs::create_dir_all(&model_path)?;
-
-        Ok(model_path)
+        anyhow::bail!(
+            "model download is unavailable: no download backend is configured for {model_id}"
+        )
     }
 
     /// Get model info

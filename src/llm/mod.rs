@@ -31,13 +31,8 @@ pub use policy::{http_timeout, http_timeout_secs, retry_config_from_env};
 pub use streaming::LlmStreamEvent;
 pub use tokenizer::{EncodingOptions, TokenEncoder};
 
-/// FrankenTorch-style hybrid inference engine
-///
-/// Combines:
-/// - Candle for pure Rust inference (no Python dependencies)
-/// - Optional PyTorch bridge for complex models
-/// - Quantization for memory efficiency
-/// - KV caching for generation speed
+/// Reserved local inference API. Construction returns an error until a model
+/// backend is implemented; use [`LlmClient`] for configured providers.
 pub struct FrankenTorch {
     engine: LlmEngine,
     cache_manager: CacheManager,
@@ -241,18 +236,29 @@ impl ModelServer {
         id
     }
 
-    pub async fn process_queue(&mut self) {
+    pub async fn process_queue(&mut self) -> anyhow::Result<Vec<(String, String)>> {
+        let Some(model) = self.models.first_mut() else {
+            anyhow::bail!("no local inference model is available; queued requests were retained");
+        };
         // Sort by priority
         let mut requests: Vec<_> = self.request_queue.drain(..).collect();
         requests.sort_by_key(|r| r.priority);
 
-        // Process with available models
-        for request in requests {
-            if let Some(model) = self.models.first_mut() {
-                let _ = model
-                    .generate_with_params(&request.prompt, request.params)
-                    .await;
+        let mut responses = Vec::with_capacity(requests.len());
+        let mut pending: VecDeque<_> = requests.into();
+        while let Some(request) = pending.pop_front() {
+            match model
+                .generate_with_params(&request.prompt, request.params.clone())
+                .await
+            {
+                Ok(response) => responses.push((request.id, response)),
+                Err(error) => {
+                    self.request_queue.push_back(request);
+                    self.request_queue.append(&mut pending);
+                    return Err(error);
+                }
             }
         }
+        Ok(responses)
     }
 }
