@@ -97,8 +97,16 @@ process default, then this fallback:
 
 `recommend` returns the sealed recommendation receipt but leaves the AgentChat
 prompt unchanged. `auto_load` adds the body of only the selected promoted,
-trusted, enabled Company Skill to that turn's prompt. It is still guidance
-only: it cannot grant a tool, permission, approval, or execution authority.
+trusted, enabled Company Skill to that turn's prompt **when it clears the
+deterministic auto-load admission policy**. A directly named eligible skill is
+an explicit operator choice. An inferred OpenJEV choice must have at least
+0.45 selected conditional probability mass, lead `__none__` by at least 0.20,
+and lead the runner-up skill by at least 0.30. If it misses any gate, AgentChat
+reports the advisory recommendation as `recommended` and does not project the
+skill body. The receipt and Decision Episode preserve the policy version, raw
+conditional masses, and margins; none are calibrated confidence or evidence
+that the skill will produce a successful outcome. It is still guidance only:
+it cannot grant a tool, permission, approval, or execution authority.
 `enqueue` only persists an input and deliberately does not select a skill;
 `respond` and `obtain` select after their effective input is assembled.
 

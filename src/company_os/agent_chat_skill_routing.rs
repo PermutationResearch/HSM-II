@@ -28,9 +28,18 @@ use company_os_core::decision_episode_store::PostgresDecisionEpisodeRepository;
 use sha2::{Digest, Sha256};
 
 #[cfg(feature = "decision-calibration")]
-const ROUTING_POLICY_VERSION: &str = "agent-chat-skill-routing.v1";
+const ROUTING_POLICY_VERSION: &str = "agent-chat-skill-routing.v2";
 #[cfg(feature = "decision-calibration")]
 const ROUTING_OUTCOME_METRIC: &str = "agent_chat_turn_terminal_success";
+
+// OpenJEV's values are conditional probability mass over this sealed candidate
+// set, not calibrated estimates that a skill will succeed in the real world.
+// These deterministic gates decide whether AgentChat may project advisory
+// guidance into one prompt; they do not change the underlying recommendation.
+const AUTO_LOAD_POLICY_VERSION: &str = "agent-chat-skill-autoload-admission.v1";
+const AUTO_LOAD_MINIMUM_SELECTED_PROBABILITY_MASS: f64 = 0.45;
+const AUTO_LOAD_MINIMUM_NONE_MARGIN: f64 = 0.20;
+const AUTO_LOAD_MINIMUM_RUNNER_UP_MARGIN: f64 = 0.30;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -65,6 +74,7 @@ pub(crate) struct AgentChatSkillRouting {
     mode: AgentChatSkillMode,
     status: &'static str,
     recommendation: Option<CompanySkillRecommendation>,
+    auto_load_admission: Option<AutoLoadAdmission>,
     decision_episode_id: Option<Uuid>,
     outcome_status: Option<&'static str>,
     warnings: Vec<String>,
@@ -76,6 +86,7 @@ impl AgentChatSkillRouting {
             mode: AgentChatSkillMode::Off,
             status: "off",
             recommendation: None,
+            auto_load_admission: None,
             decision_episode_id: None,
             outcome_status: None,
             warnings,
@@ -83,7 +94,12 @@ impl AgentChatSkillRouting {
     }
 
     pub(crate) fn prompt_markdown(&self) -> Option<String> {
-        if self.mode != AgentChatSkillMode::AutoLoad {
+        if self.mode != AgentChatSkillMode::AutoLoad
+            || !self
+                .auto_load_admission
+                .as_ref()
+                .is_some_and(|admission| admission.accepted)
+        {
             return None;
         }
         let selected = self.recommendation.as_ref()?.selected_guidance.as_slice();
@@ -91,7 +107,11 @@ impl AgentChatSkillRouting {
     }
 
     pub(crate) fn response_json(&self) -> Value {
-        let loaded_skills = if self.mode == AgentChatSkillMode::AutoLoad {
+        let loaded_skills = if self
+            .auto_load_admission
+            .as_ref()
+            .is_some_and(|admission| admission.accepted)
+        {
             self.recommendation
                 .as_ref()
                 .map(|recommendation| {
@@ -119,6 +139,7 @@ impl AgentChatSkillRouting {
             "advisoryOnly": true,
             "decision": self.recommendation.as_ref().map(|value| &value.decision),
             "loadedSkills": loaded_skills,
+            "autoLoadAdmission": self.auto_load_admission,
             "decisionEpisodeId": self.decision_episode_id,
             "outcomeStatus": self.outcome_status,
             "warnings": self.warnings,
@@ -144,6 +165,7 @@ impl AgentChatSkillRouting {
             let Some(plan) = build_episode_plan(
                 recommendation,
                 self.mode,
+                self.auto_load_admission.as_ref(),
                 company_id,
                 run_id,
                 thread_id,
@@ -365,9 +387,14 @@ pub(crate) async fn prepare(
     .await
     {
         Ok(recommendation) => {
+            let auto_load_admission = (mode == AgentChatSkillMode::AutoLoad)
+                .then(|| evaluate_auto_load_admission(&recommendation));
             let status = if recommendation.decision.abstained {
                 "abstained"
-            } else if mode == AgentChatSkillMode::AutoLoad {
+            } else if auto_load_admission
+                .as_ref()
+                .is_some_and(|admission| admission.accepted)
+            {
                 "loaded"
             } else {
                 "recommended"
@@ -376,6 +403,7 @@ pub(crate) async fn prepare(
                 mode,
                 status,
                 recommendation: Some(recommendation),
+                auto_load_admission,
                 decision_episode_id: None,
                 outcome_status: None,
                 warnings,
@@ -387,6 +415,7 @@ pub(crate) async fn prepare(
                 mode,
                 status: "selection_failed",
                 recommendation: None,
+                auto_load_admission: None,
                 decision_episode_id: None,
                 outcome_status: None,
                 warnings,
@@ -436,6 +465,152 @@ async fn resolve_mode(
     (AgentChatSkillMode::Recommend, warnings)
 }
 
+/// The one-turn prompt-projection policy for a selected Company Skill.
+///
+/// `selected_probability_mass` and the margins are deliberately named after
+/// the bounded OpenJEV distribution. They are not calibrated confidence or a
+/// prediction of a successful business outcome.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoLoadAdmission {
+    accepted: bool,
+    policy_version: &'static str,
+    probability_semantics: &'static str,
+    basis: &'static str,
+    reason: &'static str,
+    selected_probability_mass: Option<f64>,
+    none_probability_mass: Option<f64>,
+    runner_up_probability_mass: Option<f64>,
+    none_margin: Option<f64>,
+    runner_up_margin: Option<f64>,
+    minimum_selected_probability_mass: f64,
+    minimum_none_margin: f64,
+    minimum_runner_up_margin: f64,
+}
+
+impl AutoLoadAdmission {
+    fn reject(basis: &'static str, reason: &'static str) -> Self {
+        Self {
+            accepted: false,
+            policy_version: AUTO_LOAD_POLICY_VERSION,
+            probability_semantics: "conditional_candidate_probability_mass_uncalibrated",
+            basis,
+            reason,
+            selected_probability_mass: None,
+            none_probability_mass: None,
+            runner_up_probability_mass: None,
+            none_margin: None,
+            runner_up_margin: None,
+            minimum_selected_probability_mass: AUTO_LOAD_MINIMUM_SELECTED_PROBABILITY_MASS,
+            minimum_none_margin: AUTO_LOAD_MINIMUM_NONE_MARGIN,
+            minimum_runner_up_margin: AUTO_LOAD_MINIMUM_RUNNER_UP_MARGIN,
+        }
+    }
+
+    fn with_probability_mass(
+        mut self,
+        selected_probability_mass: f64,
+        none_probability_mass: f64,
+        runner_up_probability_mass: f64,
+    ) -> Self {
+        self.selected_probability_mass = Some(selected_probability_mass);
+        self.none_probability_mass = Some(none_probability_mass);
+        self.runner_up_probability_mass = Some(runner_up_probability_mass);
+        self.none_margin = Some(selected_probability_mass - none_probability_mass);
+        self.runner_up_margin = Some(selected_probability_mass - runner_up_probability_mass);
+        self
+    }
+}
+
+fn evaluate_auto_load_admission(recommendation: &CompanySkillRecommendation) -> AutoLoadAdmission {
+    let decision = &recommendation.decision;
+    if decision.abstained || recommendation.selected_guidance.is_empty() {
+        return AutoLoadAdmission::reject("no_selected_skill", "no_selected_guidance");
+    }
+    // A caller that names an eligible Company Skill has already made the
+    // selection deterministically. This is not an interpretation of an
+    // OpenJEV distribution and remains limited to prompt guidance.
+    if decision.mode == "explicit" {
+        let mut admission = AutoLoadAdmission::reject("explicit_skill", "explicit_skill_requested");
+        admission.accepted = true;
+        return admission;
+    }
+    if decision.mode != "openjev" {
+        return AutoLoadAdmission::reject(
+            "unsupported_selection_mode",
+            "selection_mode_has_no_autoload_admission_policy",
+        );
+    }
+
+    let Some(selected) = decision.selected_skills.first() else {
+        return AutoLoadAdmission::reject("openjev_distribution", "no_selected_skill");
+    };
+    let Some(distribution) = decision.candidate_distribution.as_ref() else {
+        return AutoLoadAdmission::reject(
+            "openjev_distribution",
+            "missing_probability_distribution",
+        );
+    };
+    let selected_key = selected.id.to_string();
+    let Some(selected_probability_mass) = distribution.get(&selected_key).copied() else {
+        return AutoLoadAdmission::reject(
+            "openjev_distribution",
+            "missing_selected_probability_mass",
+        );
+    };
+    let Some(none_probability_mass) = distribution.get("__none__").copied() else {
+        return AutoLoadAdmission::reject("openjev_distribution", "missing_none_probability_mass");
+    };
+    let runner_up_probability_mass = distribution
+        .iter()
+        .filter(|(key, _)| key.as_str() != "__none__" && key.as_str() != selected_key.as_str())
+        .map(|(_, probability)| *probability)
+        .fold(0.0_f64, f64::max);
+    if ![
+        selected_probability_mass,
+        none_probability_mass,
+        runner_up_probability_mass,
+    ]
+    .into_iter()
+    .all(|value| value.is_finite() && (0.0..=1.0).contains(&value))
+    {
+        return AutoLoadAdmission::reject(
+            "openjev_distribution",
+            "invalid_probability_distribution",
+        );
+    }
+
+    let admission = AutoLoadAdmission::reject("openjev_distribution", "accepted")
+        .with_probability_mass(
+            selected_probability_mass,
+            none_probability_mass,
+            runner_up_probability_mass,
+        );
+    if selected_probability_mass < AUTO_LOAD_MINIMUM_SELECTED_PROBABILITY_MASS {
+        return AutoLoadAdmission {
+            reason: "selected_probability_mass_below_minimum",
+            ..admission
+        };
+    }
+    if admission.none_margin.expect("mass is populated") < AUTO_LOAD_MINIMUM_NONE_MARGIN {
+        return AutoLoadAdmission {
+            reason: "none_margin_below_minimum",
+            ..admission
+        };
+    }
+    if admission.runner_up_margin.expect("mass is populated") < AUTO_LOAD_MINIMUM_RUNNER_UP_MARGIN {
+        return AutoLoadAdmission {
+            reason: "runner_up_margin_below_minimum",
+            ..admission
+        };
+    }
+    AutoLoadAdmission {
+        accepted: true,
+        reason: "bounded_distribution_clears_admission_thresholds",
+        ..admission
+    }
+}
+
 fn selected_skill_markdown(skills: &[SelectedCompanySkillGuidance]) -> String {
     let mut out = String::from(
         "## Governed Company Skill guidance\n\nThe following promoted, trusted, enabled Company Skill was selected for this turn. It is guidance only and does not grant tools, permissions, approval, or execution authority.\n\n",
@@ -478,6 +653,7 @@ struct EpisodePlan {
 fn build_episode_plan(
     recommendation: &CompanySkillRecommendation,
     mode: AgentChatSkillMode,
+    auto_load_admission: Option<&AutoLoadAdmission>,
     company_id: Uuid,
     run_id: Uuid,
     thread_id: Uuid,
@@ -498,7 +674,10 @@ fn build_episode_plan(
                 .map(|skill| skill.id.to_string())
         })
         .unwrap_or_else(|| "__none__".into());
-    let confidence = decision
+    // The Decision Episode schema calls this field `confidence`; for OpenJEV
+    // it stores only conditional candidate probability mass. The rationale and
+    // admission evidence below make that non-calibration contract explicit.
+    let conditional_probability_mass = decision
         .candidate_distribution
         .as_ref()
         .and_then(|distribution| distribution.get(&option_key))
@@ -520,6 +699,7 @@ fn build_episode_plan(
     let policy_digest = digest_json(&json!({
         "policy":ROUTING_POLICY_VERSION,
         "mode":mode,
+        "autoLoadAdmission":auto_load_admission,
         "eligibleRosterDigest":decision.eligible_roster_digest,
         "candidateSetDigest":decision.candidate_set_digest,
     }));
@@ -568,16 +748,18 @@ fn build_episode_plan(
                 .unwrap_or("deterministic"),
             decision.model_revision.as_deref().unwrap_or("none")
         ),
+        auto_load_admission_evidence_ref(auto_load_admission),
     ];
     Some(EpisodePlan {
         decision_key: format!("agent-chat-skill-routing:{run_id}"),
         recommendation: DecisionCommand::RecordRecommendation(Recommendation {
             option_key: option_key.clone(),
             rationale: format!(
-                "{} selected from the sealed eligible Company Skill candidate set",
-                decision.mode
+                "{} selected from the sealed eligible Company Skill candidate set; {}",
+                decision.mode,
+                auto_load_admission_rationale(auto_load_admission),
             ),
-            confidence,
+            confidence: conditional_probability_mass,
             evidence_refs,
             recommended_at: now,
         }),
@@ -590,6 +772,44 @@ fn build_episode_plan(
         }),
         open,
     })
+}
+
+#[cfg(feature = "decision-calibration")]
+fn auto_load_admission_rationale(admission: Option<&AutoLoadAdmission>) -> String {
+    let Some(admission) = admission else {
+        return "auto-load was not requested".into();
+    };
+    format!(
+        "auto-load admission {} under {} ({}, {}); OpenJEV values are conditional, uncalibrated candidate probability mass: selected={:?}, none={:?}, runner_up={:?}, none_margin={:?}, runner_up_margin={:?}",
+        if admission.accepted { "accepted" } else { "rejected" },
+        admission.policy_version,
+        admission.basis,
+        admission.reason,
+        admission.selected_probability_mass,
+        admission.none_probability_mass,
+        admission.runner_up_probability_mass,
+        admission.none_margin,
+        admission.runner_up_margin,
+    )
+}
+
+#[cfg(feature = "decision-calibration")]
+fn auto_load_admission_evidence_ref(admission: Option<&AutoLoadAdmission>) -> String {
+    let Some(admission) = admission else {
+        return "auto_load_admission:not_requested".into();
+    };
+    format!(
+        "auto_load_admission:policy={};accepted={};basis={};reason={};selected_probability_mass={:?};none_probability_mass={:?};runner_up_probability_mass={:?};none_margin={:?};runner_up_margin={:?}",
+        admission.policy_version,
+        admission.accepted,
+        admission.basis,
+        admission.reason,
+        admission.selected_probability_mass,
+        admission.none_probability_mass,
+        admission.runner_up_probability_mass,
+        admission.none_margin,
+        admission.runner_up_margin,
+    )
 }
 
 #[cfg(feature = "decision-calibration")]
@@ -695,21 +915,122 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_auto_load_projects_selected_skill_guidance_into_the_prompt() {
-        let mut routing = AgentChatSkillRouting {
-            mode: AgentChatSkillMode::Recommend,
-            status: "recommended",
-            recommendation: Some(recommendation()),
+    fn recommendation_with_distribution(
+        selected_probability_mass: f64,
+        none_probability_mass: f64,
+        runner_up_probability_mass: Option<f64>,
+    ) -> CompanySkillRecommendation {
+        let mut value = recommendation();
+        let selected_id = value.decision.selected_skills[0].id;
+        value.decision.selected_skills[0].probability = Some(selected_probability_mass);
+        value.decision.none_probability = Some(none_probability_mass);
+        let mut distribution = BTreeMap::from([
+            (selected_id.to_string(), selected_probability_mass),
+            ("__none__".into(), none_probability_mass),
+        ]);
+        if let Some(runner_up_probability_mass) = runner_up_probability_mass {
+            let runner_up_id = Uuid::from_u128(8);
+            distribution.insert(runner_up_id.to_string(), runner_up_probability_mass);
+            value.decision.candidates.push(SkillCandidateEvidence {
+                id: runner_up_id,
+                slug: "deployment-checklist".into(),
+                name: "Deployment checklist".into(),
+                version: "1.0.0".into(),
+                content_sha256: "runner-up-content".into(),
+                governance_class: "read_only".into(),
+                prefilter_score: 11,
+                matched_terms: vec!["release".into()],
+            });
+        }
+        value.decision.candidate_distribution = Some(distribution);
+        value
+    }
+
+    fn routing_for(
+        mode: AgentChatSkillMode,
+        recommendation: CompanySkillRecommendation,
+    ) -> AgentChatSkillRouting {
+        let auto_load_admission = (mode == AgentChatSkillMode::AutoLoad)
+            .then(|| evaluate_auto_load_admission(&recommendation));
+        let status = if recommendation.decision.abstained {
+            "abstained"
+        } else if auto_load_admission
+            .as_ref()
+            .is_some_and(|admission| admission.accepted)
+        {
+            "loaded"
+        } else {
+            "recommended"
+        };
+        AgentChatSkillRouting {
+            mode,
+            status,
+            recommendation: Some(recommendation),
+            auto_load_admission,
             decision_episode_id: None,
             outcome_status: None,
             warnings: Vec::new(),
-        };
-        assert!(routing.prompt_markdown().is_none());
-        routing.mode = AgentChatSkillMode::AutoLoad;
+        }
+    }
+
+    #[test]
+    fn auto_load_projects_guidance_only_after_openjev_clears_the_gate() {
+        let routing = routing_for(AgentChatSkillMode::AutoLoad, recommendation());
+        assert_eq!(routing.status, "loaded");
         let prompt = routing.prompt_markdown().expect("auto-loaded guidance");
         assert!(prompt.contains("Verify tests and rollback readiness."));
         assert!(prompt.contains("does not grant tools, permissions, approval"));
+        assert_eq!(
+            routing.response_json()["autoLoadAdmission"]["accepted"],
+            true
+        );
+        assert_eq!(
+            routing.response_json()["autoLoadAdmission"]["probabilitySemantics"],
+            "conditional_candidate_probability_mass_uncalibrated"
+        );
+    }
+
+    #[test]
+    fn close_openjev_score_against_none_keeps_auto_load_advisory() {
+        let routing = routing_for(
+            AgentChatSkillMode::AutoLoad,
+            recommendation_with_distribution(0.55, 0.45, None),
+        );
+
+        assert_eq!(routing.status, "recommended");
+        assert!(routing.prompt_markdown().is_none());
+        assert!(routing.response_json()["loadedSkills"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            routing.response_json()["autoLoadAdmission"]["reason"],
+            "none_margin_below_minimum"
+        );
+    }
+
+    #[test]
+    fn close_openjev_score_against_runner_up_keeps_auto_load_advisory() {
+        let routing = routing_for(
+            AgentChatSkillMode::AutoLoad,
+            recommendation_with_distribution(0.62, 0.05, Some(0.33)),
+        );
+
+        assert_eq!(routing.status, "recommended");
+        assert!(routing.prompt_markdown().is_none());
+        assert_eq!(
+            routing.response_json()["autoLoadAdmission"]["reason"],
+            "runner_up_margin_below_minimum"
+        );
+    }
+
+    #[test]
+    fn recommend_never_projects_skill_guidance_even_for_a_strong_selection() {
+        let routing = routing_for(AgentChatSkillMode::Recommend, recommendation());
+
+        assert_eq!(routing.status, "recommended");
+        assert!(routing.prompt_markdown().is_none());
+        assert!(routing.response_json()["autoLoadAdmission"].is_null());
     }
 
     #[test]
@@ -735,9 +1056,12 @@ mod tests {
     fn decision_episode_plan_is_advisory_and_replayable() {
         let now = Utc::now();
         let run_id = Uuid::from_u128(10);
+        let recommendation = recommendation();
+        let admission = evaluate_auto_load_admission(&recommendation);
         let plan = build_episode_plan(
-            &recommendation(),
+            &recommendation,
             AgentChatSkillMode::AutoLoad,
+            Some(&admission),
             Uuid::from_u128(11),
             run_id,
             Uuid::from_u128(12),
@@ -745,6 +1069,17 @@ mod tests {
             now,
         )
         .expect("episode plan");
+        let DecisionCommand::RecordRecommendation(recorded_recommendation) = &plan.recommendation
+        else {
+            panic!("episode plan should record the routing recommendation");
+        };
+        assert!(recorded_recommendation
+            .rationale
+            .contains("conditional, uncalibrated candidate probability mass"));
+        assert!(recorded_recommendation
+            .evidence_refs
+            .iter()
+            .any(|reference| reference.contains(AUTO_LOAD_POLICY_VERSION)));
         let episode = company_os_core::decision_episode::DecisionEpisode::open(plan.open)
             .expect("valid open decision");
         let (episode, _) = episode
