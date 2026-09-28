@@ -713,11 +713,85 @@ pub(super) async fn execute_prepared_governed_http_tool(
     let cassette_url = url.clone();
     let cassette_body = body_obj.clone();
 
+    let executing_agent_id = match verified_company_agent_id(pool, company_id, &prepared.actor).await {
+        Ok(id) => id,
+        Err(error) => {
+            super::integration_executor::reject_prepared_openapi_effect(
+                pool,
+                prepared,
+                "connector principal lookup failed",
+            )
+            .await?;
+            tracing::warn!(target:"hsm.openapi_connector",%company_id,%error,"connector agent lookup failed");
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"connector principal lookup failed"})),
+            ));
+        }
+    };
+    if auth_scheme != "none" {
+        let authorized = match native_account.as_ref() {
+            Some(account) => {
+                native_connector_account_authorized_for_agent(
+                    pool,
+                    company_id,
+                    account.account_id,
+                    executing_agent_id,
+                )
+                .await
+            }
+            None => {
+                generic_connector_credential_authorized_for_agent(
+                    pool,
+                    company_id,
+                    &credential_key,
+                    &url,
+                    executing_agent_id,
+                )
+                .await
+            }
+        };
+        match authorized {
+            Ok(true) => {}
+            Ok(false) => {
+                super::integration_executor::reject_prepared_openapi_effect(
+                    pool,
+                    prepared,
+                    "connector account is not shared or granted to this agent",
+                )
+                .await?;
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"error":"connector account is not available to this agent"})),
+                ));
+            }
+            Err(error) => {
+                super::integration_executor::reject_prepared_openapi_effect(
+                    pool,
+                    prepared,
+                    "connector authorization lookup failed",
+                )
+                .await?;
+                tracing::warn!(target:"hsm.openapi_connector",%company_id,%error,"connector authorization lookup failed");
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":"connector authorization lookup failed"})),
+                ));
+            }
+        }
+    }
+
     // Resolve credential just-in-time
     let mut native_account_version = None;
     let mut native_stripe_account = None;
     let credential = match native_account.as_ref() {
-        Some(account) => resolve_native_oauth_credential(pool, company_id, account, &url)
+        Some(account) => resolve_native_oauth_credential(
+            pool,
+            company_id,
+            account,
+            &url,
+            executing_agent_id,
+        )
             .await
             .map(|credential| {
                 credential.map(|credential| {
@@ -726,7 +800,16 @@ pub(super) async fn execute_prepared_governed_http_tool(
                     credential.access_token
                 })
             }),
-        None => resolve_credential(pool, company_id, &credential_key, &url).await,
+        None => {
+            resolve_credential(
+                pool,
+                company_id,
+                &credential_key,
+                &url,
+                executing_agent_id,
+            )
+            .await
+        }
     };
     let secret = match credential {
         Ok(secret) => secret,
@@ -1210,6 +1293,119 @@ fn extract_operations(
 
 // ── Credential resolution ─────────────────────────────────────────────────────
 
+async fn verified_company_agent_id(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    actor: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await?;
+    let identity = super::work_package_governance::principal_identity_ref_tx(
+        &mut tx, company_id, actor,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(identity
+        .filter(|(kind, _)| *kind == "company_agent")
+        .map(|(_, id)| id))
+}
+
+pub(super) async fn native_connector_account_authorized_for_agent(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    account_id: Uuid,
+    agent_id: Option<Uuid>,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await?;
+    let authorized = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM connector_accounts account
+                WHERE account.company_id=$1 AND account.id=$2 AND account.status='active'
+                  AND (NOT EXISTS (
+                           SELECT 1 FROM company_connector_account_owners owner
+                            WHERE owner.company_id=account.company_id AND owner.account_id=account.id
+                       )
+                       OR EXISTS (
+                           SELECT 1
+                             FROM company_connector_account_owners owner
+                             JOIN company_human_memberships membership
+                               ON membership.company_id=owner.company_id AND membership.id=owner.membership_id
+                             JOIN human_identities identity ON identity.id=membership.human_identity_id
+                             JOIN company_connector_account_agent_grants grant_row
+                               ON grant_row.company_id=owner.company_id AND grant_row.account_id=owner.account_id
+                            WHERE owner.company_id=account.company_id AND owner.account_id=account.id
+                              AND grant_row.agent_id=$3 AND grant_row.status='active'
+                              AND membership.status='active' AND identity.status='active'
+                       ))
+           )"#,
+    )
+    .bind(company_id)
+    .bind(account_id)
+    .bind(agent_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(authorized)
+}
+
+pub(super) async fn generic_connector_credential_authorized_for_agent(
+    pool: &sqlx::PgPool,
+    company_id: Uuid,
+    credential_key: &str,
+    outbound_url: &str,
+    agent_id: Option<Uuid>,
+) -> Result<bool, sqlx::Error> {
+    let Some(origin) = canonical_origin(outbound_url) else {
+        return Ok(false);
+    };
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await?;
+    let authorized = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM connector_accounts account
+                WHERE account.company_id=$1
+                  AND (lower(account.provider)=$2 OR lower(account.credential_provider_key)=$2)
+                  AND account.status='active'
+                  AND account.config_meta->>'connection_source' IS DISTINCT FROM 'native_oauth'
+                  AND COALESCE(account.config_meta->'allowed_origins','[]'::jsonb) ? $3
+                  AND (NOT EXISTS (
+                           SELECT 1 FROM company_connector_account_owners owner
+                            WHERE owner.company_id=account.company_id AND owner.account_id=account.id
+                       )
+                       OR EXISTS (
+                           SELECT 1
+                             FROM company_connector_account_owners owner
+                             JOIN company_human_memberships membership
+                               ON membership.company_id=owner.company_id AND membership.id=owner.membership_id
+                             JOIN human_identities identity ON identity.id=membership.human_identity_id
+                             JOIN company_connector_account_agent_grants grant_row
+                               ON grant_row.company_id=owner.company_id AND grant_row.account_id=owner.account_id
+                            WHERE owner.company_id=account.company_id AND owner.account_id=account.id
+                              AND grant_row.agent_id=$4 AND grant_row.status='active'
+                              AND membership.status='active' AND identity.status='active'
+                       ))
+           )"#,
+    )
+    .bind(company_id)
+    .bind(credential_key)
+    .bind(origin)
+    .bind(agent_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(authorized)
+}
+
 #[derive(Debug)]
 struct NativeOAuthAccountSelection {
     account_id: Uuid,
@@ -1525,6 +1721,7 @@ async fn resolve_native_oauth_credential(
     company_id: Uuid,
     selected: &NativeOAuthAccountSelection,
     outbound_url: &str,
+    agent_id: Option<Uuid>,
 ) -> Result<Option<NativeOAuthCredential>, super::credential_service::CredentialError> {
     // No secrets are read until the selected account passes every predicate.
     // In particular, a provider alias or a newer account can never substitute
@@ -1540,6 +1737,11 @@ async fn resolve_native_oauth_credential(
     else {
         return Ok(None);
     };
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await?;
     let account: Option<(Uuid, chrono::DateTime<chrono::Utc>, String)> = sqlx::query_as(
         r#"SELECT id, updated_at, account_ref FROM connector_accounts
            WHERE id=$1 AND company_id=$2 AND lower(provider)=$3
@@ -1548,6 +1750,24 @@ async fn resolve_native_oauth_credential(
              AND jsonb_typeof(scopes)='array' AND scopes @> $5::jsonb
              AND jsonb_typeof(config_meta->'allowed_origins')='array'
              AND (config_meta->'allowed_origins') ? $6
+             AND (NOT EXISTS (
+                      SELECT 1 FROM company_connector_account_owners owner
+                       WHERE owner.company_id=connector_accounts.company_id
+                         AND owner.account_id=connector_accounts.id
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                        FROM company_connector_account_owners owner
+                        JOIN company_human_memberships membership
+                          ON membership.company_id=owner.company_id AND membership.id=owner.membership_id
+                        JOIN human_identities identity ON identity.id=membership.human_identity_id
+                        JOIN company_connector_account_agent_grants grant_row
+                          ON grant_row.company_id=owner.company_id AND grant_row.account_id=owner.account_id
+                       WHERE owner.company_id=connector_accounts.company_id
+                         AND owner.account_id=connector_accounts.id
+                         AND grant_row.agent_id=$7 AND grant_row.status='active'
+                         AND membership.status='active' AND identity.status='active'
+                  ))
              AND NOT EXISTS (
                  SELECT 1 FROM (
                      SELECT provider_key, auth_mode, status FROM company_mcp_connectors
@@ -1565,8 +1785,10 @@ async fn resolve_native_oauth_credential(
     .bind(&selected.connector_key)
     .bind(SqlxJson(json!(selected.required_scopes)))
     .bind(origin)
-    .fetch_optional(pool)
+    .bind(agent_id)
+    .fetch_optional(&mut *tx)
     .await?;
+    tx.commit().await?;
     let Some((account_id, _, account_ref)) = account else {
         return Ok(None);
     };
@@ -1656,12 +1878,18 @@ pub(super) async fn resolve_credential(
     company_id: Uuid,
     credential_key: &str,
     outbound_url: &str,
+    agent_id: Option<Uuid>,
 ) -> Result<Option<String>, super::credential_service::CredentialError> {
     // Company-scoped connector vault only. `credential_key` is caller supplied,
     // so it must never be interpreted as a process environment variable name.
     let Some(origin) = canonical_origin(outbound_url) else {
         return Ok(None);
     };
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await?;
     let account_id: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT id FROM connector_accounts
            WHERE company_id = $1
@@ -1669,14 +1897,34 @@ pub(super) async fn resolve_credential(
              AND status = 'active'
              AND config_meta->>'connection_source' IS DISTINCT FROM 'native_oauth'
              AND COALESCE(config_meta->'allowed_origins', '[]'::jsonb) ? $3
+             AND (NOT EXISTS (
+                      SELECT 1 FROM company_connector_account_owners owner
+                       WHERE owner.company_id=connector_accounts.company_id
+                         AND owner.account_id=connector_accounts.id
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                        FROM company_connector_account_owners owner
+                        JOIN company_human_memberships membership
+                          ON membership.company_id=owner.company_id AND membership.id=owner.membership_id
+                        JOIN human_identities identity ON identity.id=membership.human_identity_id
+                        JOIN company_connector_account_agent_grants grant_row
+                          ON grant_row.company_id=owner.company_id AND grant_row.account_id=owner.account_id
+                       WHERE owner.company_id=connector_accounts.company_id
+                         AND owner.account_id=connector_accounts.id
+                         AND grant_row.agent_id=$4 AND grant_row.status='active'
+                         AND membership.status='active' AND identity.status='active'
+                  ))
            ORDER BY updated_at DESC
            LIMIT 1"#,
     )
     .bind(company_id)
     .bind(credential_key)
     .bind(origin)
-    .fetch_optional(pool)
+    .bind(agent_id)
+    .fetch_optional(&mut *tx)
     .await?;
+    tx.commit().await?;
     let Some(account_id) = account_id else {
         return Ok(None);
     };
@@ -1809,6 +2057,7 @@ mod security_tests {
             company_id,
             "hsm_company_api_bearer",
             "https://api.example.com/v1",
+            None,
         )
         .await;
 
@@ -1838,7 +2087,7 @@ mod security_tests {
                 .bind(SqlxJson(json!({"allowed_origins":["https://api.example.com:443"]})))
                 .execute(&pool).await.unwrap();
         }
-        let resolved = resolve_credential(&pool, a, "billing", "https://api.example.com/v1")
+        let resolved = resolve_credential(&pool, a, "billing", "https://api.example.com/v1", None)
             .await
             .unwrap();
         assert_eq!(resolved.as_deref(), Some("token-a"));
@@ -1868,7 +2117,7 @@ mod security_tests {
         .await
         .unwrap();
         let resolved =
-            resolve_credential(&pool, company_id, "billing", "https://api.example.com/v1")
+            resolve_credential(&pool, company_id, "billing", "https://api.example.com/v1", None)
                 .await
                 .unwrap();
         assert_eq!(resolved, None);
@@ -1891,7 +2140,7 @@ mod security_tests {
         .await
         .expect("break only the credential account lookup");
 
-        let error = resolve_credential(&pool, company_id, "billing", "https://api.example.com/v1")
+        let error = resolve_credential(&pool, company_id, "billing", "https://api.example.com/v1", None)
             .await
             .expect_err("credential database failure must not become missing authentication");
 
@@ -1943,7 +2192,7 @@ mod security_tests {
                 .native_account
                 .unwrap();
         let url = "https://graph.microsoft.com/v1.0/me/messages";
-        let credential = resolve_native_oauth_credential(&pool, company_id, &selected, url)
+        let credential = resolve_native_oauth_credential(&pool, company_id, &selected, url, None)
             .await
             .unwrap()
             .unwrap();
@@ -1952,7 +2201,7 @@ mod security_tests {
             "a newer native account must not replace the requested account"
         );
         assert_eq!(
-            resolve_credential(&pool, company_id, "microsoft_graph", url)
+            resolve_credential(&pool, company_id, "microsoft_graph", url, None)
                 .await
                 .unwrap(),
             None,
@@ -1964,7 +2213,7 @@ mod security_tests {
         sqlx::query("UPDATE connector_accounts SET config_meta=config_meta-'connection_source',updated_at=now()-interval '2 days' WHERE id=$1")
             .bind(other_id).execute(&pool).await.unwrap();
         assert_eq!(
-            resolve_credential(&pool, company_id, "microsoft_graph", url)
+            resolve_credential(&pool, company_id, "microsoft_graph", url, None)
                 .await
                 .unwrap()
                 .as_deref(),

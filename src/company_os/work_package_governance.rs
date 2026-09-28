@@ -1218,9 +1218,10 @@ pub async fn principal_is_active_tx(
     .await
 }
 
-/// Resolve a mutable display name to the immutable registry row used for new
-/// credentials and delegations. Company agents take precedence over runtime
-/// bindings when a legacy company has reused a label.
+/// Resolve a principal to the immutable registry row used for connector
+/// ownership and delegations. Agent display names must resolve to exactly one
+/// active registry row; human principals use the authenticated membership UUID
+/// embedded in their server-issued principal name.
 pub async fn principal_identity_ref_tx(
     tx: &mut Transaction<'_, Postgres>,
     company_id: Uuid,
@@ -1231,7 +1232,14 @@ pub async fn principal_identity_ref_tx(
             WHERE company_id=$1 AND name=$2 AND status='active'
            UNION ALL
            SELECT 'agent_binding' AS kind, id FROM agent_bindings
-            WHERE company_id=$1 AND label=$2 AND status='active'"#,
+            WHERE company_id=$1 AND label=$2 AND status='active'
+           UNION ALL
+           SELECT 'human_membership' AS kind, membership.id
+             FROM company_human_memberships membership
+             JOIN human_identities identity
+               ON identity.id=membership.human_identity_id AND identity.status='active'
+            WHERE membership.company_id=$1 AND membership.status='active'
+              AND 'human-membership:'||membership.id::text=$2"#,
     )
     .bind(company_id)
     .bind(principal)
@@ -1241,10 +1249,11 @@ pub async fn principal_identity_ref_tx(
         return Ok(None);
     }
     let kind = rows[0].get::<String, _>("kind");
-    let kind = if kind == "company_agent" {
-        "company_agent"
-    } else {
-        "agent_binding"
+    let kind = match kind.as_str() {
+        "company_agent" => "company_agent",
+        "agent_binding" => "agent_binding",
+        "human_membership" => "human_membership",
+        _ => return Ok(None),
     };
     Ok(Some((kind, rows[0].get::<Uuid, _>("id"))))
 }

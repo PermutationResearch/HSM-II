@@ -1142,12 +1142,53 @@ async fn discover_tools(
 async fn describe_tool(
     State(st): State<ConsoleState>,
     Path((company_id, tool_key)): Path<(Uuid, String)>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
     let tk = sanitize_tool_key(&tool_key);
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("describe tool begin", error))?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("describe tool tenant", error))?;
+    let token = headers
+        .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"an authenticated company principal is required"})),
+            )
+        })?;
+    let Some((_, actor)) = super::work_package_governance::verify_principal_token_read_only_tx(
+        &mut tx, company_id, token,
+    )
+    .await
+    .map_err(|error| db_err("describe tool principal", error))?
+    else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"invalid, expired, revoked, or inactive principal token"})),
+        ));
+    };
+    let caller = super::connectors::connector_caller_identity_tx(&mut tx, company_id, &actor)
+        .await
+        .map_err(|error| db_err("describe tool connector principal", error))?
+        .ok_or_else(|| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":"an active company member or agent is required"})),
+            )
+        })?;
     let row = sqlx::query_as::<_, ToolCatalogRow>(
         r#"SELECT id, company_id, source_id, tool_key, display_name, description, schema, meta, active,
                   created_at::text, updated_at::text
@@ -1156,7 +1197,7 @@ async fn describe_tool(
     )
     .bind(company_id)
     .bind(tk)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
         (
@@ -1170,12 +1211,45 @@ async fn describe_tool(
             Json(json!({ "error": "tool not found" })),
         ));
     };
+    let mut schema = row.schema.0;
+    if row.meta.0.get("connection_source").and_then(Value::as_str) == Some("native_oauth") {
+        let provider = row
+            .meta
+            .0
+            .get("credential_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let connector_key = row
+            .meta
+            .0
+            .get("connector_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let choices = super::connectors::visible_connector_account_choices_tx(
+            &mut tx,
+            company_id,
+            caller,
+            provider,
+            connector_key,
+        )
+        .await
+        .map_err(|error| db_err("describe tool account choices", error))?;
+        schema["properties"]["account_id"]["oneOf"] = json!(choices
+            .into_iter()
+            .map(|(id, label)| json!({"const":id,"title":label}))
+            .collect::<Vec<_>>());
+    }
+    tx.commit()
+        .await
+        .map_err(|error| db_err("describe tool commit", error))?;
     Ok(Json(json!({
         "tool": {
             "tool_key": row.tool_key,
             "display_name": row.display_name,
             "description": row.description,
-            "schema": row.schema.0,
+            "schema": schema,
             "meta": row.meta.0,
         }
     })))

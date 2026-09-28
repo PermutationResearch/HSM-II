@@ -37,12 +37,9 @@ pub(super) async fn install_tools_tx(
             Json(json!({"error":"The account connector's tool source name is already in use."})),
         )
     })?;
-    let accounts: Vec<(String,String)> = sqlx::query_as(
-        "SELECT id::text,COALESCE(account_label,'Connected account') FROM connector_accounts WHERE company_id=$1 AND connector_key=$2 AND provider=$3 AND status='active' AND config_meta->>'connection_source'='native_oauth' ORDER BY created_at,id"
-    ).bind(company_id).bind(spec.key).bind(spec.account_provider).fetch_all(&mut **tx).await.map_err(|e|super::db_err("account connector choices",e))?;
     let mut keys = Vec::new();
     for op in operations {
-        let tool = catalog::descriptor(spec, &op, &accounts);
+        let tool = catalog::descriptor(spec, &op, &[]);
         let key = tool["tool_key"].as_str().unwrap();
         let result = sqlx::query(
             r#"INSERT INTO company_tool_catalog(company_id,source_id,tool_key,display_name,description,schema,meta,active)

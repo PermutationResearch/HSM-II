@@ -1097,8 +1097,29 @@ export type HsmConnectorAccount = {
   last_success_at?: string | null;
   last_failure_at?: string | null;
   last_error?: string | null;
+  ownership_scope?: "member_owned" | "company_shared";
+  can_manage_agent_grants?: boolean;
   created_at: string;
   updated_at: string;
+};
+
+export type HsmConnectorAccountAgentGrant = {
+  id: string;
+  agent_id: string;
+  agent_name: string;
+  agent_role: string;
+  status: "active" | "revoked" | string;
+  revision: number;
+  granted_at: string;
+  revoked_at?: string | null;
+  updated_at: string;
+};
+
+export type HsmConnectorAccountAgentGrantResponse = {
+  account_id: string;
+  owner_membership_id: string;
+  agents: Array<{ id: string; name: string; role: string }>;
+  grants: HsmConnectorAccountAgentGrant[];
 };
 
 export type HsmConnectorCatalogResponse = {

@@ -1303,11 +1303,26 @@ async fn maybe_send_wake(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
+        let authorized = super::openapi_connector::generic_connector_credential_authorized_for_agent(
+            pool,
+            company_id,
+            &provider_key.to_ascii_lowercase(),
+            url,
+            run.company_agent_id,
+        )
+        .await
+        .map_err(|_| WakeSendError::Internal("credential authorization failed".to_string()))?;
+        if !authorized {
+            return Err(WakeSendError::Invalid(
+                "company credential is missing or not granted to this agent".to_string(),
+            ));
+        }
         let secret = super::openapi_connector::resolve_credential(
             pool,
             company_id,
             &provider_key.to_ascii_lowercase(),
             url,
+            run.company_agent_id,
         )
         .await
         .map_err(|_| WakeSendError::Internal("credential lookup failed".to_string()))?

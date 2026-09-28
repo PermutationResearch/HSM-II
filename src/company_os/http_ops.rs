@@ -1261,6 +1261,14 @@ const HANDLER_OWNED_ADMISSION_ROUTES: &[MutationRoutePattern] = &[
     // writes, and records its receipt before commit. Discovery is the one that
     // leaves the process: it admits, connects, then re-validates the admitted
     // principal before writing anything it learned.
+    MutationRoutePattern::method_template(
+        "POST",
+        "/api/company/companies/*/connector-accounts/*/agent-grants",
+    ),
+    MutationRoutePattern::method_template(
+        "DELETE",
+        "/api/company/companies/*/connector-accounts/*/agent-grants/*",
+    ),
     MutationRoutePattern::template("/api/company/companies/*/connectors/registry"),
     // Installing a directory entry owns the same short admission transaction.
     // Leaving it off this list let the central guard hold the authority lock

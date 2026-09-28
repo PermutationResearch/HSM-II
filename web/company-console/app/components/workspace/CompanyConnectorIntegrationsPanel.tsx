@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Loader2, PlugZap, Search } from "lucide-react";
+import { AlertTriangle, Loader2, PlugZap, Search, Shield, UserMinus, UserPlus } from "lucide-react";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/app/components/ui/card";
@@ -11,6 +11,7 @@ import { Textarea } from "@/app/components/ui/textarea";
 import {
   useApplyRoleTemplateMutation,
   useConnectorAccounts,
+  useConnectorAccountAgentGrants,
   useConnectorCatalog,
   useConnectorSessionTemplates,
   useConnectorSessions,
@@ -18,6 +19,8 @@ import {
   useDeliverTriggerSubscriptionMutation,
   useDiscoverConnectorsMutation,
   usePutConnectorAccountMutation,
+  useGrantConnectorAccountAgentMutation,
+  useRevokeConnectorAccountAgentMutation,
   usePutSessionTemplateMutation,
   useTriggerDeliveryLog,
   useTriggerSubscriptions,
@@ -35,6 +38,9 @@ type Props = {
 export function CompanyConnectorIntegrationsPanel({ apiBase, companyId, focusConnector }: Props) {
   const { data: catalog, isLoading: catLoading } = useConnectorCatalog(apiBase, companyId);
   const { data: accounts = [], isLoading: accLoading } = useConnectorAccounts(apiBase, companyId);
+  const [grantAccountId, setGrantAccountId] = useState<string | null>(null);
+  const [grantAgentId, setGrantAgentId] = useState("");
+  const agentGrants = useConnectorAccountAgentGrants(apiBase, companyId, grantAccountId);
   const { data: sessions = [], isLoading: sessLoading } = useConnectorSessions(apiBase, companyId);
   const { data: templates = [], isLoading: tmplLoading } = useConnectorSessionTemplates(apiBase, companyId);
   const { data: triggers = [], isLoading: trgLoading } = useTriggerSubscriptions(apiBase, companyId);
@@ -42,6 +48,8 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId, focusCon
 
   const discoverMut = useDiscoverConnectorsMutation(apiBase, companyId);
   const putAccountMut = usePutConnectorAccountMutation(apiBase, companyId);
+  const grantAgentMut = useGrantConnectorAccountAgentMutation(apiBase, companyId);
+  const revokeAgentMut = useRevokeConnectorAccountAgentMutation(apiBase, companyId);
   const putTemplateMut = usePutSessionTemplateMutation(apiBase, companyId);
   const applyRoleMut = useApplyRoleTemplateMutation(apiBase, companyId);
   const createTriggerMut = useCreateTriggerSubscriptionMutation(apiBase, companyId);
@@ -71,6 +79,7 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId, focusCon
     '{\n  "api_base": "http://127.0.0.1:3000/v1",\n  "api_key": "",\n  "runtime_profile": "baselayer-firecracker-headless-shell"\n}',
   );
   const [acctRefresh, setAcctRefresh] = useState("");
+  const [acctVisibility, setAcctVisibility] = useState<"member" | "company_shared">("member");
 
   const focusedTemplate = useMemo(() => {
     const target = focusConnector?.trim().toLowerCase();
@@ -173,6 +182,7 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId, focusCon
       account_ref: acctRef.trim(),
       auth_state,
       status: "active",
+      visibility: acctVisibility,
     };
     if (acctRefresh.trim()) body.refresh_token = acctRefresh.trim();
     await putAccountMut.mutateAsync(body);
@@ -334,6 +344,7 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId, focusCon
                   <th className="p-2">Account</th>
                   <th className="p-2">Token</th>
                   <th className="p-2">Status</th>
+                  <th className="p-2">Access</th>
                 </tr>
               </thead>
               <tbody>
@@ -355,11 +366,142 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId, focusCon
                     <td className="p-2">
                       <Badge variant="secondary">{a.status}</Badge>
                     </td>
+                    <td className="p-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant={a.ownership_scope === "member_owned" ? "outline" : "secondary"}>
+                          {a.ownership_scope === "member_owned" ? "Member-owned" : "Company-shared"}
+                        </Badge>
+                        {a.can_manage_agent_grants ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setGrantAccountId((current) => (current === a.id ? null : a.id));
+                              setGrantAgentId("");
+                            }}
+                          >
+                            <Shield className="mr-1.5 h-3.5 w-3.5" />
+                            {grantAccountId === a.id ? "Close access" : "Manage agents"}
+                          </Button>
+                        ) : a.ownership_scope === "member_owned" ? (
+                          <span className="text-xs text-muted-foreground">Granted to this agent</span>
+                        ) : null}
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+
+          {grantAccountId ? (() => {
+            const account = accounts.find((candidate) => candidate.id === grantAccountId);
+            if (!account) return null;
+            const activeAgentIds = new Set(
+              (agentGrants.data?.grants ?? [])
+                .filter((grant) => grant.status === "active")
+                .map((grant) => grant.agent_id),
+            );
+            return (
+              <div className="space-y-3 rounded-xl border border-primary/25 bg-primary/5 p-4">
+                <div>
+                  <p className="flex items-center gap-2 text-sm font-medium">
+                    <Shield className="h-4 w-4" />
+                    Agent access · {account.account_label ?? account.provider}
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Only the selected agent can use this member-owned account. Revocation blocks its next connector dispatch.
+                  </p>
+                </div>
+                {agentGrants.isLoading ? (
+                  <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                ) : agentGrants.error ? (
+                  <p className="text-sm text-destructive">
+                    {agentGrants.error instanceof Error ? agentGrants.error.message : "Could not load grants"}
+                  </p>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap gap-2">
+                      <select
+                        aria-label="Agent to grant connector access"
+                        value={grantAgentId}
+                        onChange={(event) => setGrantAgentId(event.target.value)}
+                        className="h-9 min-w-56 rounded-md border border-admin-border bg-background px-3 text-sm"
+                      >
+                        <option value="">Choose an agent</option>
+                        {(agentGrants.data?.agents ?? [])
+                          .filter((agent) => !activeAgentIds.has(agent.id))
+                          .map((agent) => (
+                            <option key={agent.id} value={agent.id}>
+                              {agent.name} · {agent.role}
+                            </option>
+                          ))}
+                      </select>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={!grantAgentId || grantAgentMut.isPending}
+                        onClick={() =>
+                          grantAgentMut.mutate(
+                            { accountId: account.id, agentId: grantAgentId },
+                            { onSuccess: () => setGrantAgentId("") },
+                          )
+                        }
+                      >
+                        {grantAgentMut.isPending ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <UserPlus className="mr-1.5 h-4 w-4" />}
+                        Grant access
+                      </Button>
+                    </div>
+                    {agentGrants.data?.agents.length === 0 ? (
+                      <p className="text-sm text-muted-foreground">No active model-backed agents are available.</p>
+                    ) : null}
+                    {grantAgentMut.error ? (
+                      <p className="text-sm text-destructive">{grantAgentMut.error.message}</p>
+                    ) : null}
+                    {(agentGrants.data?.grants ?? []).some((grant) => grant.status === "active") ? (
+                      <ul className="space-y-2">
+                        {(agentGrants.data?.grants ?? [])
+                          .filter((grant) => grant.status === "active")
+                          .map((grant) => (
+                            <li
+                              key={grant.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-admin-border bg-card/50 px-3 py-2 text-sm"
+                            >
+                              <span>
+                                {grant.agent_name}{" "}
+                                <span className="text-xs text-muted-foreground">· {grant.agent_role}</span>
+                              </span>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={revokeAgentMut.isPending}
+                                onClick={() =>
+                                  revokeAgentMut.mutate({ accountId: account.id, grantId: grant.id })
+                                }
+                              >
+                                {revokeAgentMut.isPending ? (
+                                  <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                                ) : (
+                                  <UserMinus className="mr-1.5 h-4 w-4" />
+                                )}
+                                Revoke
+                              </Button>
+                            </li>
+                          ))}
+                      </ul>
+                    ) : (
+                      <p className="text-sm text-muted-foreground">No agents currently have access to this account.</p>
+                    )}
+                    {revokeAgentMut.error ? (
+                      <p className="text-sm text-destructive">{revokeAgentMut.error.message}</p>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            );
+          })() : null}
 
           <div id="company-connector-account-setup" className="space-y-2 rounded-xl border border-dashed p-4">
             <p className="text-sm font-medium">Link / update account (PUT)</p>
@@ -371,6 +513,21 @@ export function CompanyConnectorIntegrationsPanel({ apiBase, companyId, focusCon
               <div>
                 <Label htmlFor="ca-ref">Account ref</Label>
                 <Input id="ca-ref" value={acctRef} onChange={(e) => setAcctRef(e.target.value)} />
+              </div>
+              <div>
+                <Label htmlFor="ca-visibility">Account access</Label>
+                <select
+                  id="ca-visibility"
+                  value={acctVisibility}
+                  onChange={(event) => setAcctVisibility(event.target.value as "member" | "company_shared")}
+                  className="h-9 w-full rounded-md border border-admin-border bg-background px-3 text-sm"
+                >
+                  <option value="member">Member-owned · grant agents individually</option>
+                  <option value="company_shared">Shared with the company</option>
+                </select>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Company sharing requires owner or admin authority. Member-owned accounts stay private until you grant an agent access.
+                </p>
               </div>
             </div>
             <div>

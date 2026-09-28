@@ -23,6 +23,8 @@ import type {
   HsmCompanyProfile,
   HsmConnectorTemplate,
   HsmConnectorAccount,
+  HsmConnectorAccountAgentGrant,
+  HsmConnectorAccountAgentGrantResponse,
   HsmConnectorCatalogResponse,
   HsmConnectorSession,
   HsmConnectorSessionTemplate,
@@ -81,6 +83,9 @@ type BoundaryValue =
   | HsmCompanyProfile
   | HsmConnectorTemplate
   | HsmConnectorAccount
+  | HsmConnectorAccountAgentGrant
+  | HsmConnectorAccountAgentGrantResponse["agents"][number]
+  | HsmConnectorAccountAgentGrantResponse
   | HsmConnectorCatalogResponse
   | HsmConnectorSession
   | HsmConnectorSessionTemplate
@@ -556,6 +561,33 @@ function isHsmConnectorAccount(value: BoundaryValue): value is HsmConnectorAccou
     ]) &&
     hasStringArrayFields(value, ["scopes"]) &&
     hasObjectFields(value, ["config_meta"])
+  );
+}
+
+function isHsmConnectorAccountAgentGrant(value: BoundaryValue): value is HsmConnectorAccountAgentGrant {
+  return hasStringFields(value, [
+    "id",
+    "agent_id",
+    "agent_name",
+    "agent_role",
+    "status",
+    "granted_at",
+    "updated_at",
+  ]) && isNumberValue(asObject(value).revision);
+}
+
+function isHsmConnectorAccountAgentChoice(
+  value: BoundaryValue,
+): value is HsmConnectorAccountAgentGrantResponse["agents"][number] {
+  return hasStringFields(value, ["id", "name", "role"]);
+}
+
+function isHsmConnectorAccountAgentGrantResponse(
+  value: BoundaryValue,
+): value is HsmConnectorAccountAgentGrantResponse {
+  return (
+    hasStringFields(value, ["account_id", "owner_membership_id"]) &&
+    hasArrayFields(value, ["agents", "grants"])
   );
 }
 
@@ -1475,6 +1507,90 @@ export function useConnectorAccounts(apiBase: string, companyId: string | null) 
       return parseArray(j.accounts, isHsmConnectorAccount);
     },
     enabled: !!companyId,
+  });
+}
+
+export function useConnectorAccountAgentGrants(
+  apiBase: string,
+  companyId: string,
+  accountId: string | null,
+) {
+  return useQuery({
+    queryKey: ["hsm", "connector-agent-grants", apiBase, companyId, accountId],
+    queryFn: async () => {
+      if (!accountId) throw new Error("missing connector account");
+      const r = await fetch(
+        companyOsUrl(
+          apiBase,
+          `/api/company/companies/${companyId}/connector-accounts/${encodeURIComponent(accountId)}/agent-grants`,
+        ),
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `connector agent grants ${r.status}`));
+      const response = requireObject(
+        j,
+        isHsmConnectorAccountAgentGrantResponse,
+        "connector account grants",
+      );
+      return {
+        ...response,
+        agents: parseArray(response.agents, isHsmConnectorAccountAgentChoice),
+        grants: parseArray(response.grants, isHsmConnectorAccountAgentGrant),
+      };
+    },
+    enabled: !!accountId,
+  });
+}
+
+export function useGrantConnectorAccountAgentMutation(apiBase: string, companyId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (args: { accountId: string; agentId: string }) => {
+      const r = await fetch(
+        companyOsUrl(
+          apiBase,
+          `/api/company/companies/${companyId}/connector-accounts/${encodeURIComponent(args.accountId)}/agent-grants`,
+        ),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ agent_id: args.agentId }),
+        },
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `connector agent grant ${r.status}`));
+      return j;
+    },
+    onSuccess: (_data, args) => {
+      void qc.invalidateQueries({
+        queryKey: ["hsm", "connector-agent-grants", apiBase, companyId, args.accountId],
+      });
+      void qc.invalidateQueries({ queryKey: ["hsm", "connector-accounts", apiBase, companyId] });
+    },
+  });
+}
+
+export function useRevokeConnectorAccountAgentMutation(apiBase: string, companyId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (args: { accountId: string; grantId: string }) => {
+      const r = await fetch(
+        companyOsUrl(
+          apiBase,
+          `/api/company/companies/${companyId}/connector-accounts/${encodeURIComponent(args.accountId)}/agent-grants/${encodeURIComponent(args.grantId)}`,
+        ),
+        { method: "DELETE" },
+      );
+      const j = await readJsonObject(r);
+      if (!r.ok) throw new Error(getErrorMessage(j, `connector agent revoke ${r.status}`));
+      return j;
+    },
+    onSuccess: (_data, args) => {
+      void qc.invalidateQueries({
+        queryKey: ["hsm", "connector-agent-grants", apiBase, companyId, args.accountId],
+      });
+      void qc.invalidateQueries({ queryKey: ["hsm", "connector-accounts", apiBase, companyId] });
+    },
   });
 }
 

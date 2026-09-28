@@ -499,13 +499,12 @@ pub(crate) fn tools(spec: AccountConnector) -> Vec<AccountTool> {
 pub(crate) fn descriptor(
     spec: AccountConnector,
     tool: &AccountTool,
-    accounts: &[(String, String)],
+    _accounts: &[(String, String)],
 ) -> Value {
     let mut properties = tool.query.as_object().cloned().unwrap_or_default();
     properties.insert("account_id".into(), json!({
         "type":"string", "format":"uuid",
-        "description":"Choose the connected account authorized for this task. Account selection is required and never inferred from the most recent login.",
-        "oneOf": accounts.iter().map(|(id,label)| json!({"const":id,"title":label})).collect::<Vec<_>>()
+        "description":"Choose an account returned by connector discovery for this authenticated agent. Account selection is required and never inferred from the most recent login."
     }));
     let mut required = vec!["account_id"];
     for name in tool.path_params {
@@ -572,7 +571,7 @@ mod tests {
     }
 
     #[test]
-    fn account_tool_discovery_offers_explicit_accounts_and_only_read_operations() {
+    fn account_tool_discovery_keeps_private_account_choices_out_of_global_catalog() {
         let accounts = vec![
             (
                 "10000000-0000-0000-0000-000000000001".into(),
@@ -587,10 +586,9 @@ mod tests {
         for spec in CONNECTORS {
             for tool in tools(*spec) {
                 let public = descriptor(*spec, &tool, &accounts);
-                assert_eq!(
-                    public["schema"]["properties"]["account_id"]["oneOf"][1]["title"],
-                    "personal@example.com"
-                );
+                assert!(public["schema"]["properties"]["account_id"]
+                    .get("oneOf")
+                    .is_none());
                 assert!(public["schema"]["required"]
                     .as_array()
                     .unwrap()

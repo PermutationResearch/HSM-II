@@ -1,7 +1,7 @@
 use axum::{
     extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,14 @@ pub fn router() -> Router<ConsoleState> {
         .route(
             "/api/company/companies/:company_id/connector-accounts",
             get(list_connector_accounts).put(put_connector_account),
+        )
+        .route(
+            "/api/company/companies/:company_id/connector-accounts/:account_id/agent-grants",
+            get(list_connector_account_agent_grants).post(grant_connector_account_agent),
+        )
+        .route(
+            "/api/company/companies/:company_id/connector-accounts/:account_id/agent-grants/:grant_id",
+            delete(revoke_connector_account_agent_grant),
         )
         .route(
             "/api/company/companies/:company_id/connector-session-templates",
@@ -401,6 +409,150 @@ struct ConnectorAccountRow {
     updated_at: String,
 }
 
+type ApiError = (StatusCode, Json<Value>);
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ConnectorCallerIdentity {
+    pub(super) membership_id: Option<Uuid>,
+    pub(super) company_agent_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+struct ConnectorAgentGrantRow {
+    id: Uuid,
+    agent_id: Uuid,
+    agent_name: String,
+    agent_role: String,
+    status: String,
+    revision: i64,
+    granted_at: chrono::DateTime<chrono::Utc>,
+    revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrantConnectorAccountAgentBody {
+    agent_id: Uuid,
+}
+
+pub(super) async fn connector_caller_identity_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+) -> Result<Option<ConnectorCallerIdentity>, sqlx::Error> {
+    let Some((kind, id)) = super::work_package_governance::principal_identity_ref_tx(
+        tx, company_id, actor,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(match kind {
+        "human_membership" => ConnectorCallerIdentity {
+            membership_id: Some(id),
+            company_agent_id: None,
+        },
+        "company_agent" => ConnectorCallerIdentity {
+            membership_id: None,
+            company_agent_id: Some(id),
+        },
+        // Runtime bindings can still use company-shared accounts, but member
+        // accounts are granted only to the stable company-agent registry.
+        _ => ConnectorCallerIdentity::default(),
+    }))
+}
+
+pub(super) async fn visible_connector_account_choices_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    caller: ConnectorCallerIdentity,
+    provider: Option<&str>,
+    connector_key: Option<&str>,
+) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT account.id,COALESCE(account.account_label,account.provider||' account')
+             FROM connector_accounts account
+            WHERE account.company_id=$1
+              AND account.status='active'
+              AND account.config_meta->>'connection_source'='native_oauth'
+              AND ($4::text IS NULL OR lower(account.provider)=$4)
+              AND ($5::text IS NULL OR lower(account.connector_key)=$5)
+              AND (NOT EXISTS (
+                       SELECT 1 FROM company_connector_account_owners owner
+                        WHERE owner.company_id=account.company_id AND owner.account_id=account.id
+                   )
+                   OR EXISTS (
+                       SELECT 1 FROM company_connector_account_owners owner
+                        WHERE owner.company_id=account.company_id AND owner.account_id=account.id
+                          AND owner.membership_id=$2
+                   )
+                   OR EXISTS (
+                       SELECT 1
+                         FROM company_connector_account_agent_grants grant_row
+                         JOIN company_connector_account_owners owner
+                           ON owner.company_id=grant_row.company_id AND owner.account_id=grant_row.account_id
+                         JOIN company_human_memberships membership
+                           ON membership.company_id=owner.company_id AND membership.id=owner.membership_id
+                         JOIN human_identities identity
+                           ON identity.id=membership.human_identity_id
+                        WHERE grant_row.company_id=account.company_id
+                          AND grant_row.account_id=account.id
+                          AND grant_row.agent_id=$3
+                          AND grant_row.status='active'
+                          AND membership.status='active'
+                          AND identity.status='active'
+                   ))
+            ORDER BY lower(account.provider),lower(account.account_label),account.id"#,
+    )
+    .bind(company_id)
+    .bind(caller.membership_id)
+    .bind(caller.company_agent_id)
+    .bind(provider.map(str::to_ascii_lowercase))
+    .bind(connector_key.map(str::to_ascii_lowercase))
+    .fetch_all(&mut **tx)
+    .await
+}
+
+async fn connector_reader_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<(String, ConnectorCallerIdentity), ApiError> {
+    let token = headers
+        .get(super::work_package_governance::PRINCIPAL_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"an authenticated company principal is required"})),
+            )
+        })?;
+    let Some((_, actor)) = super::work_package_governance::verify_principal_token_read_only_tx(
+        tx, company_id, token,
+    )
+    .await
+    .map_err(|error| db_err("connector account reader", error))?
+    else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"invalid, expired, revoked, or inactive principal token"})),
+        ));
+    };
+    let identity = connector_caller_identity_tx(tx, company_id, &actor)
+        .await
+        .map_err(|error| db_err("connector account reader identity", error))?
+        .ok_or_else(|| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":"an active company member or agent is required"})),
+            )
+        })?;
+    Ok((actor, identity))
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct PutConnectorAccountBody {
     provider: String,
@@ -409,6 +561,8 @@ pub(super) struct PutConnectorAccountBody {
     connector_key: Option<String>,
     #[serde(default)]
     user_ref: Option<String>,
+    #[serde(default)]
+    visibility: Option<String>,
     #[serde(default)]
     account_label: Option<String>,
     #[serde(default)]
@@ -531,8 +685,6 @@ struct DiscoverConnectorsBody {
     query: Option<String>,
     #[serde(default)]
     session_key: Option<String>,
-    #[serde(default)]
-    user_ref: Option<String>,
     #[serde(default)]
     category: Option<String>,
     #[serde(default)]
@@ -758,30 +910,372 @@ async fn get_connector_catalog(
 async fn list_connector_accounts(
     State(st): State<ConsoleState>,
     Path(company_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let Some(ref pool) = st.company_db else {
         return Err(no_db());
     };
     verify_company(pool, company_id).await?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("connector account list begin", error))?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("connector account list tenant", error))?;
+    let (_, caller) = connector_reader_tx(&mut tx, company_id, &headers).await?;
     let rows = sqlx::query_as::<_, ConnectorAccountRow>(
         r#"SELECT id, company_id, provider, account_ref, status, config_meta,
                   connector_key, user_ref, account_label, credential_provider_key,
                   scopes, auth_state, token_refresh_status, token_expires_at, access_token_hint,
                   last_success_at, last_failure_at, last_error,
                   created_at::text, updated_at::text
-           FROM connector_accounts
+           FROM connector_accounts account
            WHERE company_id = $1
+             AND (NOT EXISTS (
+                      SELECT 1 FROM company_connector_account_owners owner
+                       WHERE owner.company_id=account.company_id AND owner.account_id=account.id
+                  )
+                  OR EXISTS (
+                      SELECT 1 FROM company_connector_account_owners owner
+                       WHERE owner.company_id=account.company_id AND owner.account_id=account.id
+                         AND owner.membership_id=$2
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                        FROM company_connector_account_agent_grants grant_row
+                        JOIN company_connector_account_owners owner
+                          ON owner.company_id=grant_row.company_id AND owner.account_id=grant_row.account_id
+                        JOIN company_human_memberships membership
+                          ON membership.company_id=owner.company_id AND membership.id=owner.membership_id
+                        JOIN human_identities identity ON identity.id=membership.human_identity_id
+                       WHERE grant_row.company_id=account.company_id
+                         AND grant_row.account_id=account.id
+                         AND grant_row.agent_id=$3
+                         AND grant_row.status='active'
+                         AND membership.status='active'
+                         AND identity.status='active'
+                  ))
            ORDER BY lower(provider), lower(account_ref)"#,
     )
     .bind(company_id)
-    .fetch_all(pool)
+    .bind(caller.membership_id)
+    .bind(caller.company_agent_id)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| db_err("connectors", e))?;
+    let account_ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
+    let owners: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT account_id,membership_id FROM company_connector_account_owners WHERE company_id=$1 AND account_id=ANY($2)",
+    )
+    .bind(company_id)
+    .bind(&account_ids)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| db_err("connector account ownership", error))?;
+    let owners = owners.into_iter().collect::<std::collections::HashMap<_, _>>();
     let accounts = rows
         .into_iter()
-        .map(public_connector_account)
+        .map(|row| {
+            let owner = owners.get(&row.id).copied();
+            let can_manage_agent_grants =
+                row.status == "active" && owner.is_some() && owner == caller.membership_id;
+            let mut account = public_connector_account(row);
+            account["ownership_scope"] = json!(if owner.is_some() {
+                "member_owned"
+            } else {
+                "company_shared"
+            });
+            account["can_manage_agent_grants"] = json!(can_manage_agent_grants);
+            account
+        })
         .collect::<Vec<_>>();
+    tx.commit()
+        .await
+        .map_err(|error| db_err("connector account list commit", error))?;
     Ok(Json(json!({ "accounts": accounts })))
+}
+
+async fn require_member_owned_account_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    account_id: Uuid,
+) -> Result<Uuid, ApiError> {
+    let caller = connector_caller_identity_tx(tx, company_id, actor)
+        .await
+        .map_err(|error| db_err("connector grant principal", error))?
+        .ok_or_else(|| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":"an active company member is required"})),
+            )
+        })?;
+    let membership_id = caller.membership_id.ok_or_else(|| {
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"only the authenticated member who owns this account can manage its agent grants"})),
+        )
+    })?;
+    let owns_active_account: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1
+                 FROM connector_accounts account
+                 JOIN company_connector_account_owners owner
+                   ON owner.company_id=account.company_id AND owner.account_id=account.id
+                 JOIN company_human_memberships membership
+                   ON membership.company_id=owner.company_id AND membership.id=owner.membership_id
+                 JOIN human_identities identity ON identity.id=membership.human_identity_id
+                WHERE account.company_id=$1 AND account.id=$2
+                  AND owner.membership_id=$3 AND account.status='active'
+                  AND membership.status='active' AND identity.status='active'
+           )"#,
+    )
+    .bind(company_id)
+    .bind(account_id)
+    .bind(membership_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| db_err("connector grant ownership", error))?;
+    if !owns_active_account {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"active member-owned connector account not found"})),
+        ));
+    }
+    Ok(membership_id)
+}
+
+async fn list_connector_account_agent_grants(
+    State(st): State<ConsoleState>,
+    Path((company_id, account_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    verify_company(pool, company_id).await?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("connector grant list begin", error))?;
+    sqlx::query("SELECT company_set_tenant_context($1)")
+        .bind(company_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("connector grant list tenant", error))?;
+    let (actor, _) = connector_reader_tx(&mut tx, company_id, &headers).await?;
+    let membership_id =
+        require_member_owned_account_tx(&mut tx, company_id, &actor, account_id).await?;
+    let agents: Vec<(Uuid, String, String)> = sqlx::query_as(
+        r#"SELECT id,name,role FROM company_agents
+            WHERE company_id=$1 AND status='active' AND adapter_type IS NOT NULL
+            ORDER BY lower(name),id"#,
+    )
+    .bind(company_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| db_err("connector grant agent list", error))?;
+    let grants = sqlx::query_as::<_, ConnectorAgentGrantRow>(
+        r#"SELECT grant_row.id,grant_row.agent_id,agent.name AS agent_name,
+                  agent.role AS agent_role,grant_row.status,grant_row.revision,
+                  grant_row.granted_at,grant_row.revoked_at,grant_row.updated_at
+             FROM company_connector_account_agent_grants grant_row
+             JOIN company_agents agent
+               ON agent.company_id=grant_row.company_id AND agent.id=grant_row.agent_id
+            WHERE grant_row.company_id=$1 AND grant_row.account_id=$2
+            ORDER BY lower(agent.name),grant_row.id"#,
+    )
+    .bind(company_id)
+    .bind(account_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| db_err("connector grant list", error))?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("connector grant list commit", error))?;
+    Ok(Json(json!({
+        "account_id": account_id,
+        "owner_membership_id": membership_id,
+        "agents": agents.into_iter().map(|(id,name,role)| json!({"id":id,"name":name,"role":role})).collect::<Vec<_>>(),
+        "grants": grants,
+    })))
+}
+
+async fn grant_connector_account_agent(
+    State(st): State<ConsoleState>,
+    Path((company_id, account_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+    Json(body): Json<GrantConnectorAccountAgentBody>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    admission.require_company(company_id)?;
+    verify_company(pool, company_id).await?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("connector grant begin", error))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    let membership_id =
+        require_member_owned_account_tx(&mut tx, company_id, &actor, account_id).await?;
+    let agent: Option<(String, String)> = sqlx::query_as(
+        r#"SELECT name,role FROM company_agents
+            WHERE company_id=$1 AND id=$2 AND status='active' AND adapter_type IS NOT NULL
+            FOR SHARE"#,
+    )
+    .bind(company_id)
+    .bind(body.agent_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| db_err("connector grant target", error))?;
+    let Some((agent_name, agent_role)) = agent else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"active model-backed company agent not found"})),
+        ));
+    };
+    let (grant_id, revision): (Uuid, i64) = sqlx::query_as(
+        r#"INSERT INTO company_connector_account_agent_grants
+              (company_id,account_id,agent_id,granted_by_membership_id)
+           VALUES($1,$2,$3,$4)
+           ON CONFLICT(company_id,account_id,agent_id) DO UPDATE
+              SET status='active',revision=company_connector_account_agent_grants.revision+1,
+                  granted_by_membership_id=EXCLUDED.granted_by_membership_id,
+                  revoked_by_membership_id=NULL,granted_at=clock_timestamp(),revoked_at=NULL,
+                  updated_at=clock_timestamp()
+           RETURNING id,revision"#,
+    )
+    .bind(company_id)
+    .bind(account_id)
+    .bind(body.agent_id)
+    .bind(membership_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| db_err("connector grant upsert", error))?;
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "connector_account_agent_granted",
+        "connector_account_agent_grant",
+        &grant_id.to_string(),
+        json!({"account_id":account_id,"agent_id":body.agent_id,"agent_name":agent_name,
+            "agent_role":agent_role,"revision":revision,"owner_membership_id":membership_id}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("connector grant commit", error))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({"grant_id":grant_id,"account_id":account_id,"agent_id":body.agent_id,
+            "agent_name":agent_name,"revision":revision,"status":"active"})),
+    ))
+}
+
+async fn revoke_connector_account_agent_grant(
+    State(st): State<ConsoleState>,
+    Path((company_id, account_id, grant_id)): Path<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Extension(admission): Extension<super::http_api::VerifiedMutationAdmission>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(pool) = st.company_db.as_ref() else {
+        return Err(no_db());
+    };
+    admission.require_company(company_id)?;
+    verify_company(pool, company_id).await?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| db_err("connector grant revoke begin", error))?;
+    super::http_api::lock_mutation_authority_tx(
+        &mut tx,
+        company_id,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    let (actor, governance) = super::http_api::revalidate_mutation_admission_tx(
+        &mut tx,
+        &headers,
+        &admission,
+        super::work_package_governance::SCOPE_CONNECTORS,
+    )
+    .await?;
+    let membership_id =
+        require_member_owned_account_tx(&mut tx, company_id, &actor, account_id).await?;
+    let revoked: Option<(Uuid, String, i64)> = sqlx::query_as(
+        r#"UPDATE company_connector_account_agent_grants grant_row
+              SET status='revoked',revision=grant_row.revision+1,
+                  revoked_by_membership_id=$4,revoked_at=clock_timestamp(),updated_at=clock_timestamp()
+             FROM company_agents agent
+            WHERE grant_row.company_id=$1 AND grant_row.account_id=$2 AND grant_row.id=$3
+              AND grant_row.status='active'
+              AND agent.company_id=grant_row.company_id AND agent.id=grant_row.agent_id
+           RETURNING grant_row.agent_id,agent.name,grant_row.revision"#,
+    )
+    .bind(company_id)
+    .bind(account_id)
+    .bind(grant_id)
+    .bind(membership_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| db_err("connector grant revoke", error))?;
+    let Some((agent_id, agent_name, revision)) = revoked else {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_connector_account_agent_grants WHERE company_id=$1 AND account_id=$2 AND id=$3)",
+        )
+        .bind(company_id)
+        .bind(account_id)
+        .bind(grant_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| db_err("connector grant revoke replay", error))?;
+        if !exists {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":"connector agent grant not found"})),
+            ));
+        }
+        tx.commit()
+            .await
+            .map_err(|error| db_err("connector grant revoke replay commit", error))?;
+        return Ok(Json(json!({"revoked":false,"grant_id":grant_id})));
+    };
+    super::tool_catalog::record_governed_receipt_tx(
+        &mut tx,
+        company_id,
+        &actor,
+        "connector_account_agent_revoked",
+        "connector_account_agent_grant",
+        &grant_id.to_string(),
+        json!({"account_id":account_id,"agent_id":agent_id,"agent_name":agent_name,
+            "revision":revision,"owner_membership_id":membership_id}),
+        &governance,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| db_err("connector grant revoke commit", error))?;
+    Ok(Json(json!({"revoked":true,"grant_id":grant_id,"agent_id":agent_id,
+        "agent_name":agent_name,"revision":revision})))
 }
 
 pub(super) async fn put_connector_account(
@@ -841,6 +1335,53 @@ async fn put_connector_account_inner(
         )
         .await?
     };
+    let caller = connector_caller_identity_tx(&mut tx, company_id, &actor)
+        .await
+        .map_err(|error| db_err("connector account owner identity", error))?
+        .ok_or_else(|| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":"an active company member or agent is required"})),
+            )
+        })?;
+    let requested_visibility = body.visibility.as_deref().map(str::trim);
+    if requested_visibility.is_some_and(|value| !matches!(value, "member" | "company_shared")) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"visibility must be member or company_shared"})),
+        ));
+    }
+    let can_share_with_company = if let Some(membership_id) = caller.membership_id {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_human_memberships membership JOIN human_identities identity ON identity.id=membership.human_identity_id WHERE membership.company_id=$1 AND membership.id=$2 AND membership.status='active' AND identity.status='active' AND membership.role IN ('owner','admin'))",
+        )
+        .bind(company_id)
+        .bind(membership_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| db_err("connector account sharing authority", error))?
+    } else {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
+        )
+        .bind(company_id)
+        .bind(&actor)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| db_err("connector account sharing authority", error))?
+    };
+    if requested_visibility == Some("member") && caller.membership_id.is_none() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"member-owned connector accounts require an authenticated human membership"})),
+        ));
+    }
+    if requested_visibility == Some("company_shared") && !can_share_with_company {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"sharing a connector account with the company requires owner or admin authority"})),
+        ));
+    }
     if let Some((spec, _)) = oauth {
         if super::connector_oauth::registered_service(&mut tx, company_id, spec.key)
             .await?
@@ -880,11 +1421,60 @@ async fn put_connector_account_inner(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("active");
+    let ownership_lock = format!("connector-account-upsert:{company_id}:{provider}:{account_ref}");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(ownership_lock)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| db_err("connector account ownership lock", error))?;
     let existing: Option<(SqlxJson<Value>, Option<String>)> = sqlx::query_as(
         "SELECT auth_state, refresh_token FROM connector_accounts WHERE company_id=$1 AND provider=$2 AND account_ref=$3 FOR UPDATE",
     )
     .bind(company_id).bind(&provider).bind(&account_ref).fetch_optional(&mut *tx).await
     .map_err(|e| db_err("connectors", e))?;
+    let existing_owner_membership_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT owner.membership_id
+             FROM connector_accounts account
+             JOIN company_connector_account_owners owner
+               ON owner.company_id=account.company_id AND owner.account_id=account.id
+            WHERE account.company_id=$1 AND account.provider=$2 AND account.account_ref=$3"#,
+    )
+    .bind(company_id)
+    .bind(&provider)
+    .bind(&account_ref)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| db_err("connector account existing owner", error))?;
+    if existing_owner_membership_id.is_some()
+        && existing_owner_membership_id != caller.membership_id
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"only the owning company member can update this connector account"})),
+        ));
+    }
+    let existing_visibility = if existing_owner_membership_id.is_some() {
+        "member"
+    } else {
+        "company_shared"
+    };
+    if existing.is_some()
+        && requested_visibility.is_some_and(|visibility| visibility != existing_visibility)
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"connector account ownership cannot be changed during an update; create a new account with the intended visibility"})),
+        ));
+    }
+    let owner_membership_id_for_new = if existing.is_none() {
+        match requested_visibility {
+            Some("company_shared") => None,
+            Some("member") => caller.membership_id,
+            _ => caller.membership_id,
+        }
+    } else {
+        existing_owner_membership_id
+    };
     let legacy_auth_needs_rewrap = body.auth_state.is_none()
         && existing.as_ref().is_some_and(|(auth, _)| {
             auth.0.as_object().is_some_and(|object| {
@@ -1063,6 +1653,20 @@ async fn put_connector_account_inner(
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| db_err("connectors", e))?;
+    if existing.is_none() {
+        if let Some(membership_id) = owner_membership_id_for_new {
+            sqlx::query(
+                "INSERT INTO company_connector_account_owners(company_id,account_id,membership_id) VALUES($1,$2,$3)",
+            )
+            .bind(company_id)
+            .bind(row.id)
+            .bind(membership_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| db_err("connector account owner create", error))?;
+        }
+    }
+    let owner_membership_id = existing_owner_membership_id.or(owner_membership_id_for_new);
     if body.auth_state.is_none() {
         if let Some(stored) = existing
             .as_ref()
@@ -1094,12 +1698,23 @@ async fn put_connector_account_inner(
     sqlx::query("INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,origin) VALUES($1,$2,'authored_connector_account_upserted','connector_account',$3,$4,'system')")
         .bind(company_id).bind(&actor).bind(row.id.to_string())
         .bind(SqlxJson(super::work_package_governance::with_governance(
-            json!({"provider":provider,"account_ref":account_ref,"installed_tools":installed_tools}), &governance)))
+            json!({"provider":provider,"account_ref":account_ref,"installed_tools":installed_tools,
+                "ownership_scope":if owner_membership_id.is_some() { "member_owned" } else { "company_shared" }}), &governance)))
         .execute(&mut *tx).await.map_err(|e| db_err("connectors", e))?;
     tx.commit().await.map_err(|e| db_err("connectors", e))?;
+    let can_manage_agent_grants = row.status == "active"
+        && owner_membership_id.is_some()
+        && owner_membership_id == caller.membership_id;
+    let mut public_account = public_connector_account(row);
+    public_account["ownership_scope"] = json!(if owner_membership_id.is_some() {
+        "member_owned"
+    } else {
+        "company_shared"
+    });
+    public_account["can_manage_agent_grants"] = json!(can_manage_agent_grants);
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "account": public_connector_account(row) })),
+        Json(json!({ "account": public_account })),
     ))
 }
 
@@ -1553,6 +2168,7 @@ mod tests {
                 account_ref: "primary".into(),
                 connector_key: None,
                 user_ref: None,
+                visibility: None,
                 account_label: Some("Primary".into()),
                 credential_provider_key: None,
                 scopes: None,
@@ -1791,13 +2407,22 @@ async fn discover_connectors(
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
-    super::http_api::revalidate_mutation_admission_tx(
+    let (actor, _) = super::http_api::revalidate_mutation_admission_tx(
         &mut tx,
         &headers,
         &admission,
         super::work_package_governance::SCOPE_CONNECTORS,
     )
     .await?;
+    let caller = connector_caller_identity_tx(&mut tx, company_id, &actor)
+        .await
+        .map_err(|error| db_err("connector discovery principal", error))?
+        .ok_or_else(|| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":"an active company member or agent is required"})),
+            )
+        })?;
     let configured = sqlx::query_as::<_, ConnectorSummaryRow>(
         r#"SELECT provider_key, COUNT(*)::bigint AS connector_count
            FROM company_connectors
@@ -1813,43 +2438,47 @@ async fn discover_connectors(
         .map(|r| (r.provider_key, r.connector_count))
         .collect::<std::collections::HashMap<_, _>>();
 
-    let accounts = if let Some(user_ref) = body
-        .user_ref
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        sqlx::query_as::<_, ConnectorAccountRow>(
-            r#"SELECT id, company_id, provider, account_ref, status, config_meta,
-                      connector_key, user_ref, account_label, credential_provider_key,
-                      scopes, auth_state, token_refresh_status, token_expires_at, access_token_hint,
-                      last_success_at, last_failure_at, last_error,
-                      created_at::text, updated_at::text
-               FROM connector_accounts
-               WHERE company_id = $1 AND (user_ref = $2 OR user_ref IS NULL)
-               ORDER BY lower(provider), lower(account_ref)"#,
-        )
-        .bind(company_id)
-        .bind(user_ref)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|e| db_err("connectors", e))?
-    } else {
-        sqlx::query_as::<_, ConnectorAccountRow>(
-            r#"SELECT id, company_id, provider, account_ref, status, config_meta,
-                      connector_key, user_ref, account_label, credential_provider_key,
-                      scopes, auth_state, token_refresh_status, token_expires_at, access_token_hint,
-                      last_success_at, last_failure_at, last_error,
-                      created_at::text, updated_at::text
-               FROM connector_accounts
-               WHERE company_id = $1
-               ORDER BY lower(provider), lower(account_ref)"#,
-        )
-        .bind(company_id)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|e| db_err("connectors", e))?
-    };
+    let accounts = sqlx::query_as::<_, ConnectorAccountRow>(
+        r#"SELECT id, company_id, provider, account_ref, status, config_meta,
+                  connector_key, user_ref, account_label, credential_provider_key,
+                  scopes, auth_state, token_refresh_status, token_expires_at, access_token_hint,
+                  last_success_at, last_failure_at, last_error,
+                  created_at::text, updated_at::text
+           FROM connector_accounts account
+           WHERE company_id = $1
+             AND account.status = 'active'
+             AND (NOT EXISTS (
+                      SELECT 1 FROM company_connector_account_owners owner
+                       WHERE owner.company_id=account.company_id AND owner.account_id=account.id
+                  )
+                  OR EXISTS (
+                      SELECT 1 FROM company_connector_account_owners owner
+                       WHERE owner.company_id=account.company_id AND owner.account_id=account.id
+                         AND owner.membership_id=$2
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                        FROM company_connector_account_agent_grants grant_row
+                        JOIN company_connector_account_owners owner
+                          ON owner.company_id=grant_row.company_id AND owner.account_id=grant_row.account_id
+                        JOIN company_human_memberships membership
+                          ON membership.company_id=owner.company_id AND membership.id=owner.membership_id
+                        JOIN human_identities identity ON identity.id=membership.human_identity_id
+                       WHERE grant_row.company_id=account.company_id
+                         AND grant_row.account_id=account.id
+                         AND grant_row.agent_id=$3
+                         AND grant_row.status='active'
+                         AND membership.status='active'
+                         AND identity.status='active'
+                  ))
+           ORDER BY lower(provider), lower(account_ref)"#,
+    )
+    .bind(company_id)
+    .bind(caller.membership_id)
+    .bind(caller.company_agent_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| db_err("connectors", e))?;
 
     let session_allowed = if let Some(session_key) = body
         .session_key
@@ -1896,6 +2525,7 @@ async fn discover_connectors(
             acc.entry(row.provider.clone())
                 .or_default()
                 .push(redact_public_value(&json!({
+                    "account_id": row.id,
                     "account_ref": row.account_ref,
                     "label": row.account_label,
                     "connector_key": row.connector_key,
