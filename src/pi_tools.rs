@@ -4,7 +4,6 @@
 //! - read: Read file contents with offset/limit support
 //! - write: Write content to a file (creates parent directories)
 //! - edit: Edit a file by replacing exact text
-//! - bash: Execute bash commands with optional timeout
 //! - grep: Search file contents
 //! - find: Find files by pattern
 //! - ls: List directory contents
@@ -15,9 +14,6 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use crate::memory::{AgentTool, ToolContext, ToolResult, ToolSideEffect};
 
@@ -31,12 +27,6 @@ const GREP_MAX_LINES: usize = 100;
 const MAX_LINE_LENGTH: usize = 500;
 /// Maximum files for find/ls
 const MAX_FILES: usize = 1000;
-/// Maximum command output to retain per stream.
-const MAX_COMMAND_OUTPUT_BYTES: usize = 10_000;
-/// Default bash timeout.
-const DEFAULT_BASH_TIMEOUT_SECS: u64 = 120;
-/// Maximum caller-provided bash timeout.
-const MAX_BASH_TIMEOUT_SECS: u64 = 600;
 
 fn project_root() -> Result<PathBuf, String> {
     std::env::current_dir()
@@ -488,185 +478,6 @@ impl AgentTool for PiEditTool {
 }
 
 // ============================================================================
-// Bash Tool
-// ============================================================================
-
-#[derive(Default)]
-pub struct PiBashTool;
-
-impl PiBashTool {
-    pub fn new() -> Self {
-        Self
-    }
-
-    fn parse_input(&self, input: &str) -> Result<(String, Option<u64>), String> {
-        if input.trim().starts_with('{') {
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(input) {
-                let command = json
-                    .get("command")
-                    .and_then(|v| v.as_str())
-                    .ok_or("Missing 'command' parameter")?;
-                let timeout = json.get("timeout").and_then(|v| v.as_u64());
-                return Ok((command.to_string(), timeout));
-            }
-        }
-        Ok((input.trim().to_string(), None))
-    }
-
-    fn run_command(
-        &self,
-        command: &str,
-        timeout_secs: Option<u64>,
-        cwd: &Path,
-    ) -> Result<(String, i32), String> {
-        let blocked = [
-            "rm -rf /",
-            "rm -rf ~",
-            "> /dev/sda",
-            "mkfs",
-            "dd if=/dev/zero",
-        ];
-        for dangerous in &blocked {
-            if command.contains(dangerous) {
-                return Err(format!("Blocked dangerous command: {}", dangerous));
-            }
-        }
-
-        let timeout_secs = timeout_secs
-            .unwrap_or(DEFAULT_BASH_TIMEOUT_SECS)
-            .clamp(1, MAX_BASH_TIMEOUT_SECS);
-        let mut child = Command::new("bash")
-            .arg("-c")
-            .arg(command)
-            .current_dir(cwd)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("Failed to execute: {}", e))?;
-
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "Failed to capture stdout".to_string())?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| "Failed to capture stderr".to_string())?;
-        let stdout_handle = thread::spawn(move || read_stream_capped(stdout));
-        let stderr_handle = thread::spawn(move || read_stream_capped(stderr));
-
-        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("Command timed out after {timeout_secs}s"));
-                }
-                Ok(None) => thread::sleep(Duration::from_millis(50)),
-                Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("Failed to poll command: {e}"));
-                }
-            }
-        };
-
-        let stdout = stdout_handle
-            .join()
-            .map_err(|_| "stdout reader panicked".to_string())??;
-        let stderr = stderr_handle
-            .join()
-            .map_err(|_| "stderr reader panicked".to_string())??;
-
-        let result = if stderr.is_empty() {
-            stdout
-        } else if stdout.is_empty() {
-            stderr
-        } else {
-            format!("stdout:\n{}\n\nstderr:\n{}", stdout, stderr)
-        };
-
-        Ok((result, status.code().unwrap_or(-1)))
-    }
-}
-
-fn read_stream_capped<R: Read>(mut reader: R) -> Result<String, String> {
-    let mut bytes = Vec::with_capacity(MAX_COMMAND_OUTPUT_BYTES);
-    reader
-        .by_ref()
-        .take(MAX_COMMAND_OUTPUT_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("Failed to read command output: {e}"))?;
-    let was_truncated = bytes.len() > MAX_COMMAND_OUTPUT_BYTES;
-    if was_truncated {
-        bytes.truncate(MAX_COMMAND_OUTPUT_BYTES);
-    }
-    let mut out = String::from_utf8_lossy(&bytes).to_string();
-    if was_truncated {
-        out.push_str("\n... [truncated]");
-    }
-    Ok(out)
-}
-
-impl AgentTool for PiBashTool {
-    fn name(&self) -> &str {
-        "pi_bash"
-    }
-
-    fn description(&self) -> &str {
-        "Execute a bash command.\n\
-         Usage: pi_bash {\"command\": \"...\", \"timeout\": 120}"
-    }
-
-    fn execute(&self, input: &str, _ctx: &ToolContext) -> ToolResult {
-        let (command, timeout) = match self.parse_input(input) {
-            Ok(p) => p,
-            Err(e) => {
-                return ToolResult {
-                    output: format!("Error: {}", e),
-                    side_effects: vec![],
-                    confidence: 0.0,
-                }
-            }
-        };
-
-        if command.is_empty() {
-            return ToolResult {
-                output: "Error: No command provided".to_string(),
-                side_effects: vec![],
-                confidence: 0.0,
-            };
-        }
-
-        let cwd = match project_root() {
-            Ok(root) => root,
-            Err(e) => return tool_error(e),
-        };
-
-        match self.run_command(&command, timeout, &cwd) {
-            Ok((output, exit_code)) => {
-                let success = exit_code == 0;
-                ToolResult {
-                    output: format!("Exit code: {}\n```\n{}\n```", exit_code, output),
-                    side_effects: vec![ToolSideEffect::RecordExperience {
-                        description: format!("Coder executed: {}", command),
-                        outcome_positive: success,
-                    }],
-                    confidence: if success { 1.0 } else { 0.5 },
-                }
-            }
-            Err(e) => ToolResult {
-                output: format!("Error: {}", e),
-                side_effects: vec![],
-                confidence: 0.0,
-            },
-        }
-    }
-}
-
-// ============================================================================
 // Grep Tool
 // ============================================================================
 
@@ -1074,7 +885,6 @@ pub fn create_pi_tools() -> Vec<Box<dyn AgentTool>> {
         Box::new(PiReadTool::new()),
         Box::new(PiWriteTool::new()),
         Box::new(PiEditTool::new()),
-        Box::new(PiBashTool::new()),
         Box::new(PiGrepTool::new()),
         Box::new(PiFindTool::new()),
         Box::new(PiLsTool::new()),
@@ -1105,26 +915,6 @@ mod tests {
         let root = root.path().canonicalize().unwrap();
         let err = resolve_write_target(&root, Path::new("../outside.txt")).unwrap_err();
         assert!(err.contains("outside project directory"));
-    }
-
-    #[test]
-    fn bash_timeout_is_enforced() {
-        let root = tempfile::tempdir().unwrap();
-        let tool = PiBashTool::new();
-        let started = Instant::now();
-        let err = tool
-            .run_command("sleep 2", Some(1), root.path())
-            .unwrap_err();
-        assert!(err.contains("timed out"));
-        assert!(started.elapsed() < Duration::from_secs(2));
-    }
-
-    #[test]
-    fn command_output_is_capped() {
-        let data = vec![b'a'; MAX_COMMAND_OUTPUT_BYTES + 32];
-        let out = read_stream_capped(&data[..]).unwrap();
-        assert!(out.len() < MAX_COMMAND_OUTPUT_BYTES + 64);
-        assert!(out.contains("[truncated]"));
     }
 
     #[test]

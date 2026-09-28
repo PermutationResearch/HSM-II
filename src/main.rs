@@ -2660,7 +2660,6 @@ impl App {
                 if arg.is_empty() {
                     "Coder Agent — Available tools:\n\
                      • pi_read <filepath> — Read file contents\n\
-                     • pi_bash <command> — Execute bash commands\n\
                      • pi_grep <pattern> — Search in files\n\
                      • pi_find <pattern> — Find files by name\n\
                      • pi_ls [path] — List directory\n\
@@ -5934,64 +5933,6 @@ impl App {
                     if let Some(ref db) = self.roodb {
                         let _ = self.hydrate_skillbank_from_roodb(db.clone()).await;
                     }
-                }
-                BgEvent::QueryResult { sql, rows, headers } => {
-                    let formatted = if rows.is_empty() {
-                        format!("Query returned no rows.\nSQL: {}", sql)
-                    } else {
-                        let col_widths: Vec<usize> = headers
-                            .iter()
-                            .enumerate()
-                            .map(|(i, h)| {
-                                rows.iter()
-                                    .map(|r| r.get(i).map(|s| s.len()).unwrap_or(0))
-                                    .max()
-                                    .unwrap_or(0)
-                                    .max(h.len())
-                            })
-                            .collect();
-                        let header_line = headers
-                            .iter()
-                            .enumerate()
-                            .map(|(i, h)| format!("{:<width$}", h, width = col_widths[i]))
-                            .collect::<Vec<_>>()
-                            .join(" | ");
-                        let sep_line = col_widths
-                            .iter()
-                            .map(|&w| "-".repeat(w))
-                            .collect::<Vec<_>>()
-                            .join("-+-");
-                        let data_lines: Vec<String> = rows
-                            .iter()
-                            .map(|row| {
-                                row.iter()
-                                    .enumerate()
-                                    .map(|(i, v)| {
-                                        format!(
-                                            "{:<width$}",
-                                            v,
-                                            width = col_widths.get(i).copied().unwrap_or(v.len())
-                                        )
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join(" | ")
-                            })
-                            .collect();
-                        let mut s =
-                            format!("{}\n{}\n{}", header_line, sep_line, data_lines.join("\n"));
-                        s.push_str(&format!(
-                            "\n({} row{})",
-                            rows.len(),
-                            if rows.len() == 1 { "" } else { "s" }
-                        ));
-                        s
-                    };
-                    // Legacy producers may still surface a diagnostic result in local chat.
-                    self.chat_messages.push(ChatMsg {
-                        role: "assistant".into(),
-                        content: formatted,
-                        model: "roodb".into(),
-                    });
                 }
                 BgEvent::WebChat {
                     text,

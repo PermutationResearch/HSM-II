@@ -411,7 +411,7 @@ pub use hnsw_index::HnswLikeIndex;
 
 // Pi Agent coding tools integration
 pub use pi_tools::{
-    create_pi_tools, PiBashTool, PiEditTool, PiFindTool, PiGrepTool, PiLsTool, PiReadTool,
+    create_pi_tools, PiEditTool, PiFindTool, PiGrepTool, PiLsTool, PiReadTool,
     PiWriteTool,
 };
 
