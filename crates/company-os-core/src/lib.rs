@@ -9,11 +9,11 @@
 pub mod ack;
 pub mod acp_session;
 pub mod cluster_roles;
-pub mod company_op;
 pub mod command_ledger;
 pub mod command_registry;
-pub mod credential_boundary;
+pub mod company_op;
 pub mod contract_regeneration;
+pub mod credential_boundary;
 pub mod database;
 pub mod decision_episode;
 pub mod decision_episode_store;

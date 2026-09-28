@@ -308,7 +308,7 @@ async fn record_snapshot(
             return Err((
                 StatusCode::CONFLICT,
                 Json(json!({"error": "snapshot_key already exists for this source"})),
-            ))
+            ));
         }
     };
     receipt(

@@ -102,8 +102,14 @@ fn microcompaction_clears_only_clearable_tool_outputs() {
     assert_eq!(receipt.cleared.len(), 2);
     assert!(receipt.estimated_tokens_after < receipt.estimated_tokens_before);
     assert!(output_text(&manager, "c1").starts_with(MICROCOMPACTED_OUTPUT_PREFIX));
-    assert!(output_text(&manager, "c2").starts_with("c2:"), "write is pinned");
-    assert!(output_text(&manager, "c3").starts_with("c3:"), "undeclared is never cleared");
+    assert!(
+        output_text(&manager, "c2").starts_with("c2:"),
+        "write is pinned"
+    );
+    assert!(
+        output_text(&manager, "c3").starts_with("c3:"),
+        "undeclared is never cleared"
+    );
     assert_eq!(manager.cleared_outputs().len(), 2);
 }
 
@@ -144,8 +150,16 @@ fn microcompaction_never_touches_the_newest_n_turns() {
         },
         lookup,
     );
-    let ids: Vec<&str> = recent_two.cleared.iter().map(|c| c.call_id.as_str()).collect();
-    assert_eq!(ids, ["c1"], "c4 is inside the newest two turns, c5 is current");
+    let ids: Vec<&str> = recent_two
+        .cleared
+        .iter()
+        .map(|c| c.call_id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        ["c1"],
+        "c4 is inside the newest two turns, c5 is current"
+    );
     let nothing_old_enough = manager.plan_microcompaction(
         &MicrocompactionPolicy {
             min_age_turns: 3,
@@ -198,7 +212,8 @@ fn restore_puts_back_only_a_cleared_output() {
     assert_eq!(restored.restore, RestoreHint::ReRun);
     assert_eq!(output_text(&manager, "c1"), "c1: restored");
     assert_eq!(manager.cleared_outputs().len(), 1);
-    assert!(manager
-        .restore_cleared("c1", vec![])
-        .is_err(), "restored once");
+    assert!(
+        manager.restore_cleared("c1", vec![]).is_err(),
+        "restored once"
+    );
 }

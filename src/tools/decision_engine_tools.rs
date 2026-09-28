@@ -131,8 +131,10 @@ fn run(params: Value) -> Result<(DecisionProof, Option<RollingHorizonState>), St
         }
         "rolling_horizon" => match params.get("state") {
             Some(state) if !state.is_null() => {
-                let state: RollingHorizonState = serde_json::from_value(state.clone())
-                    .map_err(|error| format!("state does not match {ROLLING_STATE_SCHEMA}: {error}"))?;
+                let state: RollingHorizonState =
+                    serde_json::from_value(state.clone()).map_err(|error| {
+                        format!("state does not match {ROLLING_STATE_SCHEMA}: {error}")
+                    })?;
                 let realized = params
                     .get("realized_demand")
                     .and_then(Value::as_f64)
@@ -146,7 +148,9 @@ fn run(params: Value) -> Result<(DecisionProof, Option<RollingHorizonState>), St
                 Ok((proof, Some(state)))
             }
         },
-        other => Err(format!("unsupported problem `{other}`; use inventory_policy or rolling_horizon")),
+        other => Err(format!(
+            "unsupported problem `{other}`; use inventory_policy or rolling_horizon"
+        )),
     }
 }
 
@@ -192,7 +196,10 @@ mod tests {
         assert!(output.success, "{:?}", output.error);
         let payload: Value = serde_json::from_str(&output.result).expect("json payload");
         assert_eq!(payload["schema"], PROOF_SCHEMA);
-        assert_eq!(payload["proof"]["proposed_actions"][0]["approval_action_type"], "spend");
+        assert_eq!(
+            payload["proof"]["proposed_actions"][0]["approval_action_type"],
+            "spend"
+        );
         assert_eq!(payload["proof"]["proposed_actions"][0]["executed"], false);
         assert!(payload.get("state").is_none());
     }
@@ -208,7 +215,9 @@ mod tests {
         let state = payload["state"].clone();
         assert_eq!(payload["state_schema"], ROLLING_STATE_SCHEMA);
         let second = tool
-            .execute(json!({"problem": "rolling_horizon", "state": state, "realized_demand": 140.0}))
+            .execute(
+                json!({"problem": "rolling_horizon", "state": state, "realized_demand": 140.0}),
+            )
             .await;
         assert!(second.success, "{:?}", second.error);
         let payload: Value = serde_json::from_str(&second.result).expect("json payload");

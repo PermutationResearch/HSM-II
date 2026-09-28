@@ -60,7 +60,9 @@ pub struct RollingHorizonState {
 impl RollingHorizonState {
     fn validate(&self) -> Result<(), String> {
         if self.schema != ROLLING_STATE_SCHEMA {
-            return Err(format!("expected rolling state schema {ROLLING_STATE_SCHEMA}"));
+            return Err(format!(
+                "expected rolling state schema {ROLLING_STATE_SCHEMA}"
+            ));
         }
         if !(0.0..=1.0).contains(&self.smoothing_alpha) {
             return Err("smoothing_alpha must be in [0, 1]".into());
@@ -79,7 +81,9 @@ impl RollingHorizonState {
     }
 }
 
-pub fn start(problem: InventoryPolicyProblem) -> Result<(RollingHorizonState, DecisionProof), String> {
+pub fn start(
+    problem: InventoryPolicyProblem,
+) -> Result<(RollingHorizonState, DecisionProof), String> {
     let mut state = RollingHorizonState {
         schema: ROLLING_STATE_SCHEMA.into(),
         problem,
@@ -137,12 +141,17 @@ pub fn observe(
         on_hand_after: round(state.problem.on_hand, 3),
     });
 
-    update_demand_model(&mut state.problem.demand, realized_demand, state.smoothing_alpha);
+    update_demand_model(
+        &mut state.problem.demand,
+        realized_demand,
+        state.smoothing_alpha,
+    );
 
     let mut proof = inventory::solve(&state.problem)?;
     state.place_order(proof.decision.order_quantity_now);
     for assumption in proof.assumptions.iter_mut() {
-        if assumption.key == "demand" || assumption.key == "on_hand" || assumption.key == "on_order" {
+        if assumption.key == "demand" || assumption.key == "on_hand" || assumption.key == "on_order"
+        {
             assumption.source = "caller_assumption_updated_by_observations".into();
         }
     }
@@ -191,7 +200,12 @@ fn calibration(observations: &[Observation]) -> Calibration {
         .filter(|o| o.realized > 0.0)
         .map(|o| ((o.realized - o.forecast_mean) / o.realized).abs())
         .collect();
-    let bias = mean(&observations.iter().map(|o| o.realized - o.forecast_mean).collect::<Vec<_>>());
+    let bias = mean(
+        &observations
+            .iter()
+            .map(|o| o.realized - o.forecast_mean)
+            .collect::<Vec<_>>(),
+    );
     let covered = observations
         .iter()
         .filter(|o| o.realized >= o.forecast_p10 && o.realized <= o.forecast_p90)
@@ -211,7 +225,10 @@ mod tests {
     fn problem() -> InventoryPolicyProblem {
         InventoryPolicyProblem {
             item: "SKU-200".into(),
-            demand: DemandModel::Normal { mean: 100.0, std_dev: 15.0 },
+            demand: DemandModel::Normal {
+                mean: 100.0,
+                std_dev: 15.0,
+            },
             lead_time_periods: 2,
             review_period_periods: 1,
             unit_cost: 5.0,
@@ -232,7 +249,10 @@ mod tests {
         assert_eq!(state.period, 0);
         assert_eq!(state.pipeline.len(), 1);
         assert_eq!(state.pipeline[0].arrives_at_period, 2);
-        assert_eq!(state.pipeline[0].quantity, proof.decision.order_quantity_now);
+        assert_eq!(
+            state.pipeline[0].quantity,
+            proof.decision.order_quantity_now
+        );
         assert_eq!(state.problem.on_order, proof.decision.order_quantity_now);
         assert_eq!(proof.calibration.as_ref().map(|c| c.observations), Some(0));
     }
@@ -242,7 +262,10 @@ mod tests {
         let (state, first) = start(problem()).expect("starts");
         let ordered = first.decision.order_quantity_now;
         let (state, _) = observe(state, 100.0).expect("period 1");
-        assert_eq!(state.problem.on_hand, 20.0, "120 on hand minus 100 realized");
+        assert_eq!(
+            state.problem.on_hand, 20.0,
+            "120 on hand minus 100 realized"
+        );
         assert_eq!(state.observations[0].shortage_units, 0.0);
         let (state, _) = observe(state, 100.0).expect("period 2");
         // The first order arrived at period 2 before consumption: 20 + ordered - 100.
@@ -268,7 +291,10 @@ mod tests {
         );
         let calibration = last.calibration.expect("calibration present");
         assert_eq!(calibration.observations, 6);
-        assert!(calibration.bias.unwrap() > 0.0, "forecasts under-shot, bias must be positive");
+        assert!(
+            calibration.bias.unwrap() > 0.0,
+            "forecasts under-shot, bias must be positive"
+        );
         assert!(calibration.mean_abs_pct_error.unwrap() > 0.0);
         assert!(last
             .assumptions
@@ -300,7 +326,9 @@ mod tests {
     #[test]
     fn empirical_models_grow_their_window_from_observations() {
         let mut p = problem();
-        p.demand = DemandModel::Empirical { samples: vec![90.0, 110.0] };
+        p.demand = DemandModel::Empirical {
+            samples: vec![90.0, 110.0],
+        };
         let (state, _) = start(p).expect("starts");
         let (state, _) = observe(state, 130.0).expect("observe");
         match &state.problem.demand {
@@ -312,7 +340,9 @@ mod tests {
     #[test]
     fn negative_or_wrong_schema_input_is_refused() {
         let (state, _) = start(problem()).expect("starts");
-        assert!(observe(state.clone(), -1.0).unwrap_err().contains("realized_demand"));
+        assert!(observe(state.clone(), -1.0)
+            .unwrap_err()
+            .contains("realized_demand"));
         let mut wrong = state;
         wrong.schema = "other".into();
         assert!(observe(wrong, 1.0).unwrap_err().contains("schema"));

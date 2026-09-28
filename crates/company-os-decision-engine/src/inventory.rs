@@ -56,7 +56,9 @@ impl DemandModel {
                 }
             }
             DemandModel::Normal { mean, std_dev } => (mean + std_dev * normal_quantile(p)).max(0.0),
-            DemandModel::LogNormal { median, sigma } => (median.ln() + sigma * normal_quantile(p)).exp(),
+            DemandModel::LogNormal { median, sigma } => {
+                (median.ln() + sigma * normal_quantile(p)).exp()
+            }
         }
     }
 
@@ -67,20 +69,29 @@ impl DemandModel {
                     return Err("demand.samples must contain at least one observation".into());
                 }
                 if samples.len() > MAX_EMPIRICAL_SAMPLES {
-                    return Err(format!("demand.samples is capped at {MAX_EMPIRICAL_SAMPLES} observations"));
+                    return Err(format!(
+                        "demand.samples is capped at {MAX_EMPIRICAL_SAMPLES} observations"
+                    ));
                 }
-                if samples.iter().any(|value| !value.is_finite() || *value < 0.0) {
+                if samples
+                    .iter()
+                    .any(|value| !value.is_finite() || *value < 0.0)
+                {
                     return Err("demand.samples must be finite and non-negative".into());
                 }
             }
             DemandModel::Normal { mean, std_dev } => {
                 if !mean.is_finite() || *mean < 0.0 || !std_dev.is_finite() || *std_dev < 0.0 {
-                    return Err("demand.mean and demand.std_dev must be finite and non-negative".into());
+                    return Err(
+                        "demand.mean and demand.std_dev must be finite and non-negative".into(),
+                    );
                 }
             }
             DemandModel::LogNormal { median, sigma } => {
                 if !median.is_finite() || *median <= 0.0 || !sigma.is_finite() || *sigma < 0.0 {
-                    return Err("demand.median must be positive and demand.sigma non-negative".into());
+                    return Err(
+                        "demand.median must be positive and demand.sigma non-negative".into(),
+                    );
                 }
             }
         }
@@ -148,8 +159,14 @@ impl InventoryPolicyProblem {
                 return Err(format!("{name} must be finite and non-negative"));
             }
         }
-        if self.holding_cost_per_unit == 0.0 && self.shortage_cost_per_unit == 0.0 && self.target_service_level.is_none() {
-            return Err("set holding_cost_per_unit or shortage_cost_per_unit, or a target_service_level".into());
+        if self.holding_cost_per_unit == 0.0
+            && self.shortage_cost_per_unit == 0.0
+            && self.target_service_level.is_none()
+        {
+            return Err(
+                "set holding_cost_per_unit or shortage_cost_per_unit, or a target_service_level"
+                    .into(),
+            );
         }
         if let Some(target) = self.target_service_level {
             if !(0.0..1.0).contains(&target) {
@@ -162,7 +179,9 @@ impl InventoryPolicyProblem {
             }
         }
         if self.scenario_count == 0 || self.scenario_count > MAX_SCENARIOS {
-            return Err(format!("scenario_count must be between 1 and {MAX_SCENARIOS}"));
+            return Err(format!(
+                "scenario_count must be between 1 and {MAX_SCENARIOS}"
+            ));
         }
         Ok(())
     }
@@ -182,7 +201,10 @@ pub(crate) struct ScenarioSet {
     pub sampling: &'static str,
 }
 
-pub(crate) fn sample_protection_demand(problem: &InventoryPolicyProblem, digest: &str) -> ScenarioSet {
+pub(crate) fn sample_protection_demand(
+    problem: &InventoryPolicyProblem,
+    digest: &str,
+) -> ScenarioSet {
     let periods = problem.protection_interval() as f64;
     let n = problem.scenario_count as usize;
     let mut rng = SplitMix64::from_digest(digest);
@@ -222,10 +244,18 @@ pub(crate) fn sample_protection_demand(problem: &InventoryPolicyProblem, digest:
         ),
     };
     samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    ScenarioSet { sorted: samples, sampling }
+    ScenarioSet {
+        sorted: samples,
+        sampling,
+    }
 }
 
-fn evaluate(problem: &InventoryPolicyProblem, sorted: &[f64], order_up_to: f64, label: &str) -> CandidateEvaluation {
+fn evaluate(
+    problem: &InventoryPolicyProblem,
+    sorted: &[f64],
+    order_up_to: f64,
+    label: &str,
+) -> CandidateEvaluation {
     let n = sorted.len() as f64;
     let mut holding = 0.0;
     let mut shortage = 0.0;
@@ -253,7 +283,8 @@ fn evaluate(problem: &InventoryPolicyProblem, sorted: &[f64], order_up_to: f64, 
         expected_holding_units: round(expected_holding, 3),
         expected_shortage_units: round(expected_shortage, 3),
         expected_cost: round(
-            expected_holding * problem.holding_cost_per_unit + expected_shortage * problem.shortage_cost_per_unit,
+            expected_holding * problem.holding_cost_per_unit
+                + expected_shortage * problem.shortage_cost_per_unit,
             2,
         ),
     }
@@ -432,7 +463,10 @@ mod tests {
     fn normal_problem() -> InventoryPolicyProblem {
         InventoryPolicyProblem {
             item: "SKU-100".into(),
-            demand: DemandModel::Normal { mean: 100.0, std_dev: 20.0 },
+            demand: DemandModel::Normal {
+                mean: 100.0,
+                std_dev: 20.0,
+            },
             lead_time_periods: 3,
             review_period_periods: 1,
             unit_cost: 12.0,
@@ -470,7 +504,10 @@ mod tests {
         let mut problem = normal_problem();
         problem.target_service_level = Some(0.99);
         let proof = solve(&problem).expect("solves");
-        assert!(proof.decision.cycle_service_level >= 0.99 - 1e-9, "target must be met");
+        assert!(
+            proof.decision.cycle_service_level >= 0.99 - 1e-9,
+            "target must be met"
+        );
         let expected = 400.0 + 2.3263478740 * 40.0;
         assert!((proof.decision.order_up_to - expected).abs() < 3.0);
         assert!(proof.decision.flags.is_empty());
@@ -489,7 +526,9 @@ mod tests {
     #[test]
     fn identical_inputs_replay_to_an_identical_proof() {
         let problem = InventoryPolicyProblem {
-            demand: DemandModel::Empirical { samples: vec![80.0, 95.0, 110.0, 120.0, 90.0, 105.0] },
+            demand: DemandModel::Empirical {
+                samples: vec![80.0, 95.0, 110.0, 120.0, 90.0, 105.0],
+            },
             ..normal_problem()
         };
         let first = solve(&problem).expect("solves");
@@ -512,19 +551,26 @@ mod tests {
     fn invalid_inputs_are_refused_with_the_field_named() {
         let mut problem = normal_problem();
         problem.shortage_cost_per_unit = -1.0;
-        assert!(solve(&problem).unwrap_err().contains("shortage_cost_per_unit"));
+        assert!(solve(&problem)
+            .unwrap_err()
+            .contains("shortage_cost_per_unit"));
         let mut problem = normal_problem();
         problem.demand = DemandModel::Empirical { samples: vec![] };
         assert!(solve(&problem).unwrap_err().contains("demand.samples"));
         let mut problem = normal_problem();
         problem.target_service_level = Some(1.0);
-        assert!(solve(&problem).unwrap_err().contains("target_service_level"));
+        assert!(solve(&problem)
+            .unwrap_err()
+            .contains("target_service_level"));
     }
 
     #[test]
     fn lognormal_demand_solves_and_reports_its_sampler() {
         let problem = InventoryPolicyProblem {
-            demand: DemandModel::LogNormal { median: 100.0, sigma: 0.25 },
+            demand: DemandModel::LogNormal {
+                median: 100.0,
+                sigma: 0.25,
+            },
             ..normal_problem()
         };
         let proof = solve(&problem).expect("solves");

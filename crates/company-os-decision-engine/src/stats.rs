@@ -7,7 +7,8 @@ pub struct SplitMix64(u64);
 impl SplitMix64 {
     pub fn from_digest(digest: &str) -> Self {
         let hex = digest.trim_start_matches("sha256:");
-        let seed = u64::from_str_radix(&hex[..16.min(hex.len())], 16).unwrap_or(0x9E37_79B9_7F4A_7C15);
+        let seed =
+            u64::from_str_radix(&hex[..16.min(hex.len())], 16).unwrap_or(0x9E37_79B9_7F4A_7C15);
         Self(seed)
     }
 

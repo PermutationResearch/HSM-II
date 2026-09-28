@@ -172,8 +172,15 @@ async fn compaction_attribute_round_trips_into_the_definition_but_not_the_wire()
         Some(hsm_agent_tools::ToolCompaction::RERUNNABLE)
     );
     let write = pinned_write.definition();
-    assert_eq!(write.compaction, Some(hsm_agent_tools::ToolCompaction::PINNED));
-    assert_eq!(add.definition().compaction, None, "undeclared tools carry no policy");
+    assert_eq!(
+        write.compaction,
+        Some(hsm_agent_tools::ToolCompaction::PINNED)
+    );
+    assert_eq!(
+        add.definition().compaction,
+        None,
+        "undeclared tools carry no policy"
+    );
     // The serialized definition (what the provider sees) never mentions it.
     let wire = serde_json::to_value(&read).unwrap();
     assert!(wire.get("compaction").is_none());
