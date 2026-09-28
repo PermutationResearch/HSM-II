@@ -15,9 +15,9 @@ Status labels:
 
 | Area | Status | What exists |
 | --- | --- | --- |
-| One-command local startup | Live | Repo path: `bash scripts/company-os-up.sh`. Starts the local Company Console path, `hsm_console`, Postgres when needed, and the worker/chat route. Public installer shape is `curl -fsSL .../install.sh | bash`; keep the exact URL in release/install docs when published. |
+| One-command local startup | Live | Repo path: `./company-os`. It starts or reuses the local Company Console path, `hsm_console`, Postgres when needed, and the worker/chat route, then prints one ready URL. `scripts/company-os-up.sh` is the internal supervisor. Public installer shape is `curl -fsSL .../install.sh | bash`; keep the exact URL in release/install docs when published. |
 | First-run onboarding | Partial | Create company, choose model lane (`OpenRouter`, `Ollama`, or `UI-only`), run proof demo, show success checklist, and explain the trust summary. Some first-run/browser-harness work is still dirty in this worktree and should be verified before release. |
-| Canonical runtime path | Live | `src/bin/hsm_console.rs`, `src/company_os/`, `migrations/`, `web/company-console/`, and `scripts/company-os-up.sh`. See `docs/company-os/CANONICAL_PRODUCT_PATH.md`. |
+| Canonical runtime path | Live | `src/bin/hsm_console.rs`, `src/company_os/`, `migrations/`, `web/company-console/`, and `./company-os` (which delegates internally to the supervisor). See `docs/company-os/CANONICAL_PRODUCT_PATH.md`. |
 | What this is | Live | A local-first operating system for delegated tasks: company ledger, operator console, task worker execution, memory, governance, evidence, and promotion loops. |
 | What this is not | Live | Not a hosted SaaS by itself. Not "agents run your whole company unsupervised." Not full Paperclip parity yet. |
 
@@ -130,7 +130,7 @@ Status labels:
 Before calling this "done" for a release, verify:
 
 ```bash
-bash scripts/company-os-up.sh
+./company-os
 bash scripts/company-os-sacred-loops.sh
 bash scripts/agent-red-squigglies.sh
 ```

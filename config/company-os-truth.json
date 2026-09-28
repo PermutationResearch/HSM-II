@@ -4,7 +4,7 @@
   "release_candidate": "Company OS v1 — Local-First Spine",
   "release_posture": "Ship the Rust-native monolith. Power Mode exposes safe advanced surfaces on localhost; execution-changing and provider-backed lanes remain explicit. Rustler stays a thin optional bridge.",
   "truth_statement": "Company OS is the local-first operating spine for HSM-II: Company Console, hsm_console, Postgres, agent-chat, the native ReAct worker, company tools, memory, workspace, connectors, governance, traces, and eval/promotion. Optional lanes extend the spine but do not define it.",
-  "canonical_command": "bash scripts/company-os-up.sh",
+  "canonical_command": "./company-os",
   "canonical_docs": [
     "docs/company-os/COMPLETE_COMPANY_OS.md",
     "docs/company-os/COMPANY_OS_AGENT_CHAT_LAUNCH.md",
