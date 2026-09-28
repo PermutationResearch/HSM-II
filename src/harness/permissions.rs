@@ -186,10 +186,23 @@ impl PermissionSet {
                 readable_env: vec![],
                 writable_env: vec![],
             },
-            "http" | "fetch" | "curl" | "http_request" | "webhook_send" | "web_search"
-            | "firecrawl_scrape" | "browser_use_run" | "browser_navigate" | "browser_click"
-            | "browser_type" | "browser_screenshot" | "browser_get_text" | "browser_wait"
-            | "browser_close" => Self {
+            "http"
+            | "fetch"
+            | "curl"
+            | "http_request"
+            | "webhook_send"
+            | "web_search"
+            | "firecrawl_scrape"
+            | "browser_use_run"
+            | "browser_navigate"
+            | "browser_click"
+            | "browser_type"
+            | "browser_screenshot"
+            | "browser_get_text"
+            | "browser_wait"
+            | "browser_close"
+            | "browser_webmcp_list_tools"
+            | "browser_webmcp_call_tool" => Self {
                 granted: vec![Permission {
                     resource: "network".into(),
                     level: AccessLevel::Read,

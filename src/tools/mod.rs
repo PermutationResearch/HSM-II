@@ -7,6 +7,7 @@
 //! - firecrawl_scrape - Firecrawl API (markdown/html; needs FIRECRAWL_API_KEY)
 //! - browser_navigate, browser_wait, browser_click, browser_type, browser_screenshot
 //! - browser_get_text, browser_close
+//! - browser_webmcp_list_tools, browser_webmcp_call_tool
 //! - browser_use_run (Browser Use provider bridge)
 //!
 //! ## File Operations (10 tools)
@@ -131,7 +132,8 @@ pub use web_search::WebSearchTool;
 // Browser tools
 pub use browser_tools::{
     BrowserClickTool, BrowserCloseTool, BrowserGetTextTool, BrowserNavigateTool,
-    BrowserScreenshotTool, BrowserTypeTool, BrowserWaitTool,
+    BrowserScreenshotTool, BrowserTypeTool, BrowserWaitTool, BrowserWebMcpCallTool,
+    BrowserWebMcpListTools,
 };
 pub use browser_use_tool::BrowserUseRunTool;
 
@@ -577,7 +579,13 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
                 "external_mutation"
             }
         }
-        "webhook_send" | "git_push" | "browser_use_run" | "browser_click" | "browser_type" => {
+        "webhook_send"
+        | "git_push"
+        | "browser_use_run"
+        | "browser_click"
+        | "browser_type"
+        | "browser_webmcp_call_tool" =>
+        {
             "external_mutation"
         }
         "web_search"
@@ -592,7 +600,8 @@ fn canonical_tool_effect(tool_name: &str, params_or_schema: &Value) -> &'static 
         | "browser_screenshot"
         | "browser_get_text"
         | "browser_wait"
-        | "browser_close" => "network_request",
+        | "browser_close"
+        | "browser_webmcp_list_tools" => "network_request",
         "company_create_task"
         | "company_delegate_subagent"
         | "company_update_task"
@@ -1403,6 +1412,8 @@ pub fn register_all_tools(registry: &mut ToolRegistry) {
     registry.register(Arc::new(BrowserScreenshotTool::new()));
     registry.register(Arc::new(BrowserGetTextTool::new()));
     registry.register(Arc::new(BrowserCloseTool::new()));
+    registry.register(Arc::new(BrowserWebMcpListTools::new()));
+    registry.register(Arc::new(BrowserWebMcpCallTool::new()));
     registry.register(Arc::new(BrowserUseRunTool::new()));
 
     // Git tools

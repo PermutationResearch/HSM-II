@@ -765,6 +765,7 @@ fn call_sensitive_external_tool(tool_name: &str) -> bool {
             | "browser_use_run"
             | "browser_click"
             | "browser_type"
+            | "browser_webmcp_call_tool"
     )
 }
 

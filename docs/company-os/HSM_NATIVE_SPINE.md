@@ -132,6 +132,15 @@ patch/file/usage artifacts for these CLIs until host-side artifact correlation
 exists. Browser defaults to explicit session IDs so concurrent Company OS runs
 cannot reuse a process-global session; legacy reuse is opt-in only.
 
+The Browserbase lane can consume page-provided WebMCP tools with
+`browser_webmcp_list_tools` and `browser_webmcp_call_tool`. Both require the
+explicit browser `session_id`, and discovery is feature-detected against the
+active page's WebMCP agent bridge. Page tool names, descriptions, and schemas
+are untrusted input. Calls remain classified as external mutations and pass
+through normal ToolRegistry policy and approval handling, regardless of
+page-declared annotations. WebMCP runs in the page's browser context; it does
+not replace the backend MCP connector registry.
+
 ## 5. HSM Gateway
 
 Telegram, Discord, Slack, email, browser, web chat, and future presence

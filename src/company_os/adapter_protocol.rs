@@ -355,7 +355,7 @@ pub fn adapter_catalog() -> Vec<AdapterManifest> {
             "browser",
             "Browser worker adapter",
             AdapterExecutionMode::Browser,
-            &["browser_worker", "playwright"],
+            &["browser_worker", "playwright", "webmcp_page_tools"],
             &["navigation", "screenshots", "downloads", "form_actions"],
             vec![
                 permission("browser:session", true),
