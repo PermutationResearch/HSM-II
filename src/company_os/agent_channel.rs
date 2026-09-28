@@ -3166,10 +3166,10 @@ mod tests {
         // Delivery is clock-derived; preserve the append-only row and wait on
         // the same PostgreSQL clock used by the visibility predicates.
         sqlx::query("SELECT pg_sleep_until($1 + INTERVAL '50 milliseconds')")
-        .bind(delayed.deliver_at)
-        .execute(&pool)
-        .await
-        .expect("wait until delivery is due");
+            .bind(delayed.deliver_at)
+            .execute(&pool)
+            .await
+            .expect("wait until delivery is due");
         let due = read_since(&pool, company_id, channel.id, -1, 50)
             .await
             .expect("read");

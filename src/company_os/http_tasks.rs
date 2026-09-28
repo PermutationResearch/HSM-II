@@ -494,17 +494,16 @@ async fn get_task_context_projection_markdown(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let mut tx = begin_task_verification_read(&state, company_id, &headers).await?;
-    let projection = super::context_projection::render_task_context_projection_tx(
-        &mut tx, company_id, task_id,
-    )
-    .await
-    .map_err(task_db_err)?
-    .ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"task not found for company"})),
-        )
-    })?;
+    let projection =
+        super::context_projection::render_task_context_projection_tx(&mut tx, company_id, task_id)
+            .await
+            .map_err(task_db_err)?
+            .ok_or_else(|| {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"error":"task not found for company"})),
+                )
+            })?;
     tx.commit().await.map_err(task_db_err)?;
 
     Response::builder()
