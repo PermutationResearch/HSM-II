@@ -62,6 +62,14 @@ fn zeroize_in_place(bytes: &mut [u8]) {
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
+struct ZeroizingRequestBuffer(Vec<u8>);
+
+impl Drop for ZeroizingRequestBuffer {
+    fn drop(&mut self) {
+        zeroize_in_place(&mut self.0);
+    }
+}
+
 fn connected_stdout() -> anyhow::Result<UnixStream> {
     let descriptor = unsafe { libc::dup(libc::STDOUT_FILENO as RawFd) };
     if descriptor < 0 {
@@ -75,18 +83,17 @@ fn connected_stdout() -> anyhow::Result<UnixStream> {
 
 fn main() -> anyhow::Result<()> {
     let (socket, broker_uid, broker_gid) = arguments()?;
-    let mut encoded = Vec::new();
+    let mut encoded = ZeroizingRequestBuffer(Vec::new());
     std::io::stdin()
         .take((MAX_REQUEST_BYTES + 1) as u64)
-        .read_to_end(&mut encoded)
+        .read_to_end(&mut encoded.0)
         .context("VCS supervisor request read failed")?;
-    if encoded.is_empty() || encoded.len() > MAX_REQUEST_BYTES {
+    if encoded.0.is_empty() || encoded.0.len() > MAX_REQUEST_BYTES {
         return Err(anyhow!("VCS supervisor request size is invalid"));
     }
-    let value =
-        serde_json::from_slice(&encoded).context("VCS supervisor request is invalid JSON")?;
+    let value = serde_json::from_slice(&encoded.0)
+        .context("VCS supervisor request is invalid JSON")?;
     let request = VcsBrokerRequest::from_json(value).map_err(|error| anyhow!(error))?;
-    zeroize_in_place(&mut encoded);
 
     let response_stream = connected_stdout()?;
     let mut client = VcsBrokerClient::connect(&socket, broker_uid, broker_gid)
