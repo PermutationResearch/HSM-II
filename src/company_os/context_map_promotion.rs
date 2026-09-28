@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::console::ConsoleState;
 
+use super::context_map_peek::{self, ContextMapEntry};
 use super::memory_arbitrator::{self, MemoryWriteRequest};
 use super::no_db;
 
@@ -93,6 +94,7 @@ async fn verify_context_map_proposal(
     struct Row {
         trace_id: Uuid,
         proposed_body: String,
+        proposed_edits: SqlxJson<Value>,
         status: String,
         superseded_memory_id: Option<Uuid>,
     }
@@ -113,7 +115,7 @@ async fn verify_context_map_proposal(
     )
     .await?;
     let row = sqlx::query_as::<_, Row>(
-        r#"SELECT trace_id, proposed_body, status, superseded_memory_id
+        r#"SELECT trace_id, proposed_body, proposed_edits, status, superseded_memory_id
            FROM context_map_proposals
            WHERE id = $1 AND company_id = $2
            FOR UPDATE"#,
@@ -217,7 +219,29 @@ async fn verify_context_map_proposal(
         String::new()
     };
 
-    let merged = merge_context_map_bodies(&prior_body, &row.proposed_body);
+    let proposed = proposal_entries(&row.proposed_body, &row.proposed_edits.0, row.trace_id)?;
+    let proposed_keys = proposed
+        .iter()
+        .map(|entry| entry.key.clone())
+        .collect::<std::collections::HashSet<_>>();
+    let (merged, retained) = context_map_peek::bounded_context_map(
+        proposed,
+        context_map_peek::parse_context_map_body(&prior_body),
+        context_map_peek::configured_max_body_chars(),
+    );
+    if retained.is_empty()
+        || !retained
+            .iter()
+            .any(|entry| proposed_keys.contains(&entry.key))
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "code": "context_map_budget_too_small",
+                "error": "context map budget cannot retain a proposed entry",
+            })),
+        ));
+    }
     let title = format!("Context map (trace {})", &row.trace_id.to_string()[..8]);
     let mut mem_req = MemoryWriteRequest::context_map_promotion(
         company_id,
@@ -311,16 +335,47 @@ async fn verify_context_map_proposal(
     })))
 }
 
-fn merge_context_map_bodies(prior: &str, delta: &str) -> String {
-    let p = prior.trim();
-    let d = delta.trim();
-    if p.is_empty() {
-        return d.to_string();
+fn proposal_entries(
+    body: &str,
+    edits: &Value,
+    trace_id: Uuid,
+) -> Result<Vec<ContextMapEntry>, (StatusCode, Json<Value>)> {
+    if edits.get("version").and_then(Value::as_u64) != Some(2) {
+        // Proposals written before structured edits remain approvable.
+        return Ok(context_map_peek::parse_context_map_body(body));
     }
-    if d.is_empty() {
-        return p.to_string();
+    let Some(ops) = edits.get("ops").and_then(Value::as_array) else {
+        return Err(invalid_proposal_edits());
+    };
+    let mut entries = Vec::with_capacity(ops.len());
+    for op in ops {
+        if op.get("op").and_then(Value::as_str) != Some("upsert") {
+            return Err(invalid_proposal_edits());
+        }
+        let Some(value) = op.get("entry") else {
+            return Err(invalid_proposal_edits());
+        };
+        let entry: ContextMapEntry =
+            serde_json::from_value(value.clone()).map_err(|_| invalid_proposal_edits())?;
+        if entry.trace_id != Some(trace_id) || !(1..=3).contains(&entry.priority) {
+            return Err(invalid_proposal_edits());
+        }
+        entries.push(entry);
     }
-    format!("{p}\n\n---\n\n## Trace update\n{d}")
+    if entries.is_empty() {
+        return Err(invalid_proposal_edits());
+    }
+    Ok(entries)
+}
+
+fn invalid_proposal_edits() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "code": "context_map_invalid_proposal_edits",
+            "error": "context map proposal edits are invalid",
+        })),
+    )
 }
 
 fn db_err(e: sqlx::Error) -> (StatusCode, Json<Value>) {
@@ -333,3 +388,27 @@ fn db_err(e: sqlx::Error) -> (StatusCode, Json<Value>) {
 
 #[cfg(test)]
 mod pending_source_trace_tests;
+
+#[cfg(test)]
+mod structured_edit_tests {
+    use super::*;
+
+    #[test]
+    fn proposal_edits_must_cite_the_source_trace() {
+        let source = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let edits = json!({
+            "version": 2,
+            "ops": [{
+                "op": "upsert",
+                "entry": {
+                    "key": "path:a", "kind": "path", "priority": 3,
+                    "text": "src/company_os", "trace_id": other,
+                    "task_id": null, "turn": 1, "tool": "read_file"
+                }
+            }]
+        });
+        let err = proposal_entries("", &edits, source).unwrap_err();
+        assert_eq!(err.1 .0["code"], "context_map_invalid_proposal_edits");
+    }
+}

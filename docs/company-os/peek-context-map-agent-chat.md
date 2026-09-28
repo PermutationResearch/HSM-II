@@ -60,10 +60,14 @@ or memory search before acting.
 When `HSM_PEEK_CONTEXT_MAP_FROM_TRACE=1` (default), successful agent runs
 persist an `agent_run_traces` row and enqueue a **context_map_proposal**:
 
-1. **Distiller (heuristic v1)** — `src/company_os/context_map_peek.rs` extracts
-   orientation tool paths, tool names, and short `tool_end` snippets from the trace.
-2. **Cartographer** — proposal body is structured markdown sections (`proposed_body` + `proposed_edits` JSON).
-3. **Evictor** — `HSM_PEEK_CONTEXT_MAP_MAX_CHARS` (default 8000) caps proposal size.
+1. **Distiller (heuristic v2)** — `src/company_os/context_map_peek.rs` extracts
+   orientation tool paths, tool names, and short `tool_end` snippets with source-trace provenance.
+2. **Cartographer** — `proposed_body` carries keyed `PEEK_CONTEXT_MAP_V2` entries;
+   `proposed_edits` records matching upserts. Later observations of the same source
+   replace stale snippets when an operator promotes the proposal.
+3. **Evictor** — `HSM_PEEK_CONTEXT_MAP_MAX_CHARS` (default 8000) caps the full
+   serialized map. Low-priority entries are removed first without cutting a
+   retained fact or its provenance; prior manual maps have the highest priority.
 4. **Governance** — proposals stay `proposed` until an operator approves via API.
 
 ### APIs

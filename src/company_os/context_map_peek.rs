@@ -1,9 +1,12 @@
 //! PEEK-style context map proposals distilled from agent run traces.
 //!
-//! v1: heuristic distiller (tool paths + short outputs) — no extra LLM call.
+//! Heuristic distiller (tool paths + short outputs) with structured v2 edits;
+//! no extra LLM call.
 //! Promotion is governance-gated via `context_map_promotion` HTTP routes.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -20,6 +23,116 @@ const ORIENTATION_TOOLS: &[&str] = &[
     "company_memory_list_artifacts",
     "workspace",
 ];
+
+/// The body is deliberately self-describing: the next promotion can merge by
+/// key instead of appending another copy of the same orientation fact.
+pub(super) const MAP_V2_PREFIX: &str = "PEEK_CONTEXT_MAP_V2\n";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct ContextMapEntry {
+    pub key: String,
+    pub kind: String,
+    /// 4 = prior manual map, 3 = location, 2 = observation, 1 = tool inventory.
+    pub priority: u8,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<i16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ContextMapDocument {
+    version: u8,
+    entries: Vec<ContextMapEntry>,
+}
+
+fn entry_key(kind: &str, text: &str) -> String {
+    let digest = Sha256::digest(format!("{kind}\0{text}").as_bytes());
+    let hex = format!("{digest:x}");
+    format!("{kind}:{}", &hex[..32])
+}
+
+fn entry(
+    kind: &str,
+    priority: u8,
+    text: String,
+    trace_id: Uuid,
+    task_id: Option<Uuid>,
+    turn: Option<i16>,
+    tool: Option<String>,
+) -> ContextMapEntry {
+    ContextMapEntry {
+        key: entry_key(kind, &text),
+        kind: kind.into(),
+        priority,
+        text,
+        trace_id: Some(trace_id),
+        task_id,
+        turn,
+        tool,
+    }
+}
+
+pub(super) fn parse_context_map_body(body: &str) -> Vec<ContextMapEntry> {
+    if let Some(json) = body.strip_prefix(MAP_V2_PREFIX) {
+        if let Ok(doc) = serde_json::from_str::<ContextMapDocument>(json) {
+            if doc.version == 2 {
+                return doc.entries;
+            }
+        }
+    }
+    let legacy = body.trim();
+    if legacy.is_empty() {
+        return Vec::new();
+    }
+    vec![ContextMapEntry {
+        key: entry_key("legacy", legacy),
+        kind: "legacy".into(),
+        priority: 4,
+        text: legacy.into(),
+        trace_id: None,
+        task_id: None,
+        turn: None,
+        tool: None,
+    }]
+}
+
+/// New entries win ties. Eviction removes the lowest priority entry first;
+/// nothing is cut mid-entry, so a retained fact keeps its provenance.
+pub(super) fn bounded_context_map(
+    new_entries: Vec<ContextMapEntry>,
+    prior_entries: Vec<ContextMapEntry>,
+    max_chars: usize,
+) -> (String, Vec<ContextMapEntry>) {
+    let mut entries = Vec::<ContextMapEntry>::new();
+    let mut seen = std::collections::HashSet::<String>::new();
+    for candidate in new_entries.into_iter().chain(prior_entries) {
+        if seen.insert(candidate.key.clone()) {
+            entries.push(candidate);
+        }
+    }
+    entries.sort_by(|a, b| b.priority.cmp(&a.priority));
+    entries.truncate(256);
+    loop {
+        let body = format!(
+            "{MAP_V2_PREFIX}{}",
+            serde_json::to_string_pretty(&ContextMapDocument {
+                version: 2,
+                entries: entries.clone(),
+            })
+            .expect("context map entries serialize")
+        );
+        if body.chars().count() <= max_chars || entries.is_empty() {
+            return (body, entries);
+        }
+        entries.pop();
+    }
+}
 
 pub(crate) fn configured_max_body_chars() -> usize {
     std::env::var("HSM_PEEK_CONTEXT_MAP_MAX_CHARS")
@@ -81,75 +194,85 @@ fn is_orientation_tool(name: &str) -> bool {
 pub fn distill_context_map_from_steps(
     steps: &[TraceStep],
     task_id: Option<Uuid>,
+    trace_id: Uuid,
+    max_body_chars: usize,
 ) -> Option<(String, String, Value)> {
-    let mut paths = Vec::<String>::new();
-    let mut tools = Vec::<String>::new();
-    let mut notes = Vec::<String>::new();
+    let mut entries = Vec::<ContextMapEntry>::new();
+    let mut last_path = std::collections::HashMap::<(i16, String), String>::new();
 
     for step in steps {
         let tool = step.tool_name.as_deref().unwrap_or("").trim();
         if tool.is_empty() {
             continue;
         }
-        if !tools.iter().any(|t| t == tool) {
-            tools.push(tool.to_string());
-        }
+        entries.push(entry(
+            "tool",
+            1,
+            tool.to_string(),
+            trace_id,
+            task_id,
+            Some(step.turn),
+            Some(tool.to_string()),
+        ));
         if !is_orientation_tool(tool) {
             continue;
         }
         if let Some(p) = input_path_hint(step.input.as_ref()) {
-            if !paths.iter().any(|x| x == &p) {
-                paths.push(p);
-            }
+            last_path.insert((step.turn, tool.to_string()), p.clone());
+            entries.push(entry(
+                "path",
+                3,
+                p,
+                trace_id,
+                task_id,
+                Some(step.turn),
+                Some(tool.to_string()),
+            ));
         }
         if step.step_kind == "tool_end" {
             let snip = output_snippet(step.output.as_ref());
             if !snip.is_empty() {
-                notes.push(format!("- **{tool}** (turn {}): {snip}", step.turn));
+                let source_path = last_path.get(&(step.turn, tool.to_string()));
+                let path_label = source_path
+                    .map(|path| format!(" [{path}]"))
+                    .unwrap_or_default();
+                let mut observation = entry(
+                    "observation",
+                    2,
+                    format!("{tool}{path_label}: {snip}"),
+                    trace_id,
+                    task_id,
+                    Some(step.turn),
+                    Some(tool.to_string()),
+                );
+                if let Some(path) = source_path {
+                    // A later read of the same source supersedes its previous
+                    // observation instead of retaining contradictory snippets.
+                    observation.key = entry_key("observation-source", &format!("{tool}:{path}"));
+                }
+                entries.push(observation);
             }
         }
     }
 
-    if paths.is_empty() && notes.is_empty() && tools.len() < 2 {
+    if entries.is_empty() || (entries.len() == 1 && entries[0].kind == "tool") {
         return None;
     }
-
-    let mut sections = Vec::<String>::new();
-    if !paths.is_empty() {
-        let lines = paths
-            .iter()
-            .take(24)
-            .map(|p| format!("- `{p}`"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        sections.push(format!("### Paths & queries (trace)\n{lines}"));
+    let (body, retained) = bounded_context_map(entries, Vec::new(), max_body_chars);
+    if retained.is_empty() {
+        return None;
     }
-    if !tools.is_empty() {
-        let lines = tools
-            .iter()
-            .take(16)
-            .map(|t| format!("- `{t}`"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        sections.push(format!("### Tools used (trace)\n{lines}"));
-    }
-    if !notes.is_empty() {
-        let lines = notes.into_iter().take(12).collect::<Vec<_>>().join("\n");
-        sections.push(format!("### Observations (trace)\n{lines}"));
-    }
-    if let Some(tid) = task_id {
-        sections.push(format!("### Run context\n- task_id: `{tid}`"));
-    }
-
-    let body = sections.join("\n\n");
     let summary = format!(
-        "{} paths, {} tools, {} notes",
-        paths.len(),
-        tools.len(),
-        sections.len().saturating_sub(3)
+        "{} paths, {} tools, {} observations; {} entries retained under {} characters",
+        retained.iter().filter(|e| e.kind == "path").count(),
+        retained.iter().filter(|e| e.kind == "tool").count(),
+        retained.iter().filter(|e| e.kind == "observation").count(),
+        retained.len(),
+        max_body_chars,
     );
     let edits = json!({
-        "ops": sections.iter().map(|s| json!({ "op": "add", "section": s })).collect::<Vec<_>>()
+        "version": 2,
+        "ops": retained.iter().map(|entry| json!({ "op": "upsert", "entry": entry })).collect::<Vec<_>>()
     });
     Some((summary, body, edits))
 }
@@ -171,13 +294,11 @@ pub(crate) async fn propose_context_map_from_trace_tx(
     if outcome != "success" {
         return Ok("not_applicable");
     }
-    let Some((summary, body, edits)) = distill_context_map_from_steps(steps, task_id) else {
+    let Some((summary, body, edits)) =
+        distill_context_map_from_steps(steps, task_id, trace_id, max_body_chars)
+    else {
         return Ok("not_applicable");
     };
-    let body = truncate(&body, max_body_chars);
-    if body.trim().is_empty() {
-        return Ok("not_applicable");
-    }
 
     let superseded: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT id FROM company_memory_entries
@@ -280,10 +401,99 @@ mod tests {
                 Some(12),
             ),
         ];
-        let out = distill_context_map_from_steps(&steps, None);
+        let trace_id = Uuid::new_v4();
+        let out = distill_context_map_from_steps(&steps, None, trace_id, 8_000);
         assert!(out.is_some());
-        let (_, body, _) = out.unwrap();
+        let (_, body, edits) = out.unwrap();
         assert!(body.contains("src/company_os"));
         assert!(body.contains("grep"));
+        assert_eq!(edits["version"], 2);
+        assert!(edits["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|op| op["entry"]["trace_id"] == trace_id.to_string()));
+    }
+
+    #[test]
+    fn repeated_context_upserts_and_evicts_lower_priority_entries() {
+        let first_trace = Uuid::new_v4();
+        let second_trace = Uuid::new_v4();
+        let first = vec![
+            TraceStep::tool_start(1, "read_file", Some(json!({"path": "src/company_os"}))),
+            TraceStep::tool_end(1, "read_file", Some(json!("source of truth")), None),
+        ];
+        let second = vec![
+            TraceStep::tool_start(2, "read_file", Some(json!({"path": "src/company_os"}))),
+            TraceStep::tool_end(2, "read_file", Some(json!("new observation")), None),
+        ];
+        let (_, first_body, _) =
+            distill_context_map_from_steps(&first, None, first_trace, 8_000).unwrap();
+        let (_, second_body, _) =
+            distill_context_map_from_steps(&second, None, second_trace, 8_000).unwrap();
+        let (unbounded, all) = bounded_context_map(
+            parse_context_map_body(&second_body),
+            parse_context_map_body(&first_body),
+            8_000,
+        );
+        assert_eq!(all.iter().filter(|entry| entry.kind == "path").count(), 1);
+        assert_eq!(
+            all.iter()
+                .filter(|entry| entry.kind == "observation")
+                .count(),
+            1
+        );
+        assert!(!unbounded.contains("source of truth"));
+        assert!(unbounded.contains("new observation"));
+        assert!(
+            all.iter()
+                .find(|entry| entry.kind == "path")
+                .unwrap()
+                .trace_id
+                == Some(second_trace)
+        );
+        let path_only_size = bounded_context_map(
+            all.iter()
+                .filter(|entry| entry.kind == "path")
+                .cloned()
+                .collect(),
+            Vec::new(),
+            8_000,
+        )
+        .0
+        .chars()
+        .count();
+        let (bounded, retained) = bounded_context_map(
+            parse_context_map_body(&second_body),
+            parse_context_map_body(&first_body),
+            path_only_size,
+        );
+        assert!(unbounded.chars().count() > path_only_size);
+        assert!(bounded.chars().count() <= path_only_size);
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].kind, "path");
+        assert_eq!(retained[0].trace_id, Some(second_trace));
+    }
+
+    #[test]
+    fn prior_manual_map_is_retained_ahead_of_trace_observations() {
+        let prior = parse_context_map_body("Operator approval is required before promotion.");
+        let budget = bounded_context_map(Vec::new(), prior.clone(), 8_000)
+            .0
+            .chars()
+            .count();
+        let proposed = vec![entry(
+            "observation",
+            2,
+            "A trace snippet that must be verified".into(),
+            Uuid::new_v4(),
+            None,
+            Some(1),
+            Some("read_file".into()),
+        )];
+        let (body, retained) = bounded_context_map(proposed, prior, budget);
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].kind, "legacy");
+        assert!(body.contains("Operator approval is required"));
     }
 }
