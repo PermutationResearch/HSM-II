@@ -782,11 +782,9 @@ pub async fn list_channels_for_principal(
     ).bind(company_id).bind(principal.trim()).bind(limit.clamp(1,MAX_CHANNEL_LIST_LIMIT)).fetch_all(pool).await?)
 }
 
-/// List durable channels across the requested tenant without principal
-/// filtering. This low-level projection is not used by the Console GET route,
-/// which calls `list_channels_for_principal`; callers that expose this result
-/// must apply their own channel-visibility policy.
-pub async fn list_channels(
+/// Test-only tenant-scoped channel listing for bounded ordering checks.
+#[cfg(test)]
+async fn list_channels(
     pool: &PgPool,
     company_id: Uuid,
     limit: i64,
