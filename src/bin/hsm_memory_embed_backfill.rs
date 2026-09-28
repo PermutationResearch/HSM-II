@@ -15,9 +15,10 @@
 
 use anyhow::Context as _;
 use hyper_stigmergy::company_os::company_memory_hybrid::{
-    cached_embed_text, current_embedding_space, normalize_embed_dims, store_embedding_vec,
+    cached_embed_text, current_embedding_space, store_entry_embedding_if_current,
+    EntryEmbeddingSource,
 };
-use hyper_stigmergy::company_os::memory_retrieval::text_for_embedding_l0_l1;
+use hyper_stigmergy::company_os::memory_retrieval::{text_for_embedding_l0_l1, RetrievalSurface};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
@@ -33,7 +34,7 @@ struct Pending {
     id: Uuid,
     company_id: Uuid,
     title: String,
-    body: Option<String>,
+    body: String,
     summary_l0: Option<String>,
     summary_l1: Option<String>,
 }
@@ -82,11 +83,17 @@ async fn main() -> anyhow::Result<()> {
         .await?;
 
     let (total, missing): (i64, i64) = sqlx::query_as(
-        r#"SELECT count(*)::bigint, count(*) FILTER (WHERE embedding_vec IS NULL)::bigint
-           FROM company_memory_entries_stored
+        r#"SELECT count(*)::bigint, count(*) FILTER (
+             WHERE embedding_vec IS NULL OR embedding_space IS DISTINCT FROM $2
+                OR embedding_surface IS DISTINCT FROM 'l0_l1'
+                OR embedding_source_digest IS DISTINCT FROM
+                   company_memory_entry_embedding_digest(title,body,summary_l0,summary_l1)
+           )::bigint
+           FROM company_memory_entries
            WHERE ($1::uuid IS NULL OR company_id = $1)"#,
     )
     .bind(company)
+    .bind(current_embedding_space())
     .fetch_one(&pool)
     .await?;
     println!(
@@ -96,11 +103,16 @@ async fn main() -> anyhow::Result<()> {
     if dry_run {
         let sample: Vec<Pending> = sqlx::query_as(
             r#"SELECT id, company_id, title, body, summary_l0, summary_l1
-               FROM company_memory_entries_stored
-               WHERE embedding_vec IS NULL AND ($1::uuid IS NULL OR company_id = $1)
+               FROM company_memory_entries
+               WHERE (embedding_vec IS NULL OR embedding_space IS DISTINCT FROM $2
+                  OR embedding_surface IS DISTINCT FROM 'l0_l1'
+                  OR embedding_source_digest IS DISTINCT FROM
+                     company_memory_entry_embedding_digest(title,body,summary_l0,summary_l1))
+                 AND ($1::uuid IS NULL OR company_id = $1)
                ORDER BY created_at DESC LIMIT 3"#,
         )
         .bind(company)
+        .bind(current_embedding_space())
         .fetch_all(&pool)
         .await?;
         for row in sample {
@@ -123,8 +135,11 @@ async fn main() -> anyhow::Result<()> {
     loop {
         let page: Vec<Pending> = sqlx::query_as(
             r#"SELECT id, company_id, title, body, summary_l0, summary_l1
-               FROM company_memory_entries_stored
-               WHERE embedding_vec IS NULL
+               FROM company_memory_entries
+               WHERE (embedding_vec IS NULL OR embedding_space IS DISTINCT FROM $4
+                  OR embedding_surface IS DISTINCT FROM 'l0_l1'
+                  OR embedding_source_digest IS DISTINCT FROM
+                     company_memory_entry_embedding_digest(title,body,summary_l0,summary_l1))
                  AND ($1::uuid IS NULL OR company_id = $1)
                  AND ($2::uuid IS NULL OR id > $2)
                ORDER BY id ASC LIMIT $3"#,
@@ -132,6 +147,7 @@ async fn main() -> anyhow::Result<()> {
         .bind(company)
         .bind(last_id)
         .bind(batch)
+        .bind(current_embedding_space())
         .fetch_all(&pool)
         .await?;
         if page.is_empty() {
@@ -151,9 +167,24 @@ async fn main() -> anyhow::Result<()> {
             }
             match cached_embed_text(&client, &text).await {
                 Ok(emb) => {
-                    let emb = normalize_embed_dims(emb);
-                    match store_embedding_vec(&pool, row.id, &emb).await {
-                        Ok(()) => done += 1,
+                    let source = EntryEmbeddingSource {
+                        company_id: row.company_id,
+                        title: row.title.clone(),
+                        body: row.body.clone(),
+                        summary_l0: row.summary_l0.clone(),
+                        summary_l1: row.summary_l1.clone(),
+                    };
+                    match store_entry_embedding_if_current(
+                        &pool,
+                        row.id,
+                        &source,
+                        RetrievalSurface::L0L1,
+                        &emb,
+                    )
+                    .await
+                    {
+                        Ok(true) => done += 1,
+                        Ok(false) => failed += 1,
                         Err(error) => {
                             failed += 1;
                             tracing::warn!(id = %row.id, %error, "store failed");
@@ -196,13 +227,7 @@ fn embed_text(row: &Pending) -> String {
     if text.trim().len() > row.title.trim().len() {
         return text;
     }
-    let body: String = row
-        .body
-        .as_deref()
-        .unwrap_or("")
-        .chars()
-        .take(BODY_FALLBACK_CHARS)
-        .collect();
+    let body: String = row.body.chars().take(BODY_FALLBACK_CHARS).collect();
     if body.trim().is_empty() {
         text
     } else {

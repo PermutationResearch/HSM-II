@@ -61,11 +61,23 @@ fn embed_model() -> String {
 
 /// Stable identity for vectors that may be compared with one another.
 pub fn current_embedding_space() -> String {
+    let endpoint = if embed_backend() == "openai" {
+        openai_embed_base_url()
+    } else {
+        ollama_base_url()
+    };
+    let endpoint_digest = format!("{:x}", Sha256::digest(endpoint.as_bytes()));
+    let revision = std::env::var("HSM_EMBED_MODEL_REVISION")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "unspecified".to_string());
     format!(
-        "{}:{}:{}",
+        "{}:{}:{}:{}:{}",
         embed_backend(),
         embed_model(),
-        embed_dim_target()
+        embed_dim_target(),
+        revision,
+        endpoint_digest,
     )
 }
 
@@ -251,59 +263,106 @@ pub fn pgvector_literal(embedding: &[f32]) -> String {
     vector_literal(embedding)
 }
 
-pub async fn store_embedding_json(
-    pool: &PgPool,
-    memory_id: Uuid,
-    emb: &[f32],
-) -> Result<(), sqlx::Error> {
-    let j = serde_json::to_value(emb).unwrap_or(json!([]));
-    sqlx::query(
-        r#"UPDATE company_memory_entries SET embedding_json = $2::jsonb, updated_at = NOW() WHERE id = $1"#,
-    )
-    .bind(memory_id)
-    .bind(j)
-    .execute(pool)
-    .await?;
-    Ok(())
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct EntryEmbeddingSource {
+    pub company_id: Uuid,
+    pub title: String,
+    pub body: String,
+    pub summary_l0: Option<String>,
+    pub summary_l1: Option<String>,
 }
 
-pub async fn store_embedding_vec(
+pub async fn load_entry_embedding_source(
     pool: &PgPool,
     memory_id: Uuid,
+) -> Result<Option<EntryEmbeddingSource>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT company_id,title,body,summary_l0,summary_l1 FROM company_memory_entries WHERE id=$1",
+    )
+    .bind(memory_id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// An embedding completion may race a content edit. Write only when the exact
+/// source snapshot and tenant still match, and publish bytes and identity in
+/// one UPDATE. `false` means the result was discarded as stale.
+pub async fn store_entry_embedding_if_current(
+    pool: &PgPool,
+    memory_id: Uuid,
+    source: &EntryEmbeddingSource,
+    surface: RetrievalSurface,
     emb: &[f32],
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
         r#"UPDATE company_memory_entries
-           SET embedding_vec = $2::vector,
-               updated_at = NOW()
-           WHERE id = $1"#,
+           SET embedding_json=$7::jsonb, embedding_vec=$8::vector,
+               embedding_space=$9, embedding_surface=$10,
+               embedding_source_digest=company_memory_entry_embedding_digest(title,body,summary_l0,summary_l1),
+               updated_at=NOW()
+           WHERE id=$1 AND company_id=$2 AND title=$3 AND body=$4
+             AND summary_l0 IS NOT DISTINCT FROM $5
+             AND summary_l1 IS NOT DISTINCT FROM $6"#,
     )
     .bind(memory_id)
-    .bind(vector_literal(emb))
+    .bind(source.company_id)
+    .bind(&source.title)
+    .bind(&source.body)
+    .bind(&source.summary_l0)
+    .bind(&source.summary_l1)
+    .bind(serde_json::to_value(emb).unwrap_or(json!([])))
+    .bind(vector_literal(&normalize_embed_dims(emb.to_vec())))
+    .bind(current_embedding_space())
+    .bind(surface.as_str())
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
 }
 
-pub async fn store_chunk_embedding(
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ChunkEmbeddingSource {
+    pub company_id: Uuid,
+    pub text: String,
+    pub summary_l0: Option<String>,
+    pub summary_l1: Option<String>,
+}
+
+pub async fn load_chunk_embedding_source(
     pool: &PgPool,
     chunk_id: Uuid,
+) -> Result<Option<ChunkEmbeddingSource>, sqlx::Error> {
+    sqlx::query_as("SELECT company_id,text,summary_l0,summary_l1 FROM memory_chunks WHERE id=$1")
+        .bind(chunk_id)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn store_chunk_embedding_if_current(
+    pool: &PgPool,
+    chunk_id: Uuid,
+    source: &ChunkEmbeddingSource,
     emb: &[f32],
-) -> Result<(), sqlx::Error> {
-    let j = serde_json::to_value(emb).unwrap_or(json!([]));
-    let vector_embedding = normalize_embed_dims(emb.to_vec());
-    sqlx::query(
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
         r#"UPDATE memory_chunks
-           SET embedding_json = $2::jsonb,
-               embedding_vec = $3::vector
-           WHERE id = $1"#,
+           SET embedding_json=$6::jsonb, embedding_vec=$7::vector,
+               embedding_space=$8, embedding_surface='full',
+               embedding_source_digest=company_memory_chunk_embedding_digest(text,summary_l0,summary_l1)
+           WHERE id=$1 AND company_id=$2 AND text=$3
+             AND summary_l0 IS NOT DISTINCT FROM $4
+             AND summary_l1 IS NOT DISTINCT FROM $5"#,
     )
     .bind(chunk_id)
-    .bind(j)
-    .bind(vector_literal(&vector_embedding))
+    .bind(source.company_id)
+    .bind(&source.text)
+    .bind(&source.summary_l0)
+    .bind(&source.summary_l1)
+    .bind(serde_json::to_value(emb).unwrap_or(json!([])))
+    .bind(vector_literal(&normalize_embed_dims(emb.to_vec())))
+    .bind(current_embedding_space())
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
 }
 
 pub fn text_for_embedding(title: &str, body: &str) -> String {
@@ -320,26 +379,33 @@ fn embedding_surface() -> RetrievalSurface {
     RetrievalSurface::from_param_and_env(None)
 }
 
-pub async fn embed_row_after_write(pool: PgPool, memory_id: Uuid, title: String, body: String) {
+pub async fn embed_row_after_write(pool: PgPool, memory_id: Uuid, _title: String, _body: String) {
     if !env_bool("HSM_MEMORY_EMBED_ENABLED", true) {
         return;
     }
     let client = Client::new();
-    let (s0, s1) = super::memory_summaries::derive_summary_l0_l1(&title, &body);
-    let text = match embedding_surface() {
-        RetrievalSurface::L0L1 => text_for_embedding_l0_l1(&title, s0.as_deref(), s1.as_deref()),
-        RetrievalSurface::Full => text_for_embedding(&title, &body),
+    let source = match load_entry_embedding_source(&pool, memory_id).await {
+        Ok(Some(source)) => source,
+        _ => return,
+    };
+    let surface = embedding_surface();
+    let (summary_l0, summary_l1) =
+        super::memory_summaries::derive_summary_l0_l1(&source.title, &source.body);
+    let text = match surface {
+        RetrievalSurface::L0L1 => {
+            text_for_embedding_l0_l1(&source.title, summary_l0.as_deref(), summary_l1.as_deref())
+        }
+        RetrievalSurface::Full => text_for_embedding(&source.title, &source.body),
     };
     if text.is_empty() {
         return;
     }
     match cached_embed_text(&client, &text).await {
         Ok(emb) => {
-            if let Err(e) = store_embedding_json(&pool, memory_id, &emb).await {
+            if let Err(e) =
+                store_entry_embedding_if_current(&pool, memory_id, &source, surface, &emb).await
+            {
                 tracing::warn!(target: "hsm.company_memory", %memory_id, ?e, "store embedding failed");
-            }
-            if let Err(e) = store_embedding_vec(&pool, memory_id, &emb).await {
-                tracing::warn!(target: "hsm.company_memory", %memory_id, ?e, "store vector embedding failed");
             }
         }
         Err(e) => {
@@ -353,14 +419,20 @@ pub async fn embed_chunks_after_write(pool: PgPool, chunks: Vec<(Uuid, String)>)
         return;
     }
     let client = Client::new();
-    for (chunk_id, text) in chunks {
-        let t = text.trim();
+    for (chunk_id, _text) in chunks {
+        let source = match load_chunk_embedding_source(&pool, chunk_id).await {
+            Ok(Some(source)) => source,
+            _ => continue,
+        };
+        let t = source.text.trim();
         if t.is_empty() {
             continue;
         }
         match cached_embed_text(&client, t).await {
             Ok(emb) => {
-                if let Err(e) = store_chunk_embedding(&pool, chunk_id, &emb).await {
+                if let Err(e) =
+                    store_chunk_embedding_if_current(&pool, chunk_id, &source, &emb).await
+                {
                     tracing::warn!(target: "hsm.company_memory", %chunk_id, ?e, "store chunk embedding failed");
                 }
             }
@@ -1088,6 +1160,9 @@ async fn load_dense_corpus(
         r#"SELECT id, embedding_json
            FROM company_memory_entries
            WHERE company_id = $1 AND embedding_json IS NOT NULL
+             AND embedding_space = $15
+             AND embedding_surface = $16
+             AND embedding_source_digest = company_memory_entry_embedding_digest(title,body,summary_l0,summary_l1)
              AND CASE $2::text
                WHEN 'all' THEN true
                WHEN 'shared' THEN scope = 'shared'
@@ -1124,6 +1199,8 @@ async fn load_dense_corpus(
     .bind(options.event_date_from)
     .bind(options.event_date_to)
     .bind(limit)
+    .bind(current_embedding_space())
+    .bind(options.surface.as_str())
     .fetch_all(pool)
     .await
 }
@@ -1159,7 +1236,11 @@ async fn full_corpus_dense_scored_ids(
     options: &HybridSearchOptions,
 ) -> Result<Option<Vec<ScoredCandidate>>, sqlx::Error> {
     let max_documents = max_cached_documents();
-    let key = bm25_cache_key(company_id, options);
+    let key = format!(
+        "{}|{}",
+        bm25_cache_key(company_id, options),
+        current_embedding_space()
+    );
     let mut cache = dense_corpus_cache().lock().await;
     let fingerprint = bm25_corpus_fingerprint(pool, company_id, options).await?;
     if fingerprint.document_count > max_documents as i64 {
@@ -1644,6 +1725,9 @@ async fn vector_scored_ids(
              ON e.id = c.memory_id AND e.company_id = c.company_id
            WHERE c.company_id = $1
              AND c.embedding_vec IS NOT NULL
+             AND c.embedding_space = $16
+             AND c.embedding_surface = 'full'
+             AND c.embedding_source_digest = company_memory_chunk_embedding_digest(c.text,c.summary_l0,c.summary_l1)
              AND CASE $2::text
                WHEN 'all' THEN true
                WHEN 'shared' THEN e.scope = 'shared'
@@ -1682,6 +1766,7 @@ async fn vector_scored_ids(
     .bind(options.event_date_to)
     .bind(vector_literal(query_emb))
     .bind(limit as i64)
+    .bind(current_embedding_space())
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -1704,6 +1789,9 @@ async fn entry_vector_scored_ids(
            FROM company_memory_entries
            WHERE company_id = $1
              AND embedding_vec IS NOT NULL
+             AND embedding_space = $16
+             AND embedding_surface = 'l0_l1'
+             AND embedding_source_digest = company_memory_entry_embedding_digest(title,body,summary_l0,summary_l1)
              AND CASE $2::text
                WHEN 'all' THEN true
                WHEN 'shared' THEN scope = 'shared'
@@ -1741,6 +1829,7 @@ async fn entry_vector_scored_ids(
     .bind(options.event_date_to)
     .bind(vector_literal(query_emb))
     .bind(limit as i64)
+    .bind(current_embedding_space())
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -3105,6 +3194,153 @@ mod tests {
         ]);
         sort_fused_with_stable_ties(&mut fused, &scores, &keys);
         assert_eq!(fused, vec![random_second, random_first]);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn stored_vectors_require_current_tenant_source_and_space(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('vector-revision-test','Vector Revision Test') RETURNING id",
+        )
+        .fetch_one(&pool).await.unwrap();
+        let memory_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_memory_entries(company_id,scope,title,body) VALUES($1,'shared','A','first') RETURNING id",
+        )
+        .bind(company_id).fetch_one(&pool).await.unwrap();
+        let source = load_entry_embedding_source(&pool, memory_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let options = HybridSearchOptions::for_scope("shared", Uuid::nil());
+        let vector = vec![0.5_f32; 768];
+        assert!(store_entry_embedding_if_current(
+            &pool,
+            memory_id,
+            &source,
+            RetrievalSurface::L0L1,
+            &vector
+        )
+        .await
+        .unwrap());
+        assert_eq!(
+            entry_vector_scored_ids(&pool, company_id, &vector, &options, 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            load_dense_corpus(&pool, company_id, &options, 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        sqlx::query("UPDATE company_memory_entries SET body='second' WHERE id=$1")
+            .bind(memory_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            entry_vector_scored_ids(&pool, company_id, &vector, &options, 10)
+                .await
+                .unwrap()
+                .is_empty(),
+            "a content edit must make the prior vector cold"
+        );
+        assert!(load_dense_corpus(&pool, company_id, &options, 10)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(
+            !store_entry_embedding_if_current(
+                &pool,
+                memory_id,
+                &source,
+                RetrievalSurface::L0L1,
+                &vector
+            )
+            .await
+            .unwrap(),
+            "an in-flight embedding must not stamp a newer source"
+        );
+        let current = load_entry_embedding_source(&pool, memory_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut wrong_tenant = current.clone();
+        wrong_tenant.company_id = Uuid::new_v4();
+        assert!(!store_entry_embedding_if_current(
+            &pool,
+            memory_id,
+            &wrong_tenant,
+            RetrievalSurface::L0L1,
+            &vector
+        )
+        .await
+        .unwrap());
+        assert!(store_entry_embedding_if_current(
+            &pool,
+            memory_id,
+            &current,
+            RetrievalSurface::L0L1,
+            &vector
+        )
+        .await
+        .unwrap());
+        sqlx::query(
+            "UPDATE company_memory_entries SET embedding_space='obsolete-model:768' WHERE id=$1",
+        )
+        .bind(memory_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            entry_vector_scored_ids(&pool, company_id, &vector, &options, 10)
+                .await
+                .unwrap()
+                .is_empty(),
+            "a different model space must not enter the dense route"
+        );
+
+        let artifact_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO memory_artifacts(company_id,memory_id,media_type,source_type,source_uri,extraction_status) VALUES($1,$2,'text/plain','test','test://vector-revision','indexed') RETURNING id",
+        )
+        .bind(company_id).bind(memory_id).fetch_one(&pool).await.unwrap();
+        let chunk_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO memory_chunks(company_id,artifact_id,memory_id,chunk_index,text) VALUES($1,$2,$3,0,'chunk first') RETURNING id",
+        )
+        .bind(company_id).bind(artifact_id).bind(memory_id).fetch_one(&pool).await.unwrap();
+        let chunk_source = load_chunk_embedding_source(&pool, chunk_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            store_chunk_embedding_if_current(&pool, chunk_id, &chunk_source, &vector)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            vector_scored_ids(&pool, company_id, &vector, &options, 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        sqlx::query("UPDATE memory_chunks SET text='chunk second' WHERE id=$1")
+            .bind(chunk_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(vector_scored_ids(&pool, company_id, &vector, &options, 10)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(
+            !store_chunk_embedding_if_current(&pool, chunk_id, &chunk_source, &vector)
+                .await
+                .unwrap()
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]
