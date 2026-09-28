@@ -27,7 +27,35 @@ pub(crate) async fn require_governed_principal(
         .begin()
         .await
         .map_err(|e| db_err("tool governance", e))?;
-    let result = require_governed_principal_tx(&mut tx, company_id, headers, scope).await?;
+    let result = require_governed_principal_tx(&mut tx, company_id, headers, scope).await;
+    let result = match result {
+        Ok(result) => result,
+        Err(refusal) => {
+            if let Err(error) = tx.rollback().await {
+                tracing::warn!(%company_id, %error, "governed principal refusal rollback failed");
+            }
+            if refusal.0.is_client_error() {
+                let actor = refusal.1 .0["actor"].as_str().unwrap_or("unknown");
+                let reason_code = refusal.1 .0["code"]
+                    .as_str()
+                    .unwrap_or("governed_principal_required");
+                let write = sqlx::query(
+                    "INSERT INTO governance_events(company_id,actor,action,subject_type,subject_id,payload,severity,origin)
+                     VALUES($1,$2,'tool_governance_refused','scope',$3,$4,'warning','system')",
+                )
+                .bind(company_id)
+                .bind(actor)
+                .bind(scope)
+                .bind(SqlxJson(json!({"reason_code":reason_code,"http_status":refusal.0.as_u16()})))
+                .execute(pool)
+                .await;
+                if let Err(error) = write {
+                    tracing::warn!(%company_id, %error, "governed principal refusal receipt failed");
+                }
+            }
+            return Err(refusal);
+        }
+    };
     tx.commit()
         .await
         .map_err(|e| db_err("tool governance", e))?;
@@ -117,7 +145,7 @@ async fn require_governed_principal_inner_tx(
         // through here too, a company with enforcement on and no policy
         // delegation could never mint one again (authority deadlock).
         let is_owner_or_admin: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
         )
         .bind(company_id)
         .bind(&principal)
@@ -1920,7 +1948,7 @@ async fn resume_execution_inner(
         || row.flow.0.get("resume_kind").and_then(Value::as_str) == Some("paused_approval");
     if requires_approval {
         let authorized: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
         )
         .bind(company_id)
         .bind(&principal)
@@ -2434,6 +2462,71 @@ mod tests {
         assert_eq!(error.0, StatusCode::UNAUTHORIZED);
     }
 
+    /// Review finding AG-3: `role` on a model-backed agent is a job title, not
+    /// authority. The rank exemption above must exclude an agent wired to a
+    /// model adapter even when its `role` reads `admin`; only a human
+    /// owner/admin operator is exempt from the delegation requirement.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_is_not_exempt_from_delegation(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('tool-model-admin-not-exempt','Tool model admin not exempt') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // enforce_delegation defaults ON (tbh.1); no delegation exists for this principal.
+        let model_admin = principal_headers(&pool, company_id, "model_admin_probe", "admin").await;
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND name='model_admin_probe'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let error =
+            require_governed_principal(&pool, company_id, &model_admin, "company_os:policy")
+                .await
+                .unwrap_err();
+        assert_eq!(error.0, StatusCode::FORBIDDEN);
+        assert_eq!(error.1 .0["code"], "delegation_required");
+        assert!(
+            error.1 .0["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("delegation required"),
+            "a model-backed admin must not inherit the rank exemption"
+        );
+        let reason: String = sqlx::query_scalar(
+            "SELECT payload->>'reason_code' FROM governance_events
+             WHERE company_id=$1 AND action='tool_governance_refused'
+               AND subject_type='scope' AND subject_id=$2
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .bind("company_os:policy")
+        .fetch_one(&pool)
+        .await
+        .expect("governed principal refusal receipt");
+        assert_eq!(reason, "delegation_required");
+
+        // Positive control: strip the adapter wiring and the identical
+        // admin-titled principal passes exactly like
+        // `active_owner_without_delegation_passes_but_worker_is_refused` above.
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model_admin_probe'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (actor, _governance) =
+            require_governed_principal(&pool, company_id, &model_admin, "company_os:policy")
+                .await
+                .expect("a human admin without a model adapter is exempt from delegation");
+        assert_eq!(actor, "model_admin_probe");
+    }
+
     /// hsm-refusal-receipts-g3ki: a FORBIDDEN from the tool surface must land
     /// a `tool_admission_refused` governance event carrying the tool identity,
     /// not just an HTTP refusal the ledger never sees.
@@ -2875,6 +2968,172 @@ mod tests {
             rows,
             vec![("new.tool".into(), true), ("old.tool".into(), false)]
         );
+    }
+
+    /// Review finding AG-3: the paused-execution approval gate must exclude a
+    /// model-backed agent even when its `role` reads `admin`. The principal is
+    /// delegated for `company_os:tools` so admission's own owner/admin
+    /// exemption (already adapter-excluded elsewhere) is not what refuses this
+    /// request — only the approval-resume check below is.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_cannot_resume_a_paused_approval(pool: sqlx::PgPool) {
+        let _env = super::super::workspace_catalog::credential_env_lock().await;
+        std::env::set_var(
+            "HSM_COMPANY_CREDENTIALS_KEY",
+            "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        let company_id = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO companies (slug, display_name) VALUES ('model-admin-resume-approval', 'Model admin resume approval') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO company_tool_catalog (company_id, tool_key, display_name, meta) VALUES ($1, 'uuid', 'UUID', '{\"source_kind\":\"custom\"}')")
+            .bind(company_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let headers = principal_headers(&pool, company_id, "model-admin", "admin").await;
+        let principal_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM company_agents WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let grantor_id: Uuid = sqlx::query_scalar("INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'delegation-root','owner','active') ON CONFLICT(company_id,name) DO UPDATE SET status='active' RETURNING id")
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"INSERT INTO company_delegations
+               (company_id,grantor,grantee,action_scope,expires_at,
+                grantor_kind,grantor_id,grantee_kind,grantee_id)
+               VALUES ($1,'delegation-root','model-admin','company_os:tools',
+                       now()+interval '1 hour','company_agent',$2,'company_agent',$3)
+               ON CONFLICT DO NOTHING"#,
+        )
+        .bind(company_id)
+        .bind(grantor_id)
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-model-admin-resume-approval"),
+            Some(pool.clone()),
+        );
+        let (_, Json(paused)) = call_tool(
+            State(state.clone()),
+            Path((company_id, "uuid".into())),
+            headers.clone(),
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "model-admin".to_string(),
+                platform_authority: false,
+            }),
+            Json(CallBody {
+                idempotency_key: None,
+                task_id: None,
+                run_id: None,
+                args: Some(json!({"note":"model-admin-paused-operand"})),
+                flow: None,
+                dry_run: None,
+                simulate_pause: Some("approval".into()),
+            }),
+        )
+        .await
+        .expect("a delegated model-backed principal may still create a paused execution");
+        let execution_id = Uuid::parse_str(paused["execution"]["id"].as_str().unwrap()).unwrap();
+        let capability = paused["execution"]["resume_token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let error = resume_execution(
+            State(state.clone()),
+            Path((company_id, execution_id)),
+            headers.clone(),
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "model-admin".to_string(),
+                platform_authority: false,
+            }),
+            Json(ResumeBody {
+                actor: Some("model-admin".into()),
+                resume_token: capability.clone(),
+            }),
+        )
+        .await
+        .expect_err("a model-backed admin carries no approval-resume authority");
+        assert_eq!(error.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            error.1 .0["error"],
+            "approval resume requires an authenticated owner or admin"
+        );
+
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM company_tool_executions WHERE id=$1")
+                .bind(execution_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            status, "paused_approval",
+            "the refused resume must not consume the one-shot capability"
+        );
+        let receipted: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM governance_events WHERE company_id=$1 AND action='tool_admission_refused' AND subject_type='tool_execution' AND subject_id=$2)",
+        )
+        .bind(company_id)
+        .bind(execution_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            receipted,
+            "hsm-refusal-receipts-g3ki: the refusal must be ledgered"
+        );
+
+        // Positive control: strip the adapter wiring from the identical,
+        // identically-delegated admin-titled principal and the same one-shot
+        // capability now resumes successfully.
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let Json(resumed) = resume_execution(
+            State(state),
+            Path((company_id, execution_id)),
+            headers,
+            Extension(super::super::http_api::VerifiedMutationAdmission {
+                company_id,
+                actor: "model-admin".to_string(),
+                platform_authority: false,
+            }),
+            Json(ResumeBody {
+                actor: Some("model-admin".into()),
+                resume_token: capability,
+            }),
+        )
+        .await
+        .expect("a human admin without a model adapter clears the approval-resume gate");
+        assert_ne!(resumed["execution"]["status"], "paused_approval");
+
+        std::env::remove_var("HSM_COMPANY_CREDENTIALS_KEY");
     }
 
     #[sqlx::test(migrations = "./migrations")]

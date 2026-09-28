@@ -651,6 +651,35 @@ async fn admit_next(
     })))
 }
 
+/// Who may decide a workflow approval. `dri` accepts the task's DRI by name or
+/// an owner/admin; any other authority names an actor or a role. A model-backed
+/// agent never holds owner/admin authority (review finding AG-3), so it cannot
+/// satisfy an owner/admin fallback or an authority naming either role, whether
+/// through its role or its name. Naming a model-backed agent directly (as DRI or
+/// as the authority itself) remains an explicit, non-privileged assignment.
+fn workflow_approval_authority_allowed(
+    authority: &str,
+    actor: &str,
+    dri_actor: Option<&str>,
+    active_role: Option<&str>,
+    model_backed: bool,
+) -> bool {
+    use super::separate_verifier::normalize_actor;
+    let actor = normalize_actor(actor);
+    let role = active_role.map(normalize_actor).unwrap_or_default();
+    let authority = normalize_actor(authority);
+    let is_privileged = |name: &str| matches!(name, "owner" | "admin");
+    if authority == "dri" {
+        dri_actor.is_some_and(|dri| normalize_actor(dri) == actor)
+            || (is_privileged(role.as_str()) && !model_backed)
+    } else if is_privileged(authority.as_str()) {
+        !model_backed && (actor == authority || role == authority)
+    } else {
+        // A blank authority must not match an actor without an active role.
+        !authority.is_empty() && (actor == authority || role == authority)
+    }
+}
+
 async fn decide_approval(
     State(state): State<ConsoleState>,
     Path((company_id, approval_id)): Path<(Uuid, Uuid)>,
@@ -753,37 +782,55 @@ async fn decide_approval(
             "workflow approval",
         )?;
     }
-    let actor_role: Option<String> = sqlx::query_scalar(
-        "SELECT role FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active'",
+    // The role counts only while the agent is active; model_backed holds for
+    // any status so an inactive model-backed row cannot pass by name either.
+    let standing: Option<(Option<String>, bool)> = sqlx::query_as(
+        r#"SELECT CASE WHEN status='active' THEN role END, adapter_type IS NOT NULL
+           FROM company_agents WHERE company_id=$1 AND name=$2"#,
     )
     .bind(company_id)
     .bind(&actor)
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?;
-    let normalized_actor = super::separate_verifier::normalize_actor(&actor);
-    let normalized_role = actor_role
-        .as_deref()
-        .map(super::separate_verifier::normalize_actor)
-        .unwrap_or_default();
-    let normalized_authority = super::separate_verifier::normalize_actor(&row.authority);
-    let authority_allowed = if normalized_authority == "dri" {
-        row.dri_actor
-            .as_deref()
-            .is_some_and(|dri| super::separate_verifier::normalize_actor(dri) == normalized_actor)
-            || matches!(normalized_role.as_str(), "owner" | "admin")
-    } else {
-        normalized_actor == normalized_authority || normalized_role == normalized_authority
-    };
+    let (active_role, model_backed) = standing.unwrap_or((None, false));
+    let authority_allowed = workflow_approval_authority_allowed(
+        &row.authority,
+        &actor,
+        row.dri_actor.as_deref(),
+        active_role.as_deref(),
+        model_backed,
+    );
     if !authority_allowed {
-        return Err((
+        let refusal = (
             StatusCode::FORBIDDEN,
             Json(json!({
                 "error": "workflow_approval_authority_required",
                 "authority": row.authority,
-                "actor": actor,
+                "actor": actor.clone(),
             })),
-        ));
+        );
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %approval_id, %error, "workflow approval refusal rollback failed");
+        }
+        super::execution_log::append_fire_and_forget(
+            state
+                .company_db
+                .as_ref()
+                .expect("begin_write requires a database"),
+            row.workflow_task_id,
+            company_id,
+            "dispatch_refused",
+            &actor,
+            json!({
+                "reason": "workflow_approval_authority_required",
+                "approval_request_id": approval_id,
+                "http_status": StatusCode::FORBIDDEN.as_u16(),
+                "detail": refusal.1 .0.clone(),
+            }),
+        )
+        .await;
+        return Err(refusal);
     }
     let decided_at = chrono::Utc::now();
     let event = super::run_execution_events::append_workflow_tx(

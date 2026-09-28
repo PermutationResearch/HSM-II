@@ -193,7 +193,7 @@ async fn require_owner_or_admin(
     actor: &str,
 ) -> Result<(), (StatusCode, Json<Value>)> {
     let allowed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
     .bind(actor)
@@ -203,10 +203,37 @@ async fn require_owner_or_admin(
     if !allowed {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"active owner/admin principal required for WebAuthn enrollment"})),
+            Json(json!({
+                "error":"active owner/admin principal required for WebAuthn enrollment",
+                "code":"owner_admin_authority_required",
+            })),
         ));
     }
     Ok(())
+}
+
+async fn record_registration_authority_refusal(
+    st: &ConsoleState,
+    tx: Transaction<'_, Postgres>,
+    company_id: Uuid,
+    actor: &str,
+    refusal: (StatusCode, Json<Value>),
+) -> (StatusCode, Json<Value>) {
+    if let Err(error) = tx.rollback().await {
+        tracing::warn!(%company_id, %error, "WebAuthn registration refusal rollback failed");
+    }
+    super::http_worker::record_governance_refusal(
+        st,
+        company_id,
+        actor,
+        "webauthn_registration_refused",
+        "company",
+        company_id.to_string(),
+        refusal.0,
+        &refusal.1 .0,
+    )
+    .await;
+    refusal
 }
 
 async fn existing_credentials(
@@ -623,7 +650,11 @@ async fn registration_start(
     super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_SIGNING_KEYS).await?;
     let (actor, governance) =
         require_governed_principal_tx(&mut tx, company_id, &headers, SCOPE_SIGNING_KEYS).await?;
-    require_owner_or_admin(&mut tx, company_id, &actor).await?;
+    if let Err(refusal) = require_owner_or_admin(&mut tx, company_id, &actor).await {
+        return Err(
+            record_registration_authority_refusal(&st, tx, company_id, &actor, refusal).await,
+        );
+    }
     if principal != actor {
         return Err((
             StatusCode::FORBIDDEN,
@@ -704,7 +735,11 @@ async fn registration_finish(
     super::http_api::lock_mutation_authority_tx(&mut tx, company_id, SCOPE_SIGNING_KEYS).await?;
     let (actor, governance) =
         require_governed_principal_tx(&mut tx, company_id, &headers, SCOPE_SIGNING_KEYS).await?;
-    require_owner_or_admin(&mut tx, company_id, &actor).await?;
+    if let Err(refusal) = require_owner_or_admin(&mut tx, company_id, &actor).await {
+        return Err(
+            record_registration_authority_refusal(&st, tx, company_id, &actor, refusal).await,
+        );
+    }
     let row = sqlx::query(
         "SELECT principal,user_unique_id,state,rp_id,origin FROM company_webauthn_ceremonies WHERE id=$1 AND company_id=$2 AND principal=$3 AND created_by=$3 AND kind='registration' AND consumed_at IS NULL AND expires_at>now() FOR UPDATE",
     )
@@ -1315,6 +1350,86 @@ mod tests {
             .rollback()
             .await
             .expect("rollback enabled policy transaction");
+    }
+
+    /// Review finding AG-3: `require_owner_or_admin` gates WebAuthn
+    /// enrollment; a model-backed agent must be refused even when its `role`
+    /// reads `admin`. Tested directly against the guard (as
+    /// `approval_signature_requirement_is_company_policy_controlled` above
+    /// tests `verify_human_approval_tx` directly) since `registration_finish`
+    /// reaches this guard before any ceremony configuration or lookup, and no
+    /// WebAuthn ceremony state is needed to exercise it.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_cannot_pass_the_webauthn_enrollment_guard(pool: PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO companies(slug,display_name) VALUES('webauthn-model-admin','WebAuthn model admin') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'model-admin','admin','active')",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Before any adapter wiring, the admin-titled agent clears the guard
+        // exactly like a human admin would.
+        let mut tx = pool.begin().await.unwrap();
+        require_owner_or_admin(&mut tx, company_id, "model-admin")
+            .await
+            .expect("an active admin-titled agent must pass before it is wired to a model adapter");
+        tx.rollback().await.unwrap();
+
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        let error = require_owner_or_admin(&mut tx, company_id, "model-admin")
+            .await
+            .expect_err("a model-backed admin carries no WebAuthn enrollment authority");
+        let state = ConsoleState::new(std::env::temp_dir(), Some(pool.clone()));
+        let error =
+            record_registration_authority_refusal(&state, tx, company_id, "model-admin", error)
+                .await;
+        assert_eq!(error.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            error.1 .0["error"],
+            "active owner/admin principal required for WebAuthn enrollment"
+        );
+        let reason: String = sqlx::query_scalar(
+            "SELECT payload->>'reason' FROM governance_events
+             WHERE company_id=$1 AND action='webauthn_registration_refused'
+               AND subject_id=$2 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .bind(company_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("WebAuthn registration refusal receipt");
+        assert_eq!(reason, "owner_admin_authority_required");
+
+        // Positive control: strip the adapter wiring and the identical
+        // admin-titled principal clears the gate again.
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        require_owner_or_admin(&mut tx, company_id, "model-admin")
+            .await
+            .expect("a human admin without a model adapter clears the WebAuthn enrollment guard");
+        tx.rollback().await.unwrap();
     }
 
     #[test]

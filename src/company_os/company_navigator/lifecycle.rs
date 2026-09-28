@@ -1244,7 +1244,7 @@ async fn actor_is_owner_or_admin_tx(
     actor: &str,
 ) -> Result<bool, ApiError> {
     sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
     .bind(actor)
@@ -1307,12 +1307,28 @@ pub(crate) async fn approve_action(
         ));
     }
     if !actor_is_owner_or_admin_tx(&mut tx, company_id, &admitted.actor).await? {
-        return Err((
+        let refusal = (
             StatusCode::FORBIDDEN,
-            Json(
-                json!({"error":"active owner/admin principal required to approve a navigator action"}),
-            ),
-        ));
+            Json(json!({
+                "error":"active owner/admin principal required to approve a navigator action",
+                "code":"owner_admin_authority_required",
+            })),
+        );
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %action_id, %error, "navigator approval refusal rollback failed");
+        }
+        crate::company_os::http_worker::record_governance_refusal(
+            &state,
+            company_id,
+            &admitted.actor,
+            "navigator_action_approval_refused",
+            SUBJECT_ACTION,
+            action_id.clone(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
     }
     record_tx(
         &mut tx,

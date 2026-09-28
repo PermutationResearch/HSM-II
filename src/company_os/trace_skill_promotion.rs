@@ -530,23 +530,46 @@ async fn re_run_trace_skill_promotion_inner(
         "SELECT proposed_skill_slug, proposed_body, skill_content_digest
          FROM trace_skill_promotions WHERE id=$1 AND company_id=$2 FOR UPDATE",
     )
-    .bind(promotion_id).bind(company_id).fetch_optional(&mut *tx).await.map_err(db_err)?;
+    .bind(promotion_id)
+    .bind(company_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
     let Some((slug, candidate_body, body_digest)) = candidate_row else {
-        return Err((StatusCode::NOT_FOUND, Json(json!({"error":"promotion not found"}))));
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"promotion not found"})),
+        ));
     };
-    if body.skill_slug.as_deref().is_some_and(|requested| requested.trim() != slug) {
-        return Err((StatusCode::CONFLICT, Json(json!({
-            "error":"re-run must use the stored candidate skill",
-            "code":"trace_skill_candidate_override_refused",
-        }))));
+    if body
+        .skill_slug
+        .as_deref()
+        .is_some_and(|requested| requested.trim() != slug)
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"re-run must use the stored candidate skill",
+                "code":"trace_skill_candidate_override_refused",
+            })),
+        ));
     }
     let candidate = hsm_api_contract::TraceSkillCandidate {
-        promotion_id, company_id, task_id: body.task_id,
-        slug, body: candidate_body, body_digest,
+        promotion_id,
+        company_id,
+        task_id: body.task_id,
+        slug,
+        body: candidate_body,
+        body_digest,
     };
-    candidate.validate().map_err(|message| (StatusCode::CONFLICT, Json(json!({
-        "error":message, "code":"trace_skill_candidate_invalid",
-    }))))?;
+    candidate.validate().map_err(|message| {
+        (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":message, "code":"trace_skill_candidate_invalid",
+            })),
+        )
+    })?;
 
     match claim_trace_rerun_tx(&mut tx, company_id, promotion_id, body.task_id)
         .await
@@ -879,9 +902,16 @@ async fn verify_trace_skill_promotion(
     if let Err((status, Json(error))) = &result {
         if status.is_client_error() {
             super::http_worker::record_governance_refusal(
-                &receipt_state, company_id, "company-os-admission", "trace_skill_promotion_refused",
-                "trace_skill_promotion", promotion_id.to_string(), *status, error,
-            ).await;
+                &receipt_state,
+                company_id,
+                "company-os-admission",
+                "trace_skill_promotion_refused",
+                "trace_skill_promotion",
+                promotion_id.to_string(),
+                *status,
+                error,
+            )
+            .await;
         }
     }
     timer.finish(if result.is_ok() {
@@ -954,7 +984,8 @@ async fn verify_trace_skill_promotion_inner(
     let administrative_verifier: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(SELECT 1 FROM company_agents
                           WHERE company_id=$1 AND name=$2 AND status='active'
-                            AND lower(role) IN ('owner','admin'))"#,
+                            AND lower(role) IN ('owner','admin')
+                            AND adapter_type IS NULL)"#,
     )
     .bind(company_id)
     .bind(&verifier)
@@ -2698,13 +2729,24 @@ mod governance_adoption_tests {
         // A successful rerun of the right task/run still proves nothing about
         // candidate exposure when its host snapshot is absent.
         let missing_snapshot = verify_trace_skill_promotion(
-            State(state.clone()), Path((company_id, promotion_id)), headers.clone(), Json(approve(None)),
-        ).await.unwrap_err();
-        assert_eq!(missing_snapshot.1 .0["code"], json!("trace_rerun_exact_binding_required"));
+            State(state.clone()),
+            Path((company_id, promotion_id)),
+            headers.clone(),
+            Json(approve(None)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            missing_snapshot.1 .0["code"],
+            json!("trace_rerun_exact_binding_required")
+        );
         let refusal_count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action='trace_skill_promotion_refused' AND payload->'detail'->>'code'='trace_rerun_exact_binding_required'",
         ).bind(company_id).bind(promotion_id.to_string()).fetch_one(&pool).await.unwrap();
-        assert_eq!(refusal_count, 1, "candidate exposure refusal must survive the rolled-back approval transaction");
+        assert_eq!(
+            refusal_count, 1,
+            "candidate exposure refusal must survive the rolled-back approval transaction"
+        );
         // Record a new immutable observed rerun, rather than editing history.
         let run_id: Uuid = sqlx::query_scalar(
             "INSERT INTO agent_runs(company_id,task_id,external_system,status,started_at,finished_at) VALUES($1,$2,'hsm','success',now(),now()) RETURNING id",
@@ -2760,11 +2802,22 @@ mod governance_adoption_tests {
         }
 
         let wrong_revision_evidence = verify_trace_skill_promotion(
-            State(state.clone()), Path((company_id, promotion_id)), headers.clone(), Json(approve(None)),
-        ).await.unwrap_err();
-        assert_eq!(wrong_revision_evidence.1 .0["code"], json!("trace_skill_distinct_task_evidence_required"));
-        assert_eq!(wrong_revision_evidence.1 .0["observed_task_count"], json!(1),
-            "matching proposal text must not launder traces that observed a different revision");
+            State(state.clone()),
+            Path((company_id, promotion_id)),
+            headers.clone(),
+            Json(approve(None)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            wrong_revision_evidence.1 .0["code"],
+            json!("trace_skill_distinct_task_evidence_required")
+        );
+        assert_eq!(
+            wrong_revision_evidence.1 .0["observed_task_count"],
+            json!(1),
+            "matching proposal text must not launder traces that observed a different revision"
+        );
         for evidence_task_id in additional_tasks {
             let evidence_trace_id: Uuid = sqlx::query_scalar(
                 "INSERT INTO agent_run_traces(company_id,task_id,actor,prompt_hash,outcome,skill_snapshot_slug,skill_snapshot_body_hash) VALUES($1,$2,'worker','candidate-exposed','success','repeatable-skill',$3) RETURNING id",
@@ -2953,6 +3006,143 @@ mod governance_adoption_tests {
         .await
         .unwrap();
         assert_eq!(stored, ("trusted body".into(), "manual".into()));
+    }
+
+    /// Review finding AG-3: the owner/admin rank exemption for trace-promotion
+    /// approval must exclude a model-backed agent even when its `role` reads
+    /// `admin`. Delegation enforcement is disabled here so the earlier
+    /// unscoped-bearer guard in `trace_governance_tx` does not itself refuse
+    /// an undelegated principal before this gate is reached; the verifier
+    /// holds no delegation for `company_os:trace_promotion`, so
+    /// `delegated_approval` stays false and only `administrative_verifier`
+    /// decides the outcome.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_cannot_verify_a_trace_promotion(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO companies(slug,display_name,metadata)
+               VALUES('trace-model-admin-verify','Trace model admin verify',
+                      '{"work_package_policy":{"enforce_delegation":false}}')
+               RETURNING id"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let trace_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_run_traces (company_id,actor,prompt_hash,outcome) VALUES ($1,'worker','model-admin-trace','error') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let promotion_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO trace_skill_promotions (company_id,trace_id,proposed_skill_slug) VALUES ($1,$2,'model-admin-reject-skill') RETURNING id",
+        )
+        .bind(company_id)
+        .bind(trace_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let principal_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,status) VALUES($1,'model-admin','admin','active') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let token = "hsm_trace_model_admin_verify_token";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'model-admin',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(token))
+        .bind(principal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(
+            std::path::PathBuf::from("/tmp/hsm-trace-model-admin-verify"),
+            Some(pool.clone()),
+        );
+
+        let error = verify_trace_skill_promotion(
+            State(state.clone()),
+            Path((company_id, promotion_id)),
+            headers.clone(),
+            Json(VerifyTraceSkillPromotionBody {
+                decision: "reject".into(),
+                verifier: Some("model-admin".into()),
+                notes: None,
+                require_re_run_success: Some(false),
+                regression_eval_run_id: None,
+            }),
+        )
+        .await
+        .expect_err("a model-backed admin carries no trace-promotion approval authority");
+        assert_eq!(error.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            error.1 .0["error"],
+            "trace promotion approval requires an owner/admin or an explicit delegated approval scope"
+        );
+
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM trace_skill_promotions WHERE id=$1")
+                .bind(promotion_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            status, "proposed",
+            "the refused decision must not mutate the promotion"
+        );
+        let refusal_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM governance_events WHERE company_id=$1 AND subject_id=$2 AND action='trace_skill_promotion_refused' AND payload->'detail'->>'error'='trace promotion approval requires an owner/admin or an explicit delegated approval scope'",
+        )
+        .bind(company_id)
+        .bind(promotion_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            refusal_count, 1,
+            "the model-backed admin's refusal must be receipted"
+        );
+
+        // Positive control: strip the adapter wiring from the identical
+        // admin-titled principal and the same decision now clears the gate.
+        sqlx::query(
+            "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+        )
+        .bind(company_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let Json(rejected) = verify_trace_skill_promotion(
+            State(state),
+            Path((company_id, promotion_id)),
+            headers,
+            Json(VerifyTraceSkillPromotionBody {
+                decision: "reject".into(),
+                verifier: Some("model-admin".into()),
+                notes: None,
+                require_re_run_success: Some(false),
+                regression_eval_run_id: None,
+            }),
+        )
+        .await
+        .expect("a human admin without a model adapter clears the approval gate");
+        assert_eq!(rejected["status"], "rejected");
     }
 
     #[sqlx::test(migrations = "./migrations")]

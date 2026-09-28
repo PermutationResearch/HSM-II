@@ -1535,6 +1535,83 @@ async fn canary_control_requires_authenticated_owner_and_is_tenant_scoped(pool: 
     assert_eq!(visible_companies, vec![company_id]);
 }
 
+/// Review finding AG-3: `role` on a model-backed agent is a job title, not
+/// authority. An agent wired to an adapter whose role reads `admin` is
+/// refused exactly like the worker above, at `require_admin_tx`.
+#[sqlx::test(migrations = "./migrations")]
+async fn canary_control_refuses_a_model_backed_admin(pool: PgPool) {
+    let (company_id, state) = seed_company(&pool, "flywheel-canary-ag3-model-admin").await;
+    let model_admin_token = mint_agent_token(&pool, company_id, "model-admin", "admin").await;
+    sqlx::query(
+        "UPDATE company_agents SET adapter_type='claude_code' WHERE company_id=$1 AND name='model-admin'",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .expect("wire the admin-titled agent to a model adapter");
+
+    let (status, refused) = control_request_with_token(
+        state.clone(),
+        company_id,
+        "model-admin",
+        Some(&model_admin_token),
+        "approve",
+        "model-backed admin canary attempt",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(
+        refused["error"],
+        "owner or admin authority required for exploration canary control"
+    );
+    let refusal_reason: String = sqlx::query_scalar(
+        "SELECT payload->>'reason' FROM governance_events
+         WHERE company_id=$1 AND action='flywheel_canary_control_refused'
+           AND subject_id=$2 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(company_id)
+    .bind(company_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .expect("canary authority refusal receipt");
+    assert_eq!(refusal_reason, "owner_admin_authority_required");
+    let control_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM company_flywheel_exploration_canary_controls WHERE company_id=$1",
+    )
+    .bind(company_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        control_count, 0,
+        "a refused control attempt must not write a control row"
+    );
+
+    // Positive control: the identical principal, once no longer
+    // model-backed, clears this exact gate and reaches the next check —
+    // approve-body readiness validation (none was seeded), never authority.
+    sqlx::query(
+        "UPDATE company_agents SET adapter_type=NULL WHERE company_id=$1 AND name='model-admin'",
+    )
+    .bind(company_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, passed_gate) = control_request_with_token(
+        state,
+        company_id,
+        "model-admin",
+        Some(&model_admin_token),
+        "approve",
+        "model-backed admin canary attempt",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{passed_gate}");
+    assert_eq!(passed_gate["error"], "review_artifact_id is required");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn database_rejects_forged_control_receipt_and_control_mutation(pool: PgPool) {
     let (company_id, state) = seed_company(&pool, "flywheel-canary-control-binding").await;

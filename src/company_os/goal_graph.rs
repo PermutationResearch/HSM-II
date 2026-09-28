@@ -166,7 +166,7 @@ async fn goal_graph_mutation_guard_tx(
             != Some("delegated")
     {
         let is_admin: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
         )
         .bind(company_id)
         .bind(&actor)
@@ -828,6 +828,117 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(goals, 0, "authority must be checked before ledger writes");
+    }
+
+    /// AG-3: `role` on a model-backed agent is a job title, not authority.
+    /// With delegation enforcement on and no `company_os:tasks` delegation
+    /// granted, an `admin`-titled agent wired to a model adapter is refused
+    /// exactly like the plain worker in
+    /// `enforced_materialization_requires_tasks_delegation_before_writes`,
+    /// not exempted the way a human admin would be.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_model_backed_admin_cannot_bypass_delegation_enforcement(pool: sqlx::PgPool) {
+        let company_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO companies(slug,display_name,metadata)
+               VALUES('goal-delegation-model-admin','Goal Delegation Model Admin',
+                      '{"work_package_policy":{"enforce_delegation":true}}')
+               RETURNING id"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let admin_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO company_agents(company_id,name,role,adapter_type) VALUES($1,'model-admin','admin','claude_code') RETURNING id",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let token = "hsmp_goal_undelegated_model_admin";
+        sqlx::query(
+            "INSERT INTO company_principal_tokens(company_id,principal,token_hash,created_by,principal_kind,principal_id) VALUES($1,'model-admin',$2,'test','company_agent',$3)",
+        )
+        .bind(company_id)
+        .bind(super::super::work_package_governance::hash_principal_token(token))
+        .bind(admin_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::super::work_package_governance::PRINCIPAL_TOKEN_HEADER,
+            token.parse().unwrap(),
+        );
+        let state = ConsoleState::new(
+            "/tmp/hsm-goal-delegation-model-admin".into(),
+            Some(pool.clone()),
+        );
+
+        let denied = materialize_plan(
+            State(state.clone()),
+            Path(company_id),
+            headers.clone(),
+            Json(MaterializePlanBody {
+                goal_title: "Must not persist".into(),
+                goal_description: None,
+                atoms: vec![atom("root", &[])],
+                actor: Some("model-admin".into()),
+            }),
+        )
+        .await
+        .expect_err("a model-backed admin holds no tasks delegation and must be rejected");
+        assert_eq!(denied.0, StatusCode::FORBIDDEN);
+        assert_eq!(denied.1 .0["code"], "delegation_required");
+        let goals: i64 = sqlx::query_scalar("SELECT count(*) FROM goals WHERE company_id=$1")
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(goals, 0, "authority must be checked before ledger writes");
+
+        // hsm-refusal-receipts-g3ki: the same receipt shape sibling refusals
+        // assert for this path.
+        let (actor, payload): (String, sqlx::types::Json<Value>) = sqlx::query_as(
+            "SELECT actor,payload FROM governance_events \
+             WHERE company_id=$1 AND action='delegation_refused' \
+               AND subject_type='goal_graph' AND subject_id='plan_materialization'",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("refusal must be ledgered, not just returned to the caller");
+        assert_eq!(actor, "model-admin");
+        assert_eq!(payload.0["reason"], "delegation_required");
+        assert_eq!(payload.0["http_status"], 403);
+
+        // Positive control: stripping the adapter binding restores the same
+        // admin-titled identity's exemption from delegation enforcement, and
+        // materialization now succeeds outright.
+        sqlx::query("UPDATE company_agents SET adapter_type=NULL WHERE id=$1")
+            .bind(admin_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let allowed = materialize_plan(
+            State(state),
+            Path(company_id),
+            headers,
+            Json(MaterializePlanBody {
+                goal_title: "Now persists".into(),
+                goal_description: None,
+                atoms: vec![atom("root", &[])],
+                actor: Some("model-admin".into()),
+            }),
+        )
+        .await
+        .expect("a human-equivalent admin is exempt from delegation enforcement");
+        assert_eq!(allowed.0, StatusCode::CREATED);
+        let goals_after: i64 = sqlx::query_scalar("SELECT count(*) FROM goals WHERE company_id=$1")
+            .bind(company_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(goals_after, 1);
     }
 
     #[sqlx::test(migrations = "./migrations")]

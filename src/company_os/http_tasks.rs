@@ -160,7 +160,7 @@ async fn assignment_mutation_guard_tx(
         task_governance.get("auth_mode").and_then(Value::as_str) == Some("principal_token");
     let is_owner_or_admin = if authenticated {
         sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
         )
         .bind(company_id)
         .bind(actor)
@@ -281,7 +281,7 @@ async fn require_human_task_authority_tx(
         ));
     }
     let is_owner_or_admin: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin'))",
+        "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND lower(role) IN ('owner','admin') AND adapter_type IS NULL)",
     )
     .bind(company_id)
     .bind(actor)
@@ -2365,7 +2365,28 @@ async fn create_task_inner(
         }),
     )
     .await?;
-    let created = create_task_tx(&mut tx, company_id, &actor, &governance, body).await?;
+    let created = match create_task_tx(&mut tx, company_id, &actor, &governance, body).await {
+        Ok(created) => created,
+        Err(refusal) => {
+            if let Err(error) = tx.rollback().await {
+                tracing::warn!(%company_id, %error, "task creation refusal rollback failed");
+            }
+            if refusal.0.is_client_error() {
+                super::http_worker::record_governance_refusal(
+                    &st,
+                    company_id,
+                    &actor,
+                    "task_create_refused",
+                    "company",
+                    company_id.to_string(),
+                    refusal.0,
+                    &refusal.1 .0,
+                )
+                .await;
+            }
+            return Err(refusal);
+        }
+    };
     tx.commit().await.map_err(task_db_err)?;
 
     Ok((
@@ -4086,7 +4107,27 @@ async fn patch_task_state(
     let company_id = task_company_id_tx(&mut tx, task_id).await?;
     let (actor, governance) =
         task_mutation_guard_tx(&mut tx, company_id, &headers, &body.actor, "operator").await?;
-    require_human_task_authority_tx(&mut tx, company_id, &actor, &governance).await?;
+    if let Err(refusal) =
+        require_human_task_authority_tx(&mut tx, company_id, &actor, &governance).await
+    {
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %task_id, %error, "task state refusal rollback failed");
+        }
+        super::execution_log::append_fire_and_forget(
+            pool,
+            task_id,
+            company_id,
+            "dispatch_refused",
+            &actor,
+            json!({
+                "reason": refusal.1 .0.get("error").and_then(Value::as_str).unwrap_or("task_authority_required"),
+                "http_status": refusal.0.as_u16(),
+                "detail": refusal.1 .0.clone(),
+            }),
+        )
+        .await;
+        return Err(refusal);
+    }
     let (current_state, current_requires_human, current_updated_at, current_status_reason): (
         String,
         bool,
@@ -5183,7 +5224,7 @@ async fn post_task_handoff(
         && actor != body.from_agent.trim()
     {
         let privileged: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND role IN ('owner','admin'))",
+            "SELECT EXISTS(SELECT 1 FROM company_agents WHERE company_id=$1 AND name=$2 AND status='active' AND role IN ('owner','admin') AND adapter_type IS NULL)",
         )
         .bind(company_id)
         .bind(&actor)
@@ -5191,12 +5232,29 @@ async fn post_task_handoff(
         .await
         .map_err(task_db_err)?;
         if !privileged {
-            return Err((
+            let refusal = (
                 StatusCode::FORBIDDEN,
                 Json(
                     json!({"error":"only the handoff sender or an authenticated owner/admin may create a handoff"}),
                 ),
-            ));
+            );
+            if let Err(error) = tx.rollback().await {
+                tracing::warn!(%company_id, %task_id, %error, "task handoff refusal rollback failed");
+            }
+            super::execution_log::append_fire_and_forget(
+                pool,
+                task_id,
+                company_id,
+                "dispatch_refused",
+                &actor,
+                json!({
+                    "reason": "handoff_sender_or_owner_admin_required",
+                    "http_status": StatusCode::FORBIDDEN.as_u16(),
+                    "detail": refusal.1 .0.clone(),
+                }),
+            )
+            .await;
+            return Err(refusal);
         }
     }
     // A handoff hands work *to* someone, so it is an assignment and gets the same
