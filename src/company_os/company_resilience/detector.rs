@@ -381,16 +381,22 @@ async fn reconcile_company(pool: &PgPool, company_id: Uuid) -> Result<u64, sqlx:
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx)
         .await?;
+    // Acquire without waiting before the first tenant read fixes the REPEATABLE
+    // READ snapshot. A contended company can be retried on the next tick.
+    let locked: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(hashtext('hsm.company-overshoot-detector.v1'),hashtext($1::text))",
+    )
+    .bind(company_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !locked {
+        tx.rollback().await?;
+        return Ok(0);
+    }
     sqlx::query("SELECT company_set_tenant_context($1)")
         .bind(company_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtext('hsm.company-overshoot-detector.v1'),hashtext($1::text))",
-    )
-    .bind(company_id)
-    .execute(&mut *tx)
-    .await?;
     let policies = load_active_policies(&mut tx, company_id).await?;
     if policies.is_empty() {
         tx.commit().await?;
