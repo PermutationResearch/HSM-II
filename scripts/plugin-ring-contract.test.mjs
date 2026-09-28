@@ -160,6 +160,25 @@ test("company_os/mod.rs declares every family module", () => {
   }
 });
 
+test("company_os/mod.rs feature-gates every module listed in module_gates", () => {
+  const source = read("src/company_os/mod.rs");
+  const gatedModules = new Set();
+  for (const gate of ring.module_gates ?? []) {
+    assert.equal(gatedModules.has(gate.module), false, `${gate.module} has duplicate module gates`);
+    gatedModules.add(gate.module);
+    assert.equal(
+      moduleToFamily.get(gate.module),
+      gate.feature,
+      `${gate.module} must be listed under family ${gate.feature}`,
+    );
+    const declaration = new RegExp(
+      `^#\\[cfg\\(feature = "${gate.feature}"\\)\\]\\n(?:pub\\(crate\\) )?mod ${gate.module};`,
+      "m",
+    );
+    assert.match(source, declaration, `${gate.module} is not compile-gated by ${gate.feature}`);
+  }
+});
+
 test("tool registrations and boot hooks gate on declared families", () => {
   const tools = read("src/tools/mod.rs");
   const registerBody = tools.match(/pub fn register_all_tools[\s\S]*?\n}\n/);

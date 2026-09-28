@@ -38,6 +38,14 @@ link-time win is not yet realised. Promoting a family to a module-level gate
 means cutting its inbound seams (audit §3.7) with a compiler available and
 recording the change in the map's `gate_level`.
 
+The first partial module gates are now recorded in `module_gates` in the ring
+manifest: `decision_calibration`, `decision_action_bindings_http`, and
+`decision_outcomes_http` are compiled only with `decision-calibration`.
+`decision_episodes_http` remains available because the self-improvement
+family reuses its idempotency and registration helpers. This is a partial seam,
+so the family remains at `surface` gate level until the shared helper is split
+into a core-owned module and every family module can be gated independently.
+
 ## The families
 
 | Feature | Ring | Modules (`src/company_os/`) | Also gates |

@@ -1,9 +1,14 @@
 {
   "schema": "hsm.company_os.plugin_ring.v1",
-  "description": "Product families that compose onto the Company OS core through routers, tool registrations and boot hooks only. `full` (the default Cargo feature) enables every family; `--no-default-features` is the core-only composition. The contract test scripts/plugin-ring-contract.test.mjs cross-checks this file against Cargo.toml, src/company_os/http_api/families.rs, src/company_os/http_api.rs, src/company_os/mod.rs, src/tools/mod.rs and src/bin/hsm_console.rs.",
+  "description": "Product families that compose onto the Company OS core through routers, tool registrations and boot hooks; module_gates records modules that are also excluded from core-only builds. `full` (the default Cargo feature) enables every family; `--no-default-features` is the core-only composition. The contract test scripts/plugin-ring-contract.test.mjs cross-checks this file against Cargo.toml, src/company_os/http_api/families.rs, src/company_os/http_api.rs, src/company_os/mod.rs, src/tools/mod.rs and src/bin/hsm_console.rs.",
   "aggregate_feature": "full",
   "gate_level": "surface",
-  "gate_level_note": "surface = routers, tool registrations and boot hooks are gated; the family modules are still compiled in every configuration. module = the `mod` declarations carry the cfg too. Promote a family to `module` only with a compile-backed pass over its inbound seams (claudedocs/LEANER_CORE_PLUGIN_AUDIT_2026-09-17.md \u00a73.7).",
+  "gate_level_note": "surface = routers, tool registrations and boot hooks are gated; module_gates records any modules additionally excluded from core-only builds. module = every module in a family carries the cfg too. Promote a family to `module` only with a compile-backed pass over its inbound seams (claudedocs/LEANER_CORE_PLUGIN_AUDIT_2026-09-17.md \u00a73.7).",
+  "module_gates": [
+    { "module": "decision_calibration", "feature": "decision-calibration" },
+    { "module": "decision_action_bindings_http", "feature": "decision-calibration" },
+    { "module": "decision_outcomes_http", "feature": "decision-calibration" }
+  ],
   "families": [
     {
       "feature": "desktop-control",

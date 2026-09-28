@@ -130,10 +130,13 @@ pub mod daemon_auth;
 pub mod daemon_scheduler;
 mod db_intelligence;
 pub mod dead_star;
+#[cfg(feature = "decision-calibration")]
 mod decision_action_bindings_http;
+#[cfg(feature = "decision-calibration")]
 pub(crate) mod decision_calibration;
 mod decision_episodes_http;
 pub(crate) mod decision_evidence;
+#[cfg(feature = "decision-calibration")]
 mod decision_outcomes_http;
 pub mod desktop_control;
 pub mod detached_work;
