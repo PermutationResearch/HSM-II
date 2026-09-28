@@ -22,8 +22,10 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use anyhow::Context;
@@ -34,14 +36,32 @@ use hsm_agent_context::semantic_quality::{inventory_markers, session_metadata_li
 use hsm_agent_context::{
     default_pinned_sink_kinds, estimate_items_tokens, CompactionGate, CompactionPlan,
     CompactionStrategy, ContextConfig, ContextManager, DeferredCompactor, DeferredConfig,
-    DeferredOutcome, GateDecision, GateMarker, GateMarkerKind, GateProposal, LcmCompactionGate,
-    MessageRole, OutputPart, SummaryProvider, TranscriptItem,
+    DeferredOutcome, ExtractiveSummaryProvider, GateDecision, GateMarker, GateMarkerKind,
+    GateProposal, LcmCompactionGate, MessageRole, OutputPart, SummaryProvider, TranscriptItem,
 };
 
 const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 const SUMMARY_PREFIX_CHARS: usize = 200;
 const PREFIX_SURVIVAL_CHARS: usize = 120;
 const MAX_FORCED_COMPACTIONS_PER_BOUNDARY: usize = 8;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SummaryProviderMode {
+    /// The legacy LCM message-prefix summarizer.
+    Lcm,
+    /// The marker-only reducer wired into live AgentChat.
+    LiveExtractive,
+}
+
+impl SummaryProviderMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Lcm => "lcm",
+            Self::LiveExtractive => "live_extractive",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, ValueEnum, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -145,6 +165,15 @@ struct Cli {
     /// gate does to windows that carry no inventoriable marker.
     #[arg(long, default_value_t = false)]
     plain_metadata: bool,
+    /// Summary implementation to exercise. The live AgentChat route uses
+    /// live-extractive; lcm retains the historical benchmark comparison.
+    #[arg(long, value_enum, default_value = "lcm")]
+    summary_provider: SummaryProviderMode,
+    /// Opt-in JSONL export of final model-visible contexts for a provider
+    /// answer pass. Contains the original questions and conversation content;
+    /// keep the output in a private run directory.
+    #[arg(long)]
+    answer_cases_output: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -311,6 +340,23 @@ struct RunRow {
     pinned_lines: usize,
 }
 
+#[derive(Serialize)]
+struct AnswerCase<'a> {
+    summary_provider: &'static str,
+    lane: &'static str,
+    gate: &'static str,
+    arm: &'static str,
+    window: usize,
+    question_id: &'a str,
+    question_type: &'a str,
+    question: &'a str,
+    reference: &'a serde_json::Value,
+    context: &'a str,
+    tokens_final: u64,
+    installs: usize,
+    refusals: usize,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 struct Aggregate {
     gate: String,
@@ -353,6 +399,7 @@ struct Artifact {
     windows: Vec<usize>,
     seed: u64,
     plain_metadata: bool,
+    summary_provider: &'static str,
     method: &'static str,
     aggregates: Vec<Aggregate>,
     by_question_type: BTreeMap<String, Vec<Aggregate>>,
@@ -502,6 +549,21 @@ fn context_text(manager: &ContextManager) -> String {
     text
 }
 
+/// Role-labelled prompt context for the optional answer pass. The final
+/// question is sent separately by the runner so it cannot count as evidence.
+fn answer_context(manager: &ContextManager) -> String {
+    let items = manager.prompt_items();
+    let mut text = String::new();
+    for item in items.iter().take(items.len().saturating_sub(1)) {
+        let (role, content) = item_turn(item);
+        text.push_str(&role);
+        text.push_str(": ");
+        text.push_str(&content);
+        text.push('\n');
+    }
+    text
+}
+
 fn answer_words(answer: &serde_json::Value) -> Vec<String> {
     let text = match answer {
         serde_json::Value::String(s) => s.clone(),
@@ -605,11 +667,18 @@ fn run_one(
     window: usize,
     context_window_tokens: u64,
     tokens_full: u64,
-) -> RunRow {
+    summary_provider: SummaryProviderMode,
+    capture_answer_context: bool,
+) -> (RunRow, Option<String>) {
     let mut manager = ContextManager::new(config_for(arm, window, context_window_tokens));
     let mut compactor = DeferredCompactor::new(DeferredConfig::default());
-    let provider = LcmStyleProvider {
-        next_leaf: Cell::new(1),
+    let provider: Box<dyn SummaryProvider> = match summary_provider {
+        SummaryProviderMode::Lcm => Box::new(LcmStyleProvider {
+            next_leaf: Cell::new(1),
+        }),
+        SummaryProviderMode::LiveExtractive => {
+            Box::new(ExtractiveSummaryProvider::new("bench-live-extractive"))
+        }
     };
     let lcm_gate = LcmCompactionGate;
     let admit_gate = AdmitAllGate;
@@ -625,7 +694,13 @@ fn run_one(
     for block in blocks {
         manager.record_items(block.iter().cloned());
         if arm != Arm::Full {
-            settle(&mut manager, &mut compactor, gate, &provider, &mut drive);
+            settle(
+                &mut manager,
+                &mut compactor,
+                gate,
+                provider.as_ref(),
+                &mut drive,
+            );
         }
     }
     let text = context_text(&manager);
@@ -656,7 +731,7 @@ fn run_one(
         .filter_map(hsm_agent_context::pinned_block_lines)
         .map(|lines| lines.len())
         .sum();
-    RunRow {
+    let row = RunRow {
         gate: gate_mode.label(),
         arm: arm.label(),
         window,
@@ -678,7 +753,9 @@ fn run_one(
         refusals: drive.refusals,
         refusal_reasons: drive.refusal_reasons,
         pinned_lines,
-    }
+    };
+    let answer_context = capture_answer_context.then(|| answer_context(&manager));
+    (row, answer_context)
 }
 
 fn aggregate(rows: &[RunRow]) -> Vec<Aggregate> {
@@ -817,6 +894,18 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
+    let mut answer_writer = if let Some(path) = &cli.answer_cases_output {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        Some(BufWriter::new(options.open(path)?))
+    } else {
+        None
+    };
     let mut rows: Vec<RunRow> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         let (blocks, evidence) = build_transcript(
@@ -838,7 +927,7 @@ fn main() -> anyhow::Result<()> {
                     &windows
                 };
                 for &window in arm_windows {
-                    rows.push(run_one(
+                    let (row, context) = run_one(
                         entry,
                         &blocks,
                         &evidence,
@@ -848,13 +937,38 @@ fn main() -> anyhow::Result<()> {
                         window,
                         cli.context_window_tokens,
                         tokens_full,
-                    ));
+                        cli.summary_provider,
+                        answer_writer.is_some(),
+                    );
+                    if let Some(writer) = answer_writer.as_mut() {
+                        let answer_case = AnswerCase {
+                            summary_provider: cli.summary_provider.label(),
+                            lane: "longmemeval",
+                            gate: row.gate,
+                            arm: row.arm,
+                            window: row.window,
+                            question_id: &entry.question_id,
+                            question_type: &entry.question_type,
+                            question: &entry.question,
+                            reference: &entry.answer,
+                            context: context.as_deref().expect("requested answer context"),
+                            tokens_final: row.tokens_final,
+                            installs: row.installs,
+                            refusals: row.refusals,
+                        };
+                        serde_json::to_writer(&mut *writer, &answer_case)?;
+                        writer.write_all(b"\n")?;
+                    }
+                    rows.push(row);
                 }
             }
         }
         if (index + 1) % 50 == 0 {
             eprintln!("processed {}/{} questions", index + 1, entries.len());
         }
+    }
+    if let Some(writer) = answer_writer.as_mut() {
+        writer.flush()?;
     }
 
     let aggregates = aggregate(&rows);
@@ -883,6 +997,7 @@ fn main() -> anyhow::Result<()> {
         windows,
         seed: cli.seed,
         plain_metadata: cli.plain_metadata,
+        summary_provider: cli.summary_provider.label(),
         method: "deterministic evidence-survival replay through hsm-agent-context DeferredCompactor; no LLM calls",
         aggregates,
         by_question_type,

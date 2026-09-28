@@ -1,0 +1,94 @@
+{
+  "schema_version": "hsm.compaction_quality_review.v1",
+  "status": "measured",
+  "source": "LongMemEval oracle",
+  "sample": "first two questions in source order from each of six question types",
+  "question_count": 12,
+  "compacted_question_count": 9,
+  "gate": "lcm",
+  "window": 2,
+  "context_window_tokens": 12000,
+  "distractor_sessions": 2,
+  "summary_provider": "live_extractive (canonical AgentChat reducer)",
+  "answer_model": "nvidia/nemotron-3-super-120b-a12b:free",
+  "answer_prompt": "longmemeval_task_aware_v2",
+  "judge_model": "openai/gpt-4.1-mini",
+  "judge_rubric": "LongMemEval task-specific equivalent-answer criteria; same independent judge applied to every arm",
+  "all_questions": {
+    "full": {
+      "questions": 12,
+      "rubric_correct": 11,
+      "strict_exact": 3,
+      "provider_prompt_tokens": 150910,
+      "provider_completion_tokens": 12057,
+      "mean_context_estimated_tokens": 14766.6,
+      "resolved_models": [
+        "nvidia/nemotron-3-super-120b-a12b:free"
+      ]
+    },
+    "summarize_sinks": {
+      "questions": 12,
+      "rubric_correct": 10,
+      "strict_exact": 3,
+      "provider_prompt_tokens": 67982,
+      "provider_completion_tokens": 8401,
+      "mean_context_estimated_tokens": 6420.2,
+      "resolved_models": [
+        "nvidia/nemotron-3-super-120b-a12b:free"
+      ]
+    },
+    "evict_sinks": {
+      "questions": 12,
+      "rubric_correct": 10,
+      "strict_exact": 2,
+      "provider_prompt_tokens": 67479,
+      "provider_completion_tokens": 7927,
+      "mean_context_estimated_tokens": 6407.3,
+      "resolved_models": [
+        "nvidia/nemotron-3-super-120b-a12b:free"
+      ]
+    }
+  },
+  "compacted_questions": {
+    "full": {
+      "questions": 9,
+      "rubric_correct": 8,
+      "strict_exact": 2,
+      "provider_prompt_tokens": 124141,
+      "provider_completion_tokens": 9533,
+      "mean_context_estimated_tokens": 16354.0,
+      "resolved_models": [
+        "nvidia/nemotron-3-super-120b-a12b:free"
+      ]
+    },
+    "summarize_sinks": {
+      "questions": 9,
+      "rubric_correct": 7,
+      "strict_exact": 2,
+      "provider_prompt_tokens": 41213,
+      "provider_completion_tokens": 6603,
+      "mean_context_estimated_tokens": 5225.4,
+      "resolved_models": [
+        "nvidia/nemotron-3-super-120b-a12b:free"
+      ]
+    },
+    "evict_sinks": {
+      "questions": 9,
+      "rubric_correct": 7,
+      "strict_exact": 1,
+      "provider_prompt_tokens": 40710,
+      "provider_completion_tokens": 5562,
+      "mean_context_estimated_tokens": 5208.3,
+      "resolved_models": [
+        "nvidia/nemotron-3-super-120b-a12b:free"
+      ]
+    }
+  },
+  "limitations": [
+    "Small sample; descriptive result only.",
+    "The answer calls use a controlled history prompt rather than the full Company OS AgentChat tool loop.",
+    "The judge is a model, not a human gold label; spot checks covered representative false exact matches.",
+    "The forced 12k context window is narrower than the product default.",
+    "Eviction was evaluated without an interactive recall tool."
+  ]
+}

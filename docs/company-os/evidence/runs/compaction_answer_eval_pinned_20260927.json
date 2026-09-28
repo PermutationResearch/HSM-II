@@ -1,0 +1,301 @@
+{
+  "schema_version": "hsm.compaction_answer_eval.v1",
+  "provider": "openrouter",
+  "model": "nvidia/nemotron-3-super-120b-a12b:free",
+  "gate": "lcm",
+  "window": 2,
+  "scoring": "normalized strict exact match, token F1, and answer containment; no LLM judge",
+  "arms": {
+    "evict_sinks": {
+      "questions": 12,
+      "exact_match": 0.16666666666666666,
+      "token_f1": 0.4520881895881896,
+      "answer_contained": 0.4166666666666667,
+      "mean_latency_s": 10.411324934251752,
+      "mean_context_estimated_tokens": 6403.916666666667,
+      "reported_prompt_tokens": 67395,
+      "reported_completion_tokens": 7178,
+      "resolved_models": [
+        "nvidia/nemotron-3-super-120b-a12b:free"
+      ]
+    },
+    "summarize_sinks": {
+      "questions": 12,
+      "exact_match": 0.3333333333333333,
+      "token_f1": 0.5080596946002953,
+      "answer_contained": 0.4166666666666667,
+      "mean_latency_s": 12.593397232748734,
+      "mean_context_estimated_tokens": 7428.5,
+      "reported_prompt_tokens": 79325,
+      "reported_completion_tokens": 5585,
+      "resolved_models": [
+        "nvidia/nemotron-3-super-120b-a12b:free"
+      ]
+    }
+  },
+  "by_lane": {
+    "longmemeval": {
+      "evict_sinks": {
+        "questions": 12,
+        "exact_match": 0.16666666666666666,
+        "token_f1": 0.4520881895881896,
+        "answer_contained": 0.4166666666666667,
+        "mean_latency_s": 10.411324934251752,
+        "mean_context_estimated_tokens": 6403.916666666667,
+        "reported_prompt_tokens": 67395,
+        "reported_completion_tokens": 7178,
+        "resolved_models": [
+          "nvidia/nemotron-3-super-120b-a12b:free"
+        ]
+      },
+      "summarize_sinks": {
+        "questions": 12,
+        "exact_match": 0.3333333333333333,
+        "token_f1": 0.5080596946002953,
+        "answer_contained": 0.4166666666666667,
+        "mean_latency_s": 12.593397232748734,
+        "mean_context_estimated_tokens": 7428.5,
+        "reported_prompt_tokens": 79325,
+        "reported_completion_tokens": 5585,
+        "resolved_models": [
+          "nvidia/nemotron-3-super-120b-a12b:free"
+        ]
+      }
+    }
+  },
+  "by_question_type": {
+    "knowledge-update": {
+      "evict_sinks": {
+        "questions": 2,
+        "exact_match": 0,
+        "token_f1": 0.2,
+        "answer_contained": 0,
+        "mean_latency_s": 10.013839646504493,
+        "mean_context_estimated_tokens": 3621,
+        "reported_prompt_tokens": 6758,
+        "reported_completion_tokens": 1038,
+        "resolved_models": [
+          "nvidia/nemotron-3-super-120b-a12b:free"
+        ]
+      },
+      "summarize_sinks": {
+        "questions": 2,
+        "exact_match": 0,
+        "token_f1": 0.2,
+        "answer_contained": 0,
+        "mean_latency_s": 22.5993314580046,
+        "mean_context_estimated_tokens": 5686.5,
+        "reported_prompt_tokens": 10634,
+        "reported_completion_tokens": 1283,
+        "resolved_models": [
+          "nvidia/nemotron-3-super-120b-a12b:free"
+        ]
+      }
+    },
+    "multi-session": {
+      "evict_sinks": {
+        "questions": 2,
+        "exact_match": 0,
+        "token_f1": 0.3333333333333333,
+        "answer_contained": 0.5,
+        "mean_latency_s": 34.93652881199523,
+        "mean_context_estimated_tokens": 7089.5,
+        "reported_prompt_tokens": 11880,
+        "reported_completion_tokens": 3037,
+        "resolved_models": [
+          "nvidia/nemotron-3-super-120b-a12b:free"
+        ]
+      },
+      "summarize_sinks": {
+        "questions": 2,
+        "exact_match": 0.5,
+        "token_f1": 0.5,
+        "answer_contained": 0.5,
+        "mean_latency_s": 31.50354520849214,
+        "mean_context_estimated_tokens": 9399,
+        "reported_prompt_tokens": 16189,
+        "reported_completion_tokens": 1787,
+        "resolved_models": [
+          "nvidia/nemotron-3-super-120b-a12b:free"
+        ]
+      }
+    },
+    "single-session-assistant": {
+      "evict_sinks": {
+        "questions": 2,
+        "exact_match": 0.5,
+        "token_f1": 0.8846153846153846,
+        "answer_contained": 0.5,
+        "mean_latency_s": 2.44669789600448,
+        "mean_context_estimated_tokens": 6888,
+        "reported_prompt_tokens": 12681,
+        "reported_completion_tokens": 544,
+        "resolved_models": [
+          "nvidia/nemotron-3-super-120b-a12b:free"
+        ]
+      },
+      "summarize_sinks": {
+        "questions": 2,
+        "exact_match": 0.5,
+        "token_f1": 0.8846153846153846,
+        "answer_contained": 0.5,
+        "mean_latency_s": 3.079278624994913,
+        "mean_context_estimated_tokens": 7550,
+        "reported_prompt_tokens": 13909,
+        "reported_completion_tokens": 432,
+        "resolved_models": [
+          "nvidia/nemotron-3-super-120b-a12b:free"
+        ]
+      }
+    },
+    "single-session-preference": {
+      "evict_sinks": {
+        "questions": 2,
+        "exact_match": 0,
+        "token_f1": 0.041666666666666664,
+        "answer_contained": 0,
+        "mean_latency_s": 6.164472896001826,
+        "mean_context_estimated_tokens": 6456,
+        "reported_prompt_tokens": 11326,
+        "reported_completion_tokens": 1203,
+        "resolved_models": [
+          "nvidia/nemotron-3-super-120b-a12b:free"
+        ]
+      },
+      "summarize_sinks": {
+        "questions": 2,
+        "exact_match": 0,
+        "token_f1": 0.03763440860215054,
+        "answer_contained": 0,
+        "mean_latency_s": 4.880681250499038,
+        "mean_context_estimated_tokens": 7393,
+        "reported_prompt_tokens": 13109,
+        "reported_completion_tokens": 917,
+        "resolved_models": [
+          "nvidia/nemotron-3-super-120b-a12b:free"
+        ]
+      }
+    },
+    "single-session-user": {
+      "evict_sinks": {
+        "questions": 2,
+        "exact_match": 0.5,
+        "token_f1": 0.8076923076923077,
+        "answer_contained": 1,
+        "mean_latency_s": 2.2613878545016632,
+        "mean_context_estimated_tokens": 6201.5,
+        "reported_prompt_tokens": 11015,
+        "reported_completion_tokens": 276,
+        "resolved_models": [
+          "nvidia/nemotron-3-super-120b-a12b:free"
+        ]
+      },
+      "summarize_sinks": {
+        "questions": 2,
+        "exact_match": 1,
+        "token_f1": 1.0,
+        "answer_contained": 1,
+        "mean_latency_s": 3.1518017500056885,
+        "mean_context_estimated_tokens": 7088.5,
+        "reported_prompt_tokens": 12633,
+        "reported_completion_tokens": 249,
+        "resolved_models": [
+          "nvidia/nemotron-3-super-120b-a12b:free"
+        ]
+      }
+    },
+    "temporal-reasoning": {
+      "evict_sinks": {
+        "questions": 2,
+        "exact_match": 0,
+        "token_f1": 0.44522144522144524,
+        "answer_contained": 0.5,
+        "mean_latency_s": 6.645022500502819,
+        "mean_context_estimated_tokens": 8167.5,
+        "reported_prompt_tokens": 13735,
+        "reported_completion_tokens": 1080,
+        "resolved_models": [
+          "nvidia/nemotron-3-super-120b-a12b:free"
+        ]
+      },
+      "summarize_sinks": {
+        "questions": 2,
+        "exact_match": 0,
+        "token_f1": 0.42610837438423643,
+        "answer_contained": 0.5,
+        "mean_latency_s": 10.345745104496018,
+        "mean_context_estimated_tokens": 7454,
+        "reported_prompt_tokens": 12851,
+        "reported_completion_tokens": 917,
+        "resolved_models": [
+          "nvidia/nemotron-3-super-120b-a12b:free"
+        ]
+      }
+    }
+  },
+  "paired_evict_minus_summary": {
+    "questions": 12,
+    "mean_exact": -0.16666666666666666,
+    "mean_f1": -0.05597150501210569,
+    "same_resolved_model_questions": 12
+  },
+  "sample": {
+    "source": "LongMemEval oracle",
+    "selection": "first two questions of each of six question types, source order",
+    "questions": 12,
+    "matched_responses": 24,
+    "distractor_sessions": 2,
+    "context_window_tokens": 12000,
+    "all_pairs_same_resolved_model": true
+  },
+  "reported_cost_usd": {
+    "evict_sinks": 0.0,
+    "summarize_sinks": 0.0
+  },
+  "limitations": [
+    "Small stratified sample; descriptive results only.",
+    "Three of twelve questions did not trigger compaction in either arm; compare the compacted-pair subset for strategy effects.",
+    "Free provider route reported zero cost, so this measures token use rather than dollar savings.",
+    "Answer scoring is normalized exact match and token F1; no semantic judge."
+  ],
+  "compacted_pairs": {
+    "questions": 9,
+    "arms": {
+      "evict_sinks": {
+        "questions": 9,
+        "exact_match": 0.1111111111111111,
+        "token_f1": 0.41403781403781403,
+        "answer_contained": 0.3333333333333333,
+        "mean_latency_s": 12.07762816222223,
+        "mean_context_estimated_tokens": 5203.777777777777,
+        "reported_prompt_tokens": 40635,
+        "reported_completion_tokens": 5769,
+        "resolved_models": [
+          "nvidia/nemotron-3-super-120b-a12b:free"
+        ]
+      },
+      "summarize_sinks": {
+        "questions": 9,
+        "exact_match": 0.2222222222222222,
+        "token_f1": 0.4468275019999158,
+        "answer_contained": 0.3333333333333333,
+        "mean_latency_s": 15.314269305664412,
+        "mean_context_estimated_tokens": 6569.888888888889,
+        "reported_prompt_tokens": 52565,
+        "reported_completion_tokens": 4577,
+        "resolved_models": [
+          "nvidia/nemotron-3-super-120b-a12b:free"
+        ]
+      }
+    },
+    "paired_evict_minus_summary": {
+      "questions": 9,
+      "mean_exact": -0.1111111111111111,
+      "mean_f1": -0.03278968796210176,
+      "same_resolved_model_questions": 9
+    }
+  },
+  "status": "superseded_for_company_os_live_quality",
+  "superseded_by": "docs/company-os/evidence/runs/compaction_quality_live_judged_20260927.json",
+  "supersession_reason": "Legacy LCM-prefix benchmark provider and strict exact-match metric did not represent live AgentChat reduction or task-specific LongMemEval correctness."
+}
