@@ -1474,10 +1474,25 @@ async fn rewrap_credentials(
     .await
     .map_err(|e| db_err("rewrap_credentials.authority", &e))?;
     if !is_admin {
-        return Err((
+        let refusal = (
             StatusCode::FORBIDDEN,
             Json(json!({"error":"credential rewrap requires an authenticated owner/admin"})),
-        ));
+        );
+        if let Err(error) = tx.rollback().await {
+            tracing::warn!(%company_id, %error, "credential rewrap refusal rollback failed");
+        }
+        super::http_worker::record_governance_refusal(
+            &st,
+            company_id,
+            &actor,
+            "credential_rewrap_refused",
+            "company",
+            company_id.to_string(),
+            refusal.0,
+            &refusal.1 .0,
+        )
+        .await;
+        return Err(refusal);
     }
 
     let credential_rows = sqlx::query_as::<_, (Uuid, String, String)>(
@@ -1718,6 +1733,17 @@ mod credential_governance_tests {
         assert_eq!(error.0, StatusCode::FORBIDDEN);
         assert_eq!(
             error.1 .0["error"],
+            "credential rewrap requires an authenticated owner/admin"
+        );
+        let refusal_reason: String = sqlx::query_scalar(
+            "SELECT payload->>'reason' FROM governance_events WHERE company_id=$1 AND action='credential_rewrap_refused' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(company_id)
+        .fetch_one(&pool)
+        .await
+        .expect("credential rewrap refusal receipt");
+        assert_eq!(
+            refusal_reason,
             "credential rewrap requires an authenticated owner/admin"
         );
         let receipted: bool = sqlx::query_scalar(
