@@ -308,7 +308,6 @@ pub struct StreamingConfig {
     /// token is flushed eagerly or buffered for the next token: it does
     /// not suppress the `Thinking` event.
     pub flush_after_thinking: bool,
-    pub enable_tool_calls: bool,
 }
 
 impl Default for StreamingConfig {
@@ -316,7 +315,6 @@ impl Default for StreamingConfig {
         Self {
             buffer_size: 1024,
             flush_after_thinking: false,
-            enable_tool_calls: true,
         }
     }
 }

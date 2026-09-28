@@ -39,8 +39,6 @@ pub struct GossipConfig {
     /// Max number of hot rumors processed per `process_hot_rumors` round
     /// (despite the name, this is a batch-size cap, not a peer count).
     pub fanout: usize,
-    /// TTL for messages
-    pub default_ttl: u32,
     /// Max times a hot rumor is forwarded before it is demoted to cold
     /// (despite the name, this is a forward-count threshold, not an
     /// interval).
@@ -55,7 +53,6 @@ impl Default for GossipConfig {
     fn default() -> Self {
         Self {
             fanout: 3,
-            default_ttl: 10,
             hot_process_interval: 5,
             max_hot_rumors: 100,
             cold_forward_probability: 0.1,

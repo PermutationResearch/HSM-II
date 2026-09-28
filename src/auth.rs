@@ -12,12 +12,10 @@ use axum::{
     http::{header, StatusCode},
     middleware::Next,
     response::Response,
-    Json,
 };
 use chrono::{DateTime, Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -299,7 +297,7 @@ impl AuthManager {
     /// look up the backing `ApiKey`, so it cannot see a revocation that
     /// happened after the token was issued. Callers on the authenticated
     /// request path must additionally call `ensure_key_active` (as
-    /// `require_auth`/`require_tenant_auth` do) so a revoked or expired key
+    /// `require_tenant_auth` does) so a revoked or expired key
     /// stops working immediately instead of for the rest of its already
     /// issued token's 24h lifetime.
     pub fn validate_jwt(&self, token: &str) -> Result<Claims> {
@@ -377,166 +375,12 @@ impl Default for AuthManager {
     }
 }
 
-/// Authentication state for Axum
-#[derive(Clone)]
-pub struct AuthState {
-    pub auth: Arc<AuthManager>,
-}
-
-/// Extractor for authenticated requests
-#[derive(Clone, Debug)]
-pub struct AuthenticatedUser {
-    pub key_id: String,
-    pub permissions: Vec<Permission>,
-    /// Tenant ID if this is a multi-tenant key.
-    pub tenant_id: Option<String>,
-}
-
 /// Tenant context extracted from JWT for multi-tenant API routes.
 /// Only present when the token was issued with a tenant_id.
 #[derive(Clone, Debug)]
 pub struct TenantContext {
     pub tenant_id: String,
     pub permissions: Vec<Permission>,
-}
-
-/// Axum middleware: Require authentication
-pub async fn require_auth(
-    State(state): State<AuthState>,
-    mut request: Request,
-    next: Next,
-) -> Result<Response, StatusCode> {
-    // Extract token from header
-    let token = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "));
-
-    let token = match token {
-        Some(t) => t,
-        None => {
-            warn!("Missing authorization header");
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-    };
-
-    // Validate JWT
-    let claims = match state.auth.validate_jwt(token) {
-        Ok(c) => c,
-        Err(e) => {
-            warn!(error = %e, "Invalid JWT");
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-    };
-
-    // Reject if the key has been revoked or expired since the JWT was
-    // issued (validate_jwt only checks the token's own signature/expiry).
-    if let Err(e) = state.auth.ensure_key_active(&claims.key_id).await {
-        warn!(error = %e, key_id = %claims.key_id, "API key no longer valid");
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-
-    // Check rate limit
-    if let Err(e) = state.auth.check_rate_limit(&claims.key_id).await {
-        warn!(error = %e, key_id = %claims.key_id, "Rate limit exceeded");
-        return Err(StatusCode::TOO_MANY_REQUESTS);
-    }
-
-    // Add user to request extensions
-    let user = AuthenticatedUser {
-        key_id: claims.key_id,
-        permissions: claims.permissions,
-        tenant_id: claims.tenant_id,
-    };
-    request.extensions_mut().insert(user);
-
-    Ok(next.run(request).await)
-}
-
-/// Check if user has required permission
-pub fn has_permission(user: &AuthenticatedUser, permission: Permission) -> bool {
-    user.permissions.contains(&Permission::Admin) || user.permissions.contains(&permission)
-}
-
-/// API Key creation request
-#[derive(Clone, Debug, Deserialize)]
-pub struct CreateKeyRequest {
-    pub name: String,
-    pub permissions: Vec<String>,
-    #[serde(default)]
-    pub expires_days: Option<i64>,
-}
-
-/// API Key creation response
-#[derive(Clone, Debug, Serialize)]
-pub struct CreateKeyResponse {
-    pub key: String,
-    pub key_id: String,
-    pub expires_at: Option<DateTime<Utc>>,
-}
-
-/// Handler: Create API key
-pub async fn create_api_key(
-    State(state): State<AuthState>,
-    Json(req): Json<CreateKeyRequest>,
-) -> Result<Json<CreateKeyResponse>, StatusCode> {
-    let permissions: Vec<Permission> = req
-        .permissions
-        .iter()
-        .filter_map(|p| match p.as_str() {
-            "read" => Some(Permission::Read),
-            "write" => Some(Permission::Write),
-            "admin" => Some(Permission::Admin),
-            "chat" => Some(Permission::Chat),
-            "tool" => Some(Permission::ToolUse),
-            "workflow" => Some(Permission::WorkflowManage),
-            _ => None,
-        })
-        .collect();
-
-    let (key, key_id) = state
-        .auth
-        .create_key(
-            req.name,
-            "default_owner".to_string(), // TODO: Get from authenticated user
-            permissions,
-            None,
-            req.expires_days,
-        )
-        .await
-        .map_err(|e| {
-            error!(error = %e, "Failed to create API key");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-
-    let expires_at = req.expires_days.map(|d| Utc::now() + Duration::days(d));
-
-    Ok(Json(CreateKeyResponse {
-        key_id,
-        key,
-        expires_at,
-    }))
-}
-
-/// Handler: Authenticate with API key (get JWT)
-pub async fn authenticate(
-    State(state): State<AuthState>,
-    axum::extract::Json(body): axum::extract::Json<HashMap<String, String>>,
-) -> Result<Json<serde_json::Value>, StatusCode> {
-    let api_key = body.get("api_key").ok_or(StatusCode::BAD_REQUEST)?;
-
-    match state.auth.validate_key(api_key).await {
-        Ok(token) => Ok(Json(json!({
-            "token": token,
-            "token_type": "Bearer",
-            "expires_in": 86400,
-        }))),
-        Err(e) => {
-            warn!(error = %e, "Authentication failed");
-            Err(StatusCode::UNAUTHORIZED)
-        }
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════
