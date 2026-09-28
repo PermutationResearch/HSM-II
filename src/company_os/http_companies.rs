@@ -2240,7 +2240,7 @@ fn company_os_api_catalog_endpoints() -> Value {
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/file/delete", "summary": "Delete file JSON body { path } — use when DELETE returns 405 via proxy" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/file/trash", "summary": "Move file to .recycle/ (soft delete) JSON body { path }" },
         { "scope": "company", "methods": ["POST"], "path": "/api/company/companies/{company_id}/workspace/upload?dir=&auto_index=", "summary": "Multipart file upload under hsmii_home; optional auto_index queues memory ingest (PDF text via pdftotext)" },
-        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/workspace/colgrep", "summary": "Backend-neutral local semantic/hybrid workspace search over hsmii_home (auto-selects zg, with optional ColGREP fallback)" },
+        { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/workspace/colgrep", "summary": "Company-scoped workspace search and bounded cited agent research over hsmii_home" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/workspace/document-parse", "summary": "OfficeMD/LiteParse document text preview (required CLIs on hsm_console host)" },
         { "scope": "company", "methods": ["GET", "POST"], "path": "/api/company/companies/{company_id}/dri-assignments", "summary": "List / create org-level DRI assignments" },
         { "scope": "company", "methods": ["PATCH", "DELETE"], "path": "/api/company/companies/{company_id}/dri-assignments/{row_id}", "summary": "Update or delete a DRI assignment row" },
@@ -5393,6 +5393,11 @@ async fn run_admitted_agent_chat_inner(
             })
             .collect();
         let guardrail_contract = gateway.guardrail_contract.clone();
+        // The sealed contract owns the tool-disclosure mode. Reading it here keeps
+        // `require_deferred_tool_discovery` authoritative instead of inert: the
+        // AgentChat prompt names `tool_search` on the strength of this value, and
+        // `tests/agent_chat_route.rs` fails if the prompt and the wire ever disagree.
+        let require_deferred_tool_discovery = guardrail_contract.require_deferred_tool_discovery;
         let observation_projection =
             super::effective_guardrails::observation_projection_policy_from_contract(
                 &guardrail_contract,
@@ -5422,6 +5427,7 @@ async fn run_admitted_agent_chat_inner(
         .context_config(gateway.context_config.clone())
         .restored_transcript(transcript)
         .tools(tools)
+        .deferred_tool_discovery(require_deferred_tool_discovery)
         .tool_policy(move |name: &str, _arguments: &Value| {
             super::effective_guardrails::tool_decision_from_contract(&guardrail_contract, name)
         })
