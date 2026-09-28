@@ -42,6 +42,8 @@ impl From<ReplayChatResponse> for ChatResponse {
             message: value.message,
             tool_calls: value.tool_calls,
             total_tokens: value.total_tokens,
+            usage: None,
+            time_to_first_token_ms: None,
             reasoning: value.reasoning,
         }
     }

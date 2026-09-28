@@ -31,6 +31,7 @@
 //! lands with the monolith adapter.
 
 pub mod attempt;
+pub mod cache_identity;
 pub mod detach;
 pub mod executor;
 pub mod model;
@@ -48,8 +49,9 @@ pub use tower;
 
 pub use attempt::{
     BoundaryOutcome, ChatMessage, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall,
-    ReasoningItem, TraceContext, TransportError,
+    ProviderUsage, ReasoningItem, TraceContext, TransportError,
 };
+pub use cache_identity::CacheRequestIdentity;
 pub use detach::{
     detached_stub, DetachRequestError, DetachedWork, DetachedWorkHost, LandedResult,
     MemoryDetachHost, RunningDetachedCall,

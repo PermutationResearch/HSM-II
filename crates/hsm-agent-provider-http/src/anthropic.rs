@@ -7,14 +7,14 @@ use std::{
 };
 
 use hsm_agent_transport::{
-    tower::Service, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall, ReasoningItem,
-    TransportError,
+    tower::Service, ChatResponse, ChatRole, ProviderAttempt, ProviderToolCall, ProviderUsage,
+    ReasoningItem, TransportError,
 };
 use serde_json::{json, Value};
 
 use crate::generic::{
-    GenericHttpConfig, GenericHttpModel, HttpCodec, HttpResponseMode, ProviderDispatchJournal,
-    ProviderStreamEvent,
+    reported_cost_usd, GenericHttpConfig, GenericHttpModel, HttpCodec, HttpResponseMode,
+    ProviderDispatchJournal, ProviderStreamEvent,
 };
 
 #[derive(Clone)]
@@ -210,6 +210,16 @@ impl HttpCodec for AnthropicCodec {
             message: texts.join(""),
             tool_calls,
             total_tokens,
+            usage: Some(ProviderUsage {
+                input_tokens: parsed["usage"]["input_tokens"].as_u64(),
+                output_tokens: parsed["usage"]["output_tokens"].as_u64(),
+                cached_input_tokens: parsed["usage"]["cache_read_input_tokens"].as_u64(),
+                cache_miss_input_tokens: None,
+                cache_creation_input_tokens: parsed["usage"]["cache_creation_input_tokens"]
+                    .as_u64(),
+                reported_cost_usd: reported_cost_usd(&parsed["usage"]),
+            }),
+            time_to_first_token_ms: None,
             reasoning,
         })
     }
@@ -233,6 +243,12 @@ impl HttpCodec for AnthropicCodec {
                 input_tokens: parsed["message"]["usage"]["input_tokens"].as_u64(),
                 output_tokens: None,
                 total_tokens: None,
+                cached_input_tokens: parsed["message"]["usage"]["cache_read_input_tokens"].as_u64(),
+                cache_miss_input_tokens: None,
+                cache_creation_input_tokens: parsed["message"]["usage"]
+                    ["cache_creation_input_tokens"]
+                    .as_u64(),
+                reported_cost_usd: reported_cost_usd(&parsed["message"]["usage"]),
             }]),
             "content_block_start" => {
                 let index = parsed["index"]
@@ -320,6 +336,11 @@ impl HttpCodec for AnthropicCodec {
                 input_tokens: parsed["usage"]["input_tokens"].as_u64(),
                 output_tokens: parsed["usage"]["output_tokens"].as_u64(),
                 total_tokens: None,
+                cached_input_tokens: parsed["usage"]["cache_read_input_tokens"].as_u64(),
+                cache_miss_input_tokens: None,
+                cache_creation_input_tokens: parsed["usage"]["cache_creation_input_tokens"]
+                    .as_u64(),
+                reported_cost_usd: reported_cost_usd(&parsed["usage"]),
             }]),
             "message_stop" => Ok(vec![ProviderStreamEvent::Done]),
             "error" => Err(format!("provider stream error: {}", parsed["error"])),

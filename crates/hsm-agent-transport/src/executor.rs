@@ -977,6 +977,8 @@ where
                     "message_bytes": response.message.len(),
                     "tool_call_count": response.tool_calls.len(),
                     "total_tokens": response.total_tokens,
+                    "usage": response.usage.clone(),
+                    "time_to_first_token_ms": response.time_to_first_token_ms,
                 });
                 if self.event_detail == EventDetail::Full {
                     model_completed["response"] = serde_json::json!(response.clone());

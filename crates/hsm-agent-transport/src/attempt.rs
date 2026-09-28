@@ -134,9 +134,27 @@ pub struct ChatResponse {
     /// Feeds the context manager's accounting; `None` falls back to local
     /// estimates.
     pub total_tokens: Option<u64>,
+    /// Provider-reported usage. Missing fields remain unknown rather than zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ProviderUsage>,
+    /// Elapsed time from dispatch start to the first streamed output item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_to_first_token_ms: Option<u64>,
     /// Private reasoning continuation items returned by the provider.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning: Vec<ReasoningItem>,
+}
+
+/// Cache and token counters as reported by the provider, with no inferred hits.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderUsage {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cached_input_tokens: Option<u64>,
+    pub cache_miss_input_tokens: Option<u64>,
+    pub cache_creation_input_tokens: Option<u64>,
+    /// Decimal text preserves the provider's reported value without float rounding.
+    pub reported_cost_usd: Option<String>,
 }
 
 /// Host-owned identity carried by construction through every provider call

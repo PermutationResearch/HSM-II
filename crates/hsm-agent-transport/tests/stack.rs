@@ -91,6 +91,8 @@ fn ok(message: &str) -> Result<ChatResponse, TransportError> {
         message: message.to_owned(),
         tool_calls: Vec::new(),
         total_tokens: None,
+        usage: None,
+        time_to_first_token_ms: None,
         reasoning: Vec::new(),
     })
 }
@@ -104,6 +106,8 @@ fn tool_call(id: &str, name: &str, arguments: &str) -> Result<ChatResponse, Tran
             arguments: arguments.to_owned(),
         }],
         total_tokens: None,
+        usage: None,
+        time_to_first_token_ms: None,
         reasoning: Vec::new(),
     })
 }
@@ -119,6 +123,8 @@ async fn reasoning_items_survive_a_tool_continuation_without_becoming_visible_te
                 arguments: r#"{"value":21}"#.into(),
             }],
             total_tokens: None,
+            usage: None,
+            time_to_first_token_ms: None,
             reasoning: vec![ReasoningItem {
                 provider: "anthropic".into(),
                 kind: "thinking".into(),
@@ -544,12 +550,16 @@ async fn executor_threads_history_and_reported_tokens_through_context_manager() 
             message: "first".to_owned(),
             tool_calls: Vec::new(),
             total_tokens: Some(1_234),
+            usage: None,
+            time_to_first_token_ms: None,
             reasoning: Vec::new(),
         }),
         Ok(ChatResponse {
             message: "second".to_owned(),
             tool_calls: Vec::new(),
             total_tokens: None,
+            usage: None,
+            time_to_first_token_ms: None,
             reasoning: Vec::new(),
         }),
     ]);
